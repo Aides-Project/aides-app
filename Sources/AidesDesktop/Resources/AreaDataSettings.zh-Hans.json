@@ -1,0 +1,13 @@
+{
+  "Import selected folder?": "导入所选文件夹？",
+  "Create a document collection or restore a dataset from a JSON backup.": "创建文档集合，或从 JSON 备份恢复数据集。",
+  "No documents imported.": "尚未导入文档。",
+  "The workspace copy and its references will be removed. The original file is unchanged.": "将移除工作区中的副本，其引用也将失效。原文件保持不变。",
+  "Choose a valid Aides dataset backup.": "请选择有效的 Aides 数据集备份。",
+  "Records": "记录",
+  "Imported copies": "已导入的副本",
+  "Restoring creates a separate dataset. Existing data stays unchanged.": "恢复后将创建独立的数据集，现有数据保持不变。",
+  "Preview shortened. Export to see all records.": "预览仅显示部分内容。导出后可查看全部记录。",
+  "Choose a new file name. Existing files cannot be replaced.": "请选择新文件名。不能覆盖已有文件。",
+  "Loading": "正在载入"
+}

@@ -1,6 +1,7 @@
 import AidesCore
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 extension LocalImport {
     /// Send only the approved immutable bytes, never the source path hash.
@@ -108,7 +109,10 @@ extension Workspace {
 
     func chooseDocumentCopies(client: ComponentClient, target: ComponentJSON, library: Bool, revision: Int,
                               existing: [ComponentJSON], confirmation: Binding<ComponentConfirmation?>,
-                              error: Binding<String?>) {
+                              error: Binding<String?>, busy: Binding<Bool>? = nil,
+                              window: NSWindow? = NSApp?.keyWindow) {
+        guard let window, window.attachedSheet == nil, busy?.wrappedValue != true, !client.busy,
+              let session = ChatSession(self) else { return }
         let remoteImport = client.catalog?["copyImportVersion"]?.intValue == 1
         guard remoteImport || isLocalMode else {
             error.wrappedValue = L10n.text("Update the App Server to import copies from this Mac.")
@@ -123,47 +127,62 @@ extension Workspace {
         let devices = importDeviceSummary
         let area = state.areas.first { $0.id == client.area }?.name ?? ""
         func current() -> Bool {
-            isConnected && !hasPendingTransition && connectionError == nil && sender == deviceID &&
+            window.isVisible && ChatSession(self) == session && sender == deviceID &&
             workspaceResetRevision == generation && currentWorkspaceID == workspace && pin.epoch == client.epoch &&
             revision == client.revision && files.board.host == host
         }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = !library
-        panel.resolvesAliases = false
-        panel.begin { result in
-            guard result == .OK, let url = panel.url, current() else { return }
-            Task {
-                do {
-                    let batch = try await Task.detached { try LocalImport.documentSelection(at: url, protected: protected) }.value
-                    guard current() else { return }
-                    let lines = [devices + " · " + String(workspace.uuidString.prefix(8)),
-                                 area + " · " + target.fieldName + " · " + String(target.fieldID.prefix(8)),
-                                 L10n.text("Copies stay in this workspace. No ongoing access to the originals is granted."),
-                                 batch.summary, batch.copyImpact(existing: existing)]
-                    confirmation.wrappedValue = ComponentConfirmation(
-                        title: library ? L10n.text("Import selected folder?") : L10n.text("Import copies?"),
-                        summary: lines.joined(separator: "\n"), button: L10n.text("Import")) {
-                        guard current() else { throw ServerError.response(status: 409, message: "Reload before saving.") }
-                        if remoteImport {
-                            try await pin.send(batch, client: client)
-                        } else {
-                            // Compatibility only for an older loopback host on this Mac.
-                            let token = UUID(), directory = try await self.componentHandoff()
-                            guard current() else { throw CancellationError() }
-                            try await Task.detached { try batch.stage(in: directory, id: token) }.value
-                            defer {
-                                try? FileManager.default.removeItem(at: directory.appending(path: "Context/" + token.uuidString + ".json"))
-                            }
-                            guard current() else { throw CancellationError() }
-                            let change: ComponentChange = library ? .importFiles(pin.destination, token) : .importCopies(pin.destination, token)
-                            try await self.editDocuments(change, client: client, revision: revision)
+        let panel = DocumentPanel.importPanel(library: library)
+        busy?.wrappedValue = true
+        Task {
+            defer { busy?.wrappedValue = false }
+            guard current(), window.attachedSheet == nil,
+                  await panel.beginSheetModal(for: window) == .OK, let url = panel.url, current() else { return }
+            do {
+                let batch = try await Task.detached { try LocalImport.documentSelection(at: url, protected: protected) }.value
+                guard current() else { return }
+                let lines = [devices + " · " + String(workspace.uuidString.prefix(8)),
+                             area + " · " + target.fieldName + " · " + String(target.fieldID.prefix(8)),
+                             L10n.text("Copies stay in this workspace. No ongoing access to the originals is granted."),
+                             batch.summary, batch.copyImpact(existing: existing)]
+                confirmation.wrappedValue = ComponentConfirmation(
+                    title: library ? L10n.text("Import selected folder?") : L10n.text("Import copies?"),
+                    summary: lines.joined(separator: "\n"), button: L10n.text("Import")) {
+                    guard current() else { throw ServerError.response(status: 409, message: "Reload before saving.") }
+                    if remoteImport {
+                        try await pin.send(batch, client: client)
+                    } else {
+                        // Compatibility only for an older loopback host on this Mac.
+                        let token = UUID(), directory = try await self.componentHandoff()
+                        guard current() else { throw CancellationError() }
+                        try await Task.detached { try batch.stage(in: directory, id: token) }.value
+                        defer {
+                            try? FileManager.default.removeItem(at: directory.appending(path: "Context/" + token.uuidString + ".json"))
                         }
+                        guard current() else { throw CancellationError() }
+                        let change: ComponentChange = library ? .importFiles(pin.destination, token) : .importCopies(pin.destination, token)
+                        try await self.editDocuments(change, client: client, revision: revision)
                     }
-                } catch let failure {
-                    if current() { error.wrappedValue = L10n.error(failure.localizedDescription) }
                 }
+            } catch let failure {
+                if current() { error.wrappedValue = L10n.error(failure.localizedDescription) }
             }
         }
+    }
+}
+
+@MainActor
+enum DocumentPanel {
+    static func importPanel(library: Bool) -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.title = library ? L10n.text("Import selected folder?") : L10n.text("Import copies…")
+        panel.message = L10n.text("Copies stay in this workspace. No ongoing access to the originals is granted.")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = !library
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
+        if !library {
+            panel.allowedContentTypes = [.folder] + LocalImport.formats.compactMap { UTType(filenameExtension: $0) }
+        }
+        return panel
     }
 }

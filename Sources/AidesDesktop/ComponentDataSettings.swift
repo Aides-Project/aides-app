@@ -12,241 +12,321 @@ struct ComponentDataSettings: View {
     @ViewState private var detail: DatasetDetail?
     @ViewState private var loading = false
     @ViewState private var name = ""
+    @ViewState private var owner = WorkspacePresentation()
 
-    private struct DatasetDetail: Identifiable {
-        var id: String
-        var title: String
-        var text: String
+    private struct DatasetDetail {
+        let title: String
+        let text: String
+        let code: Bool
+        let scope: AreaDataScope
+    }
+
+    private var scope: AreaDataScope? { AreaDataScope(workspace, client: client, revision: revision) }
+    private var areaName: String { workspace.state.areas.first { $0.id == client.area }?.name ?? "" }
+    private var datasets: [ComponentJSON] {
+        client.datasets.sorted { $0.fieldName == $1.fieldName ? $0.fieldID < $1.fieldID :
+            $0.fieldName.localizedStandardCompare($1.fieldName) == .orderedAscending }
     }
 
     var body: some View {
-        Section {
-            if client.catalog?["copies"] != nil {
-                HStack(alignment:.bottom) {
-                    TextField("",text:$name).desktopInput(label:L10n.text("Collection name"))
-                    Button(L10n.text("New collection")) { create() }.disabled(name.trimmed.isEmpty)
-                }
-            }
-            ForEach(client.datasets, id: \.fieldID) { dataset in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(dataset.fieldName + " · " + String(dataset.fieldID.prefix(8))).desktopUIFont(.headline)
-                    if let manager = client.installations.first(where: { $0.fieldID == dataset.text("manager") }) {
-                        ComponentLabel(item: manager).desktopUIFont(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Text(L10n.text("No managing component")).desktopUIFont(.caption).foregroundStyle(.secondary)
+        ZStack {
+            Form {
+                Section {
+                    if client.datasets.isEmpty {
+                        Text(L10n.text("Create a document collection or restore a dataset from a JSON backup."))
+                            .foregroundStyle(.secondary)
                     }
-                    HStack {
-                        if !dataset.flag("documents") { Button(L10n.text("View")) { export(dataset, preview: true) } }
-                        Menu(L10n.text("Export")) {
-                            Button("JSON") { export(dataset) }
-                            if !dataset.flag("documents") { Button("CSV") { export(dataset, format: "csv") } }
-                        }.desktopSelectionControl()
-                        Menu(L10n.text("Change manager")) {
-                            ForEach(client.installations.filter { !$0.flag("invalid") }, id: \.fieldID) { item in
-                                Button { reviewTransfer(dataset, to:item) } label: { ComponentLabel(item: item) }
-                            }
-                        }.desktopSelectionControl()
-                        Spacer()
-                        Button(L10n.text("Delete…"), role: .destructive) {
-                            confirmation = ComponentConfirmation(title: L10n.text("Permanently delete this dataset?"),
-                                summary: dataset.fieldName + " · " + dataset.fieldID + "\n" +
-                                    L10n.text("All records and imported copies will be lost."),
-                                button: L10n.text("Delete"), destructive: true) {
-                                try await client.changeData("deleteDataset", ["dataset": .string(dataset.fieldID)], at: revision)
-                            }
+                    if client.catalog?["copies"] != nil {
+                        TextField("", text: $name).desktopInput(label: L10n.text("Collection name"))
+                            .accessibilityIdentifier("area-collection-name")
+                        if name.trimmed.count > 120 {
+                            Text(L10n.text("Use up to 120 characters.")).foregroundStyle(DesktopWarning())
                         }
                     }
-                    .disabled(dataset.flag("quarantined"))
-                    if dataset.flag("quarantined") {
-                        Text(L10n.text("Copy verification failed. Access is paused until the collection can be verified on restart."))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
-                    } else if dataset.flag("documents") { copies(dataset) }
+                    SettingsActions {
+                        if client.catalog?["copies"] != nil {
+                            Button(L10n.text("New collection"), action: create)
+                                .disabled(!(1...120).contains(name.trimmed.count))
+                                .accessibilityIdentifier("area-collection-create")
+                        }
+                        Button(L10n.text("Restore from JSON…"), action: restore)
+                            .accessibilityIdentifier("area-data-restore")
+                    }
+                } header: { DesktopSectionHeader(areaName.isEmpty ? L10n.text("Area data") : areaName) }
+                ForEach(datasets, id: \.fieldID) { dataset in
+                    collection(dataset)
                 }
             }
-            Button(L10n.text("Restore from JSON…")) { restore() }
-        } header: {
-            DesktopSectionHeader(L10n.text("Workspace data"))
+            .formStyle(.grouped)
+            .disabled(loading || detail != nil)
+            .opacity(detail == nil ? 1 : 0)
+            .accessibilityHidden(detail != nil)
+            .managementFocusRestore(coveredBy: detail != nil)
+            if let detail, detail.scope == scope { reader(detail) }
         }
-        .disabled(loading)
-        .sheet(item: $detail) { dataset in
-            VStack(alignment: .leading) {
-                Text(dataset.title).desktopUIFont(.title2)
-                ScrollView { Text(dataset.text).textSelection(.enabled).desktopCodeFont() }
-                Button(L10n.text("Done")) { detail = nil }.keyboardShortcut(.cancelAction)
-            }.padding().frame(width: 480, height: 470)
+        .background { WorkspaceWindowAnchor(owner: owner) }
+        .safeAreaInset(edge: .top) {
+            if loading { ProgressView().controlSize(.small).padding(8).accessibilityLabel(L10n.text("Loading")) }
+            else if let error {
+                Text(verbatim: error).foregroundStyle(DesktopWarning()).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true).padding(12)
+            }
         }
-        .onChange(of: client.epoch) { detail = nil }
+        .onChange(of: scope) { detail = nil }
+        .preference(key: SettingsBusyKey.self, value: loading)
+        .preference(key: SettingsDraftKey.self, value: !name.isEmpty)
     }
 
-    private func reviewTransfer(_ dataset:ComponentJSON, to item:ComponentJSON) {
-        guard let area = client.area else { return }
-        let epoch = client.epoch
-        let expected = revision
-        let request:ComponentClient.Payload = ["dataset":.string(dataset.fieldID),
-            "installation":.string(item.fieldID),"area":.string(area.uuidString)]
+    private func reader(_ page: DatasetDetail) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button { detail = nil } label: {
+                Label(L10n.text("Area data"), systemImage: "chevron.left")
+            }
+            .accessibilityIdentifier("area-data-back")
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    DesktopSectionHeader(page.title)
+                    if page.code {
+                        Text(verbatim: page.text).desktopCodeFont()
+                    } else {
+                        Text(verbatim: page.text).desktopUIFont(.body)
+                    }
+                }
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Divider()
+            SettingsActions(alignment: .trailing) {
+                Button(L10n.text("Done")) { detail = nil }
+            }
+        }
+        .padding(16)
+        .onExitCommand { detail = nil }
+        .accessibilityIdentifier("area-data-preview")
+    }
+
+    private func collection(_ dataset: ComponentJSON) -> some View {
+        let documents = dataset.flag("documents")
+        let rows = client.catalog?.items("copies").filter { $0.text("binding") == dataset.fieldID } ?? []
+        let managers = client.installations.filter { !$0.flag("invalid") && $0.fieldID != dataset.text("manager") }
+        return Section {
+            VStack(alignment: .leading, spacing: 8) {
+                if let manager = client.installations.first(where: { $0.fieldID == dataset.text("manager") }) {
+                    ComponentLabel(item: manager)
+                } else {
+                    Text(L10n.text("No managing component")).foregroundStyle(.secondary)
+                }
+                if dataset.flag("quarantined") {
+                    Text(L10n.text("Copy verification failed. Access is paused until the collection can be verified on restart."))
+                        .foregroundStyle(DesktopWarning())
+                } else {
+                    SettingsActions {
+                        if documents {
+                            Button(L10n.text("Import copies…")) {
+                                error = nil
+                                workspace.chooseDocumentCopies(client: client, target: dataset, library: false, revision: revision,
+                                    existing: rows, confirmation: $confirmation, error: $error, busy: $loading, window: owner.window)
+                            }.accessibilityIdentifier("area-data-import-" + dataset.fieldID)
+                        } else {
+                            Button(L10n.text("View")) { export(dataset, preview: true) }
+                                .accessibilityIdentifier("area-data-open-" + dataset.fieldID)
+                        }
+                        Menu(L10n.text("Export")) {
+                            Button("JSON") { export(dataset) }
+                            if !documents { Button("CSV") { export(dataset, format: .csv) } }
+                        }.desktopSelectionControl()
+                        if !managers.isEmpty {
+                            Menu(L10n.text("Change manager")) {
+                                ForEach(managers, id: \.fieldID) { item in
+                                    Button { reviewTransfer(dataset, to: item) } label: { ComponentLabel(item: item) }
+                                }
+                            }.desktopSelectionControl()
+                        }
+                        Button(L10n.text("Delete…"), role: .destructive) { delete(dataset) }
+                            .accessibilityIdentifier("area-data-delete-" + dataset.fieldID)
+                    }
+                }
+                DisclosureGroup(L10n.text("Details")) {
+                    Text(verbatim: dataset.fieldID + " · v" + (dataset["revision"]?.printable ?? "–"))
+                        .desktopUIFont(.caption).textSelection(.enabled)
+                }
+            }
+            if documents && !dataset.flag("quarantined") {
+                if rows.isEmpty {
+                    Text(L10n.text("No documents imported.")).foregroundStyle(.secondary)
+                }
+                ForEach(rows, id: \.fieldID) { row in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: row.fieldName + " · v" + (row["version"]?.printable ?? "–"))
+                            .fixedSize(horizontal: false, vertical: true)
+                        SettingsActions {
+                            Button(L10n.text("View")) { read(row, set: dataset, save: false) }
+                            Button(L10n.text("Export")) { read(row, set: dataset, save: true) }
+                            Button(L10n.text("Remove copy"), role: .destructive) { remove(row, set: dataset) }
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("area-data-copy-" + row.fieldID)
+                }
+            }
+        } header: {
+            DesktopSectionHeader(ComponentConfiguration.choiceLabel(dataset, in: client.datasets))
+        }
+    }
+
+    private func perform(_ action: @escaping @MainActor (AreaDataScope) async throws -> Void) {
+        guard !loading, !client.busy, confirmation == nil, let scope else { return }
         loading = true
+        error = nil
         Task {
             defer { loading = false }
             do {
-                let preview = try await client.requestData("migrationPreview", request)
-                guard epoch == client.epoch else { return }
-                let migration = preview["migration"]
-                var lines = [dataset.fieldName,item.trustedPackageLabel]
-                if let migration {
-                    guard let from = migration["from"]?.intValue, let to = migration["to"]?.intValue,
-                          !migration.strings("changes").isEmpty else { throw ServerError.invalidResponse }
-                    lines.append(L10n.text("Dataset version") + " \(from) → \(to)")
-                    lines.append(contentsOf:migration.strings("changes"))
-                    lines.append(L10n.text("The changes apply to a verified copy. Reconnect bindings after the upgrade."))
-                } else if !preview.flag("compatible") { throw ServerError.invalidResponse }
-                lines.append(L10n.text("The previous manager will lose write access."))
-                confirmation = ComponentConfirmation(
-                    title:migration == nil ? L10n.text("Change manager?") : L10n.text("Upgrade this dataset?"),
-                    summary:lines.joined(separator:"\n"),
-                    button:migration == nil ? L10n.text("Change manager") : L10n.text("Upgrade dataset")) {
-                        var payload = request
-                        payload["migration"] = migration
-                        try await client.changeData("transfer",payload,at:expected)
-                    }
+                try scope.check(workspace, client: client)
+                try await action(scope)
             } catch {
-                if epoch == client.epoch { self.error = L10n.error(error.localizedDescription) }
+                if scope.session == ChatSession(workspace) {
+                    self.error = L10n.error(error.localizedDescription)
+                }
             }
+        }
+    }
+
+    private func choose(_ panel: NSSavePanel, _ scope: AreaDataScope) async throws -> URL? {
+        guard let window = owner.window, window.attachedSheet == nil else { return nil }
+        guard await panel.beginSheetModal(for: window) == .OK, owner.window === window else { return nil }
+        try scope.check(workspace, client: client)
+        return panel.url
+    }
+
+    private func create() {
+        let title = name.trimmed
+        guard (1...120).contains(title.count) else { return }
+        perform { pin in
+            try await client.changeData("createCollection", ["area": .string(pin.area.uuidString), "name": .string(title)], at: revision)
+            if pin.session == ChatSession(workspace), name.trimmed == title { name = "" }
+        }
+    }
+
+    private func delete(_ dataset: ComponentJSON) {
+        guard let scope else { return }
+        confirmation = ComponentConfirmation(title: L10n.text("Permanently delete this dataset?"),
+            summary: areaName + " · " + dataset.fieldName + " · " + dataset.fieldID + "\n" +
+                L10n.text("All records and imported copies will be lost."),
+            button: L10n.text("Delete"), destructive: true) {
+            try scope.check(workspace, client: client)
+            try await client.changeData("deleteDataset", ["dataset": .string(dataset.fieldID)], at: revision)
+        }
+    }
+
+    private func remove(_ row: ComponentJSON, set: ComponentJSON) {
+        guard let id = UUID(uuidString: row.fieldID), let collection = UUID(uuidString: set.fieldID),
+              let version = row["version"]?.intValue, let scope else { return }
+        confirmation = ComponentConfirmation(title: L10n.text("Remove copy?"),
+            summary: areaName + " · " + set.fieldName + " · " + row.fieldName + " · v\(version)\n" +
+                L10n.text("The workspace copy and its references will be removed. The original file is unchanged."),
+            button: L10n.text("Remove"), destructive: true) {
+            try scope.check(workspace, client: client)
+            try await workspace.editDocuments(.deleteCopy(collection, id, version), client: client, revision: revision)
+        }
+    }
+
+    private func reviewTransfer(_ dataset: ComponentJSON, to item: ComponentJSON) {
+        perform { scope in
+            let request: ComponentClient.Payload = ["dataset": .string(dataset.fieldID),
+                "installation": .string(item.fieldID), "area": .string(scope.area.uuidString)]
+            let preview = try await client.requestData("migrationPreview", request)
+            try scope.check(workspace, client: client)
+            let migration = preview["migration"]
+            var lines = [areaName, dataset.fieldName + " · " + dataset.fieldID, item.trustedPackageLabel]
+            if let migration {
+                guard let from = migration["from"]?.intValue, let to = migration["to"]?.intValue,
+                      !migration.strings("changes").isEmpty else { throw ServerError.invalidResponse }
+                lines.append(L10n.text("Dataset version") + " \(from) → \(to)")
+                lines.append(contentsOf: migration.strings("changes"))
+                lines.append(L10n.text("The changes apply to a verified copy. Reconnect bindings after the upgrade."))
+            } else if !preview.flag("compatible") { throw ServerError.invalidResponse }
+            lines.append(L10n.text("The previous manager will lose write access."))
+            confirmation = ComponentConfirmation(
+                title: migration == nil ? L10n.text("Change manager?") : L10n.text("Upgrade this dataset?"),
+                summary: lines.joined(separator: "\n"),
+                button: migration == nil ? L10n.text("Change manager") : L10n.text("Upgrade dataset")) {
+                    try scope.check(workspace, client: client)
+                    var payload = request
+                    payload["migration"] = migration
+                    try await client.changeData("transfer", payload, at: revision)
+                }
         }
     }
 
     private func restore() {
-        guard let area = client.area else { return }
-        let epoch = client.epoch
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.json]
-        panel.resolvesAliases = false
-        panel.begin { result in
-            guard result == .OK, let url = panel.url, client.epoch == epoch else { return }
+        perform { scope in
+            guard let url = try await choose(AreaDatasetFormat.restorePanel(), scope) else { return }
             let protected = workspace.files.protected
-            loading = true
-            Task {
-                defer { loading = false }
-                do {
-                    // Confirm the exact snapshot that will be sent, even if the
-                    // selected file changes while the alert is open.
-                    let value = try await Task.detached {
-                        try LocalImport.checkDocumentSource(url, protected: protected)
-                        return try JSONDecoder().decode(ComponentJSON.self, from: LocalImport.read(url, limit: 24_000_000))
-                    }.value
-                    guard client.epoch == epoch else { return }
-                    let destination = workspace.state.areas.first { $0.id == area }?.name ?? ""
-                    let lines = [workspace.importDeviceSummary + " · " + destination,
-                                 url.lastPathComponent + " · " + value.fieldName]
-                    confirmation = ComponentConfirmation(title: L10n.text("Restore this dataset?"),
-                        summary: lines.joined(separator: "\n"), button: L10n.text("Restore")) {
-                        guard client.epoch == epoch else { throw CancellationError() }
-                        try await client.changeData("restore", ["area": .string(area.uuidString), "data": value], at: revision)
-                    }
-                } catch {
-                    if client.epoch == epoch { self.error = L10n.error(error.localizedDescription) }
-                }
+            let snapshot = try await Task.detached { try AreaRestoreSnapshot.read(url, protected: protected) }.value
+            try scope.check(workspace, client: client)
+            let lines = [workspace.importDeviceSummary + " · " + areaName,
+                         url.lastPathComponent + " · " + snapshot.data.fieldName,
+                         L10n.text("Records") + " · \(snapshot.records)",
+                         L10n.text("Imported copies") + " · \(snapshot.copies)",
+                         L10n.text("Restoring creates a separate dataset. Existing data stays unchanged.")]
+            confirmation = ComponentConfirmation(title: L10n.text("Restore this dataset?"),
+                summary: lines.joined(separator: "\n"), button: L10n.text("Restore")) {
+                try scope.check(workspace, client: client)
+                try await client.changeData("restore", ["area": .string(scope.area.uuidString), "data": snapshot.data], at: revision)
             }
         }
     }
 
-    private func export(_ dataset: ComponentJSON, format: String = "json", preview: Bool = false) {
-        loading = true
-        Task {
-            defer { loading = false }
-            do {
-                let result = try await client.requestData("export", ["dataset": .string(dataset.fieldID), "format": .string(format)])
-                guard let value = result["data"] else { throw ServerError.invalidResponse }
-                if preview {
-                    let visible = value.updating("attachments", nil).updating("files", nil)
-                    detail = DatasetDetail(id: dataset.fieldID, title: dataset.fieldName, text: String(visible.prettyJSON.prefix(200_000)))
-                    return
-                }
-                let data = format == "csv" ? Data(value.printable.utf8) : try JSONEncoder().encode(value)
-                let panel = NSSavePanel()
-                panel.allowedContentTypes = format == "csv" ? [.commaSeparatedText] : [.json]
-                panel.nameFieldStringValue = "Dataset-" + String(dataset.fieldID.prefix(8)) + "." + format
-                let epoch = client.epoch
-                panel.begin { response in
-                    guard response == .OK, let url = panel.url, epoch == client.epoch else { return }
-                    do { try data.write(to: url, options: .atomic) }
-                    catch { self.error = L10n.error(error.localizedDescription) }
-                }
-            } catch { self.error = L10n.error(error.localizedDescription) }
+    private func export(_ dataset: ComponentJSON, format: AreaDatasetFormat = .json, preview: Bool = false) {
+        perform { scope in
+            let result = try await client.requestData("export", ["dataset": .string(dataset.fieldID), "format": .string(format.rawValue)])
+            guard let value = result["data"] else { throw ServerError.invalidResponse }
+            try scope.check(workspace, client: client)
+            if preview {
+                let text = await Task.detached { value.updating("attachments", nil).updating("files", nil).prettyJSON }.value
+                try scope.check(workspace, client: client)
+                let limit = 200_000
+                let hint = text.count > limit ? "\n\n" + L10n.text("Preview shortened. Export to see all records.") : ""
+                detail = DatasetDetail(title: dataset.fieldName, text: String(text.prefix(limit)) + hint, code: true, scope: scope)
+                return
+            }
+            guard let url = try await choose(format.exportPanel(dataset: dataset), scope) else { return }
+            let data = try await Task.detached { try format.encode(value) }.value
+            try scope.check(workspace, client: client)
+            try data.write(to: url, options: .atomic)
+        }
+    }
+
+    private func read(_ row: ComponentJSON, set: ComponentJSON, save: Bool) {
+        perform { scope in
+            guard let version = row["version"], version.intValue != nil else { throw ServerError.invalidResponse }
+            let result = try await client.requestData("copyDetail", ["dataset": .string(set.fieldID),
+                "document": .string(row.fieldID), "version": version, "export": .bool(save)])
+            try scope.check(workspace, client: client)
+            if !save {
+                detail = DatasetDetail(title: row.fieldName, text: result.text("text"), code: false, scope: scope)
+                return
+            }
+            let bytes = try AreaCopyExport.verifiedBytes(result, for: row)
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = row.fieldName
+            panel.message = L10n.text("Choose a new file name. Existing files cannot be replaced.")
+            if let type = UTType(filenameExtension: (row.fieldName as NSString).pathExtension) {
+                panel.allowedContentTypes = [type]
+            }
+            guard let url = try await choose(panel, scope) else { return }
+            try AreaCopyExport.write(bytes, to: url)
         }
     }
 }
 
 extension LocalImport {
-    func copyImpact(existing:[ComponentJSON]) -> String {
+    func copyImpact(existing: [ComponentJSON]) -> String {
         let names = Set(existing.map(\.fieldName))
         return files.keys.sorted().map { name in
             name + (names.contains(name) ? " · " + L10n.text("Replaces previous copy and invalidates old references") : "")
-        }.joined(separator:"\n")
-    }
-}
-
-private extension ComponentDataSettings {
-    func create() {
-        guard let area = client.area else { return }
-        Task {
-            do {
-                try await client.changeData("createCollection",["area":.string(area.uuidString),"name":.string(name.trimmed)],at:revision)
-                name = ""
-            } catch { self.error = L10n.error(error.localizedDescription) }
-        }
-    }
-
-    @ViewBuilder func copies(_ set:ComponentJSON) -> some View {
-        let rows = client.catalog?.items("copies").filter { $0.text("binding") == set.fieldID } ?? []
-        Button(L10n.text("Import copies…")) {
-            workspace.chooseDocumentCopies(client: client, target: set, library: false, revision: revision,
-                existing: rows, confirmation: $confirmation, error: $error)
-        }
-        ForEach(rows,id:\.fieldID) { row in
-            HStack {
-                Text(verbatim:row.fieldName + " · v" + (row["version"]?.printable ?? "")).lineLimit(2)
-                Spacer()
-                Button(L10n.text("View")) { read(row,set:set,save:false) }
-                Button(L10n.text("Export")) { read(row,set:set,save:true) }
-                Button(L10n.text("Remove copy"),role:.destructive) {
-                    guard let id = UUID(uuidString:row.fieldID), let collection = UUID(uuidString:set.fieldID), let version = row["version"]?.intValue else { return }
-                    confirmation = ComponentConfirmation(title:L10n.text("Remove copy?"),
-                        summary:set.fieldName + " · " + row.fieldName,button:L10n.text("Remove"),destructive:true) {
-                            try await edit(.deleteCopy(collection,id,version))
-                        }
-                }
-            }
-        }
-    }
-
-    func read(_ row:ComponentJSON,set:ComponentJSON,save:Bool) {
-        let epoch = client.epoch
-        Task {
-            do {
-                guard let version = row["version"] else { throw ServerError.invalidResponse }
-                let result = try await client.requestData("copyDetail",["dataset":.string(set.fieldID),"document":.string(row.fieldID),
-                    "version":version,"export":.bool(save)])
-                guard epoch == client.epoch else { return }
-                if !save {
-                    detail = DatasetDetail(id:row.fieldID,title:row.fieldName,text:result.text("text"))
-                    return
-                }
-                guard let bytes = Data(base64Encoded:result.text("content")), LocalImport.digest(bytes) == row.text("digest") else {
-                    throw ServerError.invalidResponse
-                }
-                let panel = NSSavePanel()
-                panel.nameFieldStringValue = row.fieldName
-                panel.begin { result in
-                    guard result == .OK, let url = panel.url, client.epoch == epoch else { return }
-                    do { try bytes.write(to:url,options:.withoutOverwriting) }
-                    catch { self.error = L10n.error(error.localizedDescription) }
-                }
-            } catch { self.error = L10n.error(error.localizedDescription) }
-        }
-    }
-
-    func edit(_ action:ComponentChange) async throws {
-        try await workspace.editDocuments(action, client: client, revision: revision)
+        }.joined(separator: "\n")
     }
 }
 
