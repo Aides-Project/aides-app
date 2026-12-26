@@ -13,7 +13,9 @@ def openssl(*args):
 
 
 domains = "DNS:origin.test,DNS:download.test,DNS:api.example.com,DNS:auth.example.com"
-if sys.argv[1] == "oauth-native-pair":
+if sys.argv[1] == "oauth-trakt":
+    domains = "DNS:auth.trakt.tv,DNS:api.trakt.tv"
+elif sys.argv[1] == "oauth-native-pair":
     domains = "DNS:airtable.com,DNS:api.airtable.com,DNS:zoom.us,DNS:api.zoom.us"
 
 pathlib.Path("config").write_text(f"""
@@ -143,7 +145,7 @@ class Server(socketserver.ThreadingTCPServer):
                     return
                 sock.sendall(b"220 secure\r\n")
         with tls.wrap_socket(sock, server_side=True) as secured:
-            if mode in ("oauth", "oauth-read", "oauth-mcp", "oauth-table", "oauth-native-pair"):
+            if mode in ("oauth", "oauth-read", "oauth-mcp", "oauth-table", "oauth-native-pair", "oauth-trakt"):
                 OAuthHandler(secured, address, self)
             elif mode in ("http", "untrusted"):
                 Handler(secured, address, self)
@@ -160,7 +162,10 @@ class Server(socketserver.ThreadingTCPServer):
                 secured.sendall(b"250 OK\r\n")
 
 
-if sys.argv[1] == "oauth-native-pair":
+if sys.argv[1] == "oauth-trakt":
+    import runpy
+    OAuthHandler = runpy.run_path(str(pathlib.Path(__file__).with_name("oauth_trakt.py")))["Handler"]
+elif sys.argv[1] == "oauth-native-pair":
     import runpy
     OAuthHandler = runpy.run_path(str(pathlib.Path(__file__).with_name("oauth_native_pair.py")))["Handler"]
 elif sys.argv[1] == "oauth-table":

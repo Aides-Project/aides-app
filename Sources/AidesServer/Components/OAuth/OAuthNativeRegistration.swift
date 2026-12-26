@@ -6,7 +6,7 @@ extension OAuthServiceProfile {
     /// Reject an unexpected issuer as well as mismatched state. The issuer
     /// itself remains pinned in the signed identity and registration digest.
     var callbackIssuer: String? {
-        native && ["linear","dropbox","todoist","airtable","zoom"].contains(id) ? nil : issuer
+        native && ["linear","dropbox","todoist","airtable","zoom","trakt"].contains(id) ? nil : issuer
     }
 
     var fixedCallbackPort: Int? {
@@ -21,6 +21,19 @@ extension OAuthServiceProfile {
         let allowed: [String:String]
         let denied = ComponentAdapterError.denied
         switch id {
+        case "trakt":
+            guard TraktAppLink.isEnabled, clientID == TraktAppLink.clientID,
+                  component == "movies", callbackType == "appLink", callbackPath == TraktAppLink.path,
+                  issuer == "https://auth.trakt.tv", origin == "https://api.trakt.tv",
+                  authorizationURL == issuer + "/oauth/authorize", tokenURL == issuer + "/oauth/token",
+                  revocationURL == issuer + "/oauth/revoke", apiRoot == "/users",
+                  identityPath == "/users/settings", identityField == "uuid", refreshPolicy == .rotate,
+                  actions.allSatisfy({ action in
+                      action.uses == ["display"] ||
+                      (action.operation == "shortlist" && action.action == "read" &&
+                       action.callers == ["view","agent"] && action.uses == ["display","localModel"])
+                  }) else { throw denied }
+            allowed = ["public":"public"]
         case "airtable":
             guard component == id, issuer == "https://airtable.com", origin == "https://api.airtable.com",
                   authorizationURL == issuer + "/oauth2/v1/authorize", tokenURL == issuer + "/oauth2/v1/token",

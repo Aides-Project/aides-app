@@ -24,6 +24,7 @@ struct OAuthStandardService: Sendable {
         if profile.native {
             try profile.validateNativeRegistration()
             switch profile.id {
+            case "trakt": return try await EcoN13.identity(proof,clientID:profile.clientID)
             case "dropbox": return try await EcoN09.identity(proof)
             case "linear": return try await EcoN07.identity(proof)
             case "zoom":

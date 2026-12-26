@@ -142,7 +142,8 @@ struct OAuthServiceProfile: Equatable, Sendable {
         }
         guard Self.validOrigin(origin), Self.validOrigin(issuer), clientType == "public",
               clientID.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._~-]{0,255}/) != nil,
-              callbackType == "loopback", callbackPath == "/oauth/" + id else { throw invalidProfile }
+              callbackType == (native && id == "trakt" ? "appLink" : "loopback"),
+              callbackPath == "/oauth/" + id else { throw invalidProfile }
         let endpoints = [authorizationURL, tokenURL] + (revocationURL.map { [$0] } ?? [])
         for (index, endpoint) in endpoints.enumerated() {
             let base = table && index > 0 && endpoint.hasPrefix(origin + "/") ? origin : issuer
