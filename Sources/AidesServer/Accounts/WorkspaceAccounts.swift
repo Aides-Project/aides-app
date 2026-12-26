@@ -4,6 +4,7 @@ import Foundation
 /// Private to this workspace. None of these records replaces a connector's
 /// signed definition, credential envelope or binding as an authorization check.
 struct WorkspaceAccounts: Codable, Equatable, Sendable {
+    var custody: ServerCustody?
     var identities: [UUID:WorkspaceAccountIdentity] = [:]
     var links: [UUID:WorkspaceConnection] = [:]
 }
@@ -35,6 +36,7 @@ struct WorkspaceConnection: Codable, Equatable, Sendable {
 extension ServerState: WorkspaceCommit {
     mutating func prepareWorkspaceCommit() {
         reconcileAccounts()
+        pinAccountPrincipal()
         pruneUnownedArtifacts()
     }
 
@@ -102,6 +104,7 @@ extension ServerState: WorkspaceCommit {
         if identity.paused || link.paused { return .paused }
         if link.status == .active {
             guard let row = components.connections[connection] else { return .disconnected }
+            guard trustsCredential(row) else { return .reauthorizationRequired }
             if let expiry = row["expiresAt"]?.intValue, Double(expiry) <= Date.now.timeIntervalSince1970 {
                 return .reauthorizationRequired
             }

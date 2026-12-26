@@ -66,7 +66,11 @@ extension OAuthCoordinator {
                 guard try state.connectionLease(account.id) == lease,
                       state.components.connections[account.id] == (try CJ.encoding(account)),
                       try vault.read(account).version == version else { throw ComponentAdapterError.conflict }
-                try state.editContext(state.contextRevision ?? 0,device:account.owner)
+                // The server owns this refresh claim. A pairing UUID is
+                // neither needed nor valid authority for provider invalidation.
+                try account.validateOwner(in:state)
+                state.contextRevision = (state.contextRevision ?? 0) + 1
+                state.revise()
                 let operations = try state.requireReauthorization(account.id,retired:retired)
                 return (operations,retired ? try state.journalRevokedGrant(account) : nil)
             }

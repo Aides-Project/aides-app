@@ -126,7 +126,10 @@ extension ServerState {
                 receipt.pending.append(.init(generation:generation ?? key, legacy:generation == nil))
                 if row["method"] == .string("oauth") {
                     let account = try HostAccount.decode(row)
-                    grants.append(.init(account:account, prior:try? vault.read(account)))
+                    // Even a user-approved local disconnect must not send
+                    // credentials from an unverified vault to a provider.
+                    let prior = (try? account.validateOwner(in:self)) != nil ? try? vault.read(account) : nil
+                    grants.append(.init(account:account, prior:prior))
                     status = "unconfirmed"
                 } else { status = "manual" }
                 retireAccount(key)

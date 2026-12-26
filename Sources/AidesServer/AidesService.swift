@@ -66,6 +66,7 @@ struct AidesService: Sendable {
                 state.revise()
             }
         }
+        try await store.update { $0.attachServerCustody(host) }
         try await ComponentRegistry(workspace: host.directory).bootstrap(store)
         try await HostAccountVault(host:host).reconcile(store)
         try await OAuthCoordinator.current.backfillIdentities(store:store,host:host)
@@ -134,15 +135,14 @@ struct AidesService: Sendable {
     }
 
     func revoke(_ id: UUID, deviceID: UUID) async throws -> AppState {
-        let (app, running, retired) = try await store.update { state in
+        let (app, running) = try await store.update { state in
             try state.requirePairedDevice(deviceID)
             guard state.app.devices.contains(where: { $0.id == id }) else { throw Abort(.notFound) }
             // A revoked approver or executor can also invalidate a different
             // device's in-flight reply. Runs are append-only.
             let active = state.runs.indices.filter { state.runs[$0].status == .running }
-            let accounts = state.components.connections.filter { $0.value["owner"]?.uuid == id }
-            for key in accounts.keys { state.retireAccount(key) }
-            if !accounts.isEmpty { state.contextRevision = (state.contextRevision ?? 0) + 1 }
+            // Pairing revocation does not authorize account retirement.
+            state.detachCustody(from:id)
             state.retireSyncs(device: id)
             state.app.devices.removeAll { $0.id == id }
             state.devices?.revoke(id)
@@ -152,7 +152,7 @@ struct AidesService: Sendable {
             state.revokeReplies(from: id)
             let running = active.compactMap { state.runs[$0].status == .cancelled ? state.runs[$0].id : nil }
             state.revise()
-            return (id == deviceID ? AppState() : state.chatState(for: deviceID), running, accounts)
+            return (id == deviceID ? AppState() : state.chatState(for: deviceID), running)
         }
         // Only invalidate pending work after the membership change has committed.
         // Late callbacks also re-check the pairing in their own transaction.
@@ -162,7 +162,6 @@ struct AidesService: Sendable {
         await AppleBroker.shared.invalidate(store: store, device: id)
         await localModels.cancelDownloads(deviceID: id)
         for taskID in running { await jobs.cancel(taskID) }
-        try host.deleteComponentSecrets(retired)
         if deviceID != id { try await store.snapshot().requirePairedDevice(deviceID) }
         return app
     }

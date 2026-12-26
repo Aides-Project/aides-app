@@ -37,7 +37,8 @@ extension HostRequest {
         let account = try HostAccount.decode(row)
         try account.validateOwner(in:state)
         try account.validateAuthorization(in:state)
-        guard target == account.owner, id == account.id, .string(account.declaration) == declaration,
+        guard target == state.devices?.host, (credentialOwner ?? target) == account.owner,
+              id == account.id, .string(account.declaration) == declaration,
               account.installation.uuidString == binding.component, account.entry == binding.entry
         else { throw ComponentAdapterError.denied }
         return account
@@ -109,6 +110,7 @@ extension ServerState {
     }
 
     func checkHTTPAccount(_ row: CJ) throws {
+        guard trustsCredential(row) else { throw ComponentAdapterError.denied }
         if let owner = row["owner"] {
             guard row["workspace"]?.uuid == workspaceID, owner.uuid == (try HostAccount.custodian(in:self))
             else { throw ComponentAdapterError.denied }

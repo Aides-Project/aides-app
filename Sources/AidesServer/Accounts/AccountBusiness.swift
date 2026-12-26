@@ -19,6 +19,8 @@ extension ServerState {
     /// Project only the reason for an inactive grant. The chat chooser and
     /// component catalog never open the vault or contact a provider.
     func credentialIssue(_ id: UUID, status: AccountConnectionStatus) -> AccountCredentialIssue? {
+        if status == .reauthorizationRequired, let row = components.connections[id],
+           !trustsCredential(row) { return .credentialUnavailable }
         guard status == .reauthorizationRequired,
               let expiry = components.connections[id]?["expiresAt"]?.intValue,
               Double(expiry) <= Date.now.timeIntervalSince1970 else { return nil }

@@ -33,6 +33,8 @@ struct HostRequest: Sendable {
     // explicitly selected read grant in the same approval.
     var mailInvocation: ComponentInvocation?
     var accountLease: UUID?
+    // Execution target and vault namespace can differ after desktop revocation.
+    var credentialOwner: UUID?
     #if DEBUG
     var testIncomingTransport: ServiceTransport?
     #endif
@@ -192,6 +194,7 @@ extension ComponentInvocation {
             request.mailInvocation = self
         }
         request.gitCapture = delivery.gitCapture
+        if op["connection"] != nil { request.credentialOwner = try HostAccount.custodian(in:state) }
         request.accountLease = try settings["connection"]?.uuid.map { try state.connectionEpoch($0) }
         return request
     }

@@ -13,7 +13,7 @@ extension ServerState {
     /// A locally expired manual grant can still report its own expiry to
     /// a legacy status panel. A pause disables even that panel and its cache.
     func connectionEpoch(_ id: UUID) throws -> UUID {
-        guard components.connections[id] != nil else { throw ComponentAdapterError.denied }
+        guard let row = components.connections[id], trustsCredential(row) else { throw ComponentAdapterError.denied }
         guard let link = accounts.links[id] else { return id } // Before the first reconciliation.
         guard link.status == .active, !link.paused,
               let owner = accounts.identities[link.account], owner.id == link.account, !owner.paused

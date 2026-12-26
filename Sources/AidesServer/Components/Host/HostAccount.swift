@@ -182,7 +182,20 @@ struct HostAccount: Codable, Equatable, Sendable {
     }
 
     static func custodian(in state: ServerState) throws -> UUID {
-        guard let owner = state.devices?.host,
+        if let pin = state.accounts.custody {
+            guard pin.available, pin.workspace == state.workspaceID else { throw ComponentAdapterError.denied }
+            if let owner = pin.principal, pin.independent { return owner }
+            // No desktop registration is necessary to create the first
+            // server-owned connection. Never infer an old owner's identity.
+            if pin.principal == nil, state.devices?.host == nil {
+                guard pin.allowsFirstRegistration,
+                      state.components.connections.values.allSatisfy({ $0["owner"]?.uuid == pin.workspace }) &&
+                      state.accounts.links.values.allSatisfy({ $0.recovery == nil })
+                else { throw ComponentAdapterError.denied }
+                return pin.workspace
+            }
+        }
+        guard let owner = state.accounts.custody?.principal ?? state.devices?.host,
               state.devices?.profiles.contains(where:{ $0.id == owner && $0.verifiedHost == true }) == true
         else { throw ComponentAdapterError.denied }
         try state.requirePairedDevice(owner)

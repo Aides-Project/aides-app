@@ -21,7 +21,7 @@ struct IMAPClient: Sendable {
               request.capability == (route.action == "refresh" ? "sync" : "service"),
               route.profile == account.declaration, account.entry == account.declaration,
               account.origin == route.origin, route.profile == session.request.profile,
-              session.request.target == account.owner, !account.expired,
+              (request.credentialOwner ?? request.target) == account.owner, !account.expired,
               route.scopes.isSubset(of: account.scopes), !route.scopes.isEmpty
         else { throw ComponentAdapterError.denied }
         endpoint = try Self.endpoint(account)
