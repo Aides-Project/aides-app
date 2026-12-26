@@ -40,7 +40,8 @@ struct AreaSettingsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     DesktopSectionHeader(L10n.text("Area details"))
                     AreaDetailsFields(name: $form.name.value, icon: $form.icon.value, tint: $form.tint.value,
-                                      submitting: submitting, submitName: save, showNameHint: true)
+                                      submitting: submitting, submitName: save, showNameHint: true,
+                                      revertName: { [original = form] in form.revertName(to: original) })
                     SettingsConflictNotice(field: $form.name, label: L10n.text("Area name"), summary: form.name.latest)
                     SettingsConflictNotice(field: $form.icon, label: L10n.text("Icon"),
                                            summary: AreaIconCatalog.available.first { $0.id == form.icon.latest }?.label)
@@ -87,6 +88,15 @@ struct AreaSettingsView: View {
 
         func matches(_ area: Area) -> Bool {
             area.id == id && name.latest == area.name && icon.latest == area.icon && tint.latest == area.tint
+        }
+
+        mutating func revertName(to original: Fields) {
+            guard original.id == id else { return }
+            // Esc only cancels this edit. Preserve peer changes and any
+            // conflict that the user still needed to review before the edit.
+            var restored = original.name
+            restored.receive(name.latest)
+            name = restored
         }
 
         mutating func receive(_ updated: Fields) {

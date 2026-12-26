@@ -8,6 +8,7 @@ struct AreaDetailsFields: View {
     var submitting: Bool
     var submitName: () -> Void
     var showNameHint = false
+    var revertName: (() -> Void)?
 
     @Environment(\.desktopPalette) private var palette
     @ViewState private var search = ""
@@ -28,7 +29,8 @@ struct AreaDetailsFields: View {
                         .foregroundStyle(palette.areaIcon(tint).color)
                         .frame(width: max(20, typography.uiSize))
                         .accessibilityHidden(true)
-                    DesktopEditableValue(L10n.text("Area name"), value: name, onRevert: { [old = name] in name = old }) {
+                    DesktopEditableValue(L10n.text("Area name"), value: name,
+                                         onRevert: revertName ?? { [old = name] in name = old }) {
                         TextField(L10n.text("Area name"), text: $name, prompt: Text(L10n.text("Area name")))
                             .labelsHidden()
                             .multilineTextAlignment(.leading)
