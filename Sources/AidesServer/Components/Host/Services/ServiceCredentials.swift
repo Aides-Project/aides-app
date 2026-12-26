@@ -75,9 +75,9 @@ enum ServiceCredentials {
             guard ["GET", "POST", "PUT"].contains(method) else { throw denied }
             roots = ["/1/members", "/1/boards", "/1/cards", "/1/lists", "/1/actions"]
         case "stripe":
-            guard method == "GET", secret.wholeMatch(of: /rk_test_[a-zA-Z0-9_]+/) != nil else { throw denied }
-            roots = ["/v1/account", "/v1/payment_intents", "/v1/invoices", "/v1/invoice_payments",
-                     "/v1/subscriptions", "/v1/charges", "/v1/refunds"]
+            guard method == "GET", GroupHTTP.stripeKey(secret), GroupHTTP.stripeRead(path) else { throw denied }
+            headers["Authorization"] = "Bearer " + secret
+            return
         case "sentry":
             guard method == "GET" else { throw denied }
             roots = ["/api/0/"]
@@ -133,7 +133,7 @@ enum ServiceCredentials {
             guard let absolute = parts.string else { throw denied }
             url = try endpoint.validate(absolute)
         case "trello": headers["Authorization"] = try GroupHTTP.trello(secret).authorization
-        case "homehistory", "raindrop", "tmdb", "stripe", "sentry", "mastodon": headers["Authorization"] = "Bearer " + secret
+        case "homehistory", "raindrop", "tmdb", "sentry", "mastodon": headers["Authorization"] = "Bearer " + secret
         default: throw denied
         }
     }

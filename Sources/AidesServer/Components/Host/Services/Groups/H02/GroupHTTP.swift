@@ -99,3 +99,16 @@ extension GroupHTTP {
         else { throw ComponentAdapterError.denied }
     }
 }
+
+extension GroupHTTP {
+    static let stripeVersion = "2026-12-16.endive"
+
+    static func stripeRead(_ path: String) -> Bool {
+        ["/v1/account", "/v1/payment_intents", "/v1/invoices", "/v1/invoice_payments", "/v1/subscriptions",
+         "/v1/charges"].contains(path) || path.wholeMatch(of: #//v1/invoices/in_[A-Za-z0-9_-]{1,128}/#) != nil
+    }
+
+    static func stripeKey(_ secret: String) -> Bool {
+        secret.wholeMatch(of: /rk_test_[A-Za-z0-9_-]{1,512}/) != nil
+    }
+}
