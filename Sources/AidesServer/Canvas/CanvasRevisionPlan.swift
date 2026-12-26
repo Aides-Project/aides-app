@@ -62,7 +62,12 @@ extension ServerState {
         // Never include savedState, a linked snapshot, history, preferences,
         // stable identifiers or a caller-supplied reference label.
         let reference = try Self.canvasRevisionBlock(work: document.work, parameters: choice.parameters)
-        if !model.kind.isLocal { try CloudBoundary.validate(reference.text) }
+        if !model.kind.isLocal {
+            guard !CanvasDocument.containsSensitiveText(reference.text) else {
+                throw StorageError("Review the selected canvas or use a local model.")
+            }
+            try CloudBoundary.validate(reference.text)
+        }
         var blocks = [reference]
         var instructions = base.applicationInstructions
         if let turn = pin.deviceTurn {

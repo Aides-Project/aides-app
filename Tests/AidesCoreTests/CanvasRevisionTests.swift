@@ -43,3 +43,15 @@ struct CanvasRevisionTests {
         #expect(selection.scopedCanvasSummary == nil)
     }
 }
+
+extension CanvasRevisionTests {
+    @Test func portableSourceExcludesLocalPathsAndCredentials() throws {
+        let document = sample()
+        try document.validatePortable()
+        for unsafe in ["/Users/example/file", "bearer abcdef", #"{"client_secret":"fixture"}"#, "file:///tmp/new"] {
+            let copy = try document.revising(name: unsafe, parameters: [:])
+            #expect(throws: (any Error).self) { try copy.validatePortable() }
+        }
+        #expect(throws: (any Error).self) { try sample(.verified).validatePortable() }
+    }
+}

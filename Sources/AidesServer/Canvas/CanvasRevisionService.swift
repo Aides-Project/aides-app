@@ -77,7 +77,7 @@ extension AidesService {
         let proposed: CanvasDocument
         if let imported = request.imported {
             let original = try CanvasDocument.decode(imported, validators: .standard)
-            guard original.isIndependentExample else { throw ArtifactFileError.invalid }
+            try original.validatePortable()
             // Do not represent a foreign timestamp or source label as evidence.
             let snapshot = CanvasSnapshot(basis: .example, scope: request.chinese ? "导入的示例" : "Imported example",
                                           capturedAt: .now, input: .object([:]))
