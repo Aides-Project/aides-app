@@ -61,3 +61,23 @@ private func testGalleryBytes(_ type: UTType, width: Int = 200, height: Int = 10
     #expect(scale.step(1, by: 0.5) == nil)
     #expect(scale.step(8, by: 2) == 8)
 }
+
+@Test func galleryWritesOnlyFreshMatchingImageDestinations() throws {
+    let path = try #require(realpath(FileManager.default.temporaryDirectory.path, nil))
+    defer { free(path) }
+    let folder = URL(filePath: String(cString: path)).appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let png = try testGalleryBytes(.png)
+    let target = folder.appendingPathComponent("sample.png")
+    #expect(throws: ArtifactFileDestination.Failure.self) {
+        _ = try ArtifactFileDestination(target, format: .jpeg)
+    }
+    let destination = try ArtifactFileDestination(target, format: .png)
+    #expect(throws: ArtifactFileDestination.Failure.self) { try destination.write(png, expiresAt: .distantPast) }
+    #expect(throws: ArtifactFileDestination.Failure.self) { try destination.write(Data(), expiresAt: nil) }
+    #expect(!FileManager.default.fileExists(atPath: target.path))
+    try destination.write(png, expiresAt: .distantFuture)
+    #expect(throws: ArtifactFileDestination.Failure.self) { try destination.write(png, expiresAt: nil) }
+    #expect(try Data(contentsOf: target) == png)
+}

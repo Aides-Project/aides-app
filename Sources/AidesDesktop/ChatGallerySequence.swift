@@ -1,4 +1,5 @@
 import AidesCore
+import Foundation
 
 /// Keep the wire format one reference per block. A gallery is a contiguous
 /// run in the current message, never an array of IDs supplied by a payload.
@@ -33,6 +34,44 @@ extension ChatBlockContext {
         let selected = items[index]
         let page = ChatBlockContext(workspace: workspace, chat: chat, message: message, block: selected,
                                     scope: ChatBlockScope(workspace, chat, message, selected), lifetime: lifetime)
+        guard page.isCurrent else { return nil }
+        return isExpanded ? page.expanded : page
+    }
+}
+
+/// Optional, user-initiated browsing of other kept snapshots. Remember no
+/// pixels or URLs and resolve the exact original message again on each page.
+struct ChatGalleryLocator: Equatable {
+    let messageID: UUID
+    let blockID: String
+    let reference: ArtifactRef
+}
+
+extension ChatBlockContext {
+    func recentImages() -> [ChatGalleryLocator] {
+        guard isCurrent, message.role == .user, ChatGallerySequence.isImage(block),
+              let owner = workspace.state.chats.first(where: { $0.id == chat.id }) else { return [] }
+        var pages: [ChatGalleryLocator] = []
+        for item in owner.messages.reversed() where item.role == .user && item.privateReplyExpiry == nil {
+            guard let blocks = item.presentation?.blocks else { continue }
+            for candidate in blocks.reversed() where ChatGallerySequence.isImage(candidate) {
+                guard let ref = candidate.artifact, ref != block.artifact else { continue }
+                pages.append(ChatGalleryLocator(messageID: item.id, blockID: candidate.id, reference: ref))
+                if pages.count == 7 { return pages }
+            }
+        }
+        return pages
+    }
+
+    func retainedPage(_ locator: ChatGalleryLocator) -> ChatBlockContext? {
+        guard isCurrent, message.role == .user, ChatGallerySequence.isImage(block),
+              let owner = workspace.state.chats.first(where: { $0.id == chat.id }),
+              let item = owner.messages.first(where: { $0.id == locator.messageID }),
+              item.role == .user, item.privateReplyExpiry == nil,
+              let selected = item.presentation?.blocks.first(where: { $0.id == locator.blockID }),
+              selected.artifact == locator.reference, ChatGallerySequence.isImage(selected) else { return nil }
+        let page = ChatBlockContext(workspace: workspace, chat: owner, message: item, block: selected,
+                                    scope: ChatBlockScope(workspace, owner, item, selected), lifetime: lifetime)
         guard page.isCurrent else { return nil }
         return isExpanded ? page.expanded : page
     }
