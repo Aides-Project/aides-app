@@ -143,7 +143,8 @@ struct ChatModelPicker: View {
     let composition: ChatView.Composition?
     let setup: (ChatModelSetup) -> Void
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.desktopTypography) private var typography
+    @ViewState private var drawer = false
+    @ViewState private var compact = false
     @ViewState private var catalog: ChatModelCatalog
     @ViewState private var series: ChatModelCatalog.Series
     @ViewState private var highlighted: UUID?
@@ -155,7 +156,7 @@ struct ChatModelPicker: View {
     @ViewState private var error: String?
     @ViewState private var current: UUID?
     @FocusState private var focus: Focus?
-    private enum Focus { case series, search, models, cloud, local, manage, cancel }
+    private enum Focus { case series, openSeries, search, models, cloud, local, manage, cancel }
 
     init(workspace: Workspace, session: ChatSession, chat: Chat, composition: ChatView.Composition?,
          setup: @escaping (ChatModelSetup) -> Void) {
@@ -175,52 +176,35 @@ struct ChatModelPicker: View {
 
     private var searchActive: Bool { !search.trimmed.isEmpty }
     private var results: [ChatModelCatalog.Row] { catalog.matching(search, in: series) }
-    private var host: String { workspace.isLocalMode ? L10n.text("This Mac") : session.host }
+    private var host: String { ModelHost.label(workspace) }
     private var activeID: UUID? {
         if composition != nil { return chat.modelID }
         return workspace.state.chats.first { $0.id == chat.id }?.modelID
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        ManagementShell(drawer: $drawer, onEscape: escape) { _ in
             seriesList
-                .frame(width: 179 + max(0, typography.uiSize - 13) * 5)
-                .frame(maxHeight: .infinity)
-                .background(.primary.opacity(0.045))
-            Divider()
-            VStack(spacing: 0) {
-                header
-                Divider()
-                if results.isEmpty { empty } else { choices }
-                if let error {
-                    Label(error, systemImage: "exclamationmark.circle")
-                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                        .lineLimit(3).help(error)
-                        .padding(.horizontal, 18).padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        } toolbar: { layout in
+            header(layout)
+                .onChange(of: layout.compact, initial: true) { _, value in
+                    compact = value
+                    if value && focus == .series { focus = .openSeries }
+                    if !value && focus == .openSeries { focus = .series }
                 }
-                Divider()
-                HStack {
-                    Button(L10n.text("Manage models…")) { setup(.manage) }
-                        .desktopLink()
-                        .focusable().focused($focus, equals: .manage)
-                        .onKeyPress(.return) { setup(.manage); return .handled }
-                    Spacer()
-                    if busy { ProgressView().controlSize(.small) }
-                    Button(L10n.text("Cancel")) { dismiss() }
-                        .focusable().focused($focus, equals: .cancel)
-                        .onKeyPress(.return) { dismiss(); return .handled }
-                }.padding(.horizontal, 18).padding(.vertical, 12)
-            }
+            Divider()
+        } content: { layout in
+            choices
+            Divider()
+            footer.padding(.horizontal, layout.inset).padding(.vertical, 10)
         }
         .desktopUIFont(.body)
-        .frame(width: 648 + max(0, typography.uiSize - 13) * 12, height: 424)
+        .managementSheetSize()
         .disabled(busy)
         .interactiveDismissDisabled(busy)
         .onAppear { focus = .search }
-        .onExitCommand {
-            guard !busy, !Self.composing else { return }
-            if !search.isEmpty { search = "" } else { dismiss() }
+        .onChange(of: drawer) { _, shown in
+            if !shown && compact && (focus == nil || focus == .series) { focus = .openSeries }
         }
         .onChange(of: ChatSession(workspace)) { _, latest in if latest != session { dismiss() } }
         .onChange(of: activeID) { _, live in
@@ -238,13 +222,43 @@ struct ChatModelPicker: View {
         .accessibilityIdentifier("chat-model-picker")
     }
 
+    private func escape() {
+        guard !busy, !Self.composing else { return }
+        if !search.isEmpty { search = ""; focus = .search }
+        else { dismiss() }
+    }
+
+    private func openSetup(_ destination: ChatModelSetup) {
+        guard !busy, !drawer, !Self.composing, ChatSession(workspace) == session else { return }
+        setup(destination)
+    }
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            Button(L10n.text("Manage models…")) { openSetup(.manage) }
+                .desktopLink()
+                .focusable().focused($focus, equals: .manage)
+                .onKeyPress(.return) { openSetup(.manage); return .handled }
+                .accessibilityIdentifier("chat-model-manage")
+            Spacer(minLength: 0)
+            if busy {
+                ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Chat model"))
+            }
+            Button(L10n.text("Cancel")) { dismiss() }
+                .focusable().focused($focus, equals: .cancel)
+                .onKeyPress(.return) { dismiss(); return .handled }
+                .accessibilityIdentifier("chat-model-cancel")
+        }
+    }
+
     private var preferredRow: UUID? {
         results.first { $0.id == current }?.id ?? results.first?.id
     }
 
     private func moveFocus(backwards: Bool) {
         guard !busy else { return }
-        var stops: [Focus] = [.search, .series]
+        if drawer { focus = .series; return }
+        var stops: [Focus] = [.search, compact ? .openSeries : .series]
         if !results.isEmpty { stops.append(.models) }
         else if !searchActive {
             if catalog.rows.isEmpty { stops.append(.cloud) }
@@ -272,7 +286,10 @@ struct ChatModelPicker: View {
                     VStack(spacing: 3) {
                         ForEach(catalog.series, id: \.self) { item in
                             if item == .local && catalog.series.count > 1 { Divider().padding(6) }
-                            Button { browse(item) } label: {
+                            Button {
+                                browse(item)
+                                if drawer { showResults() }
+                            } label: {
                                 HStack(spacing: 8) {
                                     if case .cloud(let provider) = item { CloudSeriesLogo(provider: provider, size: 25) }
                                     else { Image(systemName: "desktopcomputer").frame(width: 25, height: 25) }
@@ -283,6 +300,7 @@ struct ChatModelPicker: View {
                                     Spacer(minLength: 0)
                                 }
                                 .padding(.horizontal, 8).padding(.vertical, 4)
+                                .foregroundStyle(series == item ? palette.selection.foreground : Color.primary)
                                 .background(series == item ? palette.selection.background : .clear, in: .rect(cornerRadius: 8))
                                 .overlay { rowFocus(series == item && focus == .series) }
                                 .contentShape(.rect)
@@ -293,7 +311,7 @@ struct ChatModelPicker: View {
                         }
                     }.padding(.horizontal, 9).padding(.vertical, 6)
                 }
-                .onAppear { proxy.scrollTo(series) }
+                .onAppear { proxy.scrollTo(series); if drawer { focus = .series } }
                 .onChange(of: series) { _, id in proxy.scrollTo(id) }
             }
             .focusable().focusEffectDisabled().focused($focus, equals: .series)
@@ -305,56 +323,92 @@ struct ChatModelPicker: View {
                 browse(values[max(0, min(values.count - 1, index + (key.key == .upArrow ? -1 : 1)))])
                 return .handled
             }
-            .onKeyPress(.rightArrow) { focus = .models; return .handled }
-            .onKeyPress(.return) { focus = .models; return .handled }
+            .onKeyPress(.rightArrow) { showResults(); return .handled }
+            .onKeyPress(.return) { showResults(); return .handled }
         }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(searchActive ? L10n.text("Search results") : series.title)
-                    .desktopUIFont(.title2, weight: .semibold).lineLimit(1)
-                Spacer(minLength: 4)
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField(L10n.text("Search models"), text: $search)
-                        .textFieldStyle(.plain).focused($focus, equals: .search)
-                        .accessibilityIdentifier("chat-model-search")
-                        .background(ModelPickerKeyboard(moveFocus: moveFocus))
-                        .onSubmit { if !Self.composing { confirmHighlighted() } }
-                        .onKeyPress(keys: [.upArrow, .downArrow]) { key in
-                            guard !Self.composing else { return .ignored }
-                            move(key.key == .upArrow ? -1 : 1)
-                            return .handled
-                        }
-                    if !search.isEmpty {
-                        Button { search = ""; focus = .search } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.plain).accessibilityLabel(L10n.text("Clear"))
-                    }
+    private func showResults() {
+        drawer = false
+        focus = results.isEmpty ? .search : .models
+    }
+
+    private func header(_ layout: ManagementLayout) -> some View {
+        HStack(spacing: 8) {
+            if layout.compact {
+                Button { drawer = true } label: {
+                    Image(systemName: "sidebar.left").desktopUIFont(.title3, weight: .light)
                 }
-                .desktopInput(.search)
-                .frame(width: max(175, typography.uiSize * 11))
+                .buttonStyle(DesktopIconButtonStyle())
+                .focusable().focused($focus, equals: .openSeries)
+                .onKeyPress(.return) { drawer = true; return .handled }
+                .accessibilityIdentifier("chat-model-series")
+                .accessibilityLabel(L10n.text("Model series"))
+                .help(L10n.text("Model series"))
+            } else {
+                DesktopSectionHeader(L10n.text("Chat model"))
             }
+            Spacer(minLength: 0)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField(L10n.text("Search models"), text: $search)
+                    .textFieldStyle(.plain).focused($focus, equals: .search)
+                    .accessibilityIdentifier("chat-model-search")
+                    .background(ModelPickerKeyboard(moveFocus: moveFocus))
+                    .onSubmit { if !Self.composing { confirmHighlighted() } }
+                    .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+                        guard !Self.composing else { return .ignored }
+                        move(key.key == .upArrow ? -1 : 1)
+                        return .handled
+                    }
+                DesktopClearSearch(text: $search) { focus = .search }
+            }
+            .desktopInput(.search)
+            .frame(maxWidth: layout.compact ? .infinity : layout.bodyWidth * 0.62)
+            .background {
+                Button("") { focus = .search }
+                    .keyboardShortcut("f")
+                    .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, layout.inset).padding(.vertical, 12)
+    }
+
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            DesktopSectionHeader(searchActive ? L10n.text("Search results") : series.title)
             let billing = results.first?.billing
             Text(searchActive ? L10n.text("All model series") : billing ?? host)
-                .desktopUIFont(.callout).foregroundStyle(.secondary).lineLimit(2)
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
             if !workspace.isLocalMode && (billing != nil || searchActive) {
                 Text(host).desktopUIFont(.callout).foregroundStyle(.secondary)
             }
+            if let error { ModelSettingsError(message: error) }
         }
-        .padding(.horizontal, 18).padding(.vertical, 14)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 9).padding(.vertical, 10)
+        .accessibilityIdentifier("chat-model-summary")
     }
 
     private var choices: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 3) {
-                    ForEach(results) { row in modelRow(row).id(row.id) }
+                    summary.id("summary")
+                    if results.isEmpty {
+                        empty.padding(12)
+                    } else {
+                        ForEach(results) { row in modelRow(row).id(row.id) }
+                    }
                 }.scrollTargetLayout().padding(9)
             }
             .scrollPosition(id: $firstVisible, anchor: .top)
-            .onAppear { if let highlighted { proxy.scrollTo(highlighted, anchor: .center) } }
+            .onAppear {
+                if let highlighted, highlighted != results.first?.id { proxy.scrollTo(highlighted, anchor: .center) }
+            }
+            .onChange(of: error) { _, value in if value != nil { proxy.scrollTo("summary", anchor: .top) } }
+            .onChange(of: series) { proxy.scrollTo("summary", anchor: .top) }
             .onChange(of: highlighted) { _, id in if let id { proxy.scrollTo(id) } }
             .onChange(of: searchActive) { _, active in
                 if !active, let savedPosition { proxy.scrollTo(savedPosition, anchor: .top) }
@@ -363,7 +417,10 @@ struct ChatModelPicker: View {
         .focusable().focusEffectDisabled().focused($focus, equals: .models)
         .accessibilityLabel(L10n.text("Chat model"))
         .accessibilityValue(results.first { $0.id == highlighted }?.name ?? L10n.text("Not selected"))
-        .onKeyPress(.leftArrow) { focus = .series; return .handled }
+        .onKeyPress(.leftArrow) {
+            if compact { drawer = true } else { focus = .series }
+            return .handled
+        }
         .onKeyPress(.return) { confirmHighlighted(); return .handled }
         .onKeyPress(keys: [.upArrow, .downArrow]) { key in
             move(key.key == .upArrow ? -1 : 1)
@@ -416,13 +473,15 @@ struct ChatModelPicker: View {
                 .foregroundStyle(.secondary)
             if !searchActive {
                 if catalog.rows.isEmpty {
-                    Button(L10n.text("Connect a cloud provider")) { setup(.cloud) }.buttonStyle(.desktopFlatProminent)
+                    Button(L10n.text("Connect a cloud provider")) { openSetup(.cloud) }.buttonStyle(.desktopFlatProminent)
+                        .accessibilityIdentifier("chat-model-connect")
                         .focusable().focused($focus, equals: .cloud)
-                        .onKeyPress(.return) { setup(.cloud); return .handled }
+                        .onKeyPress(.return) { openSetup(.cloud); return .handled }
                 }
-                Button(L10n.text("Download a local model")) { setup(.local) }.buttonStyle(.desktopFlat)
+                Button(L10n.text("Download a local model")) { openSetup(.local) }.buttonStyle(.desktopFlat)
+                    .accessibilityIdentifier("chat-model-download")
                     .focusable().focused($focus, equals: .local)
-                    .onKeyPress(.return) { setup(.local); return .handled }
+                    .onKeyPress(.return) { openSetup(.local); return .handled }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -456,7 +515,7 @@ struct ChatModelPicker: View {
     }
 
     private func confirm(_ row: ChatModelCatalog.Row) {
-        guard !busy, !workspace.isWorking, ChatSession(workspace) == session else { return }
+        guard !busy, !drawer, !workspace.isWorking, ChatSession(workspace) == session else { return }
         guard row.route.available(in: workspace.state), current == activeID else { refresh(); return }
         if let composition {
             workspace.chatRoutesSeen[chat.id] = row.route
@@ -481,8 +540,8 @@ struct ChatModelPicker: View {
     }
 }
 
-/// AppKit handles Tab and sheet cancellation before SwiftUI's key commands
-/// in some editor configurations. Keep both changes local to this sheet.
+/// AppKit handles Tab before SwiftUI in some field editor configurations.
+/// Leave all marked text, Escape and candidate selection to the input method.
 private struct ModelPickerKeyboard: NSViewRepresentable {
     let moveFocus: (Bool) -> Void
     final class Coordinator {
@@ -495,19 +554,10 @@ private struct ModelPickerKeyboard: NSViewRepresentable {
         context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak view, weak coordinator = context.coordinator] event in
             guard let window = view?.window, event.window === window,
                   event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return event }
-            if event.keyCode == 48 {
-                guard (window.firstResponder as? NSTextView)?.hasMarkedText() != true,
-                      let moveFocus = coordinator?.moveFocus else { return event }
-                moveFocus(event.modifierFlags.contains(.shift))
-                return nil
-            }
-            guard event.keyCode == 53, let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
-                  editor.hasMarkedText() else { return event }
-            let range = editor.markedRange()
-            if range.location != NSNotFound {
-                editor.insertText("", replacementRange: range)
-                editor.inputContext?.discardMarkedText()
-            }
+            guard event.keyCode == 48,
+                  (window.firstResponder as? NSTextView)?.hasMarkedText() != true,
+                  let moveFocus = coordinator?.moveFocus else { return event }
+            moveFocus(event.modifierFlags.contains(.shift))
             return nil
         }
         return view
