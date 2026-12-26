@@ -1,4 +1,5 @@
 import AidesCore
+import SwiftUI
 import Foundation
 import Testing
 @testable import AidesDesktop
@@ -108,5 +109,79 @@ struct XeroNativeTests {
         #expect(resources(connector.updating("resources",.array([]))) == [])
         let rules = J.object([other:.array([.string("display")])])
         #expect(resources(connector.updating("resourcePurposes",rules)) == [other])
+    }
+}
+
+
+extension XeroNativeTests {
+    @Test func incompleteWeekCannotBeTreatedAsZero() throws {
+        var week = try form("week")
+        week.result = week.result?.updating("tenant",nil).updating("from",.string("2024-02-19"))
+            .updating("to",.string("2024-02-25"))
+        #expect(XeroNativeResult(week) == nil)
+        week.result = week.result?.updating("status",.string("partial"))
+        #expect(XeroNativeResult(week)?.status == "partial")
+        week.result = week.result?.updating("count",.number(0))
+            .updating("items",.array([.object(["count":.number(0)])]))
+        #expect(XeroNativeResult(week) == nil)
+        week.result = week.result?.updating("status",.string("ok"))
+        #expect(XeroNativeResult(week)?.value["count"]?.intValue == 0)
+    }
+
+    @Test func directoryAndRecoverableFailures() throws {
+        var directory = try form("organisations")
+        let row = J.object(["id":.string(tenant),"name":.string("Demo")])
+        let different = row.updating("id",.string(other))
+        directory.result = directory.result?.updating("tenant",nil).updating("items",.array([row,different]))
+        #expect(XeroNativeResult(directory)?.rows.count == 2)
+        #expect(XeroNativeRequest.read("organisations").prepare(directory,allowed:["organisations"],tenants:[]) != nil)
+        #expect(XeroNativeRequest.read("invoices").prepare(directory,allowed:["invoices"],tenants:[]) == nil)
+        directory.result = directory.result?.updating("items",.array([row,row]))
+        #expect(XeroNativeResult(directory) == nil)
+        for status in ["forbidden","rateLimited","disconnected","offline","unavailable"] {
+            directory.result = directory.result?.updating("status",.string(status)).updating("items",.array([]))
+            #expect(XeroNativeResult(directory)?.status == status)
+            directory.result = directory.result?.updating("items",.array([row]))
+            #expect(XeroNativeResult(directory) == nil)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_XERO_RENDER"] == "1"))
+    func renderNativeResults() throws {
+        var original = try form("invoice")
+        let row = item(invoice).updating("due",.string("2024-02-29"))
+            .updating("state",.string("AUTHORISED")).updating("number",.string("Long demo bill · 演示发票 1234"))
+        original.result = original.result?.updating("items",.array([row]))
+        var profit = try form("profit")
+        let rows = ["Section","Row","SummaryRow"].map { kind in
+            J.object(["kind":.string(kind),"depth":.number(2),"label":.string("Operating costs · 营业成本"),
+                      "value":.string("123456789.009")])
+        }
+        profit.result = profit.result?.updating("from",profit.fields["from"]).updating("to",profit.fields["to"])
+            .updating("basis",.string("cash")).updating("titles",.array([.string("Demo P&L")]))
+            .updating("items",.array(rows)).updating("next",.string("2"))
+        var payables = try form("payables")
+        let group = J.object(["currency":.string("JPY"),"count":.number(4),"balance":.string("39900"),
+                              "top":.array([row,item(other),item(UUID().uuidString.lowercased())])])
+        payables.result = payables.result?.updating("from",payables.fields["from"]).updating("to",payables.fields["to"])
+            .updating("items",.array([group]))
+        for form in [original,profit,payables] {
+            let result = try #require(XeroNativeResult(form))
+            for chinese in [false,true] {
+                for scheme in [ColorScheme.light,.dark] {
+                    for size in [13,20] {
+                        for width in [280,540] {
+                            let view = XeroNativeRows(result:result,chinese:chinese,allowed:operations,
+                                                      perform:{ _ in },useWeek:{})
+                                .frame(width:CGFloat(width))
+                                .environment(\.desktopTypography,DesktopTypography(ui:size))
+                                .environment(\.colorScheme,scheme)
+                            let image = try #require(ImageRenderer(content:view).cgImage)
+                            #expect(image.width == width && image.height > 100)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
