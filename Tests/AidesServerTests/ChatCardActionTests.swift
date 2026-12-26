@@ -49,7 +49,8 @@ struct ChatCardActionTests {
 
     #if DEBUG
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TASKS_ZIP"] != nil),
-          arguments: ["confirm", "deny", "rename", "complete", "disable", "revoke", "peer", "wire"])
+          arguments: ["confirm", "deny", "rename", "complete", "disable", "revoke", "peer", "wire",
+                      "pauseAndResume", "removeSource", "leaveAndRejoin", "uninstall"])
     func installedTaskRow(_ scenario: String) async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_TASKS_ZIP"])
         let package = try ComponentArchive.unpack(Data(contentsOf: URL(fileURLWithPath: path)))
@@ -58,23 +59,32 @@ struct ChatCardActionTests {
         let service = f.service
         let registry = ComponentRegistry(workspace: service.host.directory)
         let area = try #require(f.chat.areaID)
+        // Deliberately duplicate Area, connector, dataset and row names. No
+        // navigation or gesture may fall back to the other grant by label.
+        let other = Area(name: "Coding", icon: .hammer, sortOrder: 1)
         let (binding, dataset, page) = try await service.store.update { state -> (UUID, UUID, UUID) in
             try registry.install(package, state: &state)
             let installed = try #require(state.installed?.values.first)
             let key = CJ.string(installed.storageKey)
-            state.components.areaMembers = [area: [installed.storageKey]]
+            state.app.areas.append(other)
+            state.components.areaMembers = [area: [installed.storageKey], other.id: [installed.storageKey]]
             state.contextRevision = state.contextRevision ?? 0
-            _ = try state.editDataset(.object(["action": .string("createDataset"), "installation": key,
-                "area": .id(area), "entry": .string("tasks"), "name": .string("Plans")]), in: registry)
-            let id = try #require(state.components.datasets.keys.first)
-            state.components.datasets[id]?.records["tasks"] = [Self.row("A"), Self.row("B")]
-            try state.saveBinding(.object(["installation": key, "area": .id(area), "entry": .string("tasks"),
-                "kind": .string("connector"), "operations": .array([.string("list"), .string("save")]),
-                "dataset": .id(id)]), registry: registry, device: f.owner)
-            let connector = try #require(state.bindings?.last?.id)
-            try state.saveBinding(.object(["installation": key, "area": .id(area), "entry": .string("tasks"),
-                "kind": .string("view"), "connector": .id(connector)]), registry: registry, device: f.owner)
-            return (connector, id, try #require(state.bindings?.last?.id))
+            func bind(_ area: UUID, in state: inout ServerState) throws -> (UUID, UUID, UUID) {
+                let created = try state.editDataset(.object(["action": .string("createDataset"), "installation": key,
+                    "area": .id(area), "entry": .string("tasks"), "name": .string("Plans")]), in: registry)
+                let id = try created.identifier("dataset")
+                state.components.datasets[id]?.records["tasks"] = [Self.row("A"), Self.row("B")]
+                try state.saveBinding(.object(["installation": key, "area": .id(area), "entry": .string("tasks"),
+                    "kind": .string("connector"), "operations": .array([.string("list"), .string("save")]),
+                    "dataset": .id(id)]), registry: registry, device: f.owner)
+                let connector = try #require(state.bindings?.last?.id)
+                try state.saveBinding(.object(["installation": key, "area": .id(area), "entry": .string("tasks"),
+                    "kind": .string("view"), "connector": .id(connector)]), registry: registry, device: f.owner)
+                return (connector, id, try #require(state.bindings?.last?.id))
+            }
+            let selected = try bind(area, in: &state)
+            _ = try bind(other.id, in: &state)
+            return selected
         }
         let latest: @Sendable () async -> ServerState = { await service.store.snapshot() }
         var choice = TurnSelection(revision: await latest().contextRevision ?? 0)
@@ -112,6 +122,12 @@ struct ChatCardActionTests {
         let id = try #require(block.componentChatID)
         let card = try state.chatCard(task: task, id: id, device: f.peer)
         #expect(card.rows.count == 2 && card.action == "edit" && card.page == page)
+        let sibling = try #require(state.components.datasets.values.first { $0.area == other.id })
+        #expect(card.binding == binding)
+        let destination = try state.chatCardDestination(task: task, id: id, device: f.peer, index: 1)
+        #expect(destination["view"] == .id(page))
+        #expect(destination["record"] == .string("B") && destination["recordVersion"] == .int(1))
+        #expect(!turn.catalog.operations.contains { $0.binding.area == other.id })
         if scenario == "wire" {
             try await exerciseEndpoint(service: service, task: task, card: id)
             let current = await latest()
@@ -144,6 +160,54 @@ struct ChatCardActionTests {
         #expect(pending.components.datasets[dataset]?.revision == 0)
         let completed = Self.row("B", status: "done", version: 2)
         switch scenario {
+        case "pauseAndResume", "removeSource", "leaveAndRejoin", "uninstall":
+            let gateway = OperationGateway(registry: registry)
+            let workspace = try #require(state.workspaceID)
+            func change(_ action: String, _ fields: [String: CJ]) async throws {
+                var request = fields
+                request["action"] = .string(action)
+                request["revision"] = .int(await latest().contextRevision ?? 0)
+                _ = try await gateway.manage(.object(request), device: f.owner, service: service)
+            }
+            switch scenario {
+            case "pauseAndResume":
+                for enabled in [false, true] {
+                    try await change("areaEnabled", ["area": .id(area), "workspaceID": .id(workspace),
+                                                     "enabled": .bool(enabled)])
+                    let snapshot = await latest()
+                    #expect(snapshot.componentsEnabled(area) == enabled && snapshot.componentsEnabled(other.id))
+                    #expect(throws: (any Error).self) { try snapshot.chatCard(task: task, id: id, device: f.peer) }
+                }
+            case "leaveAndRejoin":
+                let generation = try #require(state.installed?[card.installation.uuidString]?.generation)
+                for action in ["leave", "join"] {
+                    try await change(action, ["area": .id(area), "workspaceID": .id(workspace),
+                                              "installation": .id(card.installation), "generation": .id(generation)])
+                }
+            case "removeSource":
+                try await change("remove", ["binding": .id(binding)])
+            default:
+                try await change("uninstall", ["installation": .id(card.installation)])
+            }
+            // Late decisions may return a denial or fail closed. Neither
+            // permits a write, substitution or a new review on this card.
+            let late = try? await call("confirm", digest)
+            #expect(late == nil || late?["status"] == .string("denied"))
+            await #expect(throws: (any Error).self) { try await call("review", number: UUID()) }
+            let reopened = try await AidesService(host: service.host)
+            let restored = await reopened.store.snapshot()
+            #expect(throws: (any Error).self) { try restored.chatCard(task: task, id: id, device: f.peer) }
+            #expect(throws: (any Error).self) {
+                try restored.chatCardDestination(task: task, id: id, device: f.peer, index: 1)
+            }
+            let history = try #require(restored.app.chats.first?.messages.first { $0.id == task })
+            let projected = restored.projectChatCards(history, device: f.peer)
+            #expect(projected.presentation?.blocks.contains { $0.kind == "component" } != true)
+            #expect(restored.components.receipts[key]?["status"] == .string("denied"))
+            #expect(restored.components.receipts[key]?["payload"] == nil)
+            for collection in [dataset, sibling.id] {
+                #expect(restored.components.datasets[collection]?.records["tasks"] == [Self.row("A"), Self.row("B")])
+            }
         case "confirm":
             let result = try await call("confirm", digest)
             #expect(result["status"] == .string("ok"))
@@ -184,6 +248,8 @@ struct ChatCardActionTests {
         let didWrite = scenario == "confirm" || scenario == "peer"
         let expected = scenario == "rename" ? Self.row("B", title: "New title", version: 2) :
             (didWrite || scenario == "complete" ? completed : Self.row("B"))
+        #expect(final.components.datasets[sibling.id]?.records["tasks"] == [Self.row("A"), Self.row("B")])
+        #expect(final.components.datasets[sibling.id]?.revision == 0)
         #expect(final.components.datasets[dataset]?.records["tasks"] == [Self.row("A"), expected])
         #expect(final.components.datasets[dataset]?.revision == (expected == Self.row("B") ? 0 : 1))
         #expect(final.components.receipts[key]?["source"] == .string("view"))
