@@ -189,3 +189,70 @@ struct EcoE07Tests {
         }
     }
 }
+
+extension EcoE07Tests {
+    @Test func savingRequiresBothStorageAndDisplayUntilCommit() throws {
+        let download = try #require(EcoE07.routes.first { $0.operation == "download" })
+        #expect(download.uses == [.display,.storage])
+        let both: Set<DataPurpose> = [.display,.storage]
+        let grant = DataPurposeGrant(source:"fixture",expiresAt:.distantFuture,
+            platform:both,user:both,resource:both,selection:both,sensitivity:both)
+        try EcoE07.requirePurpose(grant,route:download)
+        for purpose in [DataPurpose.display,.storage] {
+            #expect(throws:ComponentAdapterError.denied) {
+                try EcoE07.requirePurpose(grant.restricted(to:[purpose]),route:download)
+            }
+        }
+        let expired = DataPurposeGrant(source:"fixture",expiresAt:.distantPast,
+            platform:both,user:both,resource:both,selection:both,sensitivity:both)
+        #expect(throws:ComponentAdapterError.denied) { try EcoE07.requirePurpose(expired,route:download) }
+        #expect(throws:ComponentAdapterError.denied) { try EcoE07.requirePurpose(nil,route:download) }
+    }
+}
+
+extension EcoE07Tests {
+    @Test func verifyNewAlbumWithoutExtendingScope() async throws {
+        let created = "ff000000-0000-4000-8000-000000000006"
+        let api = try Self.api { command,path,_,_ in
+            switch command {
+            case .post(let body):
+                #expect(body == .object(["albumName":.string("新相册")]))
+                #expect(path == ["api","albums"])
+                return try Self.response(.object(["id":.string(created)]))
+            case .get:
+                #expect(path == ["api","albums",Self.album] || path == ["api","albums",created])
+                return try Self.response(Self.albumInfo(path.last ?? "",name:"新相册"))
+            default: throw ComponentAdapterError.invalid
+            }
+        }
+        let result = try await api.create(.object(["name":.string("新相册")]),major:3)
+        #expect(result["albumID"] == .string(created))
+        await #expect(throws:ComponentAdapterError.invalid) { try await api.search(created) }
+        for name in [""," album","album\n",String(repeating:"长",count:33)] {
+            #expect(throws:ComponentAdapterError.invalid) { try ImmichAPI.newName(.object(["name":.string(name)])) }
+        }
+    }
+
+    @Test func onDemandThumbnailUsesOnlyCurrentMembership() async throws {
+        let png = try #require(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let api = try Self.api { command,path,query,limit in
+            if case .query = command { return try Self.page([Self.asset()]) }
+            if path == ["api","albums",Self.album] { return try Self.response(Self.albumInfo(Self.album)) }
+            #expect(path == ["api","assets",Self.photo,"thumbnail"])
+            #expect(query == [.init(name:"size",value:"thumbnail")])
+            #expect(limit == 2 << 20)
+            return .init(status:200,headers:["content-type":"image/png"],body:png)
+        }
+        let row = try api.row(ImmichAPI.Asset(Self.asset()),source:await api.album(Self.album,major:3),destination:nil)
+        let selection = CJ.object(["resource":.string(Self.resource),"id":try #require(row["id"]),
+                                   "version":try #require(row["version"])])
+        let bytes = try await api.fetch(selection,major:3,thumbnail:true)
+        #expect(ArtifactFormat.jpeg.accepts(bytes))
+        let removed = try Self.api { command,path,_,_ in
+            if case .query = command { return try Self.page([]) }
+            #expect(path == ["api","albums",Self.album])
+            return try Self.response(Self.albumInfo(Self.album))
+        }
+        await #expect(throws:ComponentAdapterError.conflict) { try await removed.fetch(selection,major:3,thumbnail:true) }
+    }
+}

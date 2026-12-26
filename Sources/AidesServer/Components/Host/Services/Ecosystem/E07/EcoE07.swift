@@ -7,7 +7,8 @@ enum EcoE07: ServiceAdapter {
         ServiceRoute(profile:"immich",operation:operation,action:action,origin:"https://immich.invalid",
                      endpoint:.bound,methods:["token"],scopes:Set(["albums.read"] + (permission.map { [$0] } ?? [])),
                      callers:operation == "metadata" ? ["agent"] : ["view"],inputs:fields.union(["resource"]),
-                     uses:operation == "metadata" ? [.display,.localModel] : [.display])
+                     uses:operation == "metadata" ? [.display,.localModel] :
+                        operation == "download" ? [.display,.storage] : [.display])
     }
 
     static let routes = [
@@ -20,6 +21,13 @@ enum EcoE07: ServiceAdapter {
         route("download",["id","version","name","directory"],"assets.download","create"),
         route("upload",["handle","name","digest"],"assets.upload","create")
     ]
+
+    static func requirePurpose(_ grant: DataPurposeGrant?, route: ServiceRoute) throws {
+        guard let grant, grant.expiresAt > .now, !grant.sources.isEmpty,
+              route.uses.isSubset(of:grant.allowed),
+              route.operation != "download" || route.uses == [.display,.storage]
+        else { throw ComponentAdapterError.denied }
+    }
 
     static func client(_ session: ServiceSession) throws -> ImmichAPI {
         let r = session.request, account = try session.principal()
@@ -35,6 +43,7 @@ enum EcoE07: ServiceAdapter {
               r.caller == "agent" ? r.localModel == true : r.mailBasis == nil,
               try session.endpoint().url() == ServiceEndpoint.selfHosted(account).url()
         else { throw ComponentAdapterError.denied }
+        try requirePurpose(r.purposeGrant,route:route)
         let authority = try TaskBasis.fingerprint([account.id.uuidString,account.subject,account.generation.uuidString,
             account.workspace.uuidString,account.installation.uuidString,r.binding.area.uuidString,
             r.binding.id.uuidString,generation.uuidString,String(r.binding.version),lease.uuidString,
