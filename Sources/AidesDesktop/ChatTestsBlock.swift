@@ -13,15 +13,24 @@ struct ChatTestsBlock: View {
 struct ChatTestResults: View {
     let report: JUnitReport?
     let operationID: UUID
+    @ViewState private var showLocalReport = false
 
     var body: some View {
-        if let report {
-            JUnitSummary(report: report, localLabels: nil)
-                .id(operationID)
-        } else {
-            Text(L10n.text("No complete test report is available for this command."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            if let report {
+                JUnitSummary(report: report, localLabels: nil)
+                    .id(operationID)
+            } else {
+                Text(L10n.text("No complete test report is available for this command."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
+            if report?.status != .complete {
+                ChatJUnitImportButton { showLocalReport = true }
+                    .desktopUIFont(.body)
+            }
         }
+        .sheet(isPresented: $showLocalReport) { ChatJUnitImportSheet() }
+        .onChange(of: operationID) { showLocalReport = false }
     }
 }
 
@@ -62,7 +71,7 @@ private struct JUnitSummary: View {
                             }
                             if shown < report.failures.count {
                                 Button(L10n.text("Show more failures")) { shown += 10 }
-                                    .buttonStyle(.borderless)
+                                    .desktopLink()
                             } else if report.failed > report.failures.count {
                                 Text(L10n.text("Only the first \(shownCount) failures are listed."))
                                     .foregroundStyle(.secondary)
@@ -119,7 +128,7 @@ struct ChatJUnitImportButton: View {
             Label(L10n.text("View local test report…"), systemImage: "doc.text.magnifyingglass")
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(.borderless)
+        .desktopLink()
         .accessibilityIdentifier("chat-junit-import")
     }
 }
