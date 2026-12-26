@@ -1,0 +1,87 @@
+{
+  "question": "请用这份允许使用的汇总创建可筛选的交互看板，联动类别数、总计和条形图，并能导出筛选行。",
+  "followup": "请基于这份允许使用的汇总重新创建交互看板，保留内容，修改交互，增加恢复默认参数按钮。",
+  "payload": {
+    "version": 1,
+    "title": "分类汇总",
+    "purpose": "仅使用本次核准的数据快照，显示筛选后的行数与合计。",
+    "summary": "仅使用本次核准的数据快照，显示筛选后的行数与合计。",
+    "interaction": "调整下限查看保留的类别。",
+    "controls": [
+      {
+        "id": "threshold",
+        "kind": "slider",
+        "label": "最低合计",
+        "min": 0,
+        "max": 100,
+        "step": 5
+      }
+    ],
+    "initialState": {
+      "threshold": 0,
+      "count": 0,
+      "total": 0,
+      "rows": []
+    },
+    "script": "if(event)state.threshold=event.value;\nstate.rows=input.rows.filter(row=>row[1]>=state.threshold);\nstate.count=state.rows.length;state.total=state.rows.reduce((a,r)=>a+r[1],0);\nconst nodes=[{shape:\"path\",points:[[10,0],[10,200]],stroke:\"#95a8bd\",lineWidth:1}];\nconst scale=Math.max(1,...input.rows.map(r=>r[1]));\nstate.rows.slice(0,5).forEach(([label,v],i)=>{nodes.push({shape:\"rect\",x:12,y:40*i+4,width:Math.max(1,500*v/scale),height:32,fill:\"#1f698e\"});nodes.push({shape:\"text\",x:18,y:i*40+25,text:String(label),fill:\"#ffffff\",size:14});});\nreturn {state,drawing:{width:540,height:200,nodes}};",
+    "html": "<main><p>类别数</p><output data-key=\"count\"/><p>合计</p><output data-key=\"total\"/></main>",
+    "drawing": {
+      "width": 540,
+      "height": 200,
+      "nodes": [
+        {
+          "shape": "path",
+          "points": [
+            [
+              0,
+              100
+            ],
+            [
+              540,
+              100
+            ]
+          ],
+          "stroke": "#64748b",
+          "lineWidth": 2
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "id": "threshold",
+      "value": 30,
+      "sequence": 1
+    },
+    {
+      "id": "threshold",
+      "value": 95,
+      "sequence": 2
+    },
+    {
+      "id": "threshold",
+      "value": 60,
+      "sequence": 3
+    }
+  ],
+  "input": {
+    "columns": [
+      "category",
+      "total"
+    ],
+    "rows": [
+      [
+        "Greenware",
+        22
+      ],
+      [
+        "Biscuit",
+        55
+      ],
+      [
+        "Glaze",
+        90
+      ]
+    ]
+  }
+}

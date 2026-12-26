@@ -1,0 +1,96 @@
+{
+  "question": "制作交互式傅里叶演示画布，拖动谐波数量和振幅，对比各分量和叠加曲线，可缩放、暂停和复位。",
+  "followup": "保留内容，修改交互。请添加一键重置全部参数的按钮，标签为“恢复默认参数”。",
+  "payload": {
+    "version": 1,
+    "title": "傅里叶叠加",
+    "purpose": "奇次谐波逼近方波。蓝色为叠加，灰色为各分量。",
+    "summary": "奇次谐波逼近方波。蓝色为叠加，灰色为各分量。",
+    "interaction": "调谐波数量、振幅和水平缩放，红点沿曲线运动。",
+    "controls": [
+      {
+        "id": "terms",
+        "kind": "slider",
+        "label": "谐波数量",
+        "min": 1,
+        "max": 8,
+        "step": 1
+      },
+      {
+        "id": "amplitude",
+        "kind": "slider",
+        "label": "振幅",
+        "min": 0.25,
+        "max": 1.25,
+        "step": 0.25
+      },
+      {
+        "id": "zoom",
+        "kind": "slider",
+        "label": "水平缩放",
+        "min": 1,
+        "max": 3,
+        "step": 1
+      },
+      {
+        "id": "reset",
+        "kind": "button",
+        "label": "复位波形"
+      }
+    ],
+    "initialState": {
+      "terms": 2,
+      "amplitude": 1,
+      "zoom": 1
+    },
+    "script": "if(event?.id===\"reset\")Object.assign(state,{terms:2,amplitude:1,zoom:1});\nelse if(event)state[event.id]=event.value;\nconst sum=Array(101).fill(0),nodes=[];\nfor(let k=1;k<2*state.terms;k+=2){\nconst points=sum.map((_,i)=>{const y=60*state.amplitude*Math.sin(k*2*Math.PI*i/(100*state.zoom))/k;sum[i]+=y;return [5.4*i,100-y];});\nnodes.push({shape:\"path\",points,stroke:\"#95a8bd\",lineWidth:1});\n}\nnodes.push({shape:\"path\",points:sum.map((v,i)=>[5.4*i,100-v]),stroke:\"#2176db\",lineWidth:3});\nnodes.push({shape:\"circle\",fill:\"#e2482f\",r:5,frames:sum.map((v,i)=>({t:i/100,x:i*5.4,y:100-v}))});\nreturn {state,drawing:{width:540,height:200,duration:4,nodes}};",
+    "drawing": {
+      "width": 540,
+      "height": 200,
+      "nodes": [
+        {
+          "shape": "path",
+          "points": [
+            [
+              0,
+              100
+            ],
+            [
+              540,
+              100
+            ]
+          ],
+          "stroke": "#64748b",
+          "lineWidth": 2
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "id": "terms",
+      "value": 5,
+      "sequence": 1
+    },
+    {
+      "id": "amplitude",
+      "value": 0.5,
+      "sequence": 2
+    },
+    {
+      "id": "zoom",
+      "value": 2,
+      "sequence": 3
+    },
+    {
+      "id": "reset",
+      "value": true,
+      "sequence": 4
+    },
+    {
+      "id": "terms",
+      "value": 4,
+      "sequence": 5
+    }
+  ]
+}

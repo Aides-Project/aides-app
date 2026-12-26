@@ -1,0 +1,77 @@
+{
+  "question": "Create a WebGL interactive orbital simulation with a speed slider, camera rotation and pause. Label simplified scales.",
+  "followup": "保留内容，修改交互。请添加一键重置全部参数的按钮，标签为“恢复默认参数”。",
+  "payload": {
+    "version": 1,
+    "title": "Two bodies",
+    "purpose": "Illustrative orbit only. Distances, sizes and time are not to scale.",
+    "summary": "Illustrative orbit only. Distances, sizes and time are not to scale.",
+    "interaction": "Drag to orbit the camera. Set speed to zero to pause.",
+    "controls": [
+      {
+        "id": "speed",
+        "kind": "slider",
+        "label": "Time multiplier",
+        "min": 0,
+        "max": 10,
+        "step": 0.5
+      }
+    ],
+    "initialState": {
+      "speed": 1
+    },
+    "script": "if(event)state.speed=event.value;\nconst scene={\"background\": \"#10172a\", \"camera\": {\"distance\": 10, \"pitch\": 0.4}, \"speed\": 1, \"nodes\": [{\"shape\": \"sphere\", \"color\": \"#ffba40\", \"unlit\": true}, {\"shape\": \"sphere\", \"color\": \"#62a6ff\", \"position\": [3, 0, 0], \"scale\": [0.4, 0.4, 0.4], \"orbit\": 0.6, \"spin\": [0, 1, 0]}]};\nscene.speed=state.speed;return {state,scene};",
+    "scene": {
+      "background": "#10172a",
+      "camera": {
+        "distance": 10,
+        "pitch": 0.4
+      },
+      "speed": 1,
+      "nodes": [
+        {
+          "shape": "sphere",
+          "color": "#ffba40",
+          "unlit": true
+        },
+        {
+          "shape": "sphere",
+          "color": "#62a6ff",
+          "position": [
+            3,
+            0,
+            0
+          ],
+          "scale": [
+            0.4,
+            0.4,
+            0.4
+          ],
+          "orbit": 0.6,
+          "spin": [
+            0,
+            1,
+            0
+          ]
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "id": "speed",
+      "value": 4,
+      "sequence": 1
+    },
+    {
+      "id": "speed",
+      "value": 0,
+      "sequence": 2
+    },
+    {
+      "id": "speed",
+      "value": 2,
+      "sequence": 3
+    }
+  ]
+}

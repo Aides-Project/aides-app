@@ -1,0 +1,84 @@
+{
+  "question": "做一个交互式房贷计算器，调整本金、年利率和期限时显示等额本息月供与本金利息占比，支持零利率。",
+  "followup": "保留内容，修改交互。请添加一键重置全部参数的按钮，标签为“恢复默认参数”。",
+  "payload": {
+    "version": 1,
+    "title": "月供与成本",
+    "purpose": "等额本息示例。蓝色为本金，橙色为利息。",
+    "summary": "等额本息示例。蓝色为本金，橙色为利息。",
+    "interaction": "更改金额、年利率和年数。",
+    "controls": [
+      {
+        "id": "principal",
+        "kind": "number",
+        "label": "本金",
+        "min": 10000,
+        "max": 2000000,
+        "step": 10000
+      },
+      {
+        "id": "rate",
+        "kind": "slider",
+        "label": "年利率 %",
+        "min": 0,
+        "max": 12,
+        "step": 0.25
+      },
+      {
+        "id": "years",
+        "kind": "slider",
+        "label": "期限（年）",
+        "min": 1,
+        "max": 30,
+        "step": 1
+      }
+    ],
+    "initialState": {
+      "principal": 360000,
+      "rate": 4,
+      "years": 30,
+      "payment": 0,
+      "interest": 0
+    },
+    "script": "if(event)state[event.id]=event.value;\nconst p=state.principal,r=state.rate/1200,n=state.years*12,monthly=r?p*r/(1-Math.pow(1+r,-n)):p/n;\nstate.payment=Math.round(100*monthly)/100;\nstate.interest=Math.max(0,Math.round(100*(monthly*n-p))/100);\nconst w=500*p/(p+state.interest);\nconst rect=(x,width,fill)=>({shape:\"rect\",x,y:76,width,height:48,fill});\nconst nodes=[rect(20,w,\"#187fc1\")];\nif(w<500)nodes.push(rect(20+w,500-w,\"#d77620\"));\nreturn {state,drawing:{width:540,height:200,nodes}};",
+    "html": "<main><h2>每月还款</h2><output data-key=\"payment\"/><p>总利息</p><output data-key=\"interest\"/></main>",
+    "drawing": {
+      "width": 540,
+      "height": 200,
+      "nodes": [
+        {
+          "shape": "path",
+          "points": [
+            [
+              0,
+              100
+            ],
+            [
+              540,
+              100
+            ]
+          ],
+          "stroke": "#64748b",
+          "lineWidth": 2
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "id": "principal",
+      "value": 240000,
+      "sequence": 1
+    },
+    {
+      "id": "years",
+      "value": 20,
+      "sequence": 2
+    },
+    {
+      "id": "rate",
+      "value": 0,
+      "sequence": 3
+    }
+  ]
+}

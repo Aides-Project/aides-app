@@ -1,0 +1,86 @@
+{
+  "question": "给陶艺工坊设计交互式网页原型，结合动态窑温曲线与预约排期。选窑次、开工时刻和保温时长，计算出窑时间并提示是否跨日。",
+  "followup": "保留内容，修改交互。请添加一键重置全部参数的按钮，标签为“恢复默认参数”。",
+  "payload": {
+    "version": 1,
+    "title": "窑次排期",
+    "purpose": "假设升温四小时、降温五小时。曲线仅示意，不用于实际窑炉控制。",
+    "summary": "假设升温四小时、降温五小时。曲线仅示意，不用于实际窑炉控制。",
+    "interaction": "选择工艺、开工时刻与保温小时，红点指示模拟窑温。",
+    "controls": [
+      {
+        "id": "batch",
+        "kind": "tabs",
+        "label": "窑次",
+        "options": [
+          "素烧",
+          "釉烧"
+        ]
+      },
+      {
+        "id": "start",
+        "kind": "slider",
+        "label": "开工时刻",
+        "min": 0,
+        "max": 23,
+        "step": 1
+      },
+      {
+        "id": "hold",
+        "kind": "slider",
+        "label": "保温小时",
+        "min": 1,
+        "max": 4,
+        "step": 1
+      }
+    ],
+    "initialState": {
+      "batch": "素烧",
+      "start": 8,
+      "hold": 1,
+      "finish": "当日",
+      "peak": 950
+    },
+    "script": "if(event)state[event.id]=event.value;\nconst end=state.start+9+state.hold;\nstate.finish=(end>=24?\"次日 \":\"当日 \")+(end%24)+\":00\";state.peak=state.batch===\"釉烧\"?1220:950;\nconst high=187-state.peak/8;\nconst points=[[10,187],[170,high],[170+40*state.hold,high],[170+40*state.hold+200,187]];\nconst frames=points.map(([x,y])=>({x,y,t:(x-10)/(40*(9+state.hold))}));\nreturn {state,drawing:{width:540,height:200,duration:9+state.hold,nodes:[{shape:\"path\",points,stroke:\"#ca6c29\",lineWidth:3},{shape:\"circle\",r:6,fill:\"#d62836\",frames}]}};",
+    "html": "<main><input data-control=\"batch\"/><section class=\"schedule\"><p>出窑时刻</p><output data-key=\"finish\"/><p>模拟峰值 °C</p><output data-key=\"peak\"/></section></main>",
+    "css": ".schedule{display:grid;gap:8px;padding:12px}",
+    "drawing": {
+      "width": 540,
+      "height": 200,
+      "nodes": [
+        {
+          "shape": "path",
+          "points": [
+            [
+              0,
+              100
+            ],
+            [
+              540,
+              100
+            ]
+          ],
+          "stroke": "#64748b",
+          "lineWidth": 2
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "id": "batch",
+      "value": "釉烧",
+      "sequence": 1
+    },
+    {
+      "id": "hold",
+      "value": 3,
+      "sequence": 2
+    },
+    {
+      "id": "start",
+      "value": 18,
+      "sequence": 3
+    }
+  ]
+}

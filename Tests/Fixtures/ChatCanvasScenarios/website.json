@@ -1,0 +1,83 @@
+{
+  "question": "设计一个手作课程响应式网页原型，用页签切换课程与报名，支持筛选和布局切换，报名只做本地模拟。",
+  "followup": "保留内容，修改交互。请添加一键重置全部参数的按钮，标签为“恢复默认参数”。",
+  "payload": {
+    "version": 1,
+    "title": "周末工坊",
+    "purpose": "课程与模拟报名，不对外提交。",
+    "summary": "课程与模拟报名，不对外提交。",
+    "interaction": "切换课程、筛选余位，更改排列方式，预演报名。",
+    "controls": [
+      {
+        "id": "section",
+        "kind": "tabs",
+        "label": "页面",
+        "options": [
+          "课程",
+          "报名"
+        ]
+      },
+      {
+        "id": "filter",
+        "kind": "tabs",
+        "label": "筛选",
+        "options": [
+          "全部",
+          "有余位"
+        ]
+      },
+      {
+        "id": "layout",
+        "kind": "tabs",
+        "label": "排列",
+        "options": [
+          "网格",
+          "列表"
+        ]
+      },
+      {
+        "id": "submit",
+        "kind": "button",
+        "label": "模拟报名"
+      }
+    ],
+    "initialState": {
+      "section": "课程",
+      "filter": "全部",
+      "layout": "网格",
+      "receipt": "未报名",
+      "showFull": true
+    },
+    "script": "if(event?.id===\"submit\"){if(state.section===\"报名\")state.receipt=\"模拟成功，仅在本页有效\";}\nelse if(event)state[event.id]=event.value;\nstate.showFull=state.filter===\"全部\";return {state};",
+    "html": "<main><input data-control=\"section\"/><section data-when=\"section=课程\"><input data-control=\"filter\"/><input data-control=\"layout\"/><section data-when=\"layout=网格\" class=\"cards\"><p>陶艺 · 余 3 位</p><p data-when=\"showFull=true\">版画 · 满员</p></section><section data-when=\"layout=列表\"><p>陶艺 · 余 3 位</p><p data-when=\"showFull=true\">版画 · 满员</p></section></section><section data-when=\"section=报名\"><h2>陶艺</h2><button data-control=\"submit\"/><output data-key=\"receipt\"/></section></main>",
+    "css": ".cards{display:grid;gap:12px;padding:8px;background-color:#edf5ff;color:#203050;border-radius:10px}",
+    "svg": "<svg viewBox='0 0 480 72'><rect x='12' y='8' width='456' height='56' fill='#e6eff6'/><circle cx='240' cy='36' r='20' fill='#c87248'/></svg>"
+  },
+  "events": [
+    {
+      "id": "filter",
+      "value": "有余位",
+      "sequence": 1
+    },
+    {
+      "id": "layout",
+      "value": "列表",
+      "sequence": 2
+    },
+    {
+      "id": "section",
+      "value": "报名",
+      "sequence": 3
+    },
+    {
+      "id": "submit",
+      "value": true,
+      "sequence": 4
+    },
+    {
+      "id": "section",
+      "value": "课程",
+      "sequence": 5
+    }
+  ]
+}
