@@ -118,6 +118,13 @@ struct MessagePresentationTests {
         #expect(Message(summary, role: .assistant, presentation: make(count + 1)).presentation == nil)
     }
 
+    @Test func sharedSubtreesAreBudgetedBeforeEncoding() {
+        var value = ComponentJSON.string(String(repeating: "a", count: 1024))
+        for _ in 0..<16 { value = .array([value, value]) }
+        let large = MessageBlock(id: "x", kind: "table", fallback: "summary", payload: value)
+        #expect(MessagePresentation(blocks: [intro, large]).validated == nil)
+    }
+
     @Test func depthInvalidNumbersAndRevision() throws {
         var value = ComponentJSON.number(1)
         for _ in 0..<16 { value = .array([value]) }

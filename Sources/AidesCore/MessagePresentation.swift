@@ -80,10 +80,10 @@ public struct MessageBlock: Codable, Equatable, Sendable, Identifiable {
         }
     }
 
-    fileprivate var sanitized: Self {
+    fileprivate func sanitized(budget: inout Int) -> Self {
         guard Self.supportedKinds.contains(kind),
               artifact.map({ $0.revision > 0 }) ?? true,
-              payload?.isBoundedPresentationValue(depth: 0) ?? true else {
+              payload?.checkBounds(depth: 0, budget: &budget) ?? true else {
             return Self(id: id, kind: "fallback", fallback: fallback)
         }
         return self
@@ -91,14 +91,27 @@ public struct MessageBlock: Codable, Equatable, Sendable, Identifiable {
 }
 
 private extension ComponentJSON {
-    func isBoundedPresentationValue(depth: Int) -> Bool {
+    // Charge a lower bound first. A tiny in-memory value can repeat a shared
+    // subtree many times, so encoding before this check could exhaust memory.
+    func checkBounds(depth: Int, budget: inout Int) -> Bool {
         guard depth <= MessagePresentationLimits.maxDepth else { return false }
+        budget -= 1
+        guard budget >= 0 else { return false }
         switch self {
         case .number(let value): return value.isFinite
-        case .array(let array): return array.allSatisfy { $0.isBoundedPresentationValue(depth: depth + 1) }
-        case .object(let object): return object.values.allSatisfy { $0.isBoundedPresentationValue(depth: depth + 1) }
-        default: return true
+        case .string(let value): budget -= value.utf8.count
+        case .array(let array):
+            for item in array {
+                guard item.checkBounds(depth: depth + 1, budget: &budget) else { return false }
+            }
+        case .object(let object):
+            for (key, item) in object {
+                budget -= key.utf8.count
+                guard budget >= 0, item.checkBounds(depth: depth + 1, budget: &budget) else { return false }
+            }
+        case .bool, .null: break
         }
+        return budget >= 0
     }
 }
 
@@ -138,12 +151,16 @@ public struct MessagePresentation: Codable, Equatable, Sendable {
               (1...MessagePresentationLimits.maxBlocks).contains(blocks.count) else { return nil }
         var ids = Set<String>()
         var bounded: [MessageBlock] = []
+        var budget = MessagePresentationLimits.maxBytes
         for block in blocks {
             guard block.hasValidIdentity, ids.insert(block.id).inserted,
                   block.fallback.utf8.count <= MessagePresentationLimits.maxBytes,
                   !block.fallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   (block.text?.utf8.count ?? 0) <= MessagePresentationLimits.maxBytes else { return nil }
-            bounded.append(block.sanitized)
+            budget -= block.fallback.utf8.count + (block.text?.utf8.count ?? 0)
+            guard budget >= 0 else { return nil }
+            bounded.append(block.sanitized(budget: &budget))
+            guard budget >= 0 else { return nil }
         }
         let result = Self(version: version, revision: revision, blocks: bounded)
         guard let bytes = try? JSONEncoder().encode(result),
