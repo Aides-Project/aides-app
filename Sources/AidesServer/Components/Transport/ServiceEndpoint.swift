@@ -16,6 +16,8 @@ struct ServiceEndpoint: Sendable {
     let authority: String
     private let base: URLComponents
     private let root: [String]
+    // Only this exact Google report target may carry encoded slashes in a site ID.
+    private var searchTarget: URL?
     private var privatePeer = OSAllocatedUnfairLock<SocketAddress?>(initialState: nil)
 
     /// Reuse this endpoint across a sequence of pages/requests. A private DNS
@@ -93,7 +95,18 @@ struct ServiceEndpoint: Sendable {
         return try validate(string)
     }
 
+    static func searchConsole(site: String) throws -> (ServiceEndpoint, URL) {
+        var endpoint = try ServiceEndpoint(official: ReportRead.console)
+        let target = try ReportRead.target(site)
+        endpoint.searchTarget = target
+        return (endpoint, target)
+    }
+
     func validate(_ absolute: String) throws -> URL {
+        if let searchTarget {
+            guard absolute.utf8.elementsEqual(searchTarget.absoluteString.utf8) else { throw ServiceTransportError.endpoint }
+            return searchTarget
+        }
         let parts = try Self.parse(absolute)
         guard scheme == "https", parts.scheme == scheme, parts.host?.lowercased() == base.host?.lowercased(),
               (parts.port ?? 443) == port, try Self.path(parts).starts(with: root, by: { $0.utf8.elementsEqual($1.utf8) }),

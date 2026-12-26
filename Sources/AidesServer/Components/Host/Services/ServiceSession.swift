@@ -115,9 +115,20 @@ struct ServiceSession: Sendable {
             guard query.isEmpty else { throw ComponentAdapterError.denied }
         default: break
         }
-        let url = try endpoint.url(segments: path, query: query, trailingSlash: trailingSlash)
+        var url = try endpoint.url(segments: path, query: query, trailingSlash: trailingSlash)
         let plan = try command.prepare(on: endpoint, path: path, action: route.action, headers: headers,
                                        profile: route.profile)
+        if ReportRead.profiles.contains(route.profile) {
+            guard query.isEmpty, !trailingSlash else { throw ComponentAdapterError.denied }
+            if ReportRead.gaProfiles.contains(route.profile) {
+                guard path.count == 3 else { throw ComponentAdapterError.denied }
+                let property = String(path[2].dropLast(":runReport".count))
+                try verifyReport(property: property)
+                url = try endpoint.validate(url.absoluteString.replacingOccurrences(of: "%3ArunReport", with: ":runReport"))
+            } else {
+                try verifySearch()
+            }
+        }
         if route.profile == "immich", plan.mutating {
             guard query.isEmpty, !trailingSlash else { throw ComponentAdapterError.denied }
             try ImmichWrite.authorize(command, route: route, caller: request.caller, selector: request.selector, path: path)
@@ -146,6 +157,10 @@ struct ServiceSession: Sendable {
                                                   body: plan.body, limit: limit, timeout: 15, beforeWrite: { try await check() })
             try await check()
             return result
+        }
+        if ReportRead.profiles.contains(route.profile) {
+            try route.requirePurposes(request.purposeGrant)
+            guard route.action == "read", !plan.mutating, limit <= 4 << 20 else { throw ComponentAdapterError.denied }
         }
         let account = try principal()
         var fields = plan.headers
@@ -232,6 +247,7 @@ extension ServiceSession {
     /// same-path check, require the service to validate the new query scope.
     func next(_ link: String, pages: inout ServicePagination, headers: [String: String] = [:],
               validate: ([URLQueryItem]) -> Bool) async throws -> ServiceResponse {
+        guard !ReportRead.profiles.contains(route.profile) else { throw ComponentAdapterError.denied }
         let endpoint = try endpoint()
         let url = try pages.next(link, on: endpoint)
         guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
@@ -463,5 +479,47 @@ extension ServiceSession {
         try office.validate(response)
         guard try await workspaceFile(id:id,editing:false) == before else { throw ComponentAdapterError.conflict }
         return try await office.save(response.body,session:self)
+    }
+}
+
+extension ServiceSession {
+    private func verifyReport(property: String?) throws {
+        guard ReportRead.gaProfiles.contains(route.profile), route.origin == ReportRead.analytics,
+              route.scopes == ["read"], try principal().method == "oauth",
+              try endpoint().url().absoluteString == ReportRead.analytics else { throw ComponentAdapterError.denied }
+        if let property {
+            guard let selected = request.selector, selected.wholeMatch(of: #/[1-9][0-9]{0,18}/[1-9][0-9]{0,18}/#) != nil,
+                  selected.hasSuffix("/" + property) else { throw ComponentAdapterError.denied }
+        }
+    }
+
+    func analyticsAccounts(query: [URLQueryItem]) async throws -> ServiceResponse {
+        try await analyticsAdmin(property: nil, query: query)
+    }
+
+    func analyticsStreams(propertyID: String, query: [URLQueryItem]) async throws -> ServiceResponse {
+        try await analyticsAdmin(property: propertyID, query: query)
+    }
+
+    private func analyticsAdmin(property: String?, query: [URLQueryItem]) async throws -> ServiceResponse {
+        try verifyReport(property: property)
+        let target = try ServiceEndpoint(official: ReportRead.admin)
+        let url = try ReportRead.accountURL(target, property: property, query: query)
+        let plan = ServicePlan(method: "GET", headers: ["accept": "application/json"], body: nil, mutating: false)
+        return try await deliver(plan, url: url, limit: 2 << 20, destinationEndpoint: target)
+    }
+
+    private func verifySearch() throws {
+        guard ReportRead.searchProfiles.contains(route.profile), route.origin == ReportRead.console,
+              route.scopes == ["read"], try principal().method == "oauth",
+              try endpoint().url().absoluteString == ReportRead.console else { throw ComponentAdapterError.denied }
+    }
+
+    func searchAnalytics(site: String, body: CJ) async throws -> ServiceResponse {
+        try verifySearch()
+        guard request.selector == site else { throw ComponentAdapterError.denied }
+        let (target, url) = try ServiceEndpoint.searchConsole(site: site)
+        return try await deliver(ReportRead.post(body, analytics: false), url: url, limit: 2 << 20,
+                                 destinationEndpoint: target)
     }
 }
