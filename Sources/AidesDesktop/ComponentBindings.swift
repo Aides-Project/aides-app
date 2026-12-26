@@ -1009,27 +1009,29 @@ struct ComponentBindingEditor: View {
                         case "sites": ccText("Enable only the site list", "仅启用站点列表")
                         default: ccText("Enable only the property list", "仅启用属性列表")
                         }
-                        Button(title) {
-                            guard serviceResources.discoveryOnly(draft.value, account: selectedAccount) == list else { return }
-                            switchedOff.formUnion(draft.value.strings("operations").filter { $0 != list })
-                            put("operations", .array([.string(list)]))
-                            put("eligible", .bool(false))
+                        VStack(alignment: .leading, spacing: 6) {
+                            Button(title) {
+                                guard serviceResources.discoveryOnly(draft.value, account: selectedAccount) == list else { return }
+                                switchedOff.formUnion(draft.value.strings("operations").filter { $0 != list })
+                                put("operations", .array([.string(list)]))
+                                put("eligible", .bool(false))
+                            }
+                            .accessibilityIdentifier("service-list-only-" + entry.fieldID)
+                            let guidance = switch list {
+                            case "organisations":
+                                ccText("Save, open Organisations, then return here to allow invoices or reports for the selected tenant.",
+                                       "保存后打开组织列表，再回到这里为选定租户授权发票或报表。")
+                            case "blogs":
+                                ccText("Save and open the blog list to find the ID. Return here to choose a blog and its permitted actions.",
+                                       "保存后打开博客列表查找 ID，再回到这里选择博客和允许的操作。")
+                            default:
+                                ccText("Save and open the list to find the identifier. Return here to allow reports for that resource.",
+                                       "保存后打开列表查找标识，再回到这里授权该资源的报表。")
+                            }
+                            Text(guidance)
+                                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        .accessibilityIdentifier("service-list-only-" + entry.fieldID)
-                        let guidance = switch list {
-                        case "organisations":
-                            ccText("Save, open Organisations, then return here to allow invoices or reports for the selected tenant.",
-                                   "保存后打开组织列表，再回到这里为选定租户授权发票或报表。")
-                        case "blogs":
-                            ccText("Save and open the blog list to find the ID. Return here to choose a blog and its permitted actions.",
-                                   "保存后打开博客列表查找 ID，再回到这里选择博客和允许的操作。")
-                        default:
-                            ccText("Save and open the list to find the identifier. Return here to allow reports for that resource.",
-                                   "保存后打开列表查找标识，再回到这里授权该资源的报表。")
-                        }
-                        Text(guidance)
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
                     ServiceResourceEditor(service:serviceResources,
                         hint:item.componentCopy.message("connector." + entry.fieldID + ".resourceHint"),

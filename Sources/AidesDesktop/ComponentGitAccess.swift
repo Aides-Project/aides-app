@@ -109,16 +109,18 @@ struct ComponentGitPicker: View {
         if draft.value.flag("revokeDirectory") {
             Text(L10n.text("Saving revokes repository access and clears all operations.")).desktopUIFont(.callout)
         } else {
-            DesktopEditableField(L10n.text("Repository alias"), text: $draft.repositoryAlias, onRevert: { [old = draft] in
-                draft.revertResourceEdit(to: old)
-            })
-                .disabled(directory == nil && remote == nil && draft.value.text("directoryName").isEmpty)
-                .accessibilityIdentifier("git-alias")
-            if !draft.repositoryAlias.isEmpty && !FileAction.leaf(draft.repositoryAlias.trimmed) {
-                Text(L10n.text("Enter a single name without a path.")).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            VStack(alignment: .leading, spacing: 6) {
+                DesktopEditableField(L10n.text("Repository alias"), text: $draft.repositoryAlias, onRevert: { [old = draft] in
+                    draft.revertResourceEdit(to: old)
+                })
+                    .disabled(directory == nil && remote == nil && draft.value.text("directoryName").isEmpty)
+                    .accessibilityIdentifier("git-alias")
+                if !draft.repositoryAlias.isEmpty && !FileAction.leaf(draft.repositoryAlias.trimmed) {
+                    Text(L10n.text("Enter a single name without a path.")).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                }
+                Text(L10n.text("Give this repository a short alias. Chat requires a local model. Staging and committing each require approval."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
-            Text(L10n.text("Give this repository a short alias. Chat requires a local model. Staging and committing each require approval."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }
     }
 }
