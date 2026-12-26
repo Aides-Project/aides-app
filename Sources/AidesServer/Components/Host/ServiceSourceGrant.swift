@@ -91,6 +91,8 @@ extension HostAccount {
     /// Keep ordinary HTTP secrets and alias connectors away from reviewed
     /// native routes, including before the first signed snapshot is received.
     static func reservedService(entry: String, declaration: String, origin: String, endpoint: String? = nil) -> Bool {
+        EcosystemOAuthReview.requiresReview(entry.lowercased()) ||
+        EcosystemOAuthReview.requiresReview(declaration.lowercased()) ||
         ComponentServiceSource.source(entry.lowercased()) != nil ||
         ComponentServiceSource.source(declaration.lowercased()) != nil ||
         HostCapability.isEcosystemProfile(entry.lowercased()) ||
@@ -98,11 +100,28 @@ extension HostAccount {
         ComponentServiceSource.reserves(origin) || ComponentServiceSource.reserves(endpoint)
     }
 
+    /// The Google Calendar and Graph product accounts have their own reviewed
+    /// clients on authorities shared with existing integrations. This predicate
+    /// alone never authorizes a grant, an installation or a service route.
+    static func sharedOAuthOrigin(entry: String, declaration: String, origin: String) -> Bool {
+        (entry == "googlecalendar" && declaration == entry && origin == "https://www.googleapis.com") ||
+            EcosystemOAuthReview.acceptsGraph(entry:entry,declaration:declaration,origin:origin)
+    }
+
     func validateService(in package: InstalledComponent, body: CJ, operation: CJ?) throws {
         guard Self.reservedService(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint) else { return }
         guard package.installation == installation, package.generation != nil, entry == declaration,
               !ComponentServiceSource.reserves(endpoint) else { throw ComponentAdapterError.denied }
-        if let source = ComponentServiceSource.source(entry) {
+        if EcosystemOAuthReview.requiresReview(entry) {
+            guard method == "oauth", endpoint == nil, !privateNetwork,
+                  let provider = OAuthCoordinator.current.profile(origin:origin,declaration:entry),
+                  provider.id == entry, let review = provider.ecosystem,
+                  review.permits(id:entry,origin:origin,declaration:declaration,scopes:provider.scopes),
+                  review.trusts(provider,package:package,installation:installation)
+            else { throw ComponentAdapterError.denied }
+            _ = try review.requested(scopes)
+            try validateOAuthRoute(operation)
+        } else if let source = ComponentServiceSource.source(entry) {
             let grant = try ServiceSourceGrant(source:source,component:package.manifest.id,definition:body)
             try grant.validate(self,operation:operation)
         } else {
@@ -111,7 +130,21 @@ extension HostAccount {
             // allowed to turn a user-supplied string into an access token.
             guard HostCapability.isEcosystemProfile(entry), method == "oauth",
                   endpoint == nil, !privateNetwork else { throw ComponentAdapterError.denied }
+            if !Self.referencesStandard(body) { try validateOAuthRoute(operation) }
         }
+    }
+
+    private func validateOAuthRoute(_ operation: CJ?) throws {
+        guard let operation, let execution = operation["execution"],
+              execution["capability"] != .string("account") else { return }
+        let candidates = ServiceHost.adapters.flatMap { $0.routes }.filter {
+            $0.profile == entry && operation["id"] == .string($0.operation)
+        }
+        guard candidates.count == 1, let route = candidates.first, route.origin == origin,
+              route.methods.contains("oauth"), !route.scopes.isEmpty, route.scopes.isSubset(of:scopes),
+              execution["profile"]?["id"] == .string(entry), execution["action"] == .string(route.action),
+              execution["capability"] == .string(route.action == "refresh" ? "sync" : "service")
+        else { throw ComponentAdapterError.denied }
     }
 }
 

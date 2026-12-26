@@ -173,3 +173,20 @@ struct ServiceIdentityProbeTests {
         #expect(throws:ComponentAdapterError.denied) { try plan("paperless") }
     }
 }
+
+extension ServiceSourceTests {
+    @Test func sharedOAuthAuthoritiesStillRequireDedicatedProducts() {
+        for product in ["outlookcalendar","mstodo","onenote","outlookcalendaragent","mstodoagent","onenoteagent"] {
+            #expect(HostAccount.sharedOAuthOrigin(entry:product,declaration:product,origin:OutlookOAuth.origin))
+            #expect(!HostAccount.sharedOAuthOrigin(entry:product,declaration:"outlook",origin:OutlookOAuth.origin))
+            #expect(!HostAccount.sharedOAuthOrigin(entry:product,declaration:product,origin:OutlookOAuth.origin + ":443"))
+        }
+        let host = "https://www.googleapis.com"
+        #expect(HostAccount.sharedOAuthOrigin(entry:"googlecalendar",declaration:"googlecalendar",origin:host))
+        for product in ["googledrive","googlecalendaragent","gmail","youtube","googlebooks","googlebookslibrary","other"] {
+            #expect(!HostAccount.sharedOAuthOrigin(entry:product,declaration:product,origin:host))
+        }
+        #expect(!HostAccount.sharedOAuthOrigin(entry:"googlecalendar",declaration:"googlecalendar",origin:host + "."))
+        #expect(!HostAccount.sharedOAuthOrigin(entry:"googlecalendar",declaration:"googlecalendar",origin:"https://drive.googleapis.com"))
+    }
+}

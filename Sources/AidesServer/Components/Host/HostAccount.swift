@@ -96,7 +96,8 @@ struct HostAccount: Codable, Equatable, Sendable {
         if ComponentOAuthService.required(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint) {
             guard oauth, endpoint == nil, !privateNetwork,
                   declaration != "vercel" || VercelService.installed != nil,
-                  ComponentOAuthService.matches(entry:entry,declaration:declaration,origin:origin)
+                  ComponentOAuthService.matches(entry:entry,declaration:declaration,origin:origin) ||
+                    Self.sharedOAuthOrigin(entry:entry,declaration:declaration,origin:origin)
             else { throw ComponentAdapterError.denied }
         }
         guard oauth ? method == "oauth" : ["token","appPassword"].contains(method),
@@ -135,7 +136,8 @@ struct HostAccount: Codable, Equatable, Sendable {
         // Old non-OAuth rows remain inspectable for removal. They cannot
         // register, rotate or authorize an OAuth-only ServiceRoute.
         if reserved, endpoint != nil || privateNetwork { throw ComponentAdapterError.denied }
-        if reserved, method == "oauth" {
+        let shared = Self.sharedOAuthOrigin(entry:entry,declaration:declaration,origin:origin)
+        if reserved, method == "oauth", !shared {
             guard let service = ComponentOAuthService(rawValue:entry),
                   declaration == entry, service.origin == origin,
                   service.trusts(package,installation:installation),
@@ -155,7 +157,7 @@ struct HostAccount: Codable, Equatable, Sendable {
             guard GoogleDriveContract.trusted(package,installation:installation),
                   method == "oauth", endpoint == nil, !privateNetwork, declaration == entry,
                   origin == purpose.origin, purpose.permits(scopes) else { throw ComponentAdapterError.denied }
-        } else if GoogleDriveContract.reserves(origin) || GoogleDriveContract.reserves(endpoint) {
+        } else if (GoogleDriveContract.reserves(origin) && !shared) || GoogleDriveContract.reserves(endpoint) {
             throw ComponentAdapterError.denied
         }
         if entry == "vercel", method == "oauth" {
