@@ -9,14 +9,14 @@ struct CenterSearch: View {
 
     @Environment(CenterModel.self) private var model
     @Environment(\.desktopTypography) private var typography
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var request = 0
 
     var body: some View {
         let label = ccText("Search components", "搜索组件")
-        HStack(spacing: 7) {
+        HStack(spacing: 5) {
             Image(systemName: "magnifyingglass")
-                .desktopUIFont(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondary.color)
                 .accessibilityHidden(true)
             CenterSearchEditor(text: model.searchText, label: label,
                                placeholder: width < typography.uiSize * 17 ? ccText("Search", "搜索") : label,
@@ -25,7 +25,7 @@ struct CenterSearch: View {
                 .frame(maxWidth: .infinity)
             if model.searchText.isEmpty {
                 Button { request += 1 } label: {
-                    Text("⌘F").desktopUIFont(.caption).foregroundStyle(.secondary)
+                    Text("⌘F").desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(label)
@@ -34,7 +34,7 @@ struct CenterSearch: View {
                 DesktopClearSearch(text: Binding(get: { model.searchText }, set: model.search)) { request += 1 }
             }
         }
-        .frame(minHeight: 25 + max(0, typography.uiSize - 13))
+        .desktopUIFont(.sidebar)
         .desktopInput(.search)
         .onChange(of: focusToken, initial: true) { _, token in
             if token != 0 { request += 1 }
@@ -73,8 +73,12 @@ struct CenterSearchEditor: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         field.isEnabled = context.environment.isEnabled
-        field.font = .systemFont(ofSize: context.environment.desktopTypography.uiSize)
-        field.placeholderString = placeholder
+        let palette = context.environment.desktopPalette
+        field.font = .systemFont(ofSize: context.environment.desktopTypography.pointSize(for: .sidebar))
+        field.textColor = NSColor((field.isEnabled ? palette.text : palette.secondary).color)
+        field.placeholderAttributedString = NSAttributedString(
+            string: placeholder, attributes: [.foregroundColor: NSColor(palette.secondary.color)]
+        )
         field.setAccessibilityLabel(label)
         if field.stringValue != text, !coordinator.composing(field) {
             field.stringValue = text
