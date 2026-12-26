@@ -73,6 +73,25 @@ struct WorkspaceEntryCoverageTests {
         }
     }
 
+    @Test func everyComponentActionRejectsARevokedCallerBeforeDispatch() async throws {
+        let operations = try #require(inventory().branches["manage"])
+        try await WorkspaceSessionTests.isolated { app, service in
+            let peer = try await service.pair(code: service.host.createInvite(), name: "Same name")
+            let other = try await service.pair(code: service.host.createInvite(), name: "Same name")
+            _ = try await service.revoke(peer.deviceID, deviceID: other.deviceID)
+            let before = await service.store.snapshot()
+            for action in operations {
+                let body = try AppJSON.encoder().encode(["action": action, "device": other.deviceID.uuidString])
+                let result = try await WorkspaceSessionTests.send(app, .POST, "/api/v1/components/manage",
+                                                               token: peer.token, body: body)
+                #expect(result.status == .unauthorized, "Revoked caller was not rejected for \(action)")
+            }
+            let after = await service.store.snapshot()
+            #expect(before.app.revision == after.app.revision)
+            #expect(before.contextRevision == after.contextRevision)
+        }
+    }
+
     // Multiplexed routes have no independent Vapor paths. Compare the actual
     // action selectors, including the dataset fallback and non-switch branches.
     private func actions(_ code: String) -> Set<String> {
@@ -151,7 +170,9 @@ struct WorkspaceEntryCoverageTests {
         var links = [String]()
         for case let file as URL in files where file.pathExtension == "swift" {
             let text = try String(contentsOf: file, encoding: .utf8)
-            if text.contains("isLocalMode") { local.insert(file.deletingPathExtension().lastPathComponent) }
+            if text.contains("isLocalMode") || text.contains("isLoopback") || text.contains(".mode.isLocal") {
+                local.insert(file.deletingPathExtension().lastPathComponent)
+            }
             for item in text.matches(of: /\.onOpenURL\s*\{/) {
                 let handler = text[item.range.upperBound...].prefix(300)
                 links.append(try #require(handler.firstMatch(of: /(\w+)\.link\(/)).1.description)

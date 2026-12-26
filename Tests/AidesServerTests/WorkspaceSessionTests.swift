@@ -9,7 +9,10 @@ struct WorkspaceSessionTests {
     static func isolated(_ body: (Application, AidesService) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let service = try await AidesService(host: Host(environment: ["AIDES_DATA_DIR": root.path]))
+        let service = try await AidesService(host: Host(environment: [
+            "AIDES_DATA_DIR": root.appending(path: "workspace").path,
+            "AIDES_MODEL_CACHE_DIR": root.appending(path: "models").path
+        ]))
         let app = try await Application.make(.testing)
         do {
             configureRoutes(app, service: service)
@@ -141,6 +144,64 @@ struct WorkspaceSessionTests {
             #expect(conflict.status == .conflict)
             let valid = try await Self.send(app, .GET, "/api/v1/state", token: other.token)
             #expect(valid.status == .ok)
+        }
+    }
+
+    @Test func searchAndDetailsReflectPeerChangesAndForget() async throws {
+        try await Self.isolated { app, service in
+            let a = try await service.pair(code: service.host.createInvite(), name: "Same name")
+            let b = try await service.pair(code: service.host.createInvite(), name: "Same name")
+            let c = try await service.pair(code: service.host.createInvite(), name: "Same name")
+            let area = UUID()
+            let details = AreaDetails(id: area, name: "Work", icon: .book, tint: .blue)
+            _ = try await service.createArea(details, deviceID: c.deviceID)
+            let state = await service.store.snapshot()
+            let draft = OptionsRequest(Chat(title: "Home", role: .task))
+            let search = WorkspaceSearchRequest(workspace: try #require(state.workspaceID), draft: draft,
+                                                query: "Briefing", kind: .memory)
+            let query = try AppJSON.encoder().encode(search)
+            let path = "/api/v1/context/"
+            func post(_ operation: String, _ input: Data, _ client: PairingResult) async throws -> Response {
+                try await Self.send(app, .POST, path + operation, token: client.token, body: input)
+            }
+            func read<T: Decodable>(_ response: Response, as: T.Type) throws -> T {
+                #expect(response.status == .ok)
+                return try AppJSON.decoder().decode(T.self, from: #require(response.body.data))
+            }
+            for (creator, editor) in [(a, b), (b, a)] {
+                let initial = try await read(Self.send(app, .GET, path + "memory", token: creator.token),
+                                             as: MemorySettings.self)
+                let note = ContextNote(scope: .area(area), value: "Briefing on Friday")
+                let create = try AppJSON.encoder().encode(MemoryEdit(initial.revision, .save(note)))
+                let created = try await read(post("memory", create, creator), as: MemorySettings.self)
+                var change = try #require(created.notes.first { $0.id == note.id })
+                change.value = "Briefing on Monday"
+                let update = try AppJSON.encoder().encode(MemoryEdit(created.revision, .save(change)))
+                let saved = try await read(post("memory", update, editor), as: MemorySettings.self)
+                #expect(saved.revision == initial.revision + 2)
+                let first = try await read(post("search", query, c), as: WorkspaceSearchPage.self)
+                let locator = try #require(first.hits.first?.source)
+                #expect(locator.area == area && locator.id == note.id)
+                let preview = try AppJSON.encoder().encode(WorkspacePreviewRequest(draft: draft, source: locator))
+                let endpoint = "preview/\(locator.id)/\(locator.version)"
+                for client in [a, b, c] {
+                    let page = try await read(post("search", query, client), as: WorkspaceSearchPage.self)
+                    #expect(page.total == 1 && page.hits == first.hits)
+                    let evidence = try await read(post(endpoint, preview, client), as: ContextEvidence.self)
+                    #expect(evidence.text == change.value)
+                    let stale = try await post("memory", update, client)
+                    #expect(stale.status == .conflict)
+                }
+                let forget = try AppJSON.encoder().encode(MemoryEdit(saved.revision, .forget(note.id)))
+                let removed = try await read(post("memory", forget, c), as: MemorySettings.self)
+                #expect(removed.revision == saved.revision + 1)
+                for client in [a, b, c] {
+                    let page = try await read(post("search", query, client), as: WorkspaceSearchPage.self)
+                    #expect(page.total == 0 && page.hits.isEmpty)
+                    let unavailable = try await post(endpoint, preview, client)
+                    #expect(unavailable.status == .conflict)
+                }
+            }
         }
     }
 }
