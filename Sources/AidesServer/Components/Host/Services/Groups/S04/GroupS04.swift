@@ -10,6 +10,24 @@ actor ConfluenceGate {
     private var writes = Set<String>()
     private var pauses = [UUID:ContinuousClock.Instant]()
 
+    // A failed or uncertain POST must never reuse a parent-page approval.
+    // Keep only opaque digests with bounded lifetimes. A host restart fails closed.
+    private var reviews = [String:(fingerprint:String,expiry:ContinuousClock.Instant)]()
+
+    func issue(_ fingerprint: String, now: ContinuousClock.Instant = .now) throws -> String {
+        reviews = reviews.filter { $0.value.expiry > now }
+        guard reviews.count < 1024 else { throw ComponentAdapterError.limit }
+        let token = try TaskBasis.fingerprint([UUID().uuidString,fingerprint])
+        reviews[token] = (fingerprint,now + .seconds(600))
+        return token
+    }
+
+    func consume(_ token: String, matching fingerprint: String, now: ContinuousClock.Instant = .now) throws {
+        guard let entry = reviews[token], entry.expiry > now, entry.fingerprint == fingerprint
+        else { throw ComponentAdapterError.conflict }
+        reviews[token] = nil
+    }
+
     func commit(_ api: ConfluenceAPI, space: ConfluenceAPI.Space) async throws -> CJ {
         let key = api.scope.cloud + "." + api.scope.id
         guard writes.insert(key).inserted else { throw ComponentAdapterError.conflict }
@@ -87,9 +105,16 @@ enum GroupS04: ServiceAdapter {
                 throw retry
             }
         }
+        return try await run(api)
+    }
+
+    static func run(_ api: ConfluenceAPI) async throws -> CJ {
+        let scope = api.scope
+        let gate = ConfluenceGate.shared
+        let reading = !["save","publish","update"].contains(scope.operation)
         do {
             let space = try await api.authorize()
-            switch route.operation {
+            switch scope.operation {
             case "tree","search","recent": return try await api.listing(space)
             case "detail","draft","diff": return try await api.detail(space)
             case "review": return try await api.preview(space)
@@ -97,10 +122,10 @@ enum GroupS04: ServiceAdapter {
             }
         } catch is ConfluenceMissing { throw ComponentAdapterError.denied }
         catch let retry as ConfluenceRetry {
-            guard route.action == "read" else { throw ComponentAdapterError.unavailable }
+            guard reading else { throw ComponentAdapterError.unavailable }
             return .object(["status":.string("rateLimited"),"resource":.string(scope.resource),
                             "items":.array([]),"retryAfter":.int(retry.seconds)])
-        } catch let error as ServiceTransportError where route.action == "read" && [.connection,.timeout].contains(error) {
+        } catch let error as ServiceTransportError where reading && [.connection,.timeout].contains(error) {
             return .object(["status":.string("offline"),"resource":.string(scope.resource),"items":.array([])])
         }
     }

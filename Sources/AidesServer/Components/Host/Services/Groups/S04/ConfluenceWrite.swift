@@ -50,7 +50,7 @@ extension ConfluenceAPI {
 
     func review(_ space: Space) async throws -> Review {
         let publish = scope.mode == "publish"
-        let page = try await fetch(scope.id,state:publish ? "draft" : "current",content:scope.mode != "save")
+        let page = try await checked(scope.id,draft:publish,content:scope.mode != "save")
         let chain = try await ancestors(page)
         if publish {
             guard page.id != scope.root, page.author == scope.subject, page.version == 1,
@@ -77,7 +77,7 @@ extension ConfluenceAPI {
         let check = try await review(space)
         var fields = row(check.page,space:space)
         fields["visibility"] = .string(check.visibility)
-        fields["review"] = .string(check.fingerprint)
+        fields["review"] = .string(try await ConfluenceGate.shared.issue(check.fingerprint))
         return result(space,rows:[.object(fields)])
     }
 
@@ -87,7 +87,7 @@ extension ConfluenceAPI {
         let page = live.page
         let draft = SyncDraft(id:page.id,baseVersion:scope.text("version"),content:scope.input)
         try draft.compare(remote:.object(["id":.string(page.id)]),version:String(page.version)).requireUnchanged()
-        guard live.fingerprint == scope.text("review"), live.visibility == scope.text("visibility")
+        guard live.visibility == scope.text("visibility")
         else { throw ComponentAdapterError.conflict }
         let title = scope.text("title"), body = scope.text("body")
         let creating = scope.mode == "save"
@@ -100,6 +100,7 @@ extension ConfluenceAPI {
             data["spaceId"] = .string(scope.space)
             data["parentId"] = .string(page.id)
             data["body"] = try ConfluenceDocument.body(body)
+            try await ConfluenceGate.shared.consume(scope.text("review"),matching:live.fingerprint)
             reply = try await send(.post(.object(data)),path,[])
         } else {
             guard title == page.title, let document = page.body else { throw ComponentAdapterError.conflict }
@@ -113,6 +114,7 @@ extension ConfluenceAPI {
             } else {
                 data["body"] = try ConfluenceDocument.body(body,appendTo:document)
             }
+            try await ConfluenceGate.shared.consume(scope.text("review"),matching:live.fingerprint)
             reply = try await send(.replace(.object(data)),path + [page.id],[])
         }
         guard let id = reply["id"]?.stringValue, creating ? id != page.id : id == page.id,

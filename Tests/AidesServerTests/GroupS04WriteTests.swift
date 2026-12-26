@@ -80,6 +80,7 @@ struct GroupS04WriteTests {
         let output = try await save.commit(save.authorize())
         #expect(output["items"]?.list.first?["state"] == .string("draft"))
         #expect(await service.writes.count == 1)
+        await #expect(throws:ComponentAdapterError.conflict) { try await save.commit(F.range) }
         var approved = try await service.review("publish",id:"55")
         approved["body"] = "Unapproved"
         let changed = try service.api("publish",approved)
@@ -127,6 +128,35 @@ struct GroupS04WriteTests {
         #expect(output["items"]?.list.first?["version"] == .string("3"))
         await #expect(throws:ComponentAdapterError.conflict) { try await api.commit(F.range) }
         #expect(await service.writes.count == 1)
+    }
+
+    @Test func expiresAndRecoversWithoutReplaying() async throws {
+        let gate = ConfluenceGate(), now = ContinuousClock.now
+        let review = try await gate.issue("checked",now:now)
+        await #expect(throws:ComponentAdapterError.conflict) {
+            try await gate.consume(review,matching:"checked",now:now + .seconds(600))
+        }
+        for failure in [ServiceTransportError.connection,.timeout] {
+            let api = ConfluenceAPI(scope:try F.scope("recent")) { _,_,_ in throw failure }
+            let output = try await GroupS04.run(api)
+            #expect(output["status"] == .string("offline") && output["items"] == .array([]))
+        }
+        let blocked = ConfluenceAPI(scope:try F.scope("recent")) { _,_,_ in throw ConfluenceRetry(seconds:10) }
+        #expect(try await GroupS04.run(blocked)["retryAfter"] == .int(10))
+        let recovered = ConfluenceAPI(scope:try F.scope("recent")) { _,path,_ in
+            if path.last == "search" { return F.hits([]) }
+            return try F.discovery(path)
+        }
+        #expect(try await GroupS04.run(recovered)["status"] == .string("empty"))
+    }
+
+    @Test func noBodyRequestedForOutOfScopePage() async throws {
+        let api = ConfluenceAPI(scope:try F.scope("detail",["id":"44"])) { _,path,query in
+            #expect(!query.contains(where:{ $0.name == "body-format" }))
+            if path.last == "ancestors" { return F.hierarchy }
+            return try F.page(parent:"99")
+        }
+        await #expect(throws:ComponentAdapterError.denied) { try await api.detail(F.range) }
     }
 
     @Test func decodeAndPause() async throws {

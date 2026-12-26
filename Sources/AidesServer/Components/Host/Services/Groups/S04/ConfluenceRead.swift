@@ -56,8 +56,13 @@ struct ConfluenceAPI: Sendable {
     }
 
     func checked(_ id: String, draft: Bool = false, content: Bool = true) async throws -> ConfluencePage {
-        let page = try await fetch(id,state:draft ? "draft" : "current",content:content)
-        if page.id != scope.root { _ = try await ancestors(page) }
+        let state = draft ? "draft" : "current"
+        let metadata = try await fetch(id,state:state)
+        if id != scope.root { _ = try await ancestors(metadata) }
+        guard content else { return metadata }
+        let page = try await fetch(id,state:state,content:true)
+        guard page.parent == metadata.parent, page.version == metadata.version else { throw ComponentAdapterError.conflict }
+        if id != scope.root { _ = try await ancestors(page) }
         return page
     }
 
@@ -90,7 +95,7 @@ struct ConfluenceAPI: Sendable {
         guard version < page.version else { throw ComponentAdapterError.invalid }
         let prior = try await fetch(scope.id,state:"historical",version:version,content:true)
         guard prior.parent == page.parent, let old = prior.body, let current = page.body,
-              try await fetch(scope.id).version == page.version else { throw ComponentAdapterError.conflict }
+              try await checked(scope.id,content:false).version == page.version else { throw ComponentAdapterError.conflict }
         if scope.operation == "diff" {
             var fields = row(page,space:space)
             fields["changes"] = .string(current.changes(from:old))
