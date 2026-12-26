@@ -11,7 +11,7 @@ struct ServiceSourceTests {
             let source = try #require(ComponentServiceSource.source(id))
             #expect(ComponentServiceSource.reserves(source.origin.uppercased() + ".:443/path"))
             #expect(!ComponentServiceSource.reserves(source.origin + ".example.org"))
-            #expect(!ComponentOAuthService.required(entry:id, declaration:id, origin:source.origin))
+            #expect(ComponentOAuthService.required(entry:id, declaration:id, origin:source.origin) == (source.method == "oauth"))
             #expect(source.bound == ["wordpress","homeassistant","homehistory","paperless","immich"].contains(id))
         }
         #expect(ComponentServiceSource.source("ZOTERO") == nil)
@@ -176,8 +176,12 @@ struct ServiceIdentityProbeTests {
 
 extension ServiceSourceTests {
     @Test func sharedOAuthAuthoritiesStillRequireDedicatedProducts() {
-        for product in ["outlookcalendar","mstodo","onenote","outlookcalendaragent","mstodoagent","onenoteagent"] {
+        for product in ["outlookcalendar","mstodo","onenote"] {
             #expect(HostAccount.sharedOAuthOrigin(entry:product,declaration:product,origin:OutlookOAuth.origin))
+            let alias = product + "agent"
+            #expect(!HostAccount.sharedOAuthOrigin(entry:alias,declaration:alias,origin:OutlookOAuth.origin))
+            #expect(!ComponentOAuthService.matches(entry:alias,declaration:alias,origin:OutlookOAuth.origin))
+            #expect(ComponentOAuthService.required(entry:alias,declaration:alias,origin:OutlookOAuth.origin))
             #expect(!HostAccount.sharedOAuthOrigin(entry:product,declaration:"outlook",origin:OutlookOAuth.origin))
             #expect(!HostAccount.sharedOAuthOrigin(entry:product,declaration:product,origin:OutlookOAuth.origin + ":443"))
         }

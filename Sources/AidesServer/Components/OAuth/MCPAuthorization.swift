@@ -47,8 +47,7 @@ struct MCPAuthorization: Sendable, Equatable {
          review: Review? = nil, instance: Instance? = nil) throws {
         guard !scopes.isEmpty, Set(scopes.values).count == scopes.count,
               scopes.values.allSatisfy(Self.validScope), !issuer.hasSuffix("/"),
-              !resource.hasSuffix("/"), authorize != token,
-              !ComponentOAuthService.required(entry:id,declaration:id,origin:resource)
+              !resource.hasSuffix("/"), authorize != token
         else { throw ComponentAdapterError.invalid }
         if let review {
             guard review.repositoryID > 0, PackageContract.validID(review.component)
@@ -56,6 +55,8 @@ struct MCPAuthorization: Sendable, Equatable {
         }
         let server = try ServiceEndpoint(bound:resource,privateNetwork:instance?.privateNetwork ?? false)
         if let instance {
+            guard !ComponentOAuthService.required(entry:"",declaration:"",origin:resource),
+                  !ComponentServiceSource.reserves(resource) else { throw ComponentAdapterError.invalid }
             // This is the only bound MCP service. The main /api/mcp URL is
             // deliberately not interchangeable with its Device control URL.
             guard id == "homeassistant", issuer == instance.base, resource == instance.base + "/api/mcp/assist",
@@ -66,6 +67,9 @@ struct MCPAuthorization: Sendable, Equatable {
         } else {
             guard id != "homeassistant", server.authority == server.host else { throw ComponentAdapterError.invalid }
             origin = "https://" + server.host
+            if ComponentOAuthService.required(entry:id,declaration:id,origin:resource) {
+                guard ComponentOAuthService.mcpOrigins[id] == origin else { throw ComponentAdapterError.invalid }
+            }
             instanceRoot = nil
         }
         pins = Pins(id:id,resource:resource,issuer:issuer,authorize:authorize,token:token,revoke:revoke,
