@@ -5,7 +5,7 @@ import Testing
 
 private actor TraktFixture {
     static let user = "12345678-aaaa-4bbb-bccc-123456789abc"
-    static let settings = #"{"user":{"ids":{"uuid":"12345678-aaaa-4bbb-bccc-123456789abc"},"vip":false},"limits":{"watchlist":{"item_count":50}}}"#
+    static let settings = #"{"user":{"ids":{"trakt":734,"uuid":"12345678-aaaa-4bbb-bccc-123456789abc"},"vip":false},"limits":{"watchlist":{"item_count":50}}}"#
     static let film = #"{"title":"Echo","year":1980,"runtime":120,"ids":{"trakt":31},"released":"1980-01-12"}"#
     static let other = #"{"title":"Echo","year":2024,"runtime":null,"ids":{"trakt":32}}"#
     static let first = #"{"type":"episode","id":9007199254740992,"watched_at":"2021-02-01T01:00:00Z","show":{"title":"North","ids":{"trakt":73}},"episode":{"ids":{"trakt":88},"season":0,"number":1,"title":"Ice"}}"#
@@ -128,6 +128,32 @@ struct EcoN13ServiceTests {
         await #expect(throws: (any Error).self) { try await second.write("add", input) }
         #expect(await broken.writes == 1)
         #expect(await broken.finished())
+    }
+
+    @Test func listOwnerMustMatchCurrentSettingsEvenWithSameVisibleName() async throws {
+        let own = #"{"name":"Weekend","ids":{"trakt":8},"user":{"deleted":false,"ids":{"trakt":734}}}"#
+        let foreign = #"{"name":"Weekend","ids":{"trakt":8},"user":{"deleted":false,"ids":{"trakt":444}}}"#
+        let api = Fixture([.init("users/me/lists/8",own),
+            .init("users/me/lists/8/items/movie", #"[{"type":"movie","movie":\#(Fixture.film)}]"#),
+            .init("users/me/lists/8",foreign)]).api()
+        let input = CJ.object(["query":.string("8"),"kind":.string("movie")])
+        let result = try await api.read("listitems",input,caller:"view")
+        #expect(result["items"]?.arrayValue?.first?["year"] == .int(1980))
+        await #expect(throws: (any Error).self) { try await api.read("listitems",input,caller:"view") }
+    }
+
+    @Test func unreleasedEpisodesCannotBeMarked() async throws {
+        let data: [Fixture.Step] = [
+            .init("shows/73/seasons/1/episodes/1",#"{"ids":{"trakt":8},"season":1,"number":1,"first_aired":"2099-01-01T00:00:00Z"}"#),
+            .init("sync/watchlist/episodes","[]"),.init("sync/ratings/episodes","[]"),.init("sync/history/episodes/8","[]")
+        ]
+        let fixture = Fixture(data + data)
+        let api = fixture.api()
+        var input = try await api.detail(.init("episode:73:1:1"))
+        input["mode"] = .string("first")
+        await #expect(throws: (any Error).self) { try await api.write("watched",.object(input)) }
+        #expect(await fixture.finished())
+        #expect(await fixture.writes == 0)
     }
 
     @Test func accountAndPaginationFailuresNeverBecomeEmptyPages() async throws {

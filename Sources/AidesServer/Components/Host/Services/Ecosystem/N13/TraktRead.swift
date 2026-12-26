@@ -48,12 +48,20 @@ extension TraktAPI {
         return fields
     }
 
-    private func listPath(_ list: String, kind: String) async throws -> [String] {
+    /// The settings object carries the private UUID. A list embeds only the
+    /// owner's numeric Trakt ID. Compare it to the same live settings record.
+    private func owned(_ list: CJ, settings: CJ) throws -> Bool {
+        guard let owner = list["user"], owner["deleted"] == .bool(false),
+              let user = settings["user"] else { throw ComponentAdapterError.denied }
+        return try Self.id(owner) == Self.id(user)
+    }
+
+    private func listPath(_ list: String, kind: String, settings: CJ) async throws -> [String] {
         guard !list.isEmpty else { return ["sync","watchlist",kind + "s"] }
         _ = try Self.number(list)
         let root = ["users","me","lists",list]
         let record = try await get(root)
-        guard try Self.id(record) == list, record["user"]?["ids"]?["uuid"] == .string(subject)
+        guard try Self.id(record) == list, try owned(record, settings: settings)
         else { throw ComponentAdapterError.denied }
         return root + ["items", kind]
     }
@@ -99,7 +107,7 @@ extension TraktAPI {
         if operation == "lists" {
             let response = try await page(["users","me","lists"], number: number)
             return Self.result(try response.rows.map { row in
-                guard row["user"]?["ids"]?["uuid"] == .string(subject) else { throw ComponentAdapterError.denied }
+                guard try owned(row, settings: current) else { throw ComponentAdapterError.denied }
                 return .object(["id": .string(try Self.id(row)), "title": .string(try row.field("name")),
                                 "privacy": .string(try row.field("privacy"))])
             }, next: response.next)
@@ -126,11 +134,11 @@ extension TraktAPI {
         case "shortlist":
             guard kind == "movie" else { throw Self.invalid }
             minutes = try Self.number(input["minutes"]?.stringValue, range: 1...600)
-            source = try await listPath(input["list"]?.stringValue ?? "", kind: kind)
+            source = try await listPath(input["list"]?.stringValue ?? "", kind: kind, settings: current)
         case "listitems":
-            let list = try input.field("list")
+            let list = try input.field("query")
             guard !list.isEmpty, kind != "episode" else { throw Self.invalid }
-            source = try await listPath(list, kind: kind)
+            source = try await listPath(list, kind: kind, settings: current)
         default: throw ComponentAdapterError.denied
         }
         let response = try await page(source, number: number, extra: extra)

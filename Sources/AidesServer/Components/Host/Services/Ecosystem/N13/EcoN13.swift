@@ -17,7 +17,7 @@ enum EcoN13: ServiceAdapter {
         let target: Set<String> = ["key","title","version"]
         return [
             route("watchlist", ["kind","page"]), route("shortlist", ["minutes","page","list"]),
-            route("lists", ["page"]), route("listitems", ["list","kind","page"]),
+            route("lists", ["page"]), route("listitems", ["query","kind","page"]),
             route("search", ["kind","query","year","page"]), route("detail", ["query"]),
             route("ratings", ["kind","page"]), route("history", ["kind","page"]),
             route("upnext", ["page"]), route("episodes", ["query","season","page"]), route("limits", []),
