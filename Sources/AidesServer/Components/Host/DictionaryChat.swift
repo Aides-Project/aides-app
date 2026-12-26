@@ -36,3 +36,41 @@ enum DictionaryChat {
         return SourceLocation(binding.id, version: binding.version, position: "operation/lookup/-1/" + digest)
     }
 }
+
+extension ComponentInvocation {
+    /// This is the only path from the raw agent lookup to a card. Store
+    /// the minimal projection in the live attempt, never in an agent receipt.
+    func stageDictionaryResult(_ result: CJ, host: AppleHost?) async throws -> CJ {
+        guard case .agent(let request) = source, let attempt = request.attemptID,
+              device == request.deviceID, host?.source.device == device,
+              host?.route.profile == DictionaryChat.profile, host?.route.operation == "lookup",
+              let key = payload["actionKey"]?.stringValue else { throw ComponentAdapterError.denied }
+        try DictionaryChat.validate(result)
+        let task = request.taskID
+        let location = try DictionaryChat.location(binding: binding, key: key)
+        let staged = try await store.update { state -> UUID in
+            _ = try gateway.policy.scope(for: request, in: state)
+            guard state.context.requests[task]?.attemptID == attempt else { throw ComponentAdapterError.denied }
+            let card = try ChatCardRecord(state: state, request: request, source: location, operation: "lookup",
+                result: result, partial: false, dictionaryActionKey: key)
+            var items = state.context.pendingChatCards[task] ?? []
+            items.removeAll { $0.attempt != attempt || $0.source == location }
+            guard items.count < 18 else { throw ComponentAdapterError.limit }
+            items.append(card)
+            state.context.pendingChatCards[task] = items
+            return card.card.id
+        }
+        // A stalled attempt (e.g. waiting on another operation's approval)
+        // must not retain a pending definition indefinitely.
+        Task { [weak store] in
+            do { try await Task.sleep(for: .seconds(300)) } catch { return }
+            guard let store, await store.snapshot().context.pendingChatCards[task]?.contains(where: {
+                $0.card.id == staged
+            }) == true else { return }
+            try? await store.update { state in
+                state.context.pendingChatCards[task]?.removeAll { $0.card.id == staged }
+            }
+        }
+        return DictionaryChat.notice
+    }
+}

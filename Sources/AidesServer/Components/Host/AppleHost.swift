@@ -105,6 +105,12 @@ struct AppleHost: Sendable {
         self.route = route
         source = try Self.selection(op, caller:call.source.name, binding:call.binding, settings:call.settings,
                                     state:state, cloud:cloud, target:target)
+        // The explicitly selected View can still address a connected Mac.
+        // An agent must never relay a system definition to another device.
+        if route.profile == DictionaryChat.profile, case .agent(let request) = call.source {
+            guard source.device == call.device, call.device == request.deviceID,
+                  route.operation == "lookup", readOnly else { throw denied }
+        }
     }
 
     /// The bound installation and participant identities are checked on every

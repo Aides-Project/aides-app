@@ -167,7 +167,8 @@ struct AppleDictionaryAdapter: AppleServiceAdapter {
         guard call.profile == profile, call.operation == "lookup", !call.authorization, !call.mutation,
               AppleRoute.resolve(profile: profile, operation: call.operation)?.callers.contains(call.caller) == true
         else { throw AppleFailure.invalid }
-        guard call.resource == resource(call) else { throw AppleFailure.unauthorized }
+        guard call.resource == resource(call), call.caller != "agent" || call.origin == call.target
+        else { throw AppleFailure.unauthorized }
         let query = try AppleDictionaryQuery(call.input)
         try await request.check()
         let result = try await reader.read(query, expires: request.expires)

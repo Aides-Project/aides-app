@@ -10,11 +10,11 @@ struct AppleDictionaryAdapterTests {
     private let adapter = AppleDictionaryAdapter(reader: AppleDictionaryReader(define: { _, _ in "水果" }))
 
     private func call(resource: String = "", selection: Bool = false,
-                      target: UUID? = nil, generation: UUID? = nil, installation: UUID? = nil,
+                      origin: UUID? = nil, target: UUID? = nil, generation: UUID? = nil, installation: UUID? = nil,
                       area: UUID? = nil, workspace: UUID? = nil, binding: UUID? = nil,
                       caller: String = "view", operation: String = "lookup",
                       mutation: Bool = false, component: String = "sample") -> AppleInvocation {
-        .init(workspace: workspace ?? self.workspace, origin: UUID(), host: nil, approver: nil,
+        .init(workspace: workspace ?? self.workspace, origin: origin ?? self.target, host: nil, approver: nil,
               target: target ?? self.target, area: area ?? self.area, project: nil, component: component,
               installation: installation ?? self.installation, binding: binding ?? self.binding,
               generation: generation ?? self.generation, resource: resource,
@@ -45,6 +45,16 @@ struct AppleDictionaryAdapterTests {
             let request = AppleServiceRequest(invocation: invocation, expires: .distantFuture, validate: {})
             await #expect(throws: AppleFailure.invalid) { try await adapter.execute(request) }
         }
+    }
+
+    @Test func agentLookupCannotRelayToAnotherDevice() async throws {
+        let id = try await select().resourceID
+        let remote = call(resource: id, origin: UUID(), caller: "agent")
+        let request = AppleServiceRequest(invocation: remote, expires: .distantFuture, validate: {})
+        await #expect(throws: AppleFailure.unauthorized) { try await adapter.execute(request) }
+        let explicit = call(resource: id, origin: UUID(), caller: "view")
+        let result = try await adapter.execute(.init(invocation: explicit, expires: .distantFuture, validate: {}))
+        #expect(result["definition"] == .string("水果"))
     }
 
     @Test func sourceCannotBeReplayedInAnotherScope() async throws {
