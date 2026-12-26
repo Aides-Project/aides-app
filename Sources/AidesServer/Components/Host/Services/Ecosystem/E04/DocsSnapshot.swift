@@ -108,6 +108,10 @@ struct DocsSnapshot {
             items.append(item)
         }
         let next = offset + items.count
+        if next < matches.count, var last = items.last?.objectValue {
+            last["next"] = .int(next)
+            items[items.count - 1] = .object(last)
+        }
         return .object(["id":.string(id),"title":.string(title),"items":.array(items),
                         "next":.int(next < matches.count ? next : 0)])
     }
