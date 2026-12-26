@@ -1628,7 +1628,9 @@ struct ComponentPanel: View {
                     }
                     form.result = visible
                     comparisonApproval = form.actionID == "compare" ? approval : nil
-                    if comparison != nil || serviceLinks?.links.source == .zoom || serviceLinks?.links.source == .sec { return }
+                    // A new list request can replace the selected row and its
+                    // one-shot button. Keep it after a read, refresh after a write.
+                    if comparison != nil || serviceLinks?.links.readOnly == true { return }
                     rememberAppleWrite()
                 }
                 // Loading an editor or staging an attachment changes only its

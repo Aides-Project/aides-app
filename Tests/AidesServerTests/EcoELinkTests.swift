@@ -18,6 +18,17 @@ struct EcoELinkTests {
         .object(["id": .string(id), "link": .string(link)])
     }
 
+    @Test func onlyReadHandoffsKeepTheCurrentList() {
+        let read = ServiceLinks(operation: operation("toggl"),
+            result: result("42-0", "https://track.toggl.com/timer"), resources: ["42-0"])
+        let write: Value = .object(["id":.string("copy"), "execution":.object([
+            "adapter":.string("host"), "capability":.string("service"), "version":.number(1),
+            "action":.string("create"), "profile":.object(["id":.string("canva")])])])
+        let copy = ServiceLinks(operation: write, result: result("DEXAMPLE123", "https://www.canva.com/d/abc"))
+        #expect(read?.readOnly == true)
+        #expect(copy?.readOnly == false)
+    }
+
     @Test func googleBindsBothTheCalendarAndEventWithoutAliasesOrExtras() {
         let op = operation("googlecalendar")
         let calendar = "Team+Home@group.calendar.google.com"
@@ -50,6 +61,35 @@ struct EcoELinkTests {
         for bad in [operation("googlecalendaragent"), operation("googlecalendar", id:"detail"),
                     operation("googlecalendar", caller:"agent"), operation("googlecalendar", connection:"gmail")] {
             #expect(ServiceLinks(operation: bad, result: reply, resources: [calendar]) == nil)
+        }
+    }
+
+    @Test func outlookUsesOnlyTheVerifiedTenantAndExactlyEncodedEvent() {
+        let op = operation("outlookcalendar")
+        let owner = "9188040d-6c67-4c5b-b112-36a304b66dad:user"
+        let staff = "11111111-2222-3333-4444-555555555555:user"
+        let event = "AAM-123_==", calendar = "AAM-cal-9=="
+        func links(_ link: String) -> ServiceLinks? {
+            ServiceLinks(operation: op, result: result(event, link), resources: [calendar])
+        }
+        #expect(ServiceLinks.privateOutput(op))
+        for (root, expected, other) in [("https://outlook.live.com", owner, staff),
+                                         ("https://outlook.office365.com", staff, owner)] {
+            let link = root + "/calendar/item/AAM-123_%3D%3D"
+            let accepted = links(link)
+            #expect(accepted?.matches(resource:calendar) == true)
+            #expect(accepted?.matches(resource:"AAM-cal-8==") == false)
+            #expect(accepted?.matchesOutlook(subject:expected) == true)
+            #expect(accepted?.matchesOutlook(subject:other) == false)
+            #expect(accepted?.matchesOutlook(subject:"oauth") == false)
+            #expect(accepted?.matchesOutlook(subject:nil) == false)
+            #expect(accepted?.matchesOutlook(subject:expected + ":extra") == false)
+            for invalid in [link + "?auth=0", link + "#detail", link + "/", link.lowercased(),
+                            root + "/calendar/item/AAM-124_%3D%3D", root + "/calendar/item/" + event,
+                            root + "/owa/?itemid=AAM-123_%3D%3D&exvsurl=1&path=/calendar/item",
+                            root + ".invalid/calendar/item/AAM-123_%3D%3D"] {
+                #expect(links(invalid) == nil)
+            }
         }
     }
 

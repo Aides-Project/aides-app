@@ -42,7 +42,7 @@ struct ComponentServiceLinks {
 
     func destination(column: String, item: ComponentJSON, index: Int) -> ComponentDestination? {
         switch links.source {
-        case .zoom, .canva, .googleOffice, .googleCalendar, .toggl:
+        case .zoom, .canva, .googleOffice, .googleCalendar, .outlookCalendar, .toggl:
             guard column == "link", links.destinations.indices.contains(index) else { return nil }
             return links.destinations[index]
         case .sec:
@@ -90,6 +90,7 @@ struct ServiceLinkButton: View {
     private var label: String {
         switch context.links.source {
         case .googleCalendar: L10n.text("Open event in Google Calendar…")
+        case .outlookCalendar: L10n.text("Open event in Outlook…")
         case .toggl: L10n.text("Go to my Toggl timer…")
         case .zoom: L10n.text("Open Zoom meeting…")
         case .canva: L10n.text("Open in Canva…")
@@ -102,7 +103,7 @@ struct ServiceLinkButton: View {
         switch context.links.source {
         case .toggl:
             L10n.text("This opens the timer for the account signed in to Toggl in your browser. Check that account before making changes.")
-        case .googleCalendar:
+        case .googleCalendar, .outlookCalendar:
             L10n.text("Check the account signed in to your browser before viewing this calendar event.")
         default: L10n.text("The site may track your visit.")
         }
