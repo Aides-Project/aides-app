@@ -214,9 +214,17 @@ extension ComponentInvocation {
             else { throw ComponentAdapterError.denied }
             required = try DataPurposePolicy.modelPurposes(basis)
             selection = required
-        case .page:
-            required = [.display]
-            selection = [.display, .index, .vector]
+        case .page(let page):
+            // File export is an approved, user-directed copy. Neither a
+            // routine page read nor a widget receives persistent use.
+            if WorkspaceOffice.isExport(operation,binding:binding) {
+                guard page.kind == .view else { throw ComponentAdapterError.denied }
+                required = [.display, .storage]
+                selection = required
+            } else {
+                required = [.display]
+                selection = [.display, .index, .vector]
+            }
         case .rule:
             required = [.automation, .storage]
             selection = [.display, .automation, .storage, .index, .vector]
