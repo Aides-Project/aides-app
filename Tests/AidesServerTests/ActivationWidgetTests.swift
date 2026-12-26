@@ -6,6 +6,66 @@ import Testing
 
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["AIDES_PILOT_PACKS"] != nil))
 struct ActivationWidgetTests {
+    @Test func pairedReadersCanOnlyLoadTheAgendaAfterPlacement() async throws {
+        let w = try await LegacyCalendarFixture(joined: false)
+        defer { w.f.cleanup() }
+        let initial = try await w.call("catalog", ["area": .id(w.area)])
+        let package = try #require(initial["installations"]?.list.first { $0["id"] == .id(w.installation) })
+        var request: [String: CJ] = [
+            "activationVersion": .int(1), "workspaceID": try #require(initial["workspaceID"]),
+            "area": .id(w.area), "installation": .id(w.installation),
+            "generation": try #require(package["generation"]), "version": .string("1.3.0"),
+            "presentationVersions": .array(NativePresentation.supported.map(CJ.int)), "intent": .object([:])
+        ]
+        let preview = try await w.call("activationPreview", request)
+        request["digest"] = try #require(preview["digest"])
+        request["requestID"] = .id(UUID())
+        try await w.call("activate", request)
+        let ready = await w.f.service.store.snapshot()
+        let card = try #require(ready.bindings?.first { $0.kind == .widget })
+        let revision = try #require(ready.components.widgetRevision)
+        let page: [String: CJ] = ["area": .id(w.area), "binding": .id(card.id), "version": .int(card.version),
+                                  "presentationVersion": .int(4)]
+        func read() -> [String: CJ] {
+            var fields = page
+            fields["requestID"] = .id(UUID())
+            fields["operation"] = .string("agenda")
+            fields["source"] = .string("week")
+            fields["readOnly"] = .bool(true)
+            fields["input"] = .object([:])
+            return fields
+        }
+        func edit(_ revision: Int, hidden: Bool) -> [String: CJ] {
+            ["area": .id(w.area), "widgetRevision": .int(revision), "items": .array([.object([
+                "id": .id(card.id), "version": .int(card.version), "hidden": .bool(hidden),
+                "size": .string("large"), "name": .string("近期日程")
+            ])])]
+        }
+        for device in [w.f.peer, w.f.owner] {
+            let catalog = try await w.call("catalog", ["area": .id(w.area)], device: device)
+            let item = try #require(catalog["bindings"]?.list.first { $0["id"] == .id(card.id) })
+            #expect(item["enabled"] == .bool(true))
+            #expect(item["widgetLayout"]?["hidden"] == .bool(true))
+            await #expect(throws: (any Error).self) { try await w.call("page", page, device: device) }
+            await #expect(throws: (any Error).self) { try await w.call("invoke", read(), device: device) }
+        }
+        try await w.call("widgetLayout", edit(revision, hidden: false), device: w.f.owner)
+        await #expect(throws: (any Error).self) { try await w.call("widgetLayout", edit(revision, hidden: true)) }
+        let visible = try await w.call("page", page)
+        #expect(visible["page"]?["target"] == .string("calendar"))
+        let result = try await w.call("invoke", read())
+        #expect(result["data"]?["items"] == .array([]))
+
+        try await w.call("widgetLayout", edit(revision + 1, hidden: true))
+        await #expect(throws: (any Error).self) { try await w.call("invoke", read(), device: w.f.owner) }
+        let final = await w.f.service.store.snapshot()
+        #expect(final.components.widgetRevision == revision + 2)
+        #expect(final.components.widgetLayout?[card.id]?["name"] == .string("近期日程"))
+        #expect(final.contextRevision == ready.contextRevision)
+        #expect(final.components.settings == ready.components.settings)
+        #expect(try CJ.encoding(final.bindings) == CJ.encoding(ready.bindings))
+    }
+
     @Test func onlyNewCardsAreInitializedAndInvalidBatchesAreAtomic() async throws {
         let w = try await LegacyCalendarFixture()
         defer { w.f.cleanup() }

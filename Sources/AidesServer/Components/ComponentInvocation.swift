@@ -155,6 +155,10 @@ struct ComponentInvocation: Sendable {
         switch source {
         case .page(let original):
             let page = try state.activeBinding(original.id)
+            // Recheck visibility before dispatch and before delivering joined
+            // reads. Hiding a card does not cancel its existing approval.
+            if page.kind == .widget, reviewer == nil,
+               state.components.widgetLayout?[page.id]?["hidden"] == .bool(true) { throw invalid }
             guard page.generation == original.generation, page.version == payload["version"]?.intValue,
                   try state.pageConnector(page).id == binding.id,
                   let definition = package.definition(page),
