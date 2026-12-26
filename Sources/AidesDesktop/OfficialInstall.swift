@@ -238,9 +238,8 @@ final class OfficialInstallTicket {
         do {
             receipt = try await client.change("install", request, at: review.revision)
         } catch {
-            // Read the actual workspace even when delivery was uncertain. A
-            // concurrent install cannot stand in for this missing receipt.
-            if current(), !Task.isCancelled { await client.refresh(force: true) }
+            // change() already reconciled once on the original lease. A
+            // refreshed catalog cannot stand in for a missing receipt.
             if case ServerError.response(status: 409, message: _) = error { throw OfficialInstallError.changed }
             throw error
         }
