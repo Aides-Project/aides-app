@@ -22,9 +22,8 @@ struct PresentationSelection {
               model.kind.isLocal || (!input.localOnly && input.currentMessage.localOnly != true
                 && !input.history.contains { $0.localOnly == true }) else { return nil }
         if plan.canvasInput == nil, let edits = ProjectEditCandidates.selection(for: plan) { return edits }
-        guard let intent = intent(in: input.currentMessage.text) else { return nil }
-
-        let chinese = intent.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        let visible = intent(in: input.currentMessage.text)
+        guard visible != nil || !plan.trace.sources.isEmpty else { return nil }
         let references = Set(plan.trace.sources.lazy.filter { $0.kind == .reference }.map(\.id))
         let sources = Set(input.blocks.compactMap { block -> String? in
             guard block.kind == .reference, references.contains(block.citation),
@@ -37,6 +36,12 @@ struct PresentationSelection {
                   case .document(_, _, .full) = uses.first else { return false }
             return true
         }
+        // The general exclusion for "what is" should not hide a direct
+        // arithmetic question about one selected table. Match the complete
+        // request using the same narrow grammar as the host calculator.
+        let requestsTotal = fullDocument && VerifiedCSVSum.request(input.currentMessage.text) != nil
+        guard let intent = visible ?? (requestsTotal ? input.currentMessage.text.lowercased() : nil) else { return nil }
+        let chinese = intent.range(of: #"\p{Han}"#, options: .regularExpression) != nil
         let missing = Self(offer: nil, guidance: Self.missing)
         let needsSource = intent.matches(#"账本|帳本|这份汇总|这份允许使用的汇总|这个数据集|\b(ledger|my expenses|my spending|this (?:approved )?(?:summary|dataset))\b"#)
         if needsSource && sources.isEmpty { return missing }
@@ -103,7 +108,7 @@ struct PresentationSelection {
                 kinds.insert("file")
                 rules.append("A file proposal uses source only, for a complete tabular CSV export. Do not claim it was saved.")
             }
-            if fullDocument, VerifiedCSVSum.request(input.currentMessage.text) != nil {
+            if requestsTotal {
                 kinds.insert("citation")
             }
             if !sources.isEmpty, kinds.count > 1 || intent.matches(#"\b(?:cite|citations?|sources?)\b|引用|出处|来源"#) {

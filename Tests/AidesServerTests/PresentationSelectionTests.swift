@@ -95,6 +95,26 @@ struct PresentationSelectionTests {
         #expect(FileAction.intent("Prepare a CSV I can save and save the report to this Mac") == .save)
     }
 
+    @Test func totalQuestionBindsOnlyToCompleteSources() {
+        let model = ModelProfile(name: "Fixture", kind: .mlx, endpoint: "", model: "offline")
+        let question = "What is the sum of minutes?"
+        let location = SourceLocation(UUID())
+        let source = ContextBlock(.reference, citation: "R1", label: "table.csv", text: "day,minutes\nMon,5")
+        let input = ModelContext(applicationInstructions: "System", currentMessage: .init(role: .user, text: question))
+            .including([source], localOnly: true, removalOrder: [])
+        var trace = ContextTrace()
+        trace.sources = [.init(id: "R1", kind: .reference, location: location, label: source.label)]
+        var dependencies = PlanDependencies()
+        dependencies.blocks["R1"] = [.document(location.id, location.version, .full)]
+        var selected = ContextPlan(purpose: .reply, input: input, trace: trace, dependencies: dependencies)
+        selected.selectPresentation(for: model)
+        #expect(selected.presentationOffer?.kinds == ["markdown", "citation"])
+        #expect(selected.presentationOffer?.sources == ["R1"])
+        #expect(!selected.input.applicationInstructions.contains("Mon,5"))
+        #expect(plan(question, sources: true).presentationOffer == nil)
+        #expect(plan(question).presentationOffer == nil)
+    }
+
     @Test func creationGuidanceCoversNewInteractiveNounsWithoutStealingCharts() throws {
         for question in ["Create an interactive counter with one button that adds one to a starting value of zero.",
                          "Build an interactive knitting tutor", "制作一个交互式观星指南"] {
