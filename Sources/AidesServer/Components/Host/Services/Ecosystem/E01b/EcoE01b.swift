@@ -46,8 +46,10 @@ enum EcoE01b: ServiceAdapter {
               request.operation["connection"] == .string(profile), request.localModel == nil, request.mailBasis == nil,
               request.conditional == nil || route.action == "refresh",
               let grant = request.purposeGrant, grant.expiresAt > .now, grant.allowed.isSuperset(of:route.uses),
-              let subject = account.subject.split(separator:":",omittingEmptySubsequences:false).last,
-              account.subject.split(separator:":").count == 2, !subject.isEmpty
+              try session.endpoint().url().absoluteString == OutlookCalendarGraph.base,
+              account.scopes.isSubset(of:["read","write"]), route.scopes.isSubset(of:account.scopes),
+              account.subject.wholeMatch(of:/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[A-Za-z0-9-]{1,128}/) != nil,
+              let subject = account.subject.split(separator:":").last
         else { throw ComponentAdapterError.denied }
         let resource: String
         if route.requiresResource {
@@ -65,16 +67,22 @@ enum EcoE01b: ServiceAdapter {
             request.binding.generation?.uuidString ?? "",String(request.binding.version),resource])
         return .init(resource:resource,binding:key,subject:String(subject),write:account.scopes.contains("write")) {
             command,path,query,link in
+            try await OutlookCalendarGate.shared.check(account.subject)
             let headers = OutlookCalendarGraph.headers
+            let response: ServiceResponse
             if let link {
                 guard case .get = command, let base = link.split(separator:"?",maxSplits:1).first else {
                     throw ServiceTransportError.pagination
                 }
                 var pages = try ServicePagination(initial:session.endpoint().validate(String(base)))
                 // cursor() has already checked the entire original target.
-                return try await session.next(link,pages:&pages,headers:headers) { !$0.isEmpty }
+                response = try await session.next(link,pages:&pages,headers:headers) { !$0.isEmpty }
+            } else {
+                response = try await session.send(command,path:path,query:query,headers:headers)
             }
-            let response = try await session.send(command,path:path,query:query,headers:headers)
+            if [429,503].contains(response.status) {
+                await OutlookCalendarGate.shared.throttle(account.subject,seconds:response.retryAfter ?? 60)
+            }
             if [400,401,403,404,429].contains(response.status) {
                 switch command {
                 case .post,.patch,.delete: session.rejectSpecializedMutation()
@@ -141,7 +149,11 @@ enum EcoE01b: ServiceAdapter {
             let summary: CJ = .object(["status":.string("noSnapshot"),"lastRefresh":.string(""),"next":.int(-1)])
             return .object(["summary":.array([summary]),"items":.array([]),"status":.string("noSnapshot"),"lastRefresh":.string(""),
                             "resource":.string(api.resource),"next":.int(-1)])
-        case "create","move","cancel","reply": return try await api.change(op,input,invocation:session.request.id)
+        case "create","move","cancel","reply":
+            let subject = try session.principal().subject
+            return try await OutlookCalendarGate.shared.edit(subject,calendar:api.resource) {
+                try await api.change(op,input,invocation:session.request.id)
+            }
         default: throw ComponentAdapterError.denied
         }
     }
@@ -157,5 +169,31 @@ enum EcoE01b: ServiceAdapter {
             return .object(["id":.string(id),"link":.string(root + "/calendar/item/" + encoded)])
         }
         throw ComponentAdapterError.denied
+    }
+}
+
+/// A second paired client must not pass the same preflight concurrently
+/// and send duplicate notices. Serialize across connections to one mailbox.
+actor OutlookCalendarGate {
+    static let shared = OutlookCalendarGate()
+    private var busy = Set<String>()
+    private var retry = [String:Date]()
+
+    func edit(_ subject: String, calendar: String, perform: @Sendable () async throws -> CJ) async throws -> CJ {
+        let key = subject + "/" + calendar
+        guard busy.insert(key).inserted else { throw ComponentAdapterError.conflict }
+        defer { busy.remove(key) }
+        return try await perform()
+    }
+
+    func check(_ subject: String, now: Date = .now) throws {
+        guard (retry[subject] ?? .distantPast) <= now else { throw ComponentAdapterError.unavailable }
+        retry[subject] = nil
+    }
+
+    func throttle(_ subject: String, seconds: Int, now: Date = .now) {
+        retry = retry.filter { $0.value > now }
+        let until = now.addingTimeInterval(Double(max(1,seconds)))
+        retry[subject] = max(retry[subject] ?? .distantPast,until)
     }
 }
