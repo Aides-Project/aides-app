@@ -1,5 +1,6 @@
 import AidesCore
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import AidesDesktop
 
@@ -23,6 +24,33 @@ struct CloudProviderLogoTests {
             #expect(pipeline.peek(reference, from: source) === image)
         }
         #expect(!FileManager.default.fileExists(atPath: cache.path))
+    }
+
+    @Test func warmFirstFrameKeepsSizeAndProviderColor() async throws {
+        let source = CloudProviderLogos.shared
+        for provider in CloudProvider.allCases {
+            let reference = try #require(source.reference(for: provider))
+            _ = try #require(await ImagePipeline.shared.load(reference, from: source))
+            for scheme in [ColorScheme.light, .dark] {
+                for size in [25, 29] {
+                    let view = CloudSeriesLogo(provider: provider, size: CGFloat(size))
+                        .environment(\.colorScheme, scheme)
+                    let image = try #require(ImageRenderer(content: view).cgImage)
+                    #expect(image.width == size && image.height == size)
+                    let bitmap = NSBitmapImageRep(cgImage: image)
+                    let ink = (0..<size * size).compactMap { index -> NSColor? in
+                        let color = bitmap.colorAt(x: index % size, y: index / size)?.usingColorSpace(.sRGB)
+                        return (color?.alphaComponent ?? 0) > 0.7 ? color : nil
+                    }
+                    try #require(!ink.isEmpty)
+                    if provider == .openAI || provider == .xAI {
+                        #expect(ink.allSatisfy { ($0.brightnessComponent > 0.5) == (scheme == .dark) })
+                    } else {
+                        #expect(ink.contains { $0.saturationComponent > 0.2 })
+                    }
+                }
+            }
+        }
     }
 
     @Test func rejectRelabelledMarksEvenWhenPixelsAreCached() async throws {

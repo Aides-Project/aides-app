@@ -1,5 +1,4 @@
 import AidesCore
-import AppKit
 import SwiftUI
 
 extension CloudProvider {
@@ -595,36 +594,22 @@ struct CloudSeriesLogo: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        Group {
-            if let image = Self.images[provider] {
-                Image(nsImage: image)
-                    .renderingMode(provider == .openAI || provider == .xAI ? .template : .original)
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundStyle(.primary)
-                    .frame(width: size * 0.76, height: size * 0.76)
-            } else {
-                Image(systemName: "cpu")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.gray)
-            }
+        let source = CloudProviderLogos.shared
+        let side = size * 0.76
+        ArtworkView(
+            references: source.reference(for: provider).map { [$0] } ?? [],
+            source: source, size: CGSize(width: side, height: side),
+            template: provider == .openAI || provider == .xAI, interpolation: nil
+        ) {
+            Image(systemName: "cpu")
+                .font(.system(size: 15))
+                .foregroundStyle(.gray)
         }
+        .foregroundStyle(.primary)
         .frame(width: size, height: size)
         .background(.primary.opacity(scheme == .dark ? 0.08 : 0.035), in: .rect(cornerRadius: size * 0.23))
         .accessibilityHidden(true)
     }
-
-    @MainActor private static let images: [CloudProvider: NSImage] = {
-        let packaged = Bundle.main.url(forResource: "Aides_AidesDesktop", withExtension: "bundle")
-            .flatMap(Bundle.init(url:))
-        let resources = packaged ?? Bundle.module
-        return Dictionary(uniqueKeysWithValues: CloudProvider.allCases.compactMap { provider in
-            let fileName = "provider-\(provider.rawValue.lowercased())"
-            guard let file = resources.url(forResource: fileName, withExtension: "png"),
-                  let image = NSImage(contentsOf: file) else { return nil }
-            return (provider, image)
-        })
-    }()
 }
 
 #if DEBUG
