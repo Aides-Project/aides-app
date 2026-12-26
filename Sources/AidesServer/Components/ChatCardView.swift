@@ -77,12 +77,22 @@ extension ServerState {
         var metadata: [String:CJ] = ["columns":.object(columns), "choices":.object(choices)]
         metadata["title"] = page["title"]
         metadata["empty"] = page["emptyState"]
+        // Credit is static page copy, not a URL to fetch. Do not expose
+        // arbitrary instructions or conditional/hidden content in a reply.
+        let credits = (page["layout"]?.list ?? []).compactMap { node -> CJ? in
+            guard node["type"] == .string("text"), node["visibleWhen"] == nil, node["source"] == nil,
+                  let key = node["text"]?.stringValue, key.hasPrefix(ComponentMessages.marker),
+                  key.hasSuffix(".credit") || key.hasSuffix(".attribution") else { return nil }
+            return .string(key)
+        }
+        if !credits.isEmpty { metadata["credits"] = .array(credits) }
         var keys = Set<String>()
         func collect(_ item: CJ) {
             if let text = item.stringValue, text.hasPrefix(ComponentMessages.marker) {
                 keys.insert(String(text.dropFirst(ComponentMessages.marker.count)))
             }
             if let values = item.objectValue?.values { for value in values { collect(value) } }
+            if let values = item.arrayValue { for value in values { collect(value) } }
         }
         collect(.object(metadata))
         var tables = [String:CJ]()

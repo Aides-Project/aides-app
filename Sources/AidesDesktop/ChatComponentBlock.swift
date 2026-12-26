@@ -250,6 +250,11 @@ private struct ChatCardSummary: View {
             } else {
                 rows
             }
+            let credits = labels.strings("credits")
+            ForEach(credits.indices,id:\.self) { index in
+                Text(verbatim:labels.componentCopy.resolve(credits[index]))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
             if card.page == nil {
                 Text(L10n.text("Read-only result · no linked view available")).desktopUIFont(.caption).foregroundStyle(.secondary)
             } else if let open {
@@ -323,7 +328,7 @@ private struct ChatCardSummary: View {
                 ForEach(fields,id:\.key) { field in
                     let text = field.display(row[field.key])
                     if field.key == fields.first?.key {
-                        Text(verbatim:text).fontWeight(.medium).accessibilityLabel(field.label + " " + text)
+                        Text(verbatim:field.label + " · " + text).fontWeight(.medium)
                     } else {
                         Text(verbatim:field.label + " · " + text)
                             .desktopUIFont(.callout).foregroundStyle(.secondary)
