@@ -26,6 +26,7 @@ package struct ComponentServiceSource: Equatable, Sendable {
         .init("zotero", "zotero", "api.zotero.org"),
         .init("readwise", "readwise", "readwise.io"),
         .init("reader", "readwise", "readwise.io"),
+        .init("raindrop", "bookmarks", "api.raindrop.io"),
         .init("openalex", "research", "api.openalex.org"),
         .init("pubmed", "research", "eutils.ncbi.nlm.nih.gov"),
         .init("usda", "nutrition", "api.nal.usda.gov"),

@@ -20,6 +20,7 @@ struct EcoServiceCredentialsTests {
             ("paperless", "api/documents", "Authorization", "Token fixture"),
             ("wordpress", "wp-json/wp/v2/posts", "Authorization", "Basic " + Data("123:fixture".utf8).base64EncodedString()),
             ("readwise", "api/v2/books", "Authorization", "Token fixture"),
+            ("raindrop", "rest/v1/collections", "Authorization", "Bearer fixture"),
             ("reader", "api/v3/list", "Authorization", "Token fixture"),
             ("toggl", "api/v9/me", "Authorization", "Basic " + Data("fixture:api_token".utf8).base64EncodedString()),
             ("zotero", "users/123/items", "Zotero-API-Key", "fixture"),

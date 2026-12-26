@@ -69,6 +69,7 @@ enum ServiceCredentials {
             let sensor = path.wholeMatch(of: /\/api\/states\/sensor\.[a-z0-9_]+/) != nil
             roots = sensor ? [path] : ["/api/history/period/"]
         case "readwise": roots = ["/api/v2/"]
+        case "raindrop": roots = ["/rest/v1/"]
         case "reader": roots = ["/api/v3/", "/api/v2/auth/"]
         case "zotero": roots = ["/users/", "/groups/", "/keys/current"]
         case "toggl": roots = ["/api/v9/"]
@@ -98,7 +99,7 @@ enum ServiceCredentials {
             parts.percentEncodedQuery = query + key + "=" + value
             guard let absolute = parts.string else { throw denied }
             url = try endpoint.validate(absolute)
-        case "homehistory", "tmdb": headers["Authorization"] = "Bearer " + secret
+        case "homehistory", "raindrop", "tmdb": headers["Authorization"] = "Bearer " + secret
         default: throw denied
         }
     }

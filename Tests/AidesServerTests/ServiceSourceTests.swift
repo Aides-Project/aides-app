@@ -5,7 +5,7 @@ import Testing
 
 struct ServiceSourceTests {
     @Test func fixedOriginsAndIsolatedSubjects() throws {
-        let entries = ["zotero","readwise","reader","openalex","pubmed","usda","aeroapi","tmdb",
+        let entries = ["raindrop","zotero","readwise","reader","openalex","pubmed","usda","aeroapi","tmdb",
                        "toggl","googlebooks","youtubepublic","paperless","immich","wordpress","homeassistant","homehistory"]
         for id in entries {
             let source = try #require(ComponentServiceSource.source(id))
