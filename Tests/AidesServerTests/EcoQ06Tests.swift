@@ -194,7 +194,15 @@ struct EcoQ06Tests {
             source["resources"] = .array([.string("source")])
             source["fileTokens"] = .object(["source":.id(token)])
         }
-        if local.id != scenario.apple { try await manage("bind",["binding":.object(source)]) }
+        if local.id != scenario.apple {
+            let command: Fields = ["binding":.object(source)]
+            if file != nil {
+                // A legacy local file ticket is host-only. A peer may use
+                // the reviewed view but cannot redeem the original ticket.
+                await #expect(throws:(any Error).self) { try await manage("bind",command) }
+            }
+            try await manage("bind",command,peer:file == nil)
+        }
         if let apple = scenario.apple { try await chooseApple(apple, scope:scope, fixture:f, registry:registry) }
         let connector = try #require(await store.snapshot().bindings?.first { $0.kind == .connector && $0.entry == local.id })
         let surface = scope.merging(["kind":.string("view"),"entry":.string(view.id),"connector":.id(connector.id)]) { _,v in v }
