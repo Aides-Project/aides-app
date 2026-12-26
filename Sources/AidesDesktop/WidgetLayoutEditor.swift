@@ -7,6 +7,7 @@ struct WidgetLayoutDraft: Identifiable {
         let id: String
         let version: Int
         let installation: String
+        let generation: String?
         let title: String
         let source: String
         var size: String
@@ -25,6 +26,8 @@ struct WidgetLayoutDraft: Identifiable {
     let widgetRevision: Int
     var rows: [Row]
     private let original: [Row]
+    private weak var session: ComponentClient?
+    private let workspace: ComponentJSON?
 
     @MainActor init?(_ client: ComponentClient) {
         guard let area = client.area, client.project == nil,
@@ -32,10 +35,15 @@ struct WidgetLayoutDraft: Identifiable {
         self.area = area
         self.revision = revision
         self.widgetRevision = layout
+        self.session = client
+        self.workspace = client.catalog?["workspaceID"]
         rows = client.displayPages("widget").compactMap { widget in
             guard let version = widget["version"]?.intValue else { return nil }
             let settings = widget["widgetLayout"]
-            return Row(id: widget.fieldID, version: version, installation: widget.text("installation"),
+            let installation = widget.text("installation")
+            let package = client.installations.first { $0.fieldID == installation }
+            return Row(id: widget.fieldID, version: version, installation: installation,
+                       generation: package?["generation"]?.stringValue,
                        title: client.entryTitle(widget), source: client.pagePresentation(widget).label,
                        size: widget.widgetSize, name: settings?.text("name") ?? "",
                        hidden: settings?.flag("hidden") == true)
@@ -44,7 +52,67 @@ struct WidgetLayoutDraft: Identifiable {
     }
 
     var changed: Bool { rows != original }
-    var valid: Bool { !rows.contains { $0.name.count > 80 || $0.name.utf8.count > 512 } }
+    var valid: Bool {
+        !rows.contains { $0.name.count > 80 || $0.name.utf8.count > 512 ||
+            $0.name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }
+    }
+
+    @MainActor func belongs(to client: ComponentClient) -> Bool {
+        session === client && area == client.area && client.project == nil &&
+            workspace == client.catalog?["workspaceID"]
+    }
+
+    @MainActor func current(in client: ComponentClient) -> Bool {
+        guard belongs(to: client), revision == client.revision, widgetRevision == client.widgetRevision else {
+            return false
+        }
+        return original.allSatisfy { row in
+            client.installations.first { $0.fieldID == row.installation }?["generation"]?.stringValue == row.generation
+        }
+    }
+
+    /// A conflict never replays a save. Overlay only local edits onto the
+    /// latest rows for explicit review, without restoring revoked grants.
+    @MainActor func reviewingChanges(in client: ComponentClient) -> Self? {
+        guard belongs(to: client), var latest = Self(client) else { return nil }
+        var order = [Row]()
+        var indices = [Int]()
+        let reordered = rows.map(\.id) != original.map(\.id)
+        for row in rows {
+            guard let before = original.first(where: { $0.id == row.id }) else { return nil }
+            if row == before && !reordered { continue }
+            guard let index = latest.rows.firstIndex(where: { $0.id == row.id }) else { return nil }
+            var next = latest.rows[index]
+            guard row.installation == next.installation, row.generation == next.generation,
+                  row.version == next.version else { return nil }
+            if row.name != before.name { next.name = row.name }
+            if row.hidden != before.hidden { next.hidden = row.hidden }
+            if row.size != before.size { next.size = row.size }
+            indices.append(index)
+            order.append(next)
+        }
+        for (index, row) in zip(reordered ? indices.sorted() : indices, order) {
+            latest.rows[index] = row
+        }
+        return latest
+    }
+
+    var placed: [Row] { rows.filter { !$0.hidden } }
+    var available: [Row] { rows.filter(\.hidden) }
+
+    mutating func place(_ id: String) {
+        guard let index = rows.firstIndex(where: { $0.id == id && $0.hidden }) else { return }
+        var row = rows.remove(at: index)
+        row.hidden = false
+        rows.append(row)
+    }
+
+    mutating func movePlaced(_ id: String, by step: Int) {
+        let visible = rows.indices.filter { !rows[$0].hidden }
+        guard let index = visible.firstIndex(where: { rows[$0].id == id }),
+              visible.indices.contains(index + step) else { return }
+        move(id, to: visible[index + step])
+    }
 
     mutating func move(_ id: String, to destination: Int) {
         guard let index = rows.firstIndex(where: { $0.id == id }), rows.indices.contains(destination) else { return }
@@ -52,7 +120,7 @@ struct WidgetLayoutDraft: Identifiable {
     }
 
     @MainActor func save(to client: ComponentClient) async throws {
-        guard valid, changed, client.area == area, client.project == nil, client.widgetRevision == widgetRevision
+        guard valid, changed, current(in: client)
         else { throw ServerError.response(status: 409, message: "Reload before saving.") }
         try await client.change("widgetLayout", [
             "area": .string(area.uuidString), "widgetRevision": .number(Double(widgetRevision)),

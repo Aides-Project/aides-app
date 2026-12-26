@@ -5,6 +5,75 @@ import Testing
 
 @MainActor
 struct WidgetLayoutEditorTests {
+    @Test func placementIsExplicitAndLayoutConflictsCanBeReviewedBeforeSaving() async throws {
+        let area = UUID(), workspace = UUID()
+        var generation = UUID()
+        var revision = 1
+        var requests = [String]()
+        func item(_ id: String, _ order: Int, hidden: Bool) -> ComponentJSON {
+            .object(["id": .string(id), "name": .string("日历"), "installation": .string("source"),
+                     "area": .string(area.uuidString), "kind": .string("widget"), "order": .number(Double(order)),
+                     "size": .string("large"), "enabled": .bool(true), "version": .number(1),
+                     "widgetLayout": hidden ? .object(["hidden": .bool(true)]) : .null])
+        }
+        let first = item("first", 0, hidden: false)
+        let next = item("next", 1, hidden: true)
+        let other = item("other", 2, hidden: false)
+        var items = [other, first, next, item("last", 3, hidden: true)]
+        func catalog() -> ComponentJSON {
+            .object(["revision": .number(1), "workspaceID": .string(workspace.uuidString),
+                     "widgetRevision": .number(Double(revision)), "bindings": .array(items),
+                     "installations": .array([.object(["id": .string("source"), "generation": .string(generation.uuidString)])])])
+        }
+        let client = ComponentClient(area: area) { payload in
+            requests.append(payload["action"]?.stringValue ?? "")
+            if payload["action"] == .string("widgetLayout") {
+                let rows = try #require(payload["items"]?.arrayValue)
+                let added = try #require(rows.first { $0.fieldID == "next" })
+                #expect(added["hidden"] == .bool(false))
+                #expect(added["name"] == .string("我的日历"))
+                #expect(added["size"] == .string("small"))
+                #expect(rows.first { $0.fieldID == "last" }?["hidden"] == .bool(true))
+                return .object([:])
+            }
+            return catalog()
+        }
+        await client.refresh()
+        var draft = try #require(WidgetLayoutDraft(client))
+        #expect(draft.placed.map(\.id) == ["first", "other"])
+        #expect(draft.available.map(\.id) == ["next", "last"])
+        #expect(draft.placed.first?.size == "large")
+        await #expect(throws: CancellationError.self) { try await client.pageRequest("page", binding: next) }
+        #expect(requests == ["catalog"])
+        draft.movePlaced("other", by: -1)
+        draft.place("next")
+        draft.place("next")
+        #expect(draft.placed.map(\.id) == ["other", "first", "next"])
+        #expect(draft.available.map(\.id) == ["last"])
+        draft.rows[draft.rows.count - 1].name = "我的日历"
+        let otherSession = ComponentClient(area: area) { _ in catalog() }
+        await otherSession.refresh()
+        #expect(draft.reviewingChanges(in: otherSession) == nil)
+        await #expect(throws: ServerError.self) { try await draft.save(to: otherSession) }
+
+        items[2] = next.updating("widgetLayout", .object(["size": .string("small"), "hidden": .bool(true)]))
+        revision += 1
+        await client.refresh(force: true)
+        await #expect(throws: ServerError.self) { try await draft.save(to: client) }
+        let reviewed = try #require(draft.reviewingChanges(in: client))
+        #expect(reviewed.placed.map(\.id) == ["other", "first", "next"])
+        #expect(reviewed.placed.last?.size == "small")
+        #expect(requests == ["catalog", "catalog"])
+        try await reviewed.save(to: client)
+        #expect(requests.filter { $0 == "widgetLayout" }.count == 1)
+        generation = UUID()
+        await client.refresh(force: true)
+        #expect(draft.reviewingChanges(in: client) == nil)
+        items.removeAll { $0.fieldID == "next" }
+        await client.refresh(force: true)
+        #expect(draft.reviewingChanges(in: client) == nil)
+    }
+
     @Test func editScopeIsPresentationOnlyAndDiscardedOnConflict() async throws {
         let area = UUID()
         func item(_ id: String) -> ComponentJSON {
