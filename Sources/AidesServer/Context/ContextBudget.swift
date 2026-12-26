@@ -31,6 +31,13 @@ struct ContextBudget {
         return ascii / 2 + (text.utf8.count - ascii) * 2 / 3 + 16
     }
 
+    /// An optional display format must never compete with approved evidence.
+    /// Test the actual fitted request without reselecting any sources.
+    func accommodates(_ input: ModelContext) -> Bool {
+        guard let text = try? input.reviewableText() else { return false }
+        return Self.cost(text) + input.history.count * 16 + input.images.count * 1024 <= limit
+    }
+
     func fit(_ input: ModelContext, blocks: [ContextBlock], scores: [String: Int]) throws -> ModelContext {
         let required = blocks.filter { scores[$0.citation] == nil }
         let fixed = ModelContext(applicationInstructions: input.applicationInstructions, preference: input.preference,

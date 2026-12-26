@@ -12,7 +12,7 @@ public struct ModelPreference: Sendable {
 }
 
 public struct ModelContext: Sendable {
-    public let applicationInstructions: String
+    public private(set) var applicationInstructions: String
     public private(set) var preference: ModelPreference?
     public private(set) var history: [ModelMessage]
     public let currentMessage: ModelMessage
@@ -41,6 +41,15 @@ public struct ModelContext: Sendable {
         copy.blocks = blocks
         copy.localOnly = localOnly
         copy.optionalCitations = removalOrder
+        return copy
+    }
+
+    /// Preserve fitted citations, removal order and local-only flags. Callers
+    /// supply fixed host guidance, never a model response or reference text.
+    public func appendingInstructions(_ guidance: String) throws -> Self {
+        var copy = self
+        copy.applicationInstructions += "\n" + guidance
+        guard try copy.inputBytes() <= ModelRequest.maximumInputBytes else { throw ModelExecutionError.inputLimit }
         return copy
     }
 
