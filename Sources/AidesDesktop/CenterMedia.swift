@@ -199,11 +199,17 @@ final class CenterMedia: ImageSource {
             }
         }
         guard id == binding, valid, !Task.isCancelled else { return }
-        // No transport may delay publication of the catalog. Only warm the
-        // initial viewport, with the same pipeline and authorization as the view.
         if preloadDiscovery, let projection {
+            // The center can open on All or switch there on the very first
+            // Discover frame. Prepare up to three columns × ten rows in the
+            // same local batch. The pipeline limits concurrent reads to four.
+            var initial = projection.initialImages(scale: scale)
+            let discovery = Set(initial.compactMap(\.first))
+            for icon in listingIcons(scale: scale).prefix(30) where !discovery.contains(icon) {
+                initial.append([icon])
+            }
             await withTaskGroup(of: Void.self) { group in
-                for choices in projection.initialImages(scale: scale) {
+                for choices in initial {
                     group.addTask { [self] in
                         for file in choices {
                             if Task.isCancelled { return }

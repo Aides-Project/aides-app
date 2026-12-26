@@ -133,8 +133,14 @@ import Testing
         let media = CenterMedia(pipeline: pipeline)
         await media.prepare(locale: "en")
         #expect(media.listingIcons(scale: scale).isEmpty)
-        await media.bind(client: f.client, catalog: catalog, locale: "en", scale: scale)
+        await media.bind(client: f.client, catalog: catalog, locale: "en", scale: scale, preloadDiscovery: false)
         let icons = media.listingIcons(scale: scale)
+        #expect(icons.allSatisfy { pipeline.peek($0, from: media) == nil })
+
+        // Before catalog publication, even a reversed signed order must be
+        // ready for direct list entry and immediate navigation from Discover.
+        await media.bind(client: f.client, catalog: catalog, locale: "en", scale: scale)
+        #expect(icons.prefix(30).allSatisfy { pipeline.peek($0, from: media) != nil })
         #expect(icons.map(\.resource) == entries.prefix(48).map(\.fieldID))
         #expect(icons.allSatisfy { $0.kind == "color" && $0.scale == scale })
         pipeline.clearMemory()
