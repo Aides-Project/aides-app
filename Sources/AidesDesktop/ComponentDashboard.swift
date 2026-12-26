@@ -12,6 +12,7 @@ struct AreaDashboard: View {
     @ViewState private var miroFocus = MiroWidgetFocus()
     @ViewState private var projectFocus = ProjectWidgetFocus()
     @ViewState private var shopFocus = ShopTileFocus()
+    @ViewState private var hubSpotFocus = HubSpotTileFocus()
     @ViewState private var daySelection: WidgetDaySelection?
     @ViewState private var editor: WidgetLayoutDraft?
     @ViewState private var setup: Setup?
@@ -101,15 +102,18 @@ struct AreaDashboard: View {
         .environment(\.miroFocus,miroFocus)
         .environment(\.projectWidgetFocus,projectFocus)
         .environment(\.shopTileFocus,shopFocus)
+        .environment(\.hubSpotTileFocus,hubSpotFocus)
         .onChange(of:selection) {
             projectFocus.keepOnly(selection)
             shopFocus.keepOnly(selection)
+            hubSpotFocus.keepOnly(selection)
             if let daySelection, selection != .component(daySelection.view.fieldID) { self.daySelection = nil }
         }
         .onChange(of:client.epoch) {
             daySelection = nil
             projectFocus.keepOnly(nil)
             shopFocus.keepOnly(nil)
+            hubSpotFocus.keepOnly(nil)
         }
         .managementFocusRestore(coveredBy: editor != nil || nextSetup != nil || setup != nil)
         .onChange(of: workspace.workspaceResetRevision) { editor = nil; setup = nil; nextSetup = nil }
@@ -313,6 +317,9 @@ struct BoundComponentPanel: View {
             ComponentSystemMonitor(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .environment(\.selectionSource,item)
                 .id(client.epoch.uuidString + item.fieldID)
+        } else if HubSpotTileFocus.applies(item,client:client) {
+            HubSpotTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if ShopTileFocus.applies(item,client:client) {
             ShopTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
                 .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
@@ -445,6 +452,7 @@ struct ComponentPanel: View {
     let workspace: Workspace
     @Environment(\.projectWidgetFocus) private var projectFocus
     @Environment(\.shopTileFocus) private var shopFocus
+    @Environment(\.hubSpotTileFocus) private var hubSpotFocus
     @ViewState private var review: InboxReview?
     @ViewState private var received: InboxAttachments?
     @ViewState private var saveReceipt: ComponentJSON?
@@ -1376,7 +1384,8 @@ struct ComponentPanel: View {
         if isBlogger { blogger.invalidate(); form.clearSubmission() }
         let projectLocation = projectFocus?.take(binding)
         let shopLocation = shopFocus?.take(binding)
-        if projectLocation != nil || shopLocation != nil {
+        let hubSpotLocation = hubSpotFocus?.take(binding)
+        if projectLocation != nil || shopLocation != nil || hubSpotLocation != nil {
             // A late navigation must not reset an existing form or its approval.
             guard page == nil, form.fields == .object([:]), form.edited.isEmpty,
                   form.actionID == nil, form.result == nil, waiting == nil, !uncertain else { return }
@@ -1433,7 +1442,17 @@ struct ComponentPanel: View {
                     throw ComponentPage.Invalid.unsupported
                 }
             }
-            if let shopLocation {
+            if let hubSpotLocation {
+                var initial = ComponentActionForm()
+                initial.fields = loaded.content["state"] ?? .object([:])
+                guard projectLocation == nil, shopLocation == nil,
+                      hubSpotLocation.prefill(&initial,view:binding,page:loaded,client:client,device:workspace.deviceID,
+                                              connection:workspace.connectionRevision,online:online) else {
+                    message = L10n.text("Choose a compatible view in Area Settings.")
+                    return
+                }
+                form = initial
+            } else if let shopLocation {
                 var initial = ComponentActionForm()
                 initial.fields = loaded.content["state"] ?? .object([:])
                 guard isShopView, projectLocation == nil,
