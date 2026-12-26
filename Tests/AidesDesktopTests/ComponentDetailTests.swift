@@ -140,3 +140,85 @@ extension ComponentDetailTests {
         #expect(match([account, account]) == nil)
     }
 }
+
+extension ComponentDetailTests {
+    private var localConnector: ComponentJSON {
+        func operation(_ id: String, adapter: String, action: String, reads: [String] = [],
+                       proposes: String? = nil) -> ComponentJSON {
+            var execution: [String:ComponentJSON] = ["adapter":.string(adapter), "action":.string(action),
+                "reads":.array(reads.map(ComponentJSON.string))]
+            execution["proposes"] = proposes.map(ComponentJSON.string)
+            return .object(["id":.string(id), "availability":.array([.string("view")]), "execution":.object(execution)])
+        }
+        return .object(["datasets":.array([.object(["id":.string("events")])]), "operations":.array([
+            operation("list", adapter:"storage", action:"query"),
+            operation("save", adapter:"storage", action:"commit"),
+            operation("agenda", adapter:"javascript", action:"run", reads:["list"]),
+            operation("schedule", adapter:"javascript", action:"run", reads:["list"], proposes:"save")])])
+    }
+
+    @Test func newSourceUsesCurrentAreaProjectionAndNeverCopiesOldSecretsOrDisabledGrants() async throws {
+        let area = UUID(), id = UUID()
+        let picked = item.updating("memberAreas", .array([.string(area.uuidString)]))
+            .updating("source", .string("github")).updating("official", .bool(true))
+            .updating("connectors", .object(["agenda":localConnector]))
+        let row = ComponentJSON.object(["area": .string(area.uuidString), "installation": .string(picked.fieldID),
+            "entry": source["id"]!, "kind": .string("connector"), "id": .string(id.uuidString), "eligible":.bool(true),
+            "version": .number(1), "enabled": .bool(true), "name": .string("Agenda"),
+            "connection":.string(UUID().uuidString), "operations":.array([.string("list")])])
+        func session(_ item: ComponentJSON, sibling: ComponentJSON, legacy: Bool = false,
+                     existing: Bool = false) async throws -> BindingDraft {
+            var catalog = ComponentJSON.object(["workspaceID": .string(UUID().uuidString), "revision": .number(1),
+                "memberships": .bool(true), "areaEnabled": .bool(true), "installations": .array([item]),
+                "bindings": .array([sibling])])
+            if !legacy { catalog = catalog.updating("activationVersion", .number(1)) }
+            let snapshot = catalog
+            let client = ComponentClient(area: area) { _ in snapshot }
+            await client.refresh(force: true)
+            let result = ComponentBindingSession(client:client, revision:1, item:picked, entry:source,
+                                                 kind:"connector", existing:existing ? sibling : nil)
+            return try #require(result).draft
+        }
+        let suggested = try await session(picked, sibling:row)
+        #expect(suggested.value.strings("operations") == ["agenda","list","save","schedule"])
+        #expect(!suggested.value.flag("eligible"))
+        #expect(suggested.value["connection"] == nil)
+        #expect(suggested.value["slots"] == nil)
+        #expect(suggested.value["id"] == nil)
+        let limited = picked.updating("additionalSourceOperations",.object(["agenda":.array([.string("list"),.string("bogus")])]))
+        let constrained = try await session(limited, sibling:row)
+        #expect(constrained.value.strings("operations") == ["list"])
+        let old = try await session(picked, sibling:row, existing:true)
+        #expect(old.value.strings("operations") == ["list"])
+        #expect(old.sourceDefaults == nil)
+        let legacy = try await session(picked, sibling:row, legacy:true)
+        #expect(legacy.value.strings("operations").isEmpty)
+        #expect(legacy.sourceDefaults == nil)
+        for blocked in [row.updating("enabled",.bool(false)), row.updating("configuredEnabled",.bool(false)),
+                        row.updating("projects",.array([.string(UUID().uuidString)]))] {
+            let result = try await session(picked, sibling:blocked)
+            #expect(result.value.strings("operations").isEmpty)
+        }
+    }
+
+    @Test func sourceSelectionRequiresARealSlotAndNeverRestoresAnExplicitlyDisabledOperation() {
+        let defaults = AdditionalSourceDefaults(definition:localConnector, entry:"agenda", projection:nil, siblings:[])
+        func scope(_ permissions: [String]) -> AdditionalSourceScope {
+            let slot = ComponentJSON.object(["dataset":.string(UUID().uuidString),
+                                             "permissions":.array(permissions.map(ComponentJSON.string))])
+            let fields = ComponentJSON.object(["slots":.object(permissions.isEmpty ? [:] : ["events":slot])])
+            return AdditionalSourceScope(connector:localConnector, value:fields, permitted:nil,
+                                         hasAccount:false, hasDirectory:false, gitHub:false)
+        }
+        let read = scope(["read"]), write = scope(["read","manage"])
+        #expect(!scope([]).canSave(defaults.requested))
+        #expect(!read.canSave(defaults.requested))
+        #expect(read.withDependencies(defaults.requested) == ["list","agenda"])
+        #expect(write.canSave(defaults.requested))
+        let selected = defaults.selection(current:[], allowed:write.allowed, switchedOff:["save"])
+        #expect(write.withDependencies(selected) == ["list","agenda"])
+        #expect(write.withDependencies(defaults.requested.subtracting(["list"])) == ["save"])
+        #expect(defaults.selection(current:[], allowed:["list","agenda"], switchedOff:["agenda"]) == ["list"])
+        #expect(defaults.selection(current:[], allowed:[], switchedOff:[]).isEmpty)
+    }
+}

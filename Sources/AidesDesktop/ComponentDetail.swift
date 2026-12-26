@@ -45,18 +45,30 @@ struct ComponentBindingSession: Identifiable {
     init?(client: ComponentClient, revision: Int, item: ComponentJSON, entry: ComponentJSON,
           kind: String, existing: ComponentJSON?) {
         guard let area = client.area, client.project == nil, client.areaEnabled, client.isMember(item),
-              client.revision == revision, CenterAreaStatus.current(item, in: client) != nil,
-              item.canJoinArea, item["manifest"]?.items(kind + "s").contains(entry) == true else { return nil }
+              client.revision == revision, let current = CenterAreaStatus.current(item, in: client),
+              current.canJoinArea, current["manifest"]?.items(kind + "s").contains(entry) == true else { return nil }
         if let existing {
             guard existing.text("installation") == item.fieldID, existing.text("entry") == entry.fieldID,
                   existing.text("kind") == kind, !existing.fieldID.isEmpty,
                   client.bindings.contains(existing) else { return nil }
             draft = BindingDraft(existing: existing)
         } else {
-            draft = BindingDraft(area: area, installation: item.fieldID, kind: kind, entry: entry)
+            var new = BindingDraft(area: area, installation: current.fieldID, kind: kind, entry: entry)
+            if kind == "connector", client.supportsActivation, ComponentDetailSelection.canActivate(current),
+               let definition = current["connectors"]?[entry.fieldID] {
+                let siblings = client.bindings.filter {
+                    $0.text("area") == area.uuidString && $0.text("installation") == current.fieldID &&
+                    $0.text("kind") == kind && $0.text("entry") == entry.fieldID
+                }
+                let defaults = AdditionalSourceDefaults(definition: definition, entry: entry.fieldID,
+                    projection: current["additionalSourceOperations"], siblings: siblings)
+                new.sourceDefaults = defaults
+                new.value = new.value.updating("operations", .array(defaults.requested.sorted().map(ComponentJSON.string)))
+            }
+            draft = new
         }
         self.revision = revision
-        self.item = item
+        self.item = current
         self.entry = entry
         workspace = client.catalog?["workspaceID"]
     }
@@ -70,6 +82,36 @@ struct ComponentBindingSession: Identifiable {
         return client.bindings.contains { row in
             ["id", "kind", "entry", "installation"].allSatisfy { row[$0] == draft.value[$0] }
         }
+    }
+}
+
+/// A selection belongs to this new draft. It is never copied from an existing
+/// binding, exchanged for a ticket, or encoded as proof of account access.
+struct AdditionalSourceDefaults {
+    let requested: Set<String>
+
+    init(definition: ComponentJSON, entry: String, projection: ComponentJSON?, siblings: [ComponentJSON]) {
+        let candidates = Set(definition.items("operations").compactMap { op -> String? in
+            let callers: Set<String> = ["view", "widget", "agent", "script", "automation"]
+            guard !op.fieldID.isEmpty, !callers.isDisjoint(with: op.strings("availability")) else { return nil }
+            return op.fieldID
+        })
+        if !siblings.isEmpty && !siblings.contains(where: {
+            $0.flag("enabled") && $0["configuredEnabled"] != .bool(false) && $0.items("projects").isEmpty
+        }) {
+            requested = []
+        } else if let projection {
+            requested = candidates.intersection(projection.strings(entry))
+        } else {
+            // Early activation-v1 hosts already validated modern declarations.
+            // Pre-activation hosts continue to use the opt-in manual editor.
+            requested = candidates
+        }
+    }
+
+    func selection(current: Set<String>, allowed: Set<String>?, switchedOff: Set<String>) -> Set<String> {
+        let wanted = requested.union(current).subtracting(switchedOff)
+        return allowed.map { wanted.intersection($0) } ?? wanted
     }
 }
 
@@ -100,5 +142,73 @@ extension ComponentSettingsEntry {
         case "view": L10n.text("Pages")
         default: L10n.text("Widgets")
         }
+    }
+}
+
+/// Track the source as well as the allowed IDs. Switching between two accounts
+/// with equal scopes still clears service-specific selections and credentials.
+struct AdditionalSourceScope: Equatable {
+    private let identity: [ComponentJSON?]
+    private let operations: [ComponentJSON]
+    private let pending: Set<String>
+    private let gitHub: Bool
+    let allowed: Set<String>
+
+    init(connector: ComponentJSON, value: ComponentJSON, permitted: Set<String>?,
+         hasAccount: Bool, hasDirectory: Bool, gitHub: Bool) {
+        self.gitHub = gitHub
+        operations = connector.items("operations")
+        let apple = !AppleSourceScope.operations(connector).isEmpty
+        identity = [value["connection"], value["githubRepository"], value["slots"], value["dataset"],
+                    apple ? nil : value["resources"], .bool(hasDirectory)]
+        var allowed = Set(operations.map(\.fieldID))
+        var pending = Set<String>()
+        for op in operations {
+            let id = op.fieldID
+            if op["connection"] != nil && !hasAccount { pending.insert(id) }
+            guard let execution = op["execution"] else { continue }
+            let adapter = execution.text("adapter")
+            if (["files", "cli", "mcp"].contains(adapter) ||
+                (adapter == "host" && execution.text("capability") == "command")) && !hasDirectory {
+                pending.insert(id)
+            }
+            guard adapter == "storage", value.text("dataset").isEmpty else { continue }
+            let action = execution.text("action")
+            let documents = action == "documents"
+            let specs = documents ? connector.items("resources").filter { $0.text("type") == "documents" }
+                                  : connector.items("datasets")
+            guard let slot = execution["slot"]?.stringValue ?? (specs.count == 1 ? specs.first?.fieldID : nil),
+                  let grant = value["slots"]?[slot], !grant.text("dataset").isEmpty else {
+                pending.insert(id)
+                continue
+            }
+            let required = documents ? "list" : (["commit","delete"].contains(action) ? "manage" : "read")
+            if !grant.strings("permissions").contains(required) { allowed.remove(id) }
+        }
+        if let permitted { allowed.formIntersection(permitted) }
+        self.allowed = allowed
+        self.pending = pending
+    }
+
+    func withDependencies(_ selected: Set<String>) -> Set<String> {
+        var result = selected.intersection(allowed)
+        var before: Int
+        repeat {
+            before = result.count
+            for op in operations where result.contains(op.fieldID) {
+                guard let execution = op["execution"] else { continue }
+                let reads = execution.strings("reads")
+                let split = gitHub && op.fieldID == "inspect" && !reads.isEmpty
+                let readable = split ? reads.contains(where: result.contains) : reads.allSatisfy(result.contains)
+                if !readable || execution["proposes"]?.stringValue.map({ !result.contains($0) }) == true {
+                    result.remove(op.fieldID)
+                }
+            }
+        } while result.count != before
+        return result
+    }
+
+    func canSave(_ selected: Set<String>) -> Bool {
+        !selected.isEmpty && selected.isDisjoint(with: pending) && withDependencies(selected) == selected
     }
 }

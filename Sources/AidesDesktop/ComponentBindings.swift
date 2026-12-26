@@ -190,6 +190,7 @@ struct ComponentEntrySettings: View {
 struct BindingDraft: Identifiable {
     let id = UUID()
     var value: ComponentJSON
+    var sourceDefaults: AdditionalSourceDefaults?
     var vercelTarget: VercelTarget?
     var appleTarget: UUID?
     var appleTicket: AppleSourceTicket?
@@ -476,7 +477,17 @@ struct ComponentBindingEditor: View {
         guard kind == "connector" else { return nil }
         return AppleSourceScope.operations(connector).first?["execution"]?["profile"]?["id"]?.stringValue
     }
+    private var additionalScope: AdditionalSourceScope? {
+        guard draft.sourceDefaults != nil, let connector else { return nil }
+        return AdditionalSourceScope(connector: connector, value: draft.value, permitted: permitted,
+            hasAccount: selectedAccount != nil, hasDirectory: directorySelected, gitHub: gitHub)
+    }
+    private var missingSource: Bool {
+        guard draft.value.flag("enabled"), let scope = additionalScope else { return false }
+        return !scope.canSave(Set(draft.value.strings("operations")))
+    }
     private var blockedSelection: Bool {
+        if missingSource { return true }
         if draft.value.flag("enabled") && invalidReferences { return true }
         if draft.value.flag("enabled") && (VercelBinding.previewOnly(item,kind:kind) ||
             (vercelRequest != nil && vercelGrant == nil)) { return true }
@@ -580,6 +591,12 @@ struct ComponentBindingEditor: View {
         .preference(key: SettingsDraftKey.self, value: hasEdits)
         .preference(key: SettingsBusyKey.self, value: savingOrChecking || sourceReview != nil || choosingDrive)
         .onAppear { if original == nil { original = draft.value } }
+        .onChange(of: additionalScope) { _, scope in
+            guard let scope, let defaults = draft.sourceDefaults else { return }
+            let wanted = defaults.selection(current: Set(draft.value.strings("operations")),
+                                            allowed: scope.allowed, switchedOff: switchedOff)
+            put("operations", .array(scope.withDependencies(wanted).sorted().map(ComponentJSON.string)))
+        }
         .onChange(of: permitted) { _, allowed in
             guard let activation, let allowed else { return }
             let wanted = activation.requested.union(draft.value.strings("operations")).subtracting(switchedOff)
@@ -828,7 +845,12 @@ struct ComponentBindingEditor: View {
             DesktopSectionHeader(L10n.text("Resources"))
         }
         Section {
-            let allowed = permitted
+            let allowed = additionalScope?.allowed ?? permitted
+            if missingSource {
+                Text(ccText("Pending access. Choose a source and check the required permissions and actions.",
+                            "待授权。请选择来源，核对所需权限和前置操作。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
+            }
             if vercel && selectedAccount != nil && VercelTarget.selection(draft.value) != nil && invalidAccountSelection {
                 Text(L10n.text("Choose at least one allowed read. Include the domain check if you specified a domain."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
@@ -973,10 +995,11 @@ struct ComponentBindingEditor: View {
     private func includes(_ key: String, _ id: String) -> Binding<Bool> {
         Binding(get: { draft.value.strings(key).contains(id) }, set: { value in
             var set = Set(draft.value.strings(key))
-            if activation != nil && key == "operations" {
+            if (activation != nil || draft.sourceDefaults != nil) && key == "operations" {
                 if value { switchedOff.remove(id) } else { switchedOff.insert(id) }
             }
             if value { set.insert(id) } else { set.remove(id) }
+            if key == "operations", !value, let scope = additionalScope { set = scope.withDependencies(set) }
             put(key, .array(set.sorted().map(ComponentJSON.string)))
         })
     }
