@@ -176,9 +176,13 @@ struct TaskLedger {
         entry.invalidate = state.context.replyRevision != revision
         // A reply patch cannot replace the earlier receipt in the other chat.
         // Preserve journal sequencing, and re-bootstrap both recipient views.
-        if !entry.invalidate, let records = state.handoffs?.records {
+        if !entry.invalidate, state.handoffs != nil || previous.handoffs != nil {
+            // Revocation may also cancel an unrelated ordinary reply in the
+            // same transaction. That reply does not express lost navigation.
+            let records = state.handoffs?.records ?? [:]
             let old = previous.handoffs?.records
-            entry.invalidate = records.count != old?.count || records.contains { key, record in
+            entry.invalidate = state.app.devices.map(\.id) != previous.app.devices.map(\.id) ||
+                records.count != (old?.count ?? 0) || records.contains { key, record in
                 guard let prior = old?[key], prior.status == record.status, prior.receipt == record.receipt else { return true }
                 guard let id = record.receipt else { return false }
                 return state.components.receipts[id]?["status"] != previous.components.receipts[id]?["status"]

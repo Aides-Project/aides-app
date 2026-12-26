@@ -38,6 +38,7 @@ struct ChatHandoffTests {
         for status in statuses {
             let incoming = HandoffNotice(status: status, incoming: true, destination: link, action: .pauseRule)
             #expect(incoming.showsTask == [.delivered, .processing, .awaitingApproval].contains(status))
+            #expect(!HandoffNotice(status: status, incoming: false, destination: link).showsTask)
             let revoked = HandoffNotice(status: status, incoming: true)
             #expect(!revoked.showsTask && revoked.actionLabel == nil)
             #expect(!revoked.progressLabel.isEmpty)

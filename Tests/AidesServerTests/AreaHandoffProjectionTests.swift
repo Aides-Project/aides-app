@@ -171,6 +171,11 @@ struct AreaHandoffProjectionTests {
         try verify(expected, record, in: durable.chatState(for: f.manager.id))
         try verify(expected, record, in: try await service.state(deviceID: f.host.id))
         if mode == "approve" {
+            let decoder = JSONDecoder()
+            decoder.userInfo[.legacyChatProjection] = true
+            let old = try decoder.decode(AppState.self, from: JSONEncoder().encode(durable.chatState(for: f.manager.id)))
+            let source = try #require(old.chats.flatMap(\.messages).first { $0.id == record.sourceTaskID })
+            #expect(source.handoff == nil && source.text.contains("Change completed"))
             var noReceipt = durable
             noReceipt.components.receipts[vote.id] = nil
             let withdrawn = noReceipt.chatState(for: f.creator.id)

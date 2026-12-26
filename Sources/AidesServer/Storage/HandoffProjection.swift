@@ -175,3 +175,27 @@ extension ServerState {
         return result
     }
 }
+
+extension ServerState.HandoffDisplay {
+    /// Older clients render just the ordinary text field. Keep its original
+    /// language, and avoid leaving "Awaiting action" after a terminal receipt.
+    /// This projection is never copied back to the durable transcript.
+    func fallback(for message: Message) -> Message {
+        let chinese = message.text.unicodeScalars.contains { (0x4e00...0x9fff).contains($0.value) }
+        let status: String = switch notice.status {
+        case .delivered: chinese ? "已送达" : "Delivered"
+        case .needsModel: chinese ? "待选择模型" : "Waiting for a model"
+        case .needsAuthorization: chinese ? "待补充授权" : "Waiting for authorization"
+        case .awaitingApproval: chinese ? "待审批" : "Waiting for approval"
+        case .processing: chinese ? "处理中" : "Processing"
+        case .interrupted: chinese ? "已中断" : "Interrupted"
+        case .completed: chinese ? "已完成修改" : "Change completed"
+        case .declined: chinese ? "已拒绝" : "Declined"
+        case .cancelled: chinese ? "已取消" : "Cancelled"
+        case .failed: chinese ? "处理失败" : "Failed"
+        case .unknown: chinese ? "结果未知，请先核对原件" : "Outcome unknown. Check the original first."
+        }
+        return Message((chinese ? "Aides 转交 · " : "Aides handoff · ") + status,
+                       role: message.role, now: message.createdAt, id: message.id)
+    }
+}

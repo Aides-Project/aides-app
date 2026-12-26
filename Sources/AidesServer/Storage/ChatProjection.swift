@@ -35,7 +35,7 @@ extension ServerState {
         if let handoff, handoff.chatID == chatID,
            message.role == (handoff.notice.incoming ? .user : .assistant),
            let deviceID, (try? requirePairedDevice(deviceID)) != nil {
-            message.presentation = nil
+            message = handoff.fallback(for: original)
             message.handoff = handoff.notice
             return message
         }

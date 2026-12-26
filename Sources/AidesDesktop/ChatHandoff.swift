@@ -26,7 +26,7 @@ extension HandoffNotice {
     // for a write whose delivery may already have succeeded.
     var showsTask: Bool {
         switch status {
-        case .delivered, .processing, .awaitingApproval: destination != nil
+        case .delivered, .processing, .awaitingApproval: incoming && destination != nil
         default: false
         }
     }
@@ -129,6 +129,16 @@ struct ChatHandoffRow: View {
                     Button(L10n.text("Check recorded outcome")) {
                         Task { await workspace.refreshHandoff(session: session) }
                     }.buttonStyle(.desktopFlat)
+                }
+                if notice.incoming, !notice.showsTask, let waiting = workspace.state.tasks.first(where: {
+                    $0.chatID == chat.id && $0.inputMessageID == messageID && $0.status == .waiting
+                }) {
+                    Button(L10n.text("Cancel run")) {
+                        Task {
+                            guard ChatSession(workspace) == session, current else { return }
+                            await workspace.cancel(waiting.id)
+                        }
+                    }.desktopLink()
                 }
             }
         }
