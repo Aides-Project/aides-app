@@ -8,6 +8,11 @@ extension ComponentChatCard {
     }
 
     var showsEmptyState: Bool { rows.isEmpty && resultNotice == nil }
+
+    func hasRecordLink(_ index: Int, metadata: ComponentJSON) -> Bool {
+        page != nil && expires == nil && rows.indices.contains(index)
+            && metadata["recordLinks"]?.arrayValue?.contains(.number(Double(index))) == true
+    }
 }
 
 /// Layout is inferred only within array paths confirmed by the host's output

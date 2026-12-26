@@ -284,8 +284,10 @@ private struct ChatCardSummary: View {
             if card.page == nil {
                 Text(L10n.text("Read-only result · no linked view available")).desktopUIFont(.caption).foregroundStyle(.secondary)
             } else if let open {
-                Button(L10n.text("Open in component")) { open(ChatCardOpen(card,index:card.rows.count == 1 ? 0 : nil)) }
-                    .buttonStyle(.desktopFlat).accessibilityIdentifier("chat-component-open")
+                let focus = card.rows.count == 1 && card.hasRecordLink(0, metadata:labels)
+                Button(focus ? L10n.text("Open in component") : L10n.text("Open default view")) {
+                    open(ChatCardOpen(card,index:focus ? 0 : nil))
+                }.buttonStyle(.desktopFlat).accessibilityIdentifier("chat-component-open")
             }
         }
     }
@@ -370,7 +372,7 @@ private struct ChatCardSummary: View {
             } else if card.action != nil, row["items.status"] == .string("done") {
                 Label(L10n.text("Completed"),systemImage:"checkmark.circle").foregroundStyle(.secondary)
             }
-            if showLink, let open, card.page != nil, card.rows.count > 1 || card.action != nil {
+            if showLink, let open, card.rows.count > 1, card.hasRecordLink(index, metadata:labels) {
                 Button(L10n.text("Open view")) { open(ChatCardOpen(card,index:index)) }
                     .buttonStyle(.borderless).desktopUIFont(.caption)
             }

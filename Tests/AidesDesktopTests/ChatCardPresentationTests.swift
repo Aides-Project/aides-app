@@ -77,3 +77,23 @@ struct ChatCardPresentationTests {
         }
     }
 }
+
+extension ChatCardPresentationTests {
+    @Test func recordLinksRequireHostSelectionAndNeverComeFromDisplayedFields() {
+        let weekly = card([["count":.number(2)],["days.through":.string("2026-05-07")]])
+        let links: ComponentJSON = .object(["recordLinks":.array([.number(1),.number(2)])])
+        for row in weekly.rows.indices {
+            #expect(!weekly.hasRecordLink(row, metadata:.null))
+        }
+        #expect(!weekly.hasRecordLink(0, metadata:links))
+        #expect(weekly.hasRecordLink(1, metadata:links))
+        #expect(!weekly.hasRecordLink(2, metadata:links))
+        #expect(!card([]).hasRecordLink(0,metadata:links))
+        let single = card([["count":.number(1)]])
+        #expect(single.hasRecordLink(0,metadata:.object(["recordLinks":.array([.number(0)])])))
+        let leased = ComponentChatCard(id:UUID(),task:UUID(),installation:UUID(),binding:UUID(),page:UUID(),
+            component:"Workbook",operation:"inspect",source:"Test",layout:"table",fields:weekly.fields,
+            rows:weekly.rows,partial:false,createdAt:.now,expires:.distantFuture,action:nil)
+        #expect(!leased.hasRecordLink(1,metadata:links))
+    }
+}

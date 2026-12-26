@@ -30,19 +30,30 @@ extension ServerState {
     func chatCardDestination(task: UUID, id: UUID, device: UUID, index: Int) throws -> CJ {
         let result = try checkedChatCard(task: task, id: id, device: device)
         let card = result.card
-        guard let view = card.page, result.records.indices.contains(index),
-              let page = try? activeBinding(view), page.kind == .view,
-              page.component == card.installation.uuidString,
-              let connector = try? pageConnector(page), connector.id == card.binding,
-              let body = installed?[page.component]?.definition(page) else { throw Abort(.notFound) }
-        var response: [String:CJ] = ["view":.id(view)]
-        if let record = result.records[index], result.expires == nil, result.revision != nil,
-           body["dataSources"]?.list.filter({ $0["operation"] == .string(card.operation) }).count == 1 {
+        guard result.records.indices.contains(index), let link = chatCardViewLink(result) else {
+            throw Abort(.notFound)
+        }
+        var response: [String:CJ] = ["view":.id(link.view)]
+        if link.rows.contains(index), let record = result.records[index] {
             response["record"] = .string(record.id)
             response["recordVersion"] = .int(record.version)
             response["operation"] = .string(card.operation)
         }
         return .object(response)
+    }
+
+    // The summary only receives the indices that can select a record. Resolve
+    // the ID and version separately after a gesture and a fresh grant check.
+    private func chatCardViewLink(_ result: ChatCardRecord) -> (view:UUID, rows:[Int])? {
+        let card = result.card
+        guard let view = card.page, let page = try? activeBinding(view), page.kind == .view,
+              page.component == card.installation.uuidString,
+              let connector = try? pageConnector(page), connector.id == card.binding,
+              let body = installed?[page.component]?.definition(page) else { return nil }
+        guard result.expires == nil, result.revision != nil,
+              body["dataSources"]?.list.filter({ $0["operation"] == .string(card.operation) }).count == 1
+        else { return (view,[]) }
+        return (view,result.records.indices.filter { result.records[$0] != nil })
     }
 
     func chatCardLabels(task: UUID, id: UUID, device: UUID) throws -> CJ {
@@ -58,9 +69,13 @@ extension ServerState {
         // An Agent-only declaration can live on an unrelated manual page.
         // That page's empty state, labels and actions belong to another grant.
         let linked = (entry.requires ?? []).filter { $0.hasPrefix("connector:") } == ["connector:" + binding.entry]
-        return Self.chatLabels(linked ? page : .null, definitions:definitions, operation:card.operation,
-                               fields:card.fields, connector:source.id, name:source.name, output:output,
-                               manifest:package.manifest)
+        let metadata = Self.chatLabels(linked ? page : .null, definitions:definitions, operation:card.operation,
+                                       fields:card.fields, connector:source.id, name:source.name, output:output,
+                                       manifest:package.manifest)
+        guard let link = chatCardViewLink(result), !link.rows.isEmpty,
+              var labels = metadata.objectValue else { return metadata }
+        labels["recordLinks"] = .array(link.rows.map(CJ.int))
+        return .object(labels)
     }
 
     /// Send only the relevant static labels and formatting. Page state, input

@@ -82,6 +82,7 @@ struct ChatComponentHost: ViewModifier {
     @ViewState private var current: ChatCardOwner?
     @ViewState private var destination: ChatCardOpen?
     @ViewState private var receipt: ChatCardReceipt?
+    @Environment(\.colorScheme) private var scheme
     private var owner: ChatCardOwner? { ChatCardOwner(workspace, chat: chat) }
 
     private var open: (@MainActor (ChatCardOpen) -> Void)? {
@@ -113,12 +114,18 @@ struct ChatComponentHost: ViewModifier {
                             let time = receipt.time?.formatted(.dateTime.year().month().day().hour().minute().second().locale(L10n.locale))
                             Text(verbatim: [time, receipt.id.uuidString].compactMap { $0 }.joined(separator:" · "))
                                 .desktopUIFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                .fixedSize(horizontal:false,vertical:true)
                         }
                         Button(L10n.text("Close"),systemImage:"xmark") { self.receipt = nil }
                             .buttonStyle(.borderless).labelStyle(.iconOnly)
                             .help(L10n.text("Close receipt"))
                     }
-                    .padding(12).background(.regularMaterial,in:.rect(cornerRadius:12))
+                    .padding(12)
+                    .background(DesktopSurface.content(in:scheme),in:.rect(cornerRadius:12))
+                    .overlay {
+                        RoundedRectangle(cornerRadius:12).strokeBorder(.primary.opacity(0.18))
+                            .allowsHitTesting(false)
+                    }
                     .padding(.horizontal).padding(.top,52)
                     .accessibilityIdentifier("chat-component-receipt")
                 }
@@ -268,8 +275,9 @@ private struct ChatComponentDestination: View {
                       let page = client.chatViews().first(where: card.matches) else { throw ServerError.invalidResponse }
                 if let index = request.index {
                     let focus: ComponentJSON = try await server.get(path + ["view",String(index)])
-                    guard focus.text("view") == page.fieldID else { throw ServerError.invalidResponse }
-                    client.noticeSelection = NoticeSelection(focus)
+                    guard let selection = NoticeSelection(focus), selection.view == page.fieldID,
+                          selection.operation == card.operation else { throw ServerError.invalidResponse }
+                    client.noticeSelection = selection
                 }
                 try Task.checkCancellation()
                 guard active else { return }
