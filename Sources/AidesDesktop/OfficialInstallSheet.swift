@@ -300,7 +300,7 @@ struct OfficialInstallSheet: View {
             ticket = OfficialInstallTicket(validated)
             if validated.status == "installed", let receipt = index["selections"]?[target.id],
                let row = validated.verifiedInstallation(receipt, catalog: client.catalog) {
-                installed = ComponentSetupTarget(row, device: host.device, reset: host.reset)
+                installed = ComponentSetupTarget(row, device: host.device, reset: host.reset, alternatives: client.installations)
             }
         } catch OfficialInstallError.changed { dismiss() }
         catch {
@@ -327,7 +327,7 @@ struct OfficialInstallSheet: View {
                 onInstalled(row.fieldID)
                 dismiss()
             } else {
-                installed = ComponentSetupTarget(row, device: host.device, reset: host.reset)
+                installed = ComponentSetupTarget(row, device: host.device, reset: host.reset, alternatives: client.installations)
             }
         } catch OfficialInstallError.changed {
             self.ticket = nil
