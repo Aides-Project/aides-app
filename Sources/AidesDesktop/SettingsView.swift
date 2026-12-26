@@ -166,46 +166,31 @@ struct SettingsOverlay: View {
 
     private var navigation: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Button { leave(.close) } label: {
-                    Image(systemName: "chevron.left").desktopUIFont(.title3, weight: .medium)
+            ManagementSidebarHeader(title: L10n.text("Settings"), identifier: "settings", back: { leave(.close) }) {
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary.color).accessibilityHidden(true)
+                    TextField(L10n.text("Find settings"), text: $query)
+                        .focused($searching)
+                        .accessibilityIdentifier("settings-search")
+                        .onSubmit {
+                            guard !query.trimmed.isEmpty,
+                                  let page = SettingsPane.allCases.first(where: { $0.matches(query) && isAvailable($0) })
+                            else { return }
+                            select(page)
+                        }
+                    DesktopClearSearch(text: $query) { searching = true }
                 }
-                .buttonStyle(DesktopIconButtonStyle())
-                .focusable(true, interactions: .activate)
-                .help(L10n.text("Back to app"))
-                .accessibilityLabel(L10n.text("Back to app"))
-                .accessibilityIdentifier("settings-back-to-app")
-                Text(L10n.text("Settings"))
-                    .desktopUIFont(.body, weight: .semibold)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            .padding(.leading, 9)
-            .frame(minHeight: 58)
-            HStack(spacing: 5) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                TextField(L10n.text("Find settings"), text: $query)
-                    .focused($searching)
-                    .accessibilityIdentifier("settings-search")
-                    .onSubmit {
-                        guard !query.trimmed.isEmpty,
-                              let page = SettingsPane.allCases.first(where: { $0.matches(query) && isAvailable($0) })
-                        else { return }
-                        select(page)
-                    }
-                DesktopClearSearch(text: $query) { searching = true }
-            }
-            .desktopUIFont(.sidebar)
-            .desktopInput(.search)
-            .padding(.horizontal, 9)
-            .padding(.bottom, 5)
-            .onChange(of: focusSearch, initial: true) {
-                if focusSearch { searching = true; focusSearch = false }
+                .desktopUIFont(.sidebar)
+                .desktopInput(.search)
+                .onChange(of: focusSearch, initial: true) {
+                    if focusSearch { searching = true; focusSearch = false }
+                }
             }
             ScrollViewReader { reader in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if !SettingsPane.allCases.contains(where: { $0.matches(query) }) {
-                            Text(L10n.text("No results")).desktopUIFont(.sidebar).foregroundStyle(.secondary)
+                            Text(L10n.text("No results")).desktopUIFont(.sidebar).foregroundStyle(palette.secondary.color)
                                 .padding(.horizontal, 10)
                         }
                         ForEach(SettingsGroup.allCases, id: \.self) { group in
@@ -215,7 +200,7 @@ struct SettingsOverlay: View {
                                     if let title = group.title {
                                         Text(title)
                                             .desktopUIFont(.sidebarGroup, weight: .semibold)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(palette.secondary.color)
                                             .accessibilityAddTraits(.isHeader)
                                             .padding(.horizontal, 10)
                                             .padding(.bottom, 2)
@@ -262,7 +247,7 @@ struct SettingsOverlay: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, minHeight: 31, alignment: .leading)
-            .foregroundStyle(selected ? palette.selection.foreground : Color.primary)
+            .foregroundStyle(selected ? palette.selection.foreground : palette.text.color)
             .background(selected ? palette.selection.background : .clear, in: .rect(cornerRadius: DesktopSurface.rowRadius))
             .contentShape(.rect)
         }
@@ -308,7 +293,7 @@ struct SettingsOverlay: View {
     @ViewBuilder
     private var selectedContent: some View {
         switch pane {
-        case .general: GeneralSettingsView(workspace: workspace)
+        case .general: GeneralSettingsView()
         case .usage:
             UsageSettingsView(workspace: workspace, canManageModels: isAvailable(.models)) {
                 leave(.pane(.models))
@@ -460,6 +445,7 @@ enum SettingsPane: String, CaseIterable {
 }
 
 private struct ArchivedChatSettings: View {
+    @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
 
     let selectedID: UUID?
@@ -501,10 +487,10 @@ private struct ArchivedChatSettings: View {
                                 Text(record.date.formatted(.dateTime.year().month(.abbreviated).day().locale(L10n.locale))
                                      + " · " + L10n.text("Read only"))
                                     .desktopUIFont(.callout)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(palette.secondary.color)
                             }.fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 6)
-                            Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                            Image(systemName: "chevron.right").foregroundStyle(palette.secondary.color).accessibilityHidden(true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 5)
@@ -523,30 +509,19 @@ private struct ArchivedChatSettings: View {
     }
 }
 
-private struct GeneralSettingsView: View {
-    let workspace: Workspace
+struct GeneralSettingsView: View {
     var body: some View {
         Form {
             Section {
-                LanguagePicker().accessibilityIdentifier("settings-language")
+                LanguagePicker()
             } footer: {
-                hint(L10n.text("Changes the Aides interface on this Mac."))
-            }
-            Section {
-                ComponentLanguagePicker(workspace: workspace)
-                    .accessibilityIdentifier("settings-component-language")
-            } footer: {
-                hint(L10n.text("Choose a separate language for components on this Mac or follow Aides. Missing translations use English."))
+                Text(L10n.text("Applies to Aides and its components on this Mac."))
+                    .desktopUIFont(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .formStyle(.grouped)
-    }
-
-    private func hint(_ text: String) -> some View {
-        Text(text)
-            .desktopUIFont(.callout)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        .formStyle(.desktopSettings)
     }
 }
 
@@ -642,7 +617,7 @@ private struct ApplicationSettingsView: View {
                 DesktopSectionHeader(L10n.text("Links"))
             }
         }
-        .formStyle(.grouped)
+        .formStyle(.desktopSettings)
     }
 }
 
