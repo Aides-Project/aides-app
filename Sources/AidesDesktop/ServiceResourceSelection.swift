@@ -115,7 +115,7 @@ struct ServiceResourceSelection {
             .updating("eligible",.bool(false))
     }
 
-    func valid(_ binding: ComponentJSON, account: ComponentJSON?) -> Bool {
+    func valid(_ binding: ComponentJSON, account: ComponentJSON?, mastodonResource: String? = nil) -> Bool {
         let selected = Set(binding.strings("operations"))
         guard !selected.isEmpty, selected.isSubset(of:permitted(account)),
               binding.text("connection") == (account?.fieldID ?? ""),
@@ -126,6 +126,10 @@ struct ServiceResourceSelection {
         guard !singleResource || resources.count == 1,
               resources.count == binding.items("resources").count, Set(resources).count == resources.count,
               resources.allSatisfy(validID) else { return false }
+        if profile == "mastodon" || entry == "mastodon" {
+            guard profile == entry, let mastodonResource, account != nil else { return false }
+            return resources == [mastodonResource]
+        }
         if let metrics = healthMetrics(selected) {
             return !metrics.isEmpty && metrics == Set(resources)
         }
@@ -155,6 +159,12 @@ struct ServiceResourceSelection {
         case "searchconsole", "searchconsoleagent": return false
         case "ga4", "ga4agent": return id.wholeMatch(of: #/[1-9][0-9]{0,18}/[1-9][0-9]{0,18}/#) != nil
         case "asana": return id.wholeMatch(of: /asana\.[1-9][0-9]{0,23}\.[1-9][0-9]{0,23}/) != nil
+        case "mastodon":
+            let prefix = "mastodon."
+            let subject = id.dropFirst(prefix.count)
+            guard id.hasPrefix(prefix), let split = subject.lastIndex(of:"."),
+                  subject[subject.index(after:split)...].wholeMatch(of: /[1-9][0-9]{0,19}/) != nil else { return false }
+            return MastodonSignIn.accepts("https://" + subject[..<split])
         case "blogger": return id.wholeMatch(of: /[1-9][0-9]{0,19}/) != nil
         case "trello": return id.wholeMatch(of: /trello\.[0-9a-f]{24}\.[0-9a-f]{24}/) != nil
         case "jira","confluence":
