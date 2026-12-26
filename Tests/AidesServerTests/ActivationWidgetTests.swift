@@ -18,7 +18,7 @@ struct ActivationWidgetTests {
             "presentationVersions": .array(NativePresentation.supported.map(CJ.int)), "intent": .object([:])
         ]
         let preview = try await w.call("activationPreview", request)
-        request["digest"] = try #require(preview["digest"])
+        request["digest"] = .string(try #require(preview["digest"]?.stringValue))
         request["requestID"] = .id(UUID())
         try await w.call("activate", request)
         let ready = await w.f.service.store.snapshot()
@@ -74,11 +74,11 @@ struct ActivationWidgetTests {
         var state = await w.f.service.store.snapshot()
         var added = [UUID]()
         for _ in 0..<3 {
-            try state.saveBinding(.object([
+            let id = try state.saveBinding(.object([
                 "area": .id(w.area), "installation": .id(w.installation), "kind": .string("widget"),
                 "entry": .string("agenda"), "connector": .id(connector.id)
             ]), registry: w.registry, device: w.f.peer)
-            added.append(try #require(state.bindings?.last?.id))
+            added.append(id)
         }
         let old = CJ.object(["hidden": .bool(false), "name": .string("My agenda"),
                              "size": .string("small"), "order": .int(7)])
