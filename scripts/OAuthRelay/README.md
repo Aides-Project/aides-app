@@ -44,7 +44,8 @@ remain unavailable in Settings.
    requests at the edge, disable response caching and all URL, header and
    body logging, reject CORS, set an upstream deadline and rate-limit per
    principal and source. Restrict egress to the exact product HTTPS token,
-   introspection and withdrawal destinations. Use native fetch with verified
+   introspection, installation metadata and withdrawal destinations.
+   Use native fetch with verified
    TLS and no redirect following. The injected send hook exists for testing.
    Do not deploy the loopback test transport.
 6. For desktop OAuth products, add the matching public metadata to the source-reviewed
@@ -87,7 +88,7 @@ Local deletion and token expiry alone provide no upstream confirmation.
 | [Feishu](https://open.feishu.cn/document/authentication-management/access-token/get-user-access-token) and [Lark](https://open.larksuite.com/document/authentication-management/access-token/get-user-access-token) | Use each region's user grant and offline_access. Verify tenant_key and open_id from user_info on every exchange. No app identity, tenant token or cross-region retry. |
 | [Miro](https://developers.miro.com/docs/getting-started-with-oauth) | Enable expiring user tokens. The complete registered scope set must match the user selection. Verify team and user IDs. [Revoke](https://developers.miro.com/reference/revoke-token-v2) with the corresponding current access token. |
 | [Polar](https://www.polar.com/polar-api-v4/) | Grant sleep and training separately. Use an unrelated opaque subject per consent chain. Never link separate logins from jti or personal details. No profile request. |
-| [Shopify](https://shopify.dev/docs/apps/build/authentication-authorization/access-tokens/authorization-code-grant) | Check exact shop, signed callback and timestamp. Require per-user online tokens and matching user and app scopes. No refresh, offline access, write or historical order scope. Reconnect after expiry. |
+| [Shopify](https://shopify.dev/docs/apps/build/authentication-authorization/authenticate-standalone-apps) | Check exact shop, signed callback and timestamp. Require per-user online tokens. Check user and installation permissions independently. No refresh, offline access, write or historical order scope. Reconnect after expiry. |
 
 ## Regional folder and document permissions
 
@@ -116,6 +117,58 @@ project and task reads. Comment creation also requires story read. Jira
 requires work read. Confluence requires page, metadata and space reads.
 Do not substitute a broader legacy grant. Polar metrics stay independent.
 Shopify order approval remains separate from product and inventory access.
+
+## Shopify catalog and optional orders
+
+Keep the review absent until an approved development store demonstrates the
+complete flow. Shopify documents [managed optional permissions](https://shopify.dev/docs/apps/build/authentication-authorization/manage-access-scopes)
+and [standalone online authorization](https://shopify.dev/docs/apps/build/authentication-authorization/authenticate-standalone-apps)
+separately. Verify that the **same** registration supports both before enabling
+orders. Keep orders disabled if the two paths cannot be combined. Do not
+switch to offline tokens, legacy installation or required order access.
+
+1. For the catalog, register only `read_products` and `read_inventory`. To
+   offer orders, independently review protected data access, fix the admin
+   `storeHandle` and exact permanent `shop` domain to the same shop, and
+   verify the deployed [app configuration](https://shopify.dev/docs/apps/build/cli-for-apps/app-configuration).
+   The managed registration must have the following access section.
+
+   ```toml
+   [access_scopes]
+   scopes = "read_products,read_inventory"
+   optional_scopes = ["read_orders"]
+   use_legacy_install_flow = false
+   ```
+
+2. Only after those checks, set `managedInstallation` and
+   `protectedOrdersReviewed` to true and add `read_orders` to the server
+   review ceiling. Require independent approval in the signed desktop review
+   as well. Start a new review revision for changes. Do not request order
+   access on a catalog user's behalf.
+3. Offer a separate merchant action through an authenticated, CSRF-protected
+   gateway POST. Call `relay.requestShopifyOrders(verifiedPrincipal)` from
+   the gateway only. Inject `canManageShopifyOrders` alongside `permits`.
+   It must verify the current administrator's authority for the exact
+   issuer, release, public client, store domain, handle and optional scope.
+   The action returns a private 303 redirect to Shopify admin for
+   `optional_scopes=read_orders`. It never exchanges a code, records consent
+   or issues access. The relay's public handler has no route for this action.
+4. After merchant consent, reconnect in Aides with catalog and orders
+   explicitly selected. The per-user OAuth `scope` parameter cannot prove
+   installation consent. The signed callback, shop, online user ID and
+   lifetime must pass. The user's `associated_user_scope` must exactly equal
+   the selection. The app's `scope` must contain it, fit the review ceiling
+   and exactly match [currentAppInstallation.accessScopes](https://shopify.dev/docs/api/admin-graphql/latest/queries/currentAppInstallation).
+   Permit only the fixed shop's `/admin/api/2026-10/graphql.json` for this
+   metadata check. It also verifies `shop.myshopifyDomain`. No order fields
+   are requested. Staff with narrower catalog privileges can connect using
+   those exact privileges.
+5. A merchant may decline or revoke the optional grant. Reject stale or
+   ambiguous order evidence. The host separately rechecks installation
+   grants at order read time. Reconnect with just products and inventory
+   after withdrawal. If the user token still includes orders, reject it
+   and verify removal in Shopify before reconnecting. Confirm both the
+   refusal and downgrade paths in the approved store before release.
 
 ## Miro read and edit registrations
 
