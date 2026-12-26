@@ -9,6 +9,7 @@ final class WeatherOpenMeteoAttributionTests: XCTestCase {
 
     private let area = UUID()
     private let workspace = UUID()
+    private let installation = UUID().uuidString
     private let stat = JSON.object(["type": .string("stat"), "source": .string("forecast"), "fields": .array([.string("temp")])])
     private let source = JSON.object(["id": .string("forecast"), "operation": .string("forecast"), "input": .object([:])])
     private let reading = JSON.object(["temp": .number(0), "unit": .string("°C"), "status": .number(200), "cacheState": .string("live")])
@@ -20,13 +21,13 @@ final class WeatherOpenMeteoAttributionTests: XCTestCase {
 
     private var connector: JSON {
         .object(["id": .string("source"), "kind": .string("connector"), "entry": .string("forecast"),
-                 "installation": .string("weather-1"), "area": .string(area.uuidString), "enabled": .bool(true),
+                 "installation": .string(installation), "area": .string(area.uuidString), "enabled": .bool(true),
                  "version": .number(3), "operations": .array([.string("forecast")])])
     }
 
     private func binding(_ kind: String) -> JSON {
         .object(["id": .string(kind), "kind": .string(kind), "entry": .string(kind == "view" ? "weather" : "current"),
-                 "installation": .string("weather-1"), "area": .string(area.uuidString), "enabled": .bool(true),
+                 "installation": .string(installation), "area": .string(area.uuidString), "enabled": .bool(true),
                  "version": .number(1), "connector": .string("source"), "connectorVersion": .number(3)])
     }
 
@@ -44,7 +45,7 @@ final class WeatherOpenMeteoAttributionTests: XCTestCase {
             .object(["id": .string(id), "requires": .array([.string("connector:forecast")])])
         }
         return .object([
-            "id": .string("weather-1"), "source": .string("github"), "official": .bool(true),
+            "id": .string(installation), "source": .string("github"), "official": .bool(true),
             "ownerID": .number(368857922), "repositoryID": .number(111), "generation": .string(UUID().uuidString),
             "manifest": .object(["id": .string("weather"), "views": .array([entry("weather")]), "widgets": .array([entry("current")])]),
             "memberAreas": .array([.string(area.uuidString)]), "connectors": .object(["forecast": definition(endpoint)])
@@ -85,13 +86,14 @@ final class WeatherOpenMeteoAttributionTests: XCTestCase {
         let items = [
             original.updating("official", .bool(false)), original.updating("source", .string("local")),
             original.updating("ownerID", .number(1)), original.updating("invalid", .bool(true)),
+            original.updating("generation", .string("invalid")),
             original.updating("memberAreas", .array([])), original.updating("manifest", original["manifest"]?.updating("id", .string("other"))),
             original.updating("connectors", .object(["forecast": definition("https://api.open-meteo.com.example.invalid/v1/forecast")])),
             original.updating("connectors", .object(["forecast": definition(endpoint + "?redirect=1")]))
         ]
         let grants = [
             connector.updating("apple", .object(["profile": .string("apple.weather")])), connector.updating("entry", .string("apple")),
-            connector.updating("enabled", .bool(false)), connector.updating("installation", .string("weather-2")),
+            connector.updating("enabled", .bool(false)), connector.updating("installation", .string(UUID().uuidString)),
             connector.updating("area", .string(UUID().uuidString)), connector.updating("version", .number(4)),
             connector.updating("operations", .array([]))
         ]
