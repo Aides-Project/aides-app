@@ -4,6 +4,7 @@ import Foundation
 enum GroupS07b: ServiceAdapter {
     static let routes = BotChannel.routes(profile:"telegram", origin:TelegramAPI.origin)
                       + BotOutbox.routes(profile:"telegram", origin:TelegramAPI.origin)
+                      + [BotChannel.statusRoute(profile: "telegram", origin: TelegramAPI.origin)]
 
     private static func requireAccount(_ account: HostAccount) throws {
         guard account.method == "token", account.entry == "telegram", account.declaration == "telegram",
@@ -16,7 +17,7 @@ enum GroupS07b: ServiceAdapter {
         let account = try session.principal(), request = session.request
         try requireAccount(account)
         try session.route.requirePurposes(request.purposeGrant)
-        guard request.caller == "view", request.binding.entry == "telegram", request.selector == "telegram",
+        guard request.binding.entry == "telegram", request.selector == "telegram",
               request.settings["resources"] == .array([.string("telegram")]),
               request.profile == "telegram", request.capability == "service",
               session.route.origin == TelegramAPI.origin, session.route.action == request.action,
@@ -25,6 +26,8 @@ enum GroupS07b: ServiceAdapter {
               case .specialized = session.route.endpoint, session.route.scopes.isSubset(of:account.scopes)
         else { throw ComponentAdapterError.denied }
 
+        if session.route.operation == "status" { return try await BotChannel.widget(session) }
+        guard request.caller == "view" else { throw ComponentAdapterError.denied }
         if BotChannel.operations.contains(session.route.operation) {
             if session.route.operation == "bindcode" {
                 do {

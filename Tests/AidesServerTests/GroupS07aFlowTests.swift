@@ -7,14 +7,15 @@ import os
 
 struct GroupS07aFlowTests {
     @Test func componentRoutesAreDisplayOnly() {
-        #expect(GroupS07a.routes.count == 11)
+        #expect(GroupS07a.routes.count == 12)
         for route in GroupS07a.routes {
             #expect(route.profile == "discord")
-            #expect(route.callers == ["view"])
+            let widget = route.operation == "status"
+            #expect(route.callers == (widget ? ["widget"] : ["view"]))
             #expect(route.methods == ["token"])
             #expect(route.uses == [.display])
             #expect(route.scopes.contains("bot.receive"))
-            #expect(route.scopes.contains("bot.send") == !BotChannel.operations.contains(route.operation))
+            #expect(route.scopes.contains("bot.send") == !(widget || BotChannel.operations.contains(route.operation)))
         }
     }
 
