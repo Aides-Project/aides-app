@@ -63,14 +63,14 @@ actor DropboxPeer {
 
 struct EcoN09CatalogTests {
     static let list: CJ = .object(["path":.string("id:project"),"recursive":.bool(false),
-        "include_mounted_folders":.bool(false),"include_deleted":.bool(false),
+        "include_mounted_folders":.bool(false),"include_has_explicit_shared_members":.bool(true),"include_deleted":.bool(false),
         "include_non_downloadable_files":.bool(true),"limit":.int(100)])
 
     @Test func accountIsRecheckedAndListingFollowsOnlyItsOwnCursor() async throws {
         let shared = DropboxPeer.change(DropboxPeer.file,["sharing_info":.object(["read_only":.bool(false)])])
         let peer = try DropboxPeer([
             .init("2/users/get_current_account",.null,DropboxPeer.me),
-            .init("2/files/get_metadata",.object(["path":.string("id:project"),"include_deleted":.bool(false)]),DropboxPeer.root),
+            .init("2/files/get_metadata",.object(["path":.string("id:project"),"include_has_explicit_shared_members":.bool(true),"include_deleted":.bool(false)]),DropboxPeer.root),
             .init("2/files/list_folder",Self.list,DropboxPeer.page([DropboxPeer.file],more:true)),
             .init("2/files/list_folder/continue",.object(["cursor":.string("p2")]),DropboxPeer.page([DropboxPeer.file,shared]))
         ])
@@ -113,7 +113,7 @@ struct EcoN09CatalogTests {
         let next = DropboxPeer.change(DropboxPeer.file,["rev":.string("123456789b")])
         let race = try DropboxPeer([
             .init("2/files/list_folder",Self.list,DropboxPeer.page([DropboxPeer.file])),
-            .init("2/files/get_metadata",.object(["path":.string("id:doc"),"include_deleted":.bool(false)]),next)
+            .init("2/files/get_metadata",.object(["path":.string("id:doc"),"include_has_explicit_shared_members":.bool(true),"include_deleted":.bool(false)]),next)
         ])
         let input = try DropboxItem(DropboxPeer.file,scope:"test").row("")
         await #expect(throws:ComponentAdapterError.conflict) { try await race.handle().select(input,parent:root) }

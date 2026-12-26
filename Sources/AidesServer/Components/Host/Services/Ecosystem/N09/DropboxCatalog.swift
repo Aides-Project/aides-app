@@ -132,9 +132,9 @@ struct DropboxAPI: Sendable {
 
     func item(_ id: String, in parent: DropboxItem? = nil) async throws -> DropboxItem {
         guard DropboxRoot.validID(id), parent != nil || id == root.folder else { throw ComponentAdapterError.denied }
-        let body = try await rpc(["get_metadata"],["path":.string(id),"include_deleted":.bool(false)])
+        let body = try await rpc(["get_metadata"],["path":.string(id),"include_has_explicit_shared_members":.bool(true),"include_deleted":.bool(false)])
         let value = try DropboxItem(body,scope:scope,parent:parent)
-        guard id == value.id, parent != nil || value.directory else { throw ComponentAdapterError.conflict }
+        guard id == value.id, parent != nil || (value.directory && value.lower.split(separator:"/").count == 1) else { throw ComponentAdapterError.conflict }
         return value
     }
 
@@ -144,6 +144,7 @@ struct DropboxAPI: Sendable {
         }
         return try DropboxPage(await rpc(["list_folder"],[
             "path":.string(folder.id),"recursive":.bool(false),"include_mounted_folders":.bool(false),
+            "include_has_explicit_shared_members":.bool(true),
             "include_deleted":.bool(delta),"include_non_downloadable_files":.bool(true),"limit":.int(100)
         ]))
     }

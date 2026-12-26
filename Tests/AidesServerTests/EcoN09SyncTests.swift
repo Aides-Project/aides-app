@@ -6,7 +6,7 @@ import Testing
 struct EcoN09SyncTests {
     @Test func folderCursorCommitDeleteMoveResetAndRestart() async throws {
         let root = try DropboxItem(DropboxPeer.root,scope:"test")
-        let get: CJ = .object(["path":.string("id:project"),"include_deleted":.bool(false)])
+        let get: CJ = .object(["path":.string("id:project"),"include_has_explicit_shared_members":.bool(true),"include_deleted":.bool(false)])
         let changed = DropboxPeer.change(DropboxPeer.file,["path_lower":.string("/project/b.txt"),
             "path_display":.string("/Project/B.txt"),"name":.string("B.txt")])
         let deletion = CJ.object([".tag":.string("deleted"),"path_lower":.string("/project/a.txt")])

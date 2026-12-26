@@ -31,7 +31,7 @@ struct EcoN09RouteTests {
         let identity = try ServiceCommand.query(.null).prepare(on:api,path:["2","users","get_current_account"],
                                                               action:"read",headers:[:],profile:"dropbox")
         #expect(!identity.mutating && identity.method == "POST" && identity.body == Data("null".utf8))
-        let args = CJ.object(["path":.string("id:doc"),"rev":.string("123456789a")])
+        let args = CJ.object(["path":.string("rev:123456789a")])
         let content = try ServiceEndpoint(official:"https://content.dropboxapi.com")
         let command = ServiceCommand.dropboxDownload(args)
         let plan = try command.prepare(on:content,path:["2","files","download"],action:"read",
