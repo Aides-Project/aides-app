@@ -10,10 +10,11 @@ struct ServiceAccountFormTests {
     }
 
     @Test func manualGrantRequiresHostScopeAndExactService() throws {
-        for id in ["zotero","toggl","wordpress","homehistory","paperless","immich","reader","readwise",
+        for id in ["zotero","toggl","wordpress","homehistory","paperless","immich","reader","readwise","raindrop",
                    "openalex","pubmed","usda","aeroapi","tmdb","googlebooks","youtubepublic"] {
             let source = try #require(ComponentServiceSource.source(id))
-            var draft = ComponentAccountDraft(name:"Work",scopeText:"read")
+            let read = ["reader":"documents.read","readwise":"highlights.read","zotero":"library.read","raindrop":"bookmarks.read"][id] ?? "read"
+            var draft = ComponentAccountDraft(name:"Work",scopeText:read)
             draft.prepareService(source)
             if source.needsLogin { draft.subject = id == "wordpress" ? "editor" : "42" }
             else { #expect(UUID(uuidString:draft.subject) != nil) }
@@ -26,15 +27,15 @@ struct ServiceAccountFormTests {
             }
             #expect(fields([]) == nil)
             #expect(fields(["write"]) == nil)
-            let payload = try #require(fields(["read","write"]))
+            let payload = try #require(fields([read,"write"]))
             #expect(payload["method"] == .string(source.method))
             #expect(payload["secret"] == nil)
             #expect(payload["endpoint"] == (source.bound ? .string(draft.endpoint) : nil))
             #expect(payload["privateNetwork"] == (source.bound ? .bool(true) : nil))
             draft.endpoint = source.bound ? "" : "https://another.example"
-            #expect(fields(["read"]) == nil)
+            #expect(fields([read]) == nil)
             draft.method = "oauth"
-            #expect(fields(["read"]) == nil)
+            #expect(fields([read]) == nil)
         }
         for bad in ["http://instance.example","https://name:pass@instance.example","https://wordpress.invalid",
                     "https://instance.example/api","https://instance.example/wp-json","https://instance.example?token=bad",
@@ -63,6 +64,18 @@ struct ServiceAccountFormTests {
         #expect(fields() == nil)
     }
 
+    @Test func prerequisitesAreExplicitAndNeverGrantThemselves() {
+        var draft = ComponentAccountDraft(scopeText:"write")
+        for id in ["googlecalendar","googletasks","youtube","mstodo","outlookcalendar","onenote","todoist"] {
+            #expect(draft.missingServiceScopes(id) == ["read"])
+            #expect(draft.scopes == ["write"])
+        }
+        draft.scopeText = "read, write"
+        #expect(draft.missingServiceScopes("mstodo").isEmpty)
+        draft.scopeText = "files.content.read"
+        #expect(draft.missingServiceScopes("dropbox") == ["account_info.read","files.metadata.read"])
+    }
+
     @Test func dedicatedAndSignedSourcesDisallowTypedFallback() {
         for id in ["googlecalendar","googletasks","googledocs","googlesheets","googleslides","googlebookslibrary",
                    "googlecalendaragent","googlesheetsagent","youtube","mstodo","outlookcalendar","onenote",
@@ -80,9 +93,9 @@ struct ServiceAccountFormTests {
         let profile = ComponentJSON.object(["id":.string(source.id),"origin":.string(source.origin),
             "declaration":.string(source.id),"verifiesIdentity":.bool(true),"mcp":.bool(true),"issuer":.string(base),
             "resource":.string(base + "/api/mcp/assist"),"authorizationURL":.string(base + "/auth/authorize"),
-            "callbackPath":.string("/oauth/homeassistant"),"scopes":.array([.string("read")]),
-            "externalScopes":.array([.string("read")]),"scopeMap":.object(["read":.string("read")])])
-        var draft = ComponentAccountDraft(name:"Home",scopeText:"read",endpoint:base,privateNetwork:true)
+            "callbackPath":.string("/oauth/homeassistant"),"scopes":.array([.string("assist.read")]),
+            "externalScopes":.array([.string("read")]),"scopeMap":.object(["assist.read":.string("read")])])
+        var draft = ComponentAccountDraft(name:"Home",scopeText:"assist.read",endpoint:base,privateNetwork:true)
         draft.prepareService(source)
         func fields() -> ComponentClient.Payload? {
             draft.fields(installation:"fixture",entry:source.id,choices:[choice(source)],replacing:nil,reviewedProfile:profile)

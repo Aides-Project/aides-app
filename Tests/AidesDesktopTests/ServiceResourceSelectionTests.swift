@@ -62,6 +62,7 @@ struct ServiceResourceSelectionTests {
     @Test func signedAndPersonalSelectorsAreNotFreeForm() throws {
         let signed = try selection("demo", profile:"oauth.v2.demo")
         #expect(signed.fixed == "demo")
+        #expect(signed.unscopedCreation.isEmpty)
         #expect(!signed.validID("other"))
         let readwise = try selection("readwise")
         #expect(readwise.fixed == "library")
