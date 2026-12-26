@@ -49,6 +49,8 @@ struct ComponentDataset: Codable, Sendable {
     // Present only for an empty local record set created during first
     // activation. It is not a component, document or external service grant.
     var ordinaryRecordScope: String?
+    // Host-owned, independent of a mutable manager and retained after uninstall.
+    var privateLocal: Bool?
     static let documents = CJ.object(["id":.string("documents"),"version":.number(1),"collections":.array([])])
 }
 
@@ -76,6 +78,12 @@ extension ServerState {
         components.activationChoices?.removeAll { $0.installation.uuidString == key }
         components.activationReceipts = components.activationReceipts?.filter { $0.value["result"]?["installation"]?.text != key }
         bindings?.removeAll { ids.contains($0.id) }
+        if let package = installed?[key], LocalDatasetUse.sensitive(package) {
+            for (id, set) in components.datasets where set.definition != ComponentDataset.documents &&
+                (set.source?.uuidString == key || set.manager?.uuidString == key) {
+                components.datasets[id]?.privateLocal = true
+            }
+        }
         installed?[key] = nil
         components.connections = components.connections.filter { $0.value["installation"]?.text != key }
         reconcileAccounts()
