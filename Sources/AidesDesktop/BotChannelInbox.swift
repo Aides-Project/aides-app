@@ -119,12 +119,12 @@ struct BotChannelInput: View {
         let title = reply ? session.copy("Your reply", "手写回复") : session.copy("Business event ID", "业务事件 ID")
         VStack(alignment: .leading, spacing: 8) {
             Text(title).desktopUIFont(.callout, weight: .medium)
-            TextField(title, text: $draft).desktopInput().accessibilityLabel(title)
+            TextField("", text: $draft).desktopInput().accessibilityLabel(title)
                 .accessibilityIdentifier("bot-" + action.rawValue + "-input")
             Text(reply ?
                 session.copy("One line, up to 1,000 UTF-8 bytes. No mentions or angle brackets.", "单行，最多 1,000 个 UTF-8 字节，禁止提及和尖括号。") :
-                session.copy("Use the original stable ID, 1–96 ASCII letters, digits, _ or -. It stays on the host. Never change it to resend.",
-                             "请填写原始稳定 ID，限 1–96 个英文字母、数字、下划线或短横线。ID 留在主机，不可通过更改 ID 重发。"))
+                session.copy("Enter the original ID using 1–96 letters (A–Z, a–z), digits, underscores or hyphens. The ID stays in the workspace. Keep it unchanged to prevent duplicates.",
+                             "请使用原始 ID，限 1–96 个英文字母、数字、下划线或短横线。ID 仅在工作区内使用，请保持不变以免重复发送。"))
                 .desktopUIFont(.callout).foregroundStyle(.secondary)
             Button(reply ? session.copy("Review reply", "预览回复") : session.copy("Review notification", "预览通知")) {
                 session.request(action, row: row, typed: draft)
