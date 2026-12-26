@@ -41,6 +41,26 @@ extension ServiceTransport {
         return result
     }
 
+    /// A verified Met JPEG sometimes redirects once to its exact mirror.
+    /// Construct the second target from the reviewed object, never Location.
+    func metJPEG(_ preview: MetRights.Preview,
+                 check: @Sendable @escaping () async throws -> Void) async throws -> ServiceResponse {
+        let origin = try ServiceEndpoint(official: "https://images.metmuseum.org/CRDImages")
+        let url = try origin.validate(preview.url.absoluteString)
+        try await check()
+        let result = try await ServiceReadBudget.shared.perform(.met) {
+            try await exchange(origin, url, "GET", MetImageFetch.headers, nil, MetImageFetch.limit, 12, check)
+        }
+        guard result.redirected else { return result }
+        let mirror = try ServiceEndpoint(official: "https://images2.metmuseum.org/CRDImages")
+        let expected = "https://images2.metmuseum.org" + url.path(percentEncoded: true)
+        guard result.status == 302, result.headers["location"]?.utf8.elementsEqual(expected.utf8) == true
+        else { throw ServiceTransportError.redirect }
+        try await check()
+        return try await send(mirror, url: mirror.validate(expected), method: "GET", headers: MetImageFetch.headers,
+                              limit: MetImageFetch.limit, timeout: 12, beforeWrite: check)
+    }
+
     /// Return the raw well-known result to the DAV verifier only. Do not
     /// follow Location or inherit the connection's credentials.
     func davLookup(_ origin: ServiceEndpoint, service: String,
@@ -183,11 +203,12 @@ extension ServiceTransport {
                 allowed.insert("user-agent")
             }
         }
-        if endpoint.host == "images.metmuseum.org" {
+        if ["images.metmuseum.org", "images2.metmuseum.org"].contains(endpoint.host) {
+            let canonical = "https://images.metmuseum.org" + path
             guard method == "GET", size == nil, !endpoint.privateNetwork, endpoint.scheme == "https",
-                  headers == MetImageFetch.headers,
-                  MetRights.approvedURL(url.absoluteString, variant: "web-large") != nil ||
-                    MetRights.approvedURL(url.absoluteString, variant: "original") != nil
+                  url.absoluteString == "https://" + endpoint.host + path, headers == MetImageFetch.headers,
+                  MetRights.approvedURL(canonical, variant: "web-large") != nil ||
+                    MetRights.approvedURL(canonical, variant: "original") != nil
             else { throw ServiceTransportError.request }
             allowed.insert("user-agent")
         }
