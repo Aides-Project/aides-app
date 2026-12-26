@@ -105,6 +105,7 @@ extension BotLedger {
             guard let peer = linked[item.binding]?.peer else { continue }
             let row = CJ.object(["id": .id(item.id), "binding": .id(item.binding), "sender": .string(peer.sender),
                             "chat": .string(peer.chat), "guild": .string(peer.guild ?? ""), "text": .string(item.text),
+                            "expires": .int(Int(item.expires.timeIntervalSince1970)),
                             "received": .int(Int(item.received.timeIntervalSince1970)), "status": .string("received")])
             guard let bytes = try? JSONEncoder().encode(row).count, bytes <= budget else { break }
             rows.append(row)
