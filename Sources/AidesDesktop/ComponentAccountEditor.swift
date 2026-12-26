@@ -445,8 +445,9 @@ struct ComponentAccountEditor: View {
                         .keyboardShortcut(.defaultAction)
                         .disabled(busy || workspaceID == nil || profile == nil || fields == nil)
                 } else {
-                    Button(replacing == nil ? L10n.text("Connect") : L10n.text("Replace credential")) { connect() }
-                        .keyboardShortcut(.defaultAction)
+                    Button(replacing == nil ? L10n.text("Connect") : L10n.text("Replace credential"),
+                           role: replacing == nil ? nil : .destructive) { connect() }
+                        .keyboardShortcut(replacing == nil ? KeyboardShortcut.defaultAction : nil)
                         .disabled(busy || workspaceID == nil || !validSecret || fields == nil)
                 }
             }

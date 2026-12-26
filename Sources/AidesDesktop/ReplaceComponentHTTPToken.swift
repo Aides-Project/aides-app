@@ -44,7 +44,7 @@ struct ReplaceComponentHTTPToken: View {
                 Button(failed ? L10n.text("Done") : L10n.text("Cancel")) {
                     if token.isEmpty { dismiss() } else { discard = true }
                 }.keyboardShortcut(.cancelAction)
-                Button(L10n.text("Replace credential")) { submitting = true }
+                Button(L10n.text("Replace credential"), role: .destructive) { submitting = true }
                     .disabled(!canSubmit || failed)
             }.disabled(submitting)
         }
