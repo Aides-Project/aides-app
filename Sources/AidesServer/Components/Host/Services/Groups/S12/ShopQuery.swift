@@ -127,7 +127,7 @@ actor ShopBudget {
         }
         try response.requireSuccess()
         guard response.status == 200, OAuthStandardService.isJSON(response),
-              let document = try? ComponentJSONDocument.decode(response.body, path:"shopify", maxDepth:18),
+              let document = try? ComponentJSONDocument.decode(response.body, path:"shopify", maxDepth:18, unsignedNumberKeys:["number"]),
               document["error"] == nil else { throw ComponentAdapterError.invalid }
         let delay = try Self.wait(document["extensions"]?["cost"])
         if delay > 0 { deadlines[shop] = .now + .seconds(delay) }

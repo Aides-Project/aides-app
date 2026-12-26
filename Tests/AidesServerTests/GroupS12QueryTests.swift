@@ -46,6 +46,11 @@ struct GroupS12QueryTests {
                 }
             }
         }
+        await #expect(throws: ComponentAdapterError.invalid) {
+            try await budget.fetch(shop:ShopFixture.domain) {
+                ShopFixture.response(#"{"data":{"shop":{"myshopifyDomain":"sample-shop.myshopify.com"},"number":1.1}}"#)
+            }
+        }
         await #expect(throws: ComponentAdapterError.denied) {
             try await budget.fetch(shop:"different.myshopify.com") { ShopFixture.response(#"{"data":\#(good)}"#) }
         }
