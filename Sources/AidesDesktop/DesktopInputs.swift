@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 enum DesktopInputKind {
@@ -31,10 +32,46 @@ private struct DesktopInputSurface: ViewModifier {
             .padding(.vertical, kind == .search ? 3 : 5)
             .frame(minHeight: kind.height + max(0, typography.uiSize - 15), alignment: .leading)
             .background(fill.color, in: shape)
+            .background {
+                if active {
+                    InputClickBoundary().allowsHitTesting(false)
+                }
+            }
             .overlay {
                 shape.strokeBorder(active ? palette.focus : edge, lineWidth: active || palette.increased ? 1.5 : 1)
                     .allowsHitTesting(false)
             }
+    }
+}
+
+/// A blank part of a macOS Form doesn't normally take first responder.
+/// Observe only while editing, before AppKit delivers the click to its target.
+private struct InputClickBoundary: NSViewRepresentable {
+    final class Coordinator {
+        var monitor: Any?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak view] event in
+            guard let view, let window = view.window, event.window === window,
+                  window.firstResponder is NSTextView,
+                  window.contentLayoutRect.contains(event.locationInWindow),
+                  !view.visibleRect.contains(view.convert(event.locationInWindow, from: nil))
+            else { return event }
+            window.makeFirstResponder(nil)
+            return event
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
+        coordinator.monitor = nil
     }
 }
 

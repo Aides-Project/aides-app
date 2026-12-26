@@ -68,7 +68,6 @@ struct AreaDetailsFields: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(submitting)
         .onAppear { if focusOnOpen { focus = .name } }
-        .onChange(of: submitting) { _, busy in if !busy { focus = .name } }
     }
 
     private var categoryMenu: some View {
