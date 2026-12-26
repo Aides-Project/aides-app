@@ -98,6 +98,20 @@ extension GroupX03aLoginTests {
             fields["reviewDigest"] = try state.reviewPage(key, payload: .object(fields), device: f.remote.id)["reviewDigest"]
             return try await f.service.invokePage(.object(fields), device: f.remote.id, delivery: delivery)
         }
+        // A failed folder lookup must still produce a page state and a
+        // matching summary. Only rate limits should expose a retry delay.
+        for (code, status) in [(401, "restricted"), (403, "restricted"), (404, "unavailable"),
+                               (405, "unsupported"), (501, "unsupported"), (429, "rateLimited"), (503, "rateLimited")] {
+            let response = try await invoke("browse", input: ["path": .string("status-\(code)")])
+            let data = try #require(response["data"])
+            let summary = try #require(data["summary"]?.list.first)
+            let retry: CJ? = status == "rateLimited" ? .int(37) : nil
+            #expect(data["items"] == .array([]))
+            for output in [data, summary] {
+                #expect(output["status"] == .string(status))
+                #expect(output["retryAfter"] == retry)
+            }
+        }
         let listing = try await invoke("browse")
         let selected = try #require(listing["data"]?["items"]?.list.first)
         let item = ["path": try #require(selected["path"]), "etag": try #require(selected["etag"])]

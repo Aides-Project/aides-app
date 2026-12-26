@@ -72,6 +72,12 @@ struct DAVClient: Sendable {
     func find(path: [String], depth: Int, collection: Bool = true) async throws -> [DAVRow] {
         try scope.check(path,versions:session.route.scopes.contains("dav.versions"))
         let response = try await session.send(.nextcloudDAV(.find(depth:depth)), path:path, trailingSlash:collection)
+        // Preserve the remote status and Retry-After for the files UI before
+        // generic DAV parsing. Local access checks and DAVMissing stay distinct.
+        if scope.profile == "nextcloud", session.route.action == "read",
+           [401, 403, 405, 429, 501, 503].contains(response.status) {
+            throw try WebDAVFailure(response)
+        }
         let page = try DAVPage.parse(response:response,endpoint:site.endpoint,path:path,depth:depth,collection:collection)
         guard page.rows.contains(where:{ $0.path == path }) else { throw ComponentAdapterError.invalid }
         return page.rows
