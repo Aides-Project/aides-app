@@ -78,9 +78,10 @@ struct ReviewedAccountConsent {
     }
 
     static func family(_ id: String) -> String? {
-        let base = id.hasSuffix("agent") ? String(id.dropLast(5)) : id
-        switch base {
-        case "googlecalendar","googletasks","googledocs","googlesheets","googleslides","youtube","googlebookslibrary": return "google"
+        switch id {
+        case "googlecalendar","googletasks","googledocs","googlesheets","googleslides","youtube","googlebookslibrary",
+             "googlecalendaragent","googletasksagent","googledocsagent","googlesheetsagent","googleslidesagent":
+            return "google"
         case "outlookcalendar","mstodo","onenote": return "microsoft"
         default: return nil
         }

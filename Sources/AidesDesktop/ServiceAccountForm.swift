@@ -1,0 +1,183 @@
+import AidesCore
+import Foundation
+import SwiftUI
+
+extension ComponentServiceSource {
+    var needsLogin: Bool { ["wordpress","zotero","toggl"].contains(id) }
+
+    static func validInstance(_ address: String) -> Bool {
+        guard address.utf8.count <= 2048, ReviewedAccountConsent.https(address),
+              let url = URLComponents(string:address), let host = url.host?.lowercased(),
+              !host.hasSuffix(".invalid"), !reserves(address),
+              !ComponentOAuthService.required(entry:"",declaration:"",origin:address) else { return false }
+        let segments = url.path.split(separator:"/")
+        return !["api","wp-json"].contains(segments.last?.lowercased() ?? "") &&
+            segments.allSatisfy { $0 != "." && $0 != ".." && $0.wholeMatch(of:/[A-Za-z0-9._~-]{1,128}/) != nil }
+    }
+}
+
+extension ComponentAccountDraft {
+    /// Sensitive values are never copied into an account or a binding draft.
+    /// Non-identifying UUIDs belong to one new connection only. A rotation
+    /// intentionally omits both the original subject and its network grant.
+    mutating func prepareService(_ source: ComponentServiceSource) {
+        declaration = source.id
+        method = source.method
+        if method != "oauth", !source.needsLogin, subject.isEmpty { subject = UUID().uuidString }
+    }
+
+    func serviceFields(installation: String, entry: String, choices: [ComponentJSON],
+                       replacing: ComponentJSON?, manualScopes: [String], profile: ComponentJSON?) -> [String:ComponentJSON]? {
+        guard let choice = choices.first, choices.count == 1, choice.fieldID == entry,
+              !scopes.isEmpty, Set(scopes).count == scopes.count else { return nil }
+        let source = ComponentServiceSource.source(entry)
+        let address = endpoint.trimmed
+        var payload: [String:ComponentJSON] = ["scopes":.array(scopes.map(ComponentJSON.string))]
+        if let source {
+            guard method == source.method, choice.text("origin") == source.origin else { return nil }
+        }
+        if method == "oauth" {
+            guard replacing == nil, subject.isEmpty, !limited, let profile,
+                  profile.fieldID == entry, profile["origin"] == choice["origin"],
+                  let consent = ReviewedAccountConsent(profile), Set(scopes).isSubset(of:consent.map.keys)
+            else { return nil }
+            if entry == "homeassistant" {
+                guard profile.flag("mcp"), address == profile.text("issuer") else { return nil }
+            }
+        } else {
+            guard let source, profile == nil, Set(scopes).isSubset(of:manualScopes),
+                  !limited || expiry > .now else { return nil }
+            if limited { payload["expiresAt"] = .number(expiry.timeIntervalSince1970.rounded(.up)) }
+            if let replacing {
+                guard replacing.text("installation") == installation, replacing.text("entry") == entry,
+                      replacing.text("declaration") == entry, replacing["origin"] == choice["origin"],
+                      replacing.text("method") == method, replacing.allowsCredentialReplacement,
+                      UUID(uuidString:replacing.fieldID) != nil, Set(scopes).isSubset(of:replacing.strings("scopes")),
+                      address.isEmpty, !privateNetwork else { return nil }
+                payload["connection"] = .string(replacing.fieldID)
+                return payload
+            }
+            guard source.validSubject(subject.trimmed) else { return nil }
+        }
+        guard declaration == entry, !name.trimmed.isEmpty, name.trimmed.utf8.count <= 160 else { return nil }
+        if source?.bound == true {
+            guard ComponentServiceSource.validInstance(address) else { return nil }
+            payload["endpoint"] = .string(address)
+            payload["privateNetwork"] = .bool(privateNetwork)
+        } else if !address.isEmpty || privateNetwork { return nil }
+        payload["installation"] = .string(installation)
+        payload["entry"] = .string(entry)
+        payload["declaration"] = .string(declaration)
+        payload["origin"] = choice["origin"]
+        payload["name"] = .string(name.trimmed)
+        payload["method"] = .string(method)
+        payload["subject"] = .string(method == "oauth" ? "oauth" : subject.trimmed)
+        return payload
+    }
+}
+
+struct ServiceAccountForm: View {
+    let source: ComponentServiceSource?
+    let profile: ComponentJSON?
+    let replacing: ComponentJSON?
+    let scopes: [String]
+    @Binding var draft: ComponentAccountDraft
+    @Binding var secret: String
+
+    private var consent: ReviewedAccountConsent? { profile.flatMap(ReviewedAccountConsent.init) }
+    private var accountLabel: String {
+        source?.id == "wordpress" ? L10n.text("WordPress username") : L10n.text("Numeric user ID")
+    }
+    private var credentialLabel: String {
+        if source?.method == "appPassword" { return L10n.text("App-specific password") }
+        if ["zotero","openalex","pubmed","usda","aeroapi","googlebooks","youtubepublic","immich"].contains(source?.id ?? "") {
+            return L10n.text("Service API key")
+        }
+        return L10n.text("Access token")
+    }
+
+    var body: some View {
+        if let replacing {
+            Text(verbatim:replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
+            Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
+                .desktopUIFont(.callout)
+        } else {
+            TextField("",text:$draft.name).desktopInput(label:L10n.text("Account name"))
+            if let source, source.needsLogin {
+                TextField("",text:$draft.subject).desktopInput(label:accountLabel)
+                if !draft.subject.isEmpty && !source.validSubject(draft.subject.trimmed) {
+                    Text(L10n.text("Check the user ID or username in this service’s account settings."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                }
+            }
+            if source?.bound == true { instance }
+            if let profile {
+                let issuer = profile["issuer"]?.stringValue ?? URL(string:profile.text("authorizationURL"))?.host ?? ""
+                Text(L10n.text("Sign in at \(issuer). Aides uses the account name only as a label."))
+                    .desktopUIFont(.callout)
+                if let resource = consent?.resource {
+                    Text(verbatim: "MCP · " + resource).textSelection(.enabled).desktopUIFont(.callout)
+                }
+                if let required = consent?.required, !required.isEmpty {
+                    LabeledContent(L10n.text("Required for sign-in")) {
+                        Text(verbatim:required.sorted().joined(separator:", ")).textSelection(.enabled)
+                    }.desktopUIFont(.callout)
+                }
+                Text(L10n.text("Choose permissions, then sign in using the browser on this Mac."))
+                    .desktopUIFont(.callout)
+            } else if let source, !source.bound {
+                Text(verbatim:source.origin).desktopUIFont(.callout).textSelection(.enabled)
+            }
+        }
+        if profile == nil {
+            if source?.method == "appPassword" {
+                Text(L10n.text("Create a 24-character application password in your WordPress profile. Keep your regular password private."))
+                    .desktopUIFont(.callout)
+            }
+            SecureField("",text:$secret).desktopInput(label:credentialLabel)
+        }
+        Section {
+            ForEach(scopes,id:\.self) { scope in
+                Toggle(isOn:binding(scope)) {
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(verbatim:scope)
+                        if let remote = consent?.map[scope], remote != scope {
+                            Text(verbatim:remote).desktopUIFont(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal:false,vertical:true)
+                        }
+                    }
+                }.toggleStyle(.switch)
+            }
+        } header: {
+            DesktopSectionHeader(L10n.text("Service permissions"))
+        } footer: {
+            Text(L10n.text("Select the permissions needed for your actions. You’ll choose resources separately for each Area."))
+        }
+    }
+
+    @ViewBuilder private var instance: some View {
+        TextField("", text:$draft.endpoint,prompt:Text(verbatim:"https://example.org/team"))
+            .desktopInput(label:L10n.text("Instance URL"))
+            .onChange(of:draft.endpoint) { _,_ in draft.privateNetwork = false; secret = "" }
+        Text(L10n.text("Enter the HTTPS address of your instance, including any tenant path. Omit API paths and credentials."))
+            .desktopUIFont(.caption).foregroundStyle(.secondary)
+        if !draft.endpoint.trimmed.isEmpty {
+            if !ComponentServiceSource.validInstance(draft.endpoint.trimmed) ||
+                (profile != nil && draft.endpoint.trimmed != profile?.text("issuer")) {
+                Text(L10n.text("Check the instance address. Browser sign-in requires the exact address approved by the host."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            } else {
+                Toggle(L10n.text("Allow this private network endpoint"),isOn:$draft.privateNetwork)
+                    .toggleStyle(.switch).onChange(of:draft.privateNetwork) { _,_ in secret = "" }
+            }
+        }
+    }
+
+    private func binding(_ scope: String) -> Binding<Bool> {
+        Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in
+            var selection = Set(draft.scopes)
+            if enabled { selection.insert(scope) } else { selection.remove(scope) }
+            draft.scopeText = selection.sorted().joined(separator:", ")
+        })
+    }
+}

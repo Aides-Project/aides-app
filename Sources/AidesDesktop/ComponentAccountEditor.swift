@@ -73,6 +73,8 @@ struct ComponentAccountDraft: Equatable {
     // Resolve a single declared service before onAppear, including while the
     // host profile request is pending. Never briefly offer a password fallback.
     func browserRequired(entry: String, choices: [ComponentJSON], replacing: ComponentJSON? = nil) -> Bool {
+        if let source = ComponentServiceSource.source(entry) { return source.method == "oauth" }
+        if HostCapability.isEcosystemProfile(entry) || ReviewedAccountConsent.family(entry) != nil { return true }
         if let replacing {
             return ComponentOAuthService.required(entry:entry,declaration:replacing.text("declaration"),
                                                   origin:replacing.text("origin"))
@@ -90,7 +92,13 @@ struct ComponentAccountDraft: Equatable {
 
     func fields(installation:String,entry:String,choices:[ComponentJSON],replacing:ComponentJSON?,
                 allowedOAuthScopes: [String] = [], standard: Bool = false,
-                verifiesIdentity: Bool = false) -> [String:ComponentJSON]? {
+                verifiesIdentity: Bool = false, manualScopes: [String] = [],
+                reviewedProfile: ComponentJSON? = nil) -> [String:ComponentJSON]? {
+        if reviewedProfile != nil || ComponentServiceSource.source(entry) != nil ||
+            HostCapability.isEcosystemProfile(entry) || ReviewedAccountConsent.family(entry) != nil {
+            return serviceFields(installation:installation,entry:entry,choices:choices,replacing:replacing,
+                                 manualScopes:manualScopes,profile:reviewedProfile)
+        }
         if entry == CloudflareConnection.entry {
             guard !standard, !verifiesIdentity,
                   CloudflareConnection.accepts(self,choices:choices,replacing:replacing,
@@ -239,7 +247,7 @@ struct ComponentAccountEditor: View {
     private var drive: GoogleDrivePurpose? { GoogleDrivePurpose(rawValue:entry.fieldID) }
     private var driveDefault: String? { drive?.required.sorted().joined(separator:", ") }
     private var storage: ComponentStorageProfile? {
-        guard drive == nil else { return nil }
+        guard drive == nil, !reviewedService else { return nil }
         if let replacing { return ComponentStorageProfile.account(replacing) }
         return ComponentStorageProfile.connector(entry:entry.fieldID,choices:choices)
     }
@@ -247,7 +255,32 @@ struct ComponentAccountEditor: View {
         NotionConnection.matches(entry: entry.fieldID, choices: choices) &&
             (replacing.map(NotionConnection.matches) ?? true)
     }
+    private var serviceSource: ComponentServiceSource? { ComponentServiceSource.source(entry.fieldID) }
+    private var reviewedService: Bool {
+        serviceSource != nil || HostCapability.isEcosystemProfile(entry.fieldID) ||
+            ReviewedAccountConsent.family(entry.fieldID) != nil ||
+            item["connectors"]?[entry.fieldID]?.items("operations").contains {
+                $0["execution"]?["profile"]?.fieldID.hasPrefix("oauth.v2.") == true
+            } == true
+    }
+    private var manualScopes: [String] {
+        guard let source = serviceSource, source.method != "oauth", let access, access.pairedCallbacks,
+              access.availability == nil || access.availability == "available",
+              item["manifest"]?.fieldID == source.component, choices.count == 1,
+              choice?.fieldID == source.id, choice?.text("origin") == source.origin,
+              !browserRequired else { return [] }
+        guard let replacing else { return access.manualScopes }
+        guard replacing.text("origin") == source.origin, replacing.text("declaration") == source.id,
+              replacing.text("method") == source.method else { return [] }
+        return access.manualScopes.filter { replacing.strings("scopes").contains($0) }
+    }
     private var validSecret: Bool {
+        if let source = serviceSource {
+            // A replacement cannot read the original principal from the catalog.
+            // The host rechecks source-specific constraints against that principal.
+            if replacing != nil { return ComponentAccountReview.validHTTPToken(secret) }
+            return ManualConnectionPolicy.validSecret(secret,declaration:source.id,subject:draft.subject.trimmed)
+        }
         if cloudflare { return CloudflareConnection.validToken(secret) }
         if notion { return NotionConnection.validToken(secret) }
         if let mail { return ManualConnectionPolicy.validSecret(secret, declaration:mail.rawValue, subject:draft.subject.trimmed) }
@@ -278,6 +311,12 @@ struct ComponentAccountEditor: View {
             return option
         }
         guard let profile = access?.profile(entry:entry.fieldID,choice:choice,standard:standard) else { return nil }
+        if reviewedService {
+            guard item.isOfficial, ReviewedAccountConsent(profile) != nil,
+                  serviceSource == nil || serviceSource?.method == "oauth" else { return nil }
+            if let family = ReviewedAccountConsent.family(entry.fieldID),
+               profile.text("ecosystem") != family { return nil }
+        }
         if let drive {
             guard replacing == nil, item["manifest"]?.fieldID == "google-drive",
                   !drive.offered(profile,connector:item["connectors"]?[entry.fieldID]).isEmpty else { return nil }
@@ -303,12 +342,13 @@ struct ComponentAccountEditor: View {
     private var blockedEndpoint: Bool {
         let endpoint = replacing?.text("endpoint") ??
             mail?.endpoint(draft.mailServer, privateNetwork:draft.privateNetwork) ?? draft.endpoint.trimmed
-        return access?.reserves(endpoint) == true ||
+        return ComponentServiceSource.reserves(endpoint) || access?.reserves(endpoint) == true ||
             ComponentOAuthService.required(entry:"",declaration:"",origin:endpoint)
     }
     private var oauthScopes: [String] {
         if vercel { return VercelAccess.offered(profile,connector:item["connectors"]?[entry.fieldID]) }
         guard let profile else { return [] }
+        if reviewedService { return profile.strings("scopes") }
         if let drive { return drive.offered(profile,connector:item["connectors"]?[entry.fieldID]) }
         if storage == .onedrive { return OneDriveConsent(profile)?.offered(by:item["connectors"]?[entry.fieldID]) ?? [] }
         if let oauthMail { return oauthMail.offered(profile,connector:item["connectors"]?[entry.fieldID]) }
@@ -316,6 +356,12 @@ struct ComponentAccountEditor: View {
     }
     private var unavailable: Bool {
         guard access != nil else { return false }
+        if reviewedService {
+            if let serviceSource, serviceSource.method != "oauth" {
+                return reauthorizeConnection != nil || manualScopes.isEmpty
+            }
+            return replacing != nil || !browserRequired || profile == nil || oauthScopes.isEmpty
+        }
         if cloudflare {
             if !CloudflareConnection.matches(choices) || standard { return true }
             if reauthorizeConnection != nil || browserRequired { return profile == nil || replacing != nil }
@@ -334,7 +380,8 @@ struct ComponentAccountEditor: View {
         if let oauthMail, !oauthMail.valid(draft.scopes,profile:profile) { return nil }
         guard selectedIdentity.permits(identities),
               var result = draft.fields(installation:item.fieldID,entry:entry.fieldID,choices:choices,replacing:replacing,
-            allowedOAuthScopes:oauthScopes,standard:standard,verifiesIdentity:verifiesIdentity),
+            allowedOAuthScopes:oauthScopes,standard:standard,verifiesIdentity:verifiesIdentity,
+            manualScopes:manualScopes,reviewedProfile:reviewedService ? profile : nil),
             ComponentSignInIdentity.attach(selectedIdentity.id,recovery:reauthorizeConnection,profile:profile,to:&result)
         else { return nil }
         return result
@@ -376,6 +423,9 @@ struct ComponentAccountEditor: View {
             Form {
                 Section {
                     ComponentLabel(item: item)
+                    if reviewedService {
+                        Text(verbatim:item.displayName("connector",entry)).desktopUIFont(.headline)
+                    }
                     Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } header: {
@@ -394,7 +444,9 @@ struct ComponentAccountEditor: View {
                         ProgressView(L10n.text("Checking account options…")).controlSize(.small)
                     }
                 } else if unavailable {
-                    Text(verbatim:oauthMail?.title ?? choice?.text("origin") ?? entry.fieldID).desktopUIFont(.callout)
+                    if !reviewedService {
+                        Text(verbatim:oauthMail?.title ?? choice?.text("origin") ?? entry.fieldID).desktopUIFont(.callout)
+                    }
                     if oauthMail != nil, profile != nil, oauthScopes.isEmpty {
                         Text(L10n.text("This installation and the host have no compatible mail permissions. Check for updates and reload."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal:false,vertical:true)
@@ -402,6 +454,14 @@ struct ComponentAccountEditor: View {
                         Text(VercelAccess.unavailable(access?.availability)).desktopUIFont(.callout)
                             .foregroundStyle(DesktopWarning()).fixedSize(horizontal:false,vertical:true)
                     } else { signInUnavailable }
+                } else if reviewedService {
+                    if profile?.flag("standard") == true, let notice = access?.refreshNotice {
+                        Text(notice).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    }
+                    ServiceAccountForm(source:serviceSource,profile:profile,replacing:replacing,
+                        scopes:browserRequired ? oauthScopes : manualScopes,draft:$draft,secret:$secret)
+                    if blockedEndpoint { signInUnavailable }
+                    if !browserRequired { expiration }
                 } else if vercel {
                     VercelConsent(scopes:oauthScopes,draft:$draft)
                 } else if let mail {
@@ -473,7 +533,8 @@ struct ComponentAccountEditor: View {
                 draft.method = replacing.text("method")
             } else if choices.count == 1 && draft.declaration.isEmpty {
                 draft.declaration = choices[0].fieldID
-                if browserRequired { draft.method = "oauth" }
+                if let serviceSource { draft.prepareService(serviceSource) }
+                else if browserRequired { draft.method = "oauth" }
                 if let vercelDefault {
                     draft.scopeText = vercelDefault
                 } else if let driveDefault {
@@ -530,10 +591,16 @@ struct ComponentAccountEditor: View {
             guard let channel = workspace.componentAccountChannel, let id = client.catalog?["workspaceID"]
             else { throw ComponentAccountAccess.Failure.offline }
             let options = try await ComponentAccountAccess.discover(client:client,installation:item.fieldID,
-                entry:entry.fieldID,workspace:id,local:channel == .local,standard:standard)
+                entry:entry.fieldID,workspace:id,local:channel == .local,standard:standard || reviewedService)
             try Task.checkCancellation()
             guard workspace.componentAccountChannel == channel else { throw ComponentAccountAccess.Failure.expired }
             access = options
+            if let replacing, serviceSource != nil {
+                // A route withdrawn by the host can no longer be reselected.
+                let prior = replacing.strings("scopes").filter { options.manualScopes.contains($0) }
+                draft.scopeText = prior.joined(separator:", ")
+                original?.scopeText = draft.scopeText
+            }
         } catch {
             guard !Task.isCancelled else { return }
             switch error {
@@ -550,9 +617,25 @@ struct ComponentAccountEditor: View {
         if draft.limited { DatePicker(L10n.text("Expires"),selection:$draft.expiry).desktopSelectionControl() }
     }
 
+    private var unavailableExplanation: String {
+        let status = access?.availability
+        if reviewedService {
+            if status == "missingReview" { return ExternalServiceState.notApproved.message }
+            if blockedEndpoint {
+                return L10n.text("This address belongs to a different service. Enter the approved instance address.")
+            }
+            if !item.isOfficial && serviceSource?.method != "token" && serviceSource?.method != "appPassword" {
+                return L10n.text("Install the official component before signing in to this service.")
+            }
+            if status == nil || status == "available" {
+                return L10n.text("The workspace host has no compatible approval for this source. Check for updates or ask the administrator to review access.")
+            }
+        }
+        return drive?.unavailable(status) ?? ComponentAccountAccess.Failure.unavailable(
+            standard:standard,status:status ?? (standard ? access?.profileStatus : nil))
+    }
     private var signInUnavailable: some View {
-        Text(drive?.unavailable(access?.availability) ??
-             ComponentAccountAccess.Failure.unavailable(standard:standard,status:access?.availability ?? (standard ? access?.profileStatus : nil)))
+        Text(unavailableExplanation)
             .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal:false,vertical:true)
     }
 

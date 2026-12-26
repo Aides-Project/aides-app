@@ -54,7 +54,8 @@ enum ExternalServiceState: String, CaseIterable, Error {
     /// Only an explicit refusal from the original Microsoft flow has these semantics.
     static func refusal(_ status: ComponentJSON?, profile: ComponentJSON?) -> Self? {
         guard status?.flag("denied") == true, let profile, !profile.flag("standard"),
-              ["outlook", "onedrive"].contains(profile.fieldID),
+              ["outlook", "onedrive"].contains(profile.fieldID) ||
+                (profile.text("ecosystem") == "microsoft" && ReviewedAccountConsent.family(profile.fieldID) == "microsoft"),
               let reason = status?["entraRefusal"]?.stringValue else { return nil }
         switch reason {
         case "adminConsentRequired": return .adminConsentRequired
