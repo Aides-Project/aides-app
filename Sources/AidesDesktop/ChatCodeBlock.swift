@@ -108,7 +108,11 @@ struct ChatCodeView: View {
             if diagram, syntax == .mermaid, !streaming {
                 ChatMermaidView(source: source, canExport: canExport)
             } else {
-                ScrollView(.horizontal) {
+                // A single huge text view can exceed the lazy timeline's
+                // estimated height by tens of thousands of points. Keep the
+                // complete selectable source in its own bounded viewport.
+                let tall = preview.lazy.filter(\.isNewline).prefix(24).count == 24
+                ScrollView(tall ? [.horizontal, .vertical] : [.horizontal]) {
                     let value = streaming ? AttributedString(preview) : highlighted ?? AttributedString(preview)
                     Group {
                         if selection != nil && !streaming { SelectionText(rich: value, style: .code) }
@@ -117,9 +121,10 @@ struct ChatCodeView: View {
                     .desktopCodeFont()
                     .lineSpacing(typography.codeSize * 0.24)
                     .textSelection(.enabled)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .fixedSize(horizontal: true, vertical: tall)
                     .padding(.horizontal, 14)
                 }
+                .frame(height: tall ? min(360, typography.codeSize * 20) : nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
