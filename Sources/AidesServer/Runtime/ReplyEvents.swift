@@ -16,6 +16,9 @@ struct ReplyEvents: Sendable {
     private var stream: UUID?
     private var generation = 0
     private var text = ""
+    private var filter: PresentationStreamFilter?
+    private var bytesRemaining = 0
+    private var replacesDraft = false
 
     mutating func begin(_ owner: AttemptToken, chatID: UUID, origin: UUID) {
         guard self.owner == nil else { return }
@@ -24,17 +27,29 @@ struct ReplyEvents: Sendable {
         self.origin = origin
     }
 
-    mutating func openStream(_ owner: AttemptToken) -> UUID? {
+    mutating func openStream(_ owner: AttemptToken, previewsText: Bool = true) -> UUID? {
         guard self.owner == owner else { return nil }
+        replacesDraft = replacesDraft || !text.isEmpty
         text = ""
+        filter = previewsText ? PresentationStreamFilter() : nil
+        bytesRemaining = MessagePresentationLimits.maxBytes
         generation += 1
         stream = stream == nil ? owner.attemptID : UUID()
         return stream
     }
 
-    mutating func append(_ delta: String, owner: AttemptToken, stream: UUID) {
-        guard self.owner == owner, self.stream == stream else { return }
-        text += delta
+    @discardableResult
+    mutating func append(_ delta: String, owner: AttemptToken, stream: UUID) -> Bool {
+        guard self.owner == owner, self.stream == stream, filter != nil, !delta.isEmpty else { return false }
+        // Count even withheld bytes. Never resume a truncated stream at a later chunk.
+        guard delta.utf8.count <= bytesRemaining else {
+            filter = nil
+            return false
+        }
+        bytesRemaining -= delta.utf8.count
+        guard let safe = filter?.append(delta), !safe.isEmpty else { return false }
+        text += safe
+        return true
     }
 
     mutating func end(_ owner: AttemptToken, status: WorkStatus) {
@@ -42,8 +57,13 @@ struct ReplyEvents: Sendable {
         self = Self()
     }
 
-    var preview: ReplyPreview? {
-        guard let owner, let chatID, let origin, let stream, !text.isEmpty else { return nil }
+    var preview: ReplyPreview? { text.isEmpty ? nil : cursor }
+
+    // A nil poll result leaves the last draft visible until a durable transition.
+    // Template retries have no such transition. Send an empty replacement with
+    // the new generation so even a retry with no text clears the old draft.
+    var cursor: ReplyPreview? {
+        guard let owner, let chatID, let origin, let stream, replacesDraft || !text.isEmpty else { return nil }
         return .init(id: owner.taskID, attemptID: stream, chatID: chatID, originMessageID: origin, text: text,
                      ownerAttemptID: owner.attemptID, streamGeneration: generation)
     }
@@ -63,14 +83,14 @@ actor ReplyNotifications {
         wake()
     }
 
-    func openStream(_ token: AttemptToken) throws -> UUID {
-        guard let id = events.openStream(token) else { throw CancellationError() }
+    func openStream(_ token: AttemptToken, previewsText: Bool = true) throws -> UUID {
+        guard let id = events.openStream(token, previewsText: previewsText) else { throw CancellationError() }
         return id
     }
 
-    func append(_ text: String, owner: AttemptToken, stream: UUID) {
-        guard !Task.isCancelled else { return }
-        events.append(text, owner: owner, stream: stream)
+    @discardableResult
+    func append(_ text: String, owner: AttemptToken, stream: UUID) -> Bool {
+        !Task.isCancelled && events.append(text, owner: owner, stream: stream)
     }
 
     func end(_ token: AttemptToken, status: WorkStatus) {
@@ -101,7 +121,8 @@ actor ReplyNotifications {
     func preview(after attemptID: UUID?, byteCount: Int) async throws -> ReplyPreviewUpdate {
         let deadline = ContinuousClock.now + .seconds(12)
         while true {
-            let current = events.preview
+            try Task.checkCancellation()
+            let current = events.cursor
             if current?.attemptID != attemptID || (current?.text.utf8.count ?? 0) != byteCount || .now >= deadline {
                 return ReplyPreviewUpdate(preview: current)
             }
