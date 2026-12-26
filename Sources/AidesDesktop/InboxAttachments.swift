@@ -135,7 +135,7 @@ struct InboxAttachmentPicker: View {
             if let selection = choices.first(where:{ $0.id == state.text("incoming") }) {
                 Text(verbatim:selection.name + " · \(selection.size) B").fixedSize(horizontal:false,vertical:true)
                 Text(verbatim:"SHA-256 · " + selection.digest).desktopUIFont(.caption)
-                    .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                    .foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
             }
         }
     }

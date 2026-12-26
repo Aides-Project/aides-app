@@ -3,6 +3,7 @@ import AppKit
 import SwiftUI
 
 struct PresentationRows: View {
+    @Environment(\.desktopPalette) private var palette
     @Environment(\.componentMessages) private var messages
     @Environment(\.desktopTypography) private var typography
     @FocusState private var searchFocused: Bool
@@ -69,7 +70,7 @@ struct PresentationRows: View {
             drivePager
             if rows.count > 6 || (table && rows.count > 1) || !search.isEmpty {
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                     TextField((messages?.message("ui.filter") ?? L10n.text("Filter")), text: $search).focused($searchFocused)
                     DesktopClearSearch(text: $search) { searchFocused = true }
                 }.desktopInput(.search)
@@ -91,14 +92,14 @@ struct PresentationRows: View {
             if wide && !rows.isEmpty {
                 HStack(spacing:10) {
                     ForEach(visible,id:\.key) { field in
-                        Text(field.label).desktopUIFont(.caption).foregroundStyle(.secondary)
+                        Text(field.label).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                             .frame(maxWidth:.infinity, alignment:field.numeric ? .trailing : .leading)
                     }
                     Image(systemName:"chevron.right").hidden()
                     if let action { Button(action) {}.buttonStyle(.desktopFlat).hidden() }
                 }.padding(.horizontal,8).accessibilityHidden(true)
             }
-            if matches.isEmpty && !search.isEmpty { Text((messages?.message("ui.no_results") ?? L10n.text("No results"))).foregroundStyle(.secondary) }
+            if matches.isEmpty && !search.isEmpty { Text((messages?.message("ui.no_results") ?? L10n.text("No results"))).foregroundStyle(DesktopSecondary()) }
             LazyVStack(alignment:.leading,spacing:0) {
                 ForEach(matches,id:\.self) { index in
                     let item = rows[index]
@@ -112,7 +113,7 @@ struct PresentationRows: View {
                                 HStack(spacing:10) {
                                     cells(item)
                                     Image(systemName:"chevron.right")
-                                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                                         .rotationEffect(.degrees(expanded ? 90 : 0))
                                 }.contentShape(Rectangle())
                             }
@@ -141,7 +142,7 @@ struct PresentationRows: View {
                     }
                     .padding(8)
                     .frame(maxWidth:.infinity,alignment:.leading)
-                    .background(.primary.opacity(expanded ? 0.045 : 0),in:RoundedRectangle(cornerRadius:8))
+                    .background(expanded ? palette.bubble.background : .clear,in:RoundedRectangle(cornerRadius:8))
                     .overlay(alignment:.bottom) { if index != matches.last { Divider() } }
                     .id(Anchor(list:list,index:index))
                 }
@@ -204,7 +205,7 @@ struct PresentationRows: View {
                 }
                 let more = Self.compactDetails(item,columns:columns)
                 if !more.isEmpty {
-                    Text(more).desktopUIFont(.callout).foregroundStyle(.secondary).monospacedDigit()
+                    Text(more).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).monospacedDigit()
                         .lineLimit(3).fixedSize(horizontal:false,vertical:true)
                 }
             }.frame(maxWidth:.infinity,alignment:.leading)
@@ -228,7 +229,7 @@ struct PresentationResult: View {
         VStack(alignment:.leading,spacing:10) {
             if !title.isEmpty { Text(title).desktopUIFont(.headline) }
             if result.flag("partial") { Text(L10n.text("Some results are incomplete.")).foregroundStyle(DesktopWarning()) }
-            if items.isEmpty { Text((messages?.message("ui.no_results") ?? L10n.text("No results"))).foregroundStyle(.secondary) }
+            if items.isEmpty { Text((messages?.message("ui.no_results") ?? L10n.text("No results"))).foregroundStyle(DesktopSecondary()) }
             ForEach(items.indices,id:\.self) { index in
                 let item = items[index]
                 if index > 0 { Divider() }
@@ -249,14 +250,14 @@ struct PresentationResult: View {
             }
         }
         .padding(14).frame(maxWidth:.infinity,alignment:.leading)
-        .background(.primary.opacity(0.04),in:RoundedRectangle(cornerRadius:10))
+        .background(palette.shade.color,in:RoundedRectangle(cornerRadius:10))
     }
 
     @ViewBuilder private func field(_ column: PageColumn, value: String) -> some View {
         if column.format == "path" || column.format == "lines" {
             let lines = value.split(separator:"\n",omittingEmptySubsequences:false)
             let entries = value.hasSuffix("\n") ? lines.dropLast() : lines[...]
-            if value.isEmpty || entries.isEmpty { Text((messages?.message("ui.no_visible_entries") ?? L10n.text("No visible entries"))).foregroundStyle(.secondary) }
+            if value.isEmpty || entries.isEmpty { Text((messages?.message("ui.no_visible_entries") ?? L10n.text("No visible entries"))).foregroundStyle(DesktopSecondary()) }
             else {
                 HStack(alignment:.top) {
                     ScrollView {
@@ -276,7 +277,7 @@ struct PresentationResult: View {
             }
         } else {
             HStack(alignment:.firstTextBaseline,spacing:12) {
-                Text(column.label).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(column.label).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 if column.numeric { Spacer() }
                 if node.text("action") == "lookup", result.text("source") == "system", column.key != "term" {
                     Text(highlight(value)).textSelection(.disabled).fixedSize(horizontal:false,vertical:true)
@@ -327,7 +328,7 @@ struct PresentationBars: View {
                                 Color.clear
                                 Capsule().fill(number < 0 ? palette.warning : palette.focus)
                                     .frame(width:abs(finish-start),height:7).offset(x:min(start,finish))
-                                Rectangle().fill(.secondary).frame(width:1)
+                                Rectangle().fill(palette.secondary.color).frame(width:1)
                                     .offset(x:min(start,max(0,geometry.size.width-1)))
                             }
                         }.frame(height:15)

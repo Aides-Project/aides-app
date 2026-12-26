@@ -118,7 +118,7 @@ private struct TravelPlanner: View {
                 Spacer()
                 Button(L10n.text("Done")) { dismiss() }
             }
-            if !notice.isEmpty { Text(verbatim:notice).foregroundStyle(.secondary) }
+            if !notice.isEmpty { Text(verbatim:notice).foregroundStyle(DesktopSecondary()) }
             if current {
                 ScrollView {
                     VStack(alignment:.leading, spacing:14) {
@@ -206,7 +206,7 @@ private struct TravelPlanner: View {
     @ViewBuilder private var booking: some View {
         Text(title("Booking changes", "预订变更")).desktopUIFont(.headline)
         Text(title("Choose one inbox and a UTC date range, up to 31 days. Mail is temporary. Gmail is excluded.",
-                   "选择一个收件箱和不超过 31 天的 UTC 日期范围。邮件只供临时比较，不含 Gmail。")).foregroundStyle(.secondary)
+                   "选择一个收件箱和不超过 31 天的 UTC 日期范围。邮件只供临时比较，不含 Gmail。")).foregroundStyle(DesktopSecondary())
         if !mail.isEmpty {
             sourcePicker(title("Inbox","收件箱"), pages:mail, selection:$account)
                 .onChange(of:account) { clearMail() }
@@ -241,7 +241,7 @@ private struct TravelPlanner: View {
                     }
                 }
             } else {
-                Text(title("Temporary comparison only. No copy will be saved.", "仅临时比较，不会保存副本。")).foregroundStyle(.secondary)
+                Text(title("Temporary comparison only. No copy will be saved.", "仅临时比较，不会保存副本。")).foregroundStyle(DesktopSecondary())
             }
         }
     }
@@ -274,7 +274,7 @@ private struct TravelPlanner: View {
     @ViewBuilder private var location: some View {
         Text(title("Weather and routes", "天气与路线")).desktopUIFont(.headline)
         Text(title("Choose a configured location. Enter route endpoints in Maps. No itinerary is sent.",
-                   "请选择已配置的地点，在地图中输入起终点。不会发送行程。")).foregroundStyle(.secondary)
+                   "请选择已配置的地点，在地图中输入起终点。不会发送行程。")).foregroundStyle(DesktopSecondary())
         let forecasts = sources("weather", ["weather","appleforecast"])
         let routes = sources("maps",["maps"])
         if forecasts.isEmpty && routes.isEmpty {

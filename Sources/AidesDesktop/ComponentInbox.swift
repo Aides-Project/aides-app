@@ -146,7 +146,7 @@ struct InboxGroup<Panel: View>: View {
                         Label(L10n.text("Inboxes"),systemImage:"tray.2")
                     }
                     .fixedSize().accessibilityIdentifier("component-inboxes")
-                    Text("\(visible.count) / \(accounts.count)").monospacedDigit().foregroundStyle(.secondary)
+                    Text("\(visible.count) / \(accounts.count)").monospacedDigit().foregroundStyle(DesktopSecondary())
                     Spacer()
                     if visible.count == 1 {
                         Button(L10n.text("View together")) { selected = Set(accounts.map(\.id)) }
@@ -233,7 +233,7 @@ struct InboxTools: View {
             if let reason = InboxAccount.notice(for:response) {
                 Label(reason,systemImage:"exclamationmark.triangle").foregroundStyle(DesktopWarning())
             } else if response != nil && ComponentPage.rows(response).isEmpty {
-                Text(L10n.text("No results")).foregroundStyle(.secondary)
+                Text(L10n.text("No results")).foregroundStyle(DesktopSecondary())
             }
         }
     }

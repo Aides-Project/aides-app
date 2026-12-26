@@ -71,7 +71,7 @@ private struct AgendaSheet: View {
                 Button(L10n.text("Done")) { finish(nil) }.keyboardShortcut(.cancelAction)
             }
             Text(L10n.text("This view is read only. Open a source to review or edit an item."))
-                .foregroundStyle(.secondary).desktopUIFont(.callout)
+                .foregroundStyle(DesktopSecondary()).desktopUIFont(.callout)
             if current.provider.isTask {
                 DesktopPicker(L10n.text("Task filters"), selection: $filter,
                               options: AgendaFilter.allCases.map { .init($0, $0.title) })
@@ -92,7 +92,7 @@ private struct AgendaSheet: View {
                     .id(Query(day: CivilDate.key(day), filter: filter, token: refresh, zone: TimeZone.current.identifier,
                               locale: L10n.locale.identifier))
             } else {
-                Text(L10n.text("Review access")).foregroundStyle(.secondary)
+                Text(L10n.text("Review access")).foregroundStyle(DesktopSecondary())
             }
         }
         .padding(20)
@@ -120,6 +120,7 @@ private struct AgendaSheet: View {
 }
 
 private struct AgendaRows: View {
+    @Environment(\.desktopPalette) private var palette
     let client: ComponentClient
     let sources: [AgendaSource]
     let day: Date
@@ -141,7 +142,7 @@ private struct AgendaRows: View {
                     sourceStatus(source).task(id: retries[source.id]) { await load(source, week: week) }
                 }
                 if grouped.isEmpty && rows.count == sources.count {
-                    Text(L10n.text("No matching items in the loaded sources.")).foregroundStyle(.secondary)
+                    Text(L10n.text("No matching items in the loaded sources.")).foregroundStyle(DesktopSecondary())
                 }
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(days, id: \.self) { day in
@@ -167,7 +168,7 @@ private struct AgendaRows: View {
     private func sourceStatus(_ source: AgendaSource) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Button(source.label) { open(source) }.buttonStyle(.link)
+                Button(source.label) { open(source) }.buttonStyle(.link).tint(palette.link)
                 Spacer()
                 if rows[source.id] == nil && notices[source.id] == nil {
                     ProgressView().controlSize(.small)
@@ -192,7 +193,7 @@ private struct AgendaRows: View {
                 Text(verbatim: entry.title).strikethrough(entry.completed)
                 Text(verbatim: entry.detail).desktopUIFont(.callout)
                 Label(source.label, systemImage: "arrow.up.forward")
-                    .foregroundStyle(.secondary).desktopUIFont(.caption)
+                    .foregroundStyle(DesktopSecondary()).desktopUIFont(.caption)
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
         }
         .buttonStyle(.plain)

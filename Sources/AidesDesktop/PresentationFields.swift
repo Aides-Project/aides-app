@@ -184,7 +184,7 @@ struct PresentationField: View {
                 .frame(minHeight:112).desktopInput(.multiline).accessibilityLabel(title)
         case "search":
             HStack {
-                Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(systemName:"magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                 TextField(title,text:selection).textFieldStyle(.plain).focused($focused)
                 DesktopClearSearch(text:selection) { focused = true }
             }.desktopInput(.search)

@@ -123,7 +123,7 @@ struct ComparisonPanel: View {
                 field(localized("Completed entries"), String(report.rows.count))
                 field(localized("Total seconds"), String(total))
                 Text(localized("Entries are selected by start time. Full durations count, including overlaps. Local timers are excluded."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 ComparisonSave(context: context)
             } else {
                 ViewThatFits(in: .horizontal) {
@@ -133,7 +133,7 @@ struct ComparisonPanel: View {
             }
             if !context.allowsSaving {
                 Text(L10n.text("To export, allow storage in the connector’s source data settings and reload the report."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if chart && !trends.isEmpty {
                 if report.source == .sec {
@@ -155,7 +155,7 @@ struct ComparisonPanel: View {
             metadata
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+        .background(palette.shade.color, in: RoundedRectangle(cornerRadius: 10))
         .privacySensitive()
     }
 
@@ -213,7 +213,7 @@ struct ComparisonPanel: View {
 
     private func field(_ name: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(verbatim: name).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim: name).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             Text(verbatim: value).monospacedDigit().textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
     }

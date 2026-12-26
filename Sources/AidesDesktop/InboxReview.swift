@@ -113,7 +113,7 @@ struct InboxReviewView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Button(L10n.text("Back to inbox"),action:close).buttonStyle(.desktopFlat)
-            Text(L10n.text("Each message requires separate approval.")).foregroundStyle(.secondary)
+            Text(L10n.text("Each message requires separate approval.")).foregroundStyle(DesktopSecondary())
             if let action = review.action {
                 Text(page.localize(action.fieldName)).desktopUIFont(.headline)
                 if action.fieldID == "move", let folder = choices.first(where:{ $0.fieldID == review.destination }) {
@@ -168,7 +168,7 @@ struct InboxReviewView: View {
         VStack(alignment:.leading,spacing:4) {
             Text(verbatim:row.text("subject")).desktopUIFont(.headline)
             Text(verbatim:["sender","date","folder"].map(row.text).joined(separator:" · "))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }.fixedSize(horizontal:false,vertical:true)
     }
 }

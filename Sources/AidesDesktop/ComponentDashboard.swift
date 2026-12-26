@@ -2,6 +2,7 @@ import AidesCore
 import SwiftUI
 
 struct AreaDashboard: View {
+    @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
     let area: Area
     let session: AreaSession
@@ -36,7 +37,7 @@ struct AreaDashboard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let message = client.message {
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(DesktopSecondary())
                 Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
             } else if client.revision == nil && !workspace.isPreview {
                 ProgressView().controlSize(.small)
@@ -87,7 +88,7 @@ struct AreaDashboard: View {
                             InboxGroup(accounts:accounts) { panel($0.binding, inbox:$0, scroll:proxy) }
                                 .id(client.epoch)
                         } else {
-                            Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                            Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
                         }
                     }
                 }
@@ -180,11 +181,11 @@ struct AreaDashboard: View {
                                     .frame(minHeight: item.widgetSize == "large" ? 285 :
                                         item.widgetSize == "small" ? 105 : 175, alignment: .topLeading)
                                     .padding(16)
-                                    .background(Color.primary.opacity(0.035), in: .rect(cornerRadius: 14))
+                                    .background(palette.shade.color, in: .rect(cornerRadius: 14))
                                     .clipShape(.rect(cornerRadius: 14))
                                     .overlay {
                                         RoundedRectangle(cornerRadius: 14)
-                                            .strokeBorder(.primary.opacity(0.095)).allowsHitTesting(false)
+                                            .strokeBorder(palette.edge.color).allowsHitTesting(false)
                                     }
                             }
                         }.padding(.bottom, 16)
@@ -200,7 +201,7 @@ struct AreaDashboard: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(verbatim: client.entryTitle(item)).desktopUIFont(.headline)
                 Text(L10n.text("Check the source and page for this widget."))
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                 Button(L10n.text("Repair")) { configure(installation) }
                     .accessibilityIdentifier("repair-widget-" + item.fieldID)
             }
@@ -220,7 +221,7 @@ struct AreaDashboard: View {
         }
         return VStack(spacing: 12) {
             Image(systemName: locked ? "lock" : "square.grid.2x2")
-                .font(.system(size: 28, weight: .light)).foregroundStyle(.secondary)
+                .desktopUIFont(.largeTitle, weight: .light).foregroundStyle(DesktopSecondary())
             if !client.areaEnabled {
                 Text(L10n.text("Components are paused in this Area."))
                 Button(L10n.text("Configure components")) { setup = Setup(installation: nil) }
@@ -742,13 +743,13 @@ struct ComponentPanel: View {
                     .id("component-status-" + binding.fieldID)
             }
             if let appleWrite, form.result == nil, !uncertain, message == nil {
-                Label(appleWrite.message,systemImage:"checkmark.circle").foregroundStyle(.secondary)
+                Label(appleWrite.message,systemImage:"checkmark.circle").foregroundStyle(DesktopSecondary())
             }
             ForEach(mailReads.failures.keys.sorted(),id:\.self) { id in
                 Text(mailReads.failures[id] ?? "").foregroundStyle(DesktopWarning()).textSelection(.enabled)
             }
             if isRSS {
-                if !online { Text(L10n.text("Offline")).foregroundStyle(.secondary) }
+                if !online { Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary()) }
                 else if let page, let rss {
                     RSSContent(page:page,snapshot:rss,result:form.result,perform:perform)
                         .disabled(busy || waiting != nil || uncertain)
@@ -774,13 +775,13 @@ struct ComponentPanel: View {
                 }
             } else if isArtWidget {
                 if !online {
-                    Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                    Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
                 } else if inViewport && !canRead {
-                    Label(L10n.text("Permission denied."), systemImage: "lock").foregroundStyle(.secondary)
+                    Label(L10n.text("Permission denied."), systemImage: "lock").foregroundStyle(DesktopSecondary())
                 } else if canRead, let page, let saved = data["saved"] {
                     let rows = saved.items("items")
                     if rows.isEmpty {
-                        Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
+                        Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(DesktopSecondary())
                     } else {
                         ArtWidgetContent(page: page, rows: rows).id(saved["revision"]?.intValue)
                     }
@@ -789,7 +790,7 @@ struct ComponentPanel: View {
                 let driveActions = client.driveActions(binding)
                 let documents = client.serviceDocuments(binding)
                 if let notice = documents?.notice(on:binding), !busy {
-                    Label(notice,systemImage:"lock").desktopUIFont(.callout).foregroundStyle(.secondary)
+                    Label(notice,systemImage:"lock").desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         .fixedSize(horizontal:false,vertical:true)
                 }
                 let issues: Set<ExternalServiceState> = accountBound && inbox == nil && standaloneWriter == nil
@@ -803,7 +804,7 @@ struct ComponentPanel: View {
                 let allowsEmptyMessage = documents?.notice(on:binding) == nil && issues.isEmpty && (driveActions == nil || ["ok","empty"].contains(data["browse"]?.text("status") ?? ""))
                 if !isHealthReview && allowsEmptyMessage && inbox == nil && standaloneWriter == nil && !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
-                    Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
+                    Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(DesktopSecondary())
                 }
                 let storage = client.storageContext(binding)
                 if let storage {
@@ -2097,7 +2098,7 @@ struct ComponentPanel: View {
         } else if !busy {
             Text(chinese ? "请检查管理员批准状态，在领域设置中重新连接 HubSpot 并选择一个已授权门户。"
                 : "Check administrator approval, reconnect HubSpot and choose one authorized portal in Area Settings.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesktopSecondary())
         }
     }
 
@@ -2152,7 +2153,7 @@ struct ComponentPanel: View {
             .disabled(busy || waiting != nil || work != nil || uncertain)
         } else if !form.fields.text("resource").isEmpty {
             Text(page.copy.languages.first == "zh-Hans" ? "请核对此账号的根页面授权和连接。" :
-                    "Check the connection and the root authorized for this account.").foregroundStyle(.secondary)
+                    "Check the connection and the root authorized for this account.").foregroundStyle(DesktopSecondary())
         }
     }
 
@@ -2204,7 +2205,7 @@ struct ComponentPanel: View {
         } else if !busy {
             Text(chinese ? "请在领域设置中重新连接店铺并启用读取权限，然后重新加载。"
                          : "Reconnect the shop and enable reads in Area Settings, then reload.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesktopSecondary())
         }
     }
 
@@ -2745,7 +2746,7 @@ private struct ComponentResult: View {
             Text(L10n.text("Result")).desktopUIFont(.headline)
             if output.flag("partial") { Text(L10n.text("Some results are incomplete.")).foregroundStyle(DesktopWarning()) }
             if let code = output["exitCode"]?.intValue, let text = output["output"]?.stringValue {
-                Text(L10n.text("Exit code · \(code)")).foregroundStyle(.secondary)
+                Text(L10n.text("Exit code · \(code)")).foregroundStyle(DesktopSecondary())
                 ScrollView([.horizontal,.vertical]) {
                     Text(text).desktopCodeFont().textSelection(.enabled)
                 }.frame(maxHeight: 250)
@@ -2754,7 +2755,7 @@ private struct ComponentResult: View {
                     Text(L10n.text("Review \(items.count) records before saving."))
                     proposalSummary
                 }
-                if items.isEmpty { Text(L10n.text("No results")).foregroundStyle(.secondary) }
+                if items.isEmpty { Text(L10n.text("No results")).foregroundStyle(DesktopSecondary()) }
                 ForEach(items.indices.prefix(500), id: \.self) { index in
                     let fields = items[index].objectValue ?? [:]
                     ForEach(fields.keys.sorted().prefix(24), id: \.self) { field in
