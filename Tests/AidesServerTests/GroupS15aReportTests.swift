@@ -127,11 +127,24 @@ struct GroupS15aReportTests {
             #expect(value["sampled"] == .bool(true))
             #expect(value["otherRow"] == .bool(true))
             #expect(value["resource"] == (agent ? nil : .string("1/2")))
-            #expect(value["delta"] == .int(8))
+            #expect(value["delta"] == nil)
             #expect(value["changePercent"] == nil)
             #expect(value["items"] == .array([]))
             #expect(value["host"] == nil)
         }
+    }
+
+    @Test func zeroBaselineStillAllowsAnAbsoluteChange() async throws {
+        let api = try GA4Sample.api("compare") { read in
+            if case .accounts = read { return GA4Sample.response(GA4Sample.account) }
+            guard case .report(_, let body) = read else { throw ComponentAdapterError.denied }
+            let prior = body["dateRanges"]?.list.first?["startDate"] == .string("14daysAgo")
+            return GA4Sample.response(GA4Sample.summary(prior ? "0" : "8"))
+        }
+        let value = try await api.execute()
+        #expect(value["delta"] == .int(8))
+        #expect(value["changePercent"] == nil)
+        #expect(value["partial"] == .bool(false))
     }
 
     @Test func emptyAndUnknownAreNotZero() async throws {

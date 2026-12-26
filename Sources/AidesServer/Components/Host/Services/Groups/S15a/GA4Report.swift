@@ -35,10 +35,6 @@ extension GA4API {
         if scope.caller != "agent", let resource = scope.resource { fields["resource"] = .string(resource) }
         if let previous { fields["previous"] = .int(previous) }
         if let current { fields["current"] = .int(current) }
-        if let previous, let current {
-            fields["delta"] = .int(current - previous)
-            if previous > 0 { fields["changePercent"] = .number(Double(current - previous) * 100 / Double(previous)) }
-        }
         var truncated = false
         if scope.caller == "view" {
             let detail = try await run(property, from: days.start, through: days.end, detail: true)
@@ -57,6 +53,10 @@ extension GA4API {
         }
         let none = previous == nil && current == nil && reports.allSatisfy { $0.rows.isEmpty }
         let partial = truncated || reports.contains(where: \.partial) || (!none && (previous == nil || current == nil))
+        if !partial, let previous, let current {
+            fields["delta"] = .int(current - previous)
+            if previous > 0 { fields["changePercent"] = .number(Double(current - previous) * 100 / Double(previous)) }
+        }
         fields["sampled"] = .bool(reports.contains(where: \.sampled))
         fields["thresholded"] = .bool(reports.contains(where: \.thresholded))
         fields["otherRow"] = .bool(reports.contains(where: \.otherRow))
