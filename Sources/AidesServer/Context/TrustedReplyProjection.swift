@@ -19,6 +19,9 @@ struct TrustedReplyProjection: Sendable {
     private let offer: PresentationOffer?
     private var sources = [Source]()
     private var canvasInput: CanvasInputGrant?
+    private(set) var verifiedTotal: String?
+    private(set) var totalUnavailable: String?
+
 
     init(claim: ClaimedReply, plan: ContextPlan, state: ServerState) {
         owner = claim.owner
@@ -41,6 +44,9 @@ struct TrustedReplyProjection: Sendable {
         if let grant = plan.canvasInput, grant.matches(request.selection), state.hasCanvasInput(request) {
             canvasInput = grant
         }
+        let sum = request.selection?.canvasSummary == nil && request.projectWork == nil &&
+            plan.dependencies.canvasRevision == nil && plan.canvasInput == nil && plan.presentationOffer != nil
+            ? VerifiedCSVSum.request(question.text) : nil
         let input = Dictionary(grouping: plan.input.blocks, by: \.citation)
         let unique = Dictionary(grouping: plan.trace.sources, by: \.id)
         var documents = [UUID: VerifiedReplyTable]()
@@ -61,8 +67,9 @@ struct TrustedReplyProjection: Sendable {
             switch use {
             case let .document(id, version, mode):
                 guard location.id == id, location.version == version, mode != .directory else { continue }
-                if offered, mode == .full, request.selection?.documents.contains(id) == true {
+                if offered || sum != nil, mode == .full, request.selection?.documents.contains(id) == true {
                     if checked.insert(id).inserted, let doc = state.displayDocument(request, location: location) {
+                        totalUnavailable = sum?.unavailable
                         if let grant = canvasInput, grant.key == key {
                             documents[id] = grant.table(for: doc)
                         } else if plan.canvasInput == nil {
@@ -89,6 +96,14 @@ struct TrustedReplyProjection: Sendable {
             default: continue // Includes private and one-turn record references.
             }
             sources.append(Source(key: key, location: location, table: table, origin: origin))
+        }
+        // Calculation and display use exactly the same digest-checked rows.
+        // Never combine documents, partial evidence, or a second tool result.
+        if let sum, totalUnavailable != nil, let source = sources.first, let table = source.table,
+           plan.coverage.missing == 0, request.selection?.documents == [source.location.id],
+           Set(sources.map(\.key)) == Set(plan.trace.sources.filter { $0.kind == .reference }.map(\.id)),
+           sources.allSatisfy({ $0.origin == source.origin && $0.table != nil }) {
+            verifiedTotal = sum.answer(table)
         }
     }
 
