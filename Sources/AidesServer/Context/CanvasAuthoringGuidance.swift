@@ -5,9 +5,16 @@ import Foundation
 enum CanvasAuthoringGuidance {
     static func forRequest(_ request: String) -> String {
         var fragments = [base]
+        if request.range(of: #"网页|原型|布局|界面|看板|图标|页面|html|css|svg|dashboard|prototype|layout|web ?page"#,
+                         options: [.caseInsensitive, .regularExpression]) != nil {
+            fragments.append(layout)
+        }
         if request.range(of: #"三维|立体|轨道|3d|webgl|three\.js|\b(?:orbit(?:al)?|planetary)\b"#,
                          options: [.caseInsensitive, .regularExpression]) != nil {
             fragments.append(scene)
+        } else if request.range(of: #"二维|绘图|动画|波形|曲线|联动|画图|2d|drawing|animat|wave|curve|fourier|傅里叶"#,
+                                options: [.caseInsensitive, .regularExpression]) != nil {
+            fragments.append(drawing)
         }
         return fragments.joined(separator: "\n")
     }
@@ -20,6 +27,20 @@ enum CanvasAuthoringGuidance {
     otherwise {id,value,sequence}. Return {state}. Keep the entire reply below 128 KiB and each event under 500 ms. \
     Never use host APIs, external resources, network, files, credentials, modules, approvals or tool calls. \
     Explain interaction in the summary. Do not claim the work has run or has permission to act.
+    """
+
+    private static let layout = """
+    Optional html is a strict fragment. Nest div/section/main, use literal p/h1/h2/span, <output data-key='result'/> for scalar state or <input data-control='n'/> once per control. \
+    Set data-when='tab=Home' for conditional display. Use class='cards' with css such as .cards{display:grid;gap:12px;padding:8px;background-color:#eef4fa;color:#223344;border-radius:10px}. \
+    Optional separate svg: <svg viewBox='0 0 320 180'><circle cx='80' cy='70' r='40' fill='#2277aa'/></svg>. \
+    Use rect/circle/line/polyline/polygon/text only. No embedded script, URL or event attributes.
+    """
+
+    private static let drawing = """
+    Declare drawing on the payload, then return {state,drawing} with recalculated nodes. \
+    Example: {"width":640,"height":320,"duration":4,"nodes":[{"shape":"path","points":[[0,160],[320,60],[640,160]],"stroke":"#146CC3","lineWidth":2},{"shape":"circle","r":6,"fill":"#E96012","frames":[{"t":0,"x":0,"y":160},{"t":1,"x":640,"y":160}]}]}.
+    Other shapes: rect (width,height), text (text,size), group (children). Use x,y offsets, rotation in radians, uniform scale, hit for a button ID. \
+    Optional looping duration 0.1–600 seconds, frames t strictly increasing 0…1. At most 256 nodes, 8192 points, #RRGGBB.
     """
 
     private static let scene = """

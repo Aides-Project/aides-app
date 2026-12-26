@@ -116,7 +116,7 @@ struct PresentationSelection {
         guard let text = intent(in: question),
               text.matches(#"制作|生成|构建|做|创建|设计|搭建|改成|开发|运行|演示|给我|\b(?:make|build|create|generate|design|run|simulate|turn .{0,80} into)\b"#)
         else { return false }
-        return text.matches(#"画布|网页原型|交互(?:式)?(?:作品|原型|网页|模拟|看板|界面|应用)|调(?:整)?参数|滑块|模拟器|动画|计算器|数据看板|调参|可筛选看板|模拟(?:场景|动画|[。！？]|$)|可视化演示|3d场景|webgl|three\.js|\b(?:canvas|interactive (?:work|page|demo|prototype|simulation|dashboard|calculator|app)|web prototype|slider|simulator|simulation|animation|calculator|dashboard|webgl|three\.js)\b"#)
+        return text.matches(#"画布|网页原型|响应式网页|交互(?:式)?(?:作品|原型|网页|模拟|看板|界面|应用)|调(?:整)?参数|滑块|模拟器|动画|计算器|数据看板|调参|可筛选看板|模拟(?:场景|动画|[。！？]|$)|可视化演示|3d场景|webgl|three\.js|\b(?:canvas|interactive (?:work|page|svg|website|demo|prototype|simulation|dashboard|calculator|app)|web prototype|responsive web ?page|slider|simulator|simulation|animation|calculator|dashboard|webgl|three\.js)\b"#)
     }
 }
 
