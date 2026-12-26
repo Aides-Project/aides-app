@@ -305,6 +305,12 @@ struct ComponentInvocation: Sendable {
             client.read = { operation,input in
                 guard execution["reads"]?.strings.contains(operation) == true else { throw ComponentAdapterError.denied }
                 let current = await store.snapshot()
+                if case .agent(let request) = source, request.handoffDigest != nil {
+                    guard let record = current.handoff(forTargetTask: request.taskID),
+                          operation == "list" else { throw ComponentAdapterError.denied }
+                    let move = try CalendarHandoff(record, binding: binding, request: request, in: current)
+                    try move.check(operation: operation, input: input)
+                }
                 let patChecks = inspection && operation == "checks" &&
                     settings["connection"]?.uuid.flatMap { current.components.connections[$0] }?["generation"] == nil
                 if inspection {
@@ -406,6 +412,15 @@ struct ComponentInvocation: Sendable {
                 }
                 current.components.datasets[set.id] = set
                 current.recordOutcome(confirmation, id:id)
+                if case .agent(let request) = source, request.handoffDigest != nil {
+                    guard let record = current.handoff(forTargetTask: request.taskID),
+                          case .shiftEvent = record.proposal.action, record.receipt == id,
+                          record.proposal.source.id == set.id, result["changed"] == .int(1),
+                          result["revision"] == .int(record.proposal.source.version + 1) else {
+                        throw ComponentAdapterError.conflict
+                    }
+                    try current.completeAreaHandoff(request, receipt: id)
+                }
                 current.keepPageResult(result,id:id)
                 current.contextRevision = (current.contextRevision ?? 0)+1
                 current.revise()
@@ -662,6 +677,9 @@ struct ComponentInvocation: Sendable {
                     let runIndex = try claim.index(in:state)
                     state.runs[runIndex].hadComponentReview = true
                     try state.stopReply(claim, status: .waiting, reason: "componentApproval")
+                    if request.handoffDigest != nil {
+                        try state.updateHandoff(for: request.taskID, status: .awaitingApproval, receipt: id)
+                    }
                 }
                 var response: [String:CJ] = ["status":.string("waiting"),"approval":.id(id),"summary":display,"review":review,"pickup":.bool(true)]
                 if let service {
@@ -740,6 +758,17 @@ struct ComponentInvocation: Sendable {
             let latest = await store.snapshot()
             if latest.context.pageResults[id] != nil { PageDecisionResult.scheduleExpiry(id,in:store) }
             if apple, latest.context.appleReviews[id] != nil { AppleReview.scheduleExpiry(id,store:store) }
+            // A successful local handoff has already closed the target run
+            // atomically with the write. Its old event reference is now stale.
+            // Return only confirmation to the owning worker, never row data.
+            if case .agent(let request) = source, request.handoffDigest != nil,
+               op["execution"]?["adapter"] == .string("storage"), sensitive {
+                guard let record = latest.handoff(forTargetTask: request.taskID), record.receipt == id,
+                      record.status == .completed, latest.components.receipts[id]?["status"] == .string("ok"),
+                      latest.components.receipts[id]?["digest"]?.text == (try TaskBasis.fingerprint(payload))
+                else { throw ComponentAdapterError.denied }
+                return .object(["status": .string("ok"), "data": .object([:])])
+            }
             _ = try resolve(latest,name:name)
             if (ModelHost.supports(op) || (apple && sensitive)), latest.components.receipts[id]?["status"] != .string("ok") {
                 throw ComponentAdapterError.denied

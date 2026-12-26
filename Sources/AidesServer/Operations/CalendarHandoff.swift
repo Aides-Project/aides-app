@@ -71,3 +71,95 @@ struct CalendarHandoff: Sendable {
         return start + " → " + end
     }
 }
+
+extension CalendarHandoff {
+    init(_ record: AreaHandoffRecord, binding: ComponentBinding, request: ContextRequest, in state: ServerState) throws {
+        let source = record.proposal.source
+        guard case .shiftEvent(let minutes) = record.proposal.action,
+              source.binding == binding.id, let generation = source.generation, binding.generation == generation,
+              binding.area == record.targetAreaID, binding.entry == "calendar", binding.kind == .connector,
+              let package = state.installed?[binding.component], package.manifest.id == "calendar",
+              let basis = request.basis, basis.allows(binding, package: package),
+              basis.componentEpoch == state.components.areaEpochs?[binding.area],
+              request.scope.areaID == binding.area, request.scope.projectID == record.proposal.projectID,
+              !source.localOnly || basis.target.provider.isLocal else { throw ComponentAdapterError.denied }
+        let operations = try ComponentContextRead.available(binding, package: package, state: state, basis: basis, offset: 0)
+        guard let schedule = operations.first(where: { $0.id == "schedule" })?.descriptor,
+              schedule["effects"]?.strings == ["read"], schedule["execution"]?["adapter"] == .string("javascript"),
+              schedule["execution"]?["reads"]?.strings == ["list"], schedule["execution"]?["proposes"] == .string("commit")
+        else { throw ComponentAdapterError.denied }
+        for name in ["list","commit"] {
+            guard let descriptor = operations.first(where: { $0.id == name })?.descriptor,
+                  let storage = descriptor["execution"], storage["adapter"] == .string("storage"),
+                  storage["slot"] == .string("calendar"), storage["action"] == .string(name),
+                  storage["collection"] == .string("events"),
+                  let effects = descriptor["effects"]?.strings,
+                  name == "list" ? effects == ["read"] :
+                    (effects.contains("update") && Set(effects).isSubset(of: ["create", "update"])),
+                  try state.grantedDataset(binding, execution: storage).id == source.id
+            else { throw ComponentAdapterError.denied }
+        }
+        let event = try RecordWorkspaceAdapter.calendarEvent(source, in: state)
+        try self.init(event: event, revision: source.version, minutes: minutes)
+    }
+
+    func check(payload: CJ, id: UUID, request: ContextRequest, binding: ComponentBinding, in state: ServerState) throws {
+        guard let operation = payload["operation"]?.stringValue, ["schedule", "commit"].contains(operation),
+              let input = payload["input"], payload["actionKey"]?.stringValue == request.handoffDigest,
+              payload["readOnly"] == .bool(operation == "schedule"), payload["area"]?.uuid == binding.area,
+              payload["revisions"] == (try state.revisions(binding)) else { throw ComponentAdapterError.denied }
+        try check(operation: operation, input: input)
+        let identity = try TaskBasis.fingerprint([request.taskID.uuidString, binding.id.uuidString,
+                                                  operation, TaskBasis.fingerprint(input)])
+        guard id == (try OperationGateway.operationID(identity)) else { throw ComponentAdapterError.denied }
+        let rows = state.agentReceipts(request.taskID)
+        if !rows.isEmpty {
+            guard operation == "commit", rows.count == 1, let (key, row) = rows.first, key == id,
+                  row["digest"]?.text == (try TaskBasis.fingerprint(payload)),
+                  row["device"]?.uuid == request.deviceID, row["generation"]?.uuid == binding.generation,
+                  row["status"] == .string("waiting") || row["status"] == .string("dispatching"),
+                  let time = row["timestamp"]?.intValue, Date().timeIntervalSince1970 < Double(time) + 300
+            else { throw ComponentAdapterError.denied }
+        }
+    }
+
+    static func execute(_ execution: AreaHandoffExecution, record: AreaHandoffRecord,
+                        request: ContextRequest) async throws -> UUID {
+        let state = await execution.store.snapshot()
+        _ = try state.checkedHandoff(for: execution.claim)
+        guard let id = record.proposal.source.binding, let digest = request.handoffDigest,
+              let settings = state.components.settings[id] else { throw ComponentAdapterError.denied }
+        let binding = try state.activeBinding(id)
+        let move = try Self(record, binding: binding, request: request, in: state)
+        let receipts = state.agentReceipts(request.taskID)
+        if receipts.isEmpty {
+            guard execution.claim.run.hadComponentReview != true, record.receipt == nil else {
+                throw ComponentAdapterError.denied
+            }
+            // The real script reads the exact version, then proposes commit.
+            // The gateway independently checks both payloads before review.
+            _ = try await execution.operations.invokeAgent(store: execution.store, request: request,
+                binding: binding, operation: "schedule", input: move.schedule, host: execution.gateway.host,
+                delivery: execution.delivery, requestKey: digest)
+            throw ComponentAdapterError.denied
+        }
+        guard receipts.count == 1, let (key, row) = receipts.first else { throw ComponentAdapterError.denied }
+        if ["dispatching","unknown"].contains(row["status"]?.text) { throw UnconfirmedEffect() }
+        guard execution.claim.run.hadComponentReview == true, record.receipt == key,
+              row["status"] == .string("waiting"), row["approved"] == .bool(true),
+              let approver = row["approver"]?.uuid, let payload = row["payload"],
+              row["operation"] == .string("commit"), row["binding"]?.uuid == binding.id
+        else { throw ComponentAdapterError.denied }
+        try state.requirePairedDevice(approver)
+        try move.check(payload: payload, id: key, request: request, binding: binding, in: state)
+        let call = ComponentInvocation(device: request.deviceID, source: .agent(request), binding: binding,
+            payload: payload, settings: settings, id: key, store: execution.store, gateway: execution.operations,
+            host: execution.gateway.host, areaEpoch: request.basis?.componentEpoch, delivery: execution.delivery)
+        _ = try await call.executeAgent(approval: true)
+        let final = await execution.store.snapshot()
+        guard final.components.receipts[key]?["status"] == .string("ok"),
+              final.handoff(forTargetTask: request.taskID)?.receipt == key,
+              final.handoff(forTargetTask: request.taskID)?.status == .completed else { throw UnconfirmedEffect() }
+        return key
+    }
+}

@@ -57,6 +57,11 @@ extension Policy {
               let item = try ComponentContextRead.available(binding, package: package, state: state, basis: basis, offset: 0)
                 .first(where: { $0.id == payload["operation"]?.text }) else { throw denied }
         guard request.deviceTurn?.clarify != true else { throw denied }
+        if request.handoffDigest != nil || state.handoff(forTargetTask: request.taskID) != nil {
+            try AreaHandoffExecution.check(request, binding: binding, payload: payload, id: id, in: state)
+        } else if item.mutatingAction {
+            try AreaHandoffIntent.checkLocalAction(request, in: state)
+        }
         let execution = item.descriptor["execution"]
         if AppleHost.matches(execution) {
             guard let settings = state.components.settings[binding.id] else { throw denied }
@@ -93,6 +98,10 @@ extension ComponentInvocation {
             let dataset = try state.grantedDataset(binding, execution: execution)
             target = dataset.name + " · " + dataset.id.uuidString + " · " + (execution["collection"]?.text ?? "")
                 + " · v" + String(dataset.revision)
+            if let record = state.handoff(forTargetTask: request.taskID), case .shiftEvent = record.proposal.action {
+                let move = try CalendarHandoff(record, binding: binding, request: request, in: state)
+                target += "\n" + move.preview
+            }
         }
         if execution["adapter"] == .string("http") {
             var client = ComponentAdapterHost()
@@ -155,6 +164,9 @@ extension OperationGateway {
         guard catalog.unambiguous(item), let settings = state.components.settings[binding.id],
               let schema = item.descriptor["input"], let execution = item.descriptor["execution"],
               let values = input.objectValue else { throw ComponentAdapterError.denied }
+        if item.mutatingAction && request.handoffDigest == nil {
+            try AreaHandoffIntent.checkLocalAction(request, in: state)
+        }
         try ComponentSchema.check(input, schema)
         let outbound = item.descriptor["effects"]?.strings.contains("outbound") == true
         if let turn = state.context.mail[request.taskID] {
