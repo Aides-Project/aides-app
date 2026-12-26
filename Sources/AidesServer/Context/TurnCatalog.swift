@@ -97,6 +97,10 @@ struct TurnCatalog: Sendable {
                     available += try ComponentContextRead.available(binding, package: package, state: state, basis: basis, offset: available.count)
                 }
                 for doc in byBinding[binding.id] ?? [] {
+                    if let choice = selection?.canvasSummary {
+                        guard binding.id == choice.bindingID, doc.id == choice.documentID,
+                              doc.version == choice.version else { continue }
+                    }
                     guard basis?.allows(doc) != false, local || (binding.eligible && allowed.contains(doc.id)) else { continue }
                     guard !documents.contains(where:{ $0.document.id == doc.id }) else { continue }
                     documents.append(Resource(binding: binding, document: doc, handle: "r\(documents.count + 1)"))
