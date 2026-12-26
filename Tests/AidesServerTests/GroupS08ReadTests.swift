@@ -28,13 +28,13 @@ enum BloggerFixture {
 struct GroupS08ReadTests {
     typealias F = BloggerFixture
 
-    func api(_ operation: String = "posts", fields: [String:CJ] = [:],
+    func api(_ operation: String = "posts", fields: [String:CJ] = [:], role: String = "ADMIN",
              result: @escaping @Sendable ([String],[String:String]) throws -> CJ) throws -> BloggerAPI {
         let input = operation == "blogs" ? [:] : fields.merging(["resource":CJ.string("14")]) { _,b in b }
         return try BloggerAPI(intent:GroupS08IntentTests.intent(operation,input,scopes:["read"])) { command,path,query,headers in
             guard case .get = command, headers.isEmpty else { throw ComponentAdapterError.denied }
             if path == BloggerAPI.blogs { return try F.response(F.blogs) }
-            if path == BloggerAPI.blogs + ["14"] { return try F.response(F.pair()) }
+            if path == BloggerAPI.blogs + ["14"] { return try F.response(F.pair(role)) }
             guard path.starts(with:["blogger","v3","blogs","14","posts"]) else { throw ComponentAdapterError.denied }
             let args = Dictionary(uniqueKeysWithValues:query.map { ($0.name,$0.value ?? "") })
             return try F.response(result(path,args))
@@ -91,6 +91,39 @@ struct GroupS08ReadTests {
         #expect(result["drafts"] == .int(1) && result["scheduled"] == .int(1))
         #expect(result["source"] == .string("blogger") && result["resource"] == .string("14"))
         #expect(result["status"] == .string("ok"))
+    }
+
+    @Test func authorQueueChecksEveryUnpublishedPost() async throws {
+        let own = try await api("queue", role:"AUTHOR") { _,args in
+            #expect(args["view"] == "AUTHOR")
+            #expect(args["fields"] == "nextPageToken,items(blog(id),id,status,author(id))")
+            #expect(args["fetchBodies"] == "false" && args["fetchImages"] == "false")
+            let row: CJ = .object(["blog":.object(["id":.string("14")]),"id":.string("89"),
+                                   "author":.object(["id":.string("012")]),
+                                   "status":.string(args["status"] ?? "")])
+            return .object(["items":.array([row])])
+        }.read()
+        #expect(own["drafts"] == .int(1) && own["scheduled"] == .int(1))
+        #expect(own["author"] == nil && own["items"] == nil)
+        for state in ["DRAFT","SCHEDULED"] {
+            for author in [nil, "009", "12"] as [String?] {
+                await #expect(throws:ComponentAdapterError.invalid) {
+                    try await api("queue", role:"AUTHOR") { _,args in
+                        if args["status"] != state { return .object([:]) }
+                        if args["pageToken"] == nil {
+                            var row = F.post
+                            row["status"] = .string(state)
+                            return .object(["items":.array([.object(row)]),"nextPageToken":.string("next")])
+                        }
+                        var row = F.post
+                        row["id"] = .string("90")
+                        row["status"] = .string(state)
+                        row["author"] = author.map { .object(["id":.string($0)]) }
+                        return .object(["items":.array([.object(row)])])
+                    }.read()
+                }
+            }
+        }
     }
 
     @Test func zeroAndTruncatedQueuesRemainTopLevel() async throws {

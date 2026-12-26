@@ -22,6 +22,7 @@ struct BloggerSite: Sendable {
     let blog: BloggerBlog
     let role, author: String
     var writable: Bool { role == "ADMIN" || role == "AUTHOR" }
+    func requiresOwnership(of state: String) -> Bool { role == "AUTHOR" && state != "LIVE" }
     init(_ pair: CJ, selected: BloggerBlog) throws {
         guard let info = pair["blog_user_info"], let raw = pair["blog"] else { throw ComponentAdapterError.denied }
         blog = try BloggerBlog(raw)
@@ -67,7 +68,7 @@ struct BloggerPost: Sendable {
         labels = labelList.strings
         guard value["blog"]?["id"] == .string(site.blog.id), BloggerIntent.validID(id),
               BloggerIntent.validAuthor(author), ["LIVE","DRAFT","SCHEDULED"].contains(state),
-              site.writable || state == "LIVE", site.role != "AUTHOR" || state == "LIVE" || site.author == author,
+              site.writable || state == "LIVE", !site.requiresOwnership(of:state) || site.author == author,
               value["title"] == nil || value["title"]?.stringValue != nil,
               title.utf8.count <= 2048, BloggerDraft.safe(title), Self.date(updated) != nil,
               value["published"] == nil || published != nil,
@@ -186,10 +187,13 @@ struct BloggerAPI: Sendable {
               label.isEmpty || BloggerDraft.validLabel(label), (1...10).contains(page)
         else { throw ComponentAdapterError.denied }
         var pages = try ServicePagination(initial:ServiceEndpoint(official:BloggerIntent.origin).url(segments:posts),maxPages:11)
+        // Only an author-scoped queue needs identity evidence. Admin counts
+        // cover the whole blog, so do not request author IDs for them.
+        let countFields = site.requiresOwnership(of:state) ? "blog(id),id,status,author(id)" : "blog(id),id,status"
         var query: [URLQueryItem] = [.init(name:"view",value:site.role),.init(name:"status",value:state),
             .init(name:"fetchBodies",value:"false"),.init(name:"fetchImages",value:"false"),
             .init(name:"orderBy",value:"UPDATED"),.init(name:"maxResults",value:"20"),
-            .init(name:"fields",value:"nextPageToken,items(" + (counts ? "blog(id),id,status" : Self.summary) + ")")]
+            .init(name:"fields",value:"nextPageToken,items(" + (counts ? countFields : Self.summary) + ")")]
         if !label.isEmpty { query.append(.init(name:"labels",value:label)) }
         var token: String?, ids = Set<String>()
         for index in 1...page {
@@ -203,7 +207,10 @@ struct BloggerAPI: Sendable {
                 guard let id = item["id"]?.stringValue, BloggerIntent.validID(id), ids.insert(id).inserted,
                       item["blog"]?["id"] == .string(site.blog.id), item["status"] == .string(state)
                 else { throw ComponentAdapterError.conflict }
-                if !counts {
+                if counts {
+                    guard !site.requiresOwnership(of:state) || item["author"]?["id"] == .string(site.author)
+                    else { throw ComponentAdapterError.invalid }
+                } else {
                     let post = try BloggerPost(item,site:site,detail:false)
                     guard label.isEmpty || post.labels.contains(label) else { throw ComponentAdapterError.conflict }
                     rows.append(post.row)
