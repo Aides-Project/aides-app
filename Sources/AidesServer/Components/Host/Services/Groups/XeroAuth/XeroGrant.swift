@@ -43,7 +43,7 @@ enum XeroGrant {
         let base = parts[1].replacingOccurrences(of:"-",with:"+").replacingOccurrences(of:"_",with:"/")
         let padded = base + String(repeating:"=",count:(4 - base.utf8.count % 4) % 4)
         guard let data = Data(base64Encoded:padded), data.base64EncodedString() == padded,
-              let value = try? ComponentJSONDocument.decode(data,path:"access",maxDepth:8)
+              let value = try? ComponentJSONDocument.decode(data,path:"access",maxDepth:8,unsignedNumberKeys:["exp","nbf"])
         else { throw ComponentAdapterError.denied }
         return value
     }
@@ -57,8 +57,12 @@ enum XeroGrant {
         try await proof.check()
         if response.status == 401 || response.status == 403 { throw ComponentAdapterError.denied }
         guard response.status == 200 else { throw ComponentAdapterError.unavailable }
+        // ComponentJSONDocument only accepts an object at the root. Wrap
+        // both response types and reject attempts to inject sibling keys.
+        let data = Data(#"{"result":"#.utf8) + response.body + Data("}".utf8)
         guard OAuthStandardService.isJSON(response),
-              let document = try? ComponentJSONDocument.decode(response.body,path:"xero",maxDepth:8),
+              let wrapper = try? ComponentJSONDocument.decode(data,path:"xero",maxDepth:8),
+              wrapper.objectValue?.count == 1, let document = wrapper["result"],
               document["error"] == nil, document["errors"] == nil
         else { throw ComponentAdapterError.denied }
         return document
@@ -79,7 +83,7 @@ enum XeroGrant {
     }
 
     static func requireOrganisation(_ connections: CJ) throws {
-        guard let rows = connections.arrayValue, (1...1024).contains(rows.count)
+        guard let rows = connections.arrayValue, (1...100).contains(rows.count)
         else { throw ComponentAdapterError.denied }
         var ids = Set<UUID>(), tenants = Set<UUID>(), hasOrganisation = false
         for row in rows {
