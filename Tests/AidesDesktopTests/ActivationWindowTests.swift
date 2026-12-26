@@ -118,6 +118,13 @@ final class ActivationWindowTests: XCTestCase {
                         XCTAssertFalse(labels.contains { $0.contains("Community · Local ·") ||
                             ($0.contains("Work") && $0.contains(target.id.uuidString.prefix(8))) })
                     }
+                    if let toggle = match as? NSSwitch {
+                        // PlatformSwitch may return false after delivering the
+                        // action. Press once, then verify the grant on both peers.
+                        XCTAssertEqual(toggle.state, .on)
+                        _ = toggle.accessibilityPerformPress()
+                        return
+                    }
                     if match.accessibilityPerformPress?() == true { return }
                     // DisclosureGroup exposes a frame, but some SwiftUI versions
                     // don't implement AXPress on its group. Dispatch a local
