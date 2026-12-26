@@ -63,6 +63,23 @@ struct EcoLinkPolicyTests {
         }
     }
 
+    @Test func bookDestinationsMatchEachSpecificVolumeWorkOrEdition() {
+        let google = "https://books.google.com/books?id=_LettPDhwR0C"
+        let book = "https://openlibrary.org/books/OL123M"
+        let work = "https://openlibrary.org/works/OL234W"
+        func row(_ key: String, _ link: String) -> CJ {
+            .object(["volume":.string(key), "id":.string(key), "link":.string(link)])
+        }
+        let results = CJ.object(["items":.array([row("_LettPDhwR0C", google), row("OL123M", book),
+            row("OL234W", work), row("_LettPDhwR0C", google + "&source=extra"), row("OL123M", work),
+            row("other", google), row("OL123M", "https://openlibrary.org/works/OL123M")])])
+        #expect(links("googlebooks", "search", results) == [google])
+        #expect(links("googlebookslibrary", "volumes", results) == [google])
+        #expect(links("openlibrary", "lookup", results) == [book, work])
+        #expect(links("openlibrary", "volumes", results).isEmpty)
+        #expect(links("googlebookslibrary", "add", results, action:"update").isEmpty)
+    }
+
     @Test func onlyMatchingPublicEvidenceBecomesClickable() {
         let url = "https://www.sec.gov/Archives/edgar/data/123/000000012324000001/0000000123-24-000001-index.htm"
         func filing(_ cik: String) -> CJ {

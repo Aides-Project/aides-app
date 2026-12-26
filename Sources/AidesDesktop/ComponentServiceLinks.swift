@@ -46,6 +46,9 @@ struct ComponentServiceLinks {
         case .sec:
             guard column == "url", let url = ComparisonReport.filing(item) else { return nil }
             return destination(url.absoluteString)
+        case .books:
+            guard column == "link", let link = item["link"]?.stringValue else { return nil }
+            return destination(link)
         case .worldBank: return nil
         }
     }
@@ -86,7 +89,7 @@ struct ServiceLinkButton: View {
         switch context.links.source {
         case .zoom: L10n.text("Open Zoom meeting…")
         case .canva: L10n.text("Open in Canva…")
-        case .sec, .worldBank: target.url.absoluteString
+        case .sec, .worldBank, .books: target.url.absoluteString
         }
     }
 
