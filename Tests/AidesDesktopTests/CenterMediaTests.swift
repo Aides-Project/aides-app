@@ -235,6 +235,73 @@ import Testing
         #expect(f.media.index?.text("locale") == "en")
     }
 
+    @Test func coldDeepLinkRebindsArtworkToVerifiedInstallationBeforeCenterResumes() async throws {
+        let f = MediaFixture()
+        let device = try #require(UUID(uuidString: f.device))
+        let host = ComponentUpdateHost(workspace: UUID(uuidString: f.workspace), device: device, address: "local", reset: 1)
+        let target = try #require(OfficialInstallRequest.link(URL(string: "aides://install/calendar")!))
+        let before = f.catalog.updating("revision", .number(7)).updating("schemaVersion", .number(1))
+            .updating("registryVersion", .number(2)).updating("cached", .bool(false))
+            .updating("selections", .object(["calendar": .object(["status": .string("installable")])]))
+        let after = before.updating("revision", .number(8)).updating("selections", f.catalog["selections"])
+        let receipt = try #require(after["selections"]?["calendar"])
+        f.index = f.index.updating("locale", .string(ccText("en", "zh")))
+        f.stamp = ISO8601DateFormatter().string(from: Date())
+        var wrote = false
+        var actions = [String]()
+        let client = ComponentClient(area: nil) { payload in
+            let action = payload["action"]?.stringValue ?? ""
+            if action == "center" { return try await f.client.request("center", payload) }
+            actions.append(action)
+            switch action {
+            case "catalog":
+                return .object(["workspaceID": .string(f.workspace), "memberships": .bool(true),
+                                "revision": .number(wrote ? 8 : 7), "installations": .array(wrote ? [f.package] : [])])
+            case "index": return wrote ? after : before
+            case "install":
+                #expect(payload["catalogEntry"] == f.signed && payload["area"] == nil)
+                wrote = true
+                return receipt
+            default: throw ServerError.invalidResponse
+            }
+        }
+        await client.refresh()
+        #expect(ComponentArtworkRequest(client: client, host: host) == nil)
+        let index = try await client.request("index")
+        let review = try OfficialReview(index: index, target: target, device: device, installations: [], revision: 7)
+        let ticket = OfficialInstallTicket(review)
+        let initial = try #require(OfficialArtworkRequest(ticket: ticket, installed: nil, client: client, host: host))
+        await initial.load(client: client, media: f.media, scale: 1) { host }
+        let first = try #require(f.media.references(for: review.artworkEntry(in: client.catalog),
+                                                    kind: "color", scale: 1).first)
+        #expect(await f.image(first) != nil)
+        #expect(f.media.entry(for: f.package) == nil)
+        #expect(actions == ["catalog", "index"])
+
+        let row = try await ticket.submit(using: client) { true }
+        #expect(!f.media.allows(first))
+        let setup = try #require(ComponentSetupTarget(row, device: device, reset: 1))
+        let request = try #require(OfficialArtworkRequest(ticket: ticket, installed: setup, client: client, host: host))
+        #expect(request != initial)
+        for key in ["id", "generation"] {
+            let changed = row.updating(key, .string(UUID().uuidString))
+            let other = try #require(ComponentSetupTarget(changed, device: device, reset: 1))
+            #expect(OfficialArtworkRequest(ticket: ticket, installed: other, client: client, host: host) == nil)
+        }
+        await request.load(client: client, media: f.media, scale: 1) { host }
+        let installed = f.media.entry(forInstallation: setup.id.uuidString, generation: setup.generation.uuidString)
+        #expect(installed == f.signed)
+        let second = try #require(f.media.references(for: installed, kind: "color", scale: 1).first)
+        #expect(first.scope != second.scope)
+        #expect(f.media.pipeline.peek(first, from: f.media) == nil)
+        #expect(f.media.pipeline.peek(second, from: f.media) != nil)
+        #expect(actions == ["catalog", "index", "index", "install", "catalog", "index"])
+        #expect(f.requests.filter { $0["kind"] == .string("asset") }.count == 1)
+        client.invalidate()
+        #expect(!f.media.allows(second))
+        #expect(OfficialArtworkRequest(ticket: ticket, installed: setup, client: client, host: host) == nil)
+    }
+
     @Test func onlyMatchedOfficialInstallationAndCurrentEpochMayDisplayArt() async {
         let f = MediaFixture()
         await f.load()

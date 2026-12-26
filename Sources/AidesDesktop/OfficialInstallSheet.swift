@@ -11,6 +11,9 @@ struct OfficialInstallSheet: View {
     let onInstalled: ((String) -> Void)?
     let openArea: (UUID) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
+    @ViewState private var media = CenterMedia()
+    @ViewState private var resolvedArtwork: OfficialArtworkRequest?
     @Environment(\.componentSetupNavigation) private var setupNavigation
     @ViewState private var client: ComponentClient
     @ViewState private var host: ComponentUpdateHost?
@@ -44,8 +47,19 @@ struct OfficialInstallSheet: View {
         return workspace.isPreview && session == nil
     }
 
+    private var artworkEntry: ComponentJSON? {
+        guard current else { return nil }
+        if let installed {
+            guard installed.official, installed.valid(in: workspace) else { return nil }
+            return media.entry(forInstallation: installed.id.uuidString, generation: installed.generation.uuidString)
+        }
+        return review?.artworkEntry(in: client.catalog)
+    }
+
     var body: some View {
-        Group {
+        let artwork = OfficialArtworkRequest(ticket: ticket, installed: installed, client: client, host: current ? host : nil)
+        // Keep the client and its media session alive through the handoff to setup.
+        VStack(spacing: 0) {
             if let setup {
                 ComponentSetupFlow(workspace: workspace, target: setup, close: { dismiss() }) { area, page in
                     dismiss()
@@ -60,6 +74,16 @@ struct OfficialInstallSheet: View {
                     .task(id: workspace.state.revision) { await checkRevision() }
             }
         }
+        .environment(artwork == nil ? nil : media)
+        .environment(\.componentArtworkPending, loading || writing || (artwork != nil && artwork != resolvedArtwork))
+        .task(id: artwork) {
+            guard !Task.isCancelled else { return }
+            guard let artwork else { media.reset(); resolvedArtwork = nil; return }
+            await artwork.load(client: client, media: media, scale: displayScale > 1 ? 2 : 1) {
+                current ? host : nil
+            }
+            if !Task.isCancelled { resolvedArtwork = artwork }
+        }
         .reviewSheetSize(width: 680, height: 640)
         .buttonStyle(.desktopFlat)
         .interactiveDismissDisabled(writing || client.busy)
@@ -69,6 +93,7 @@ struct OfficialInstallSheet: View {
             ticket = nil
             host = nil
             session = nil
+            media.reset()
             client.invalidate()
         }
     }
@@ -78,9 +103,7 @@ struct OfficialInstallSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 13) {
-                        CenterArt(entry: current ? review?.artworkEntry(in: client.catalog) : nil,
-                                  kind: "color", size: 32, fallback: review?.entry?.componentSymbol)
-                            .environment(\.componentArtworkPending, loading)
+                        CenterArt(entry: artworkEntry, kind: "color", size: 32, fallback: review?.entry?.componentSymbol)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: heading).desktopUIFont(.title3, weight: .semibold).accessibilityAddTraits(.isHeader)
@@ -341,6 +364,45 @@ struct OfficialInstallSheet: View {
             let verify = L10n.text("Reload to verify the installed component before setup.")
             self.error = error is OfficialInstallError || error is CancellationError ? verify :
                 L10n.error(error.localizedDescription) + " " + verify
+        }
+    }
+}
+
+/// The parent center is paused during review and may never have loaded on a
+/// deep link. Use the verified review index until a write changes the selection.
+enum OfficialArtworkRequest: Equatable {
+    case reviewed(ComponentJSON, ComponentUpdateHost, UUID)
+    case installed(ComponentArtworkRequest, ComponentSetupTarget)
+
+    @MainActor init?(ticket: OfficialInstallTicket?, installed: ComponentSetupTarget?,
+                     client: ComponentClient, host: ComponentUpdateHost?) {
+        guard let ticket, let host else { return nil }
+        let review = ticket.review
+        guard review.index.text("deviceID") == host.device.uuidString,
+              host.workspace == nil || UUID(uuidString: review.index.text("workspaceID")) == host.workspace else { return nil }
+        if let receipt = ticket.verifiedReceipt {
+            guard let installed, installed.official, installed.device == host.device, installed.reset == host.reset,
+                  let row = review.verifiedInstallation(receipt, catalog: client.catalog), installed.matches(row),
+                  let request = ComponentArtworkRequest(client: client, host: host) else { return nil }
+            self = .installed(request, installed)
+        } else {
+            guard review.artworkEntry(in: client.catalog) != nil else { return nil }
+            self = .reviewed(review.index, host, client.epoch)
+        }
+    }
+
+    @MainActor func load(client: ComponentClient, media: CenterMedia, scale: Int,
+                         current: @MainActor () -> ComponentUpdateHost?) async {
+        switch self {
+        case let .installed(request, _):
+            await request.load(client: client, media: media, scale: scale, current: current)
+        case let .reviewed(index, host, epoch):
+            let locale = ccText("en", "zh")
+            await media.prepare(locale: locale, scale: scale)
+            guard !Task.isCancelled, client.epoch == epoch, current() == host else { return }
+            await media.bind(client: client, catalog: index, locale: locale, scale: scale, preloadDiscovery: false)
+            guard !Task.isCancelled, client.epoch == epoch, current() == host else { return }
+            await media.refresh()
         }
     }
 }
