@@ -1,0 +1,283 @@
+import AidesCore
+import Foundation
+
+/// Queries the authoritative rows. There is no separate text index to retain a
+/// forgotten note or to project another device's temporary reply.
+struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
+    let kinds: Set<WorkspaceSourceKind> = [.memory, .message]
+
+    private struct Owner: Encodable {
+        let area: UUID?
+        let project: UUID?
+        let chat: UUID?
+
+        init?(_ scope: ContextScope, state: ServerState) {
+            switch scope {
+            case .global:
+                area = nil
+                project = nil
+                chat = nil
+            case .area(let id):
+                guard state.app.areas.contains(where: { $0.id == id }) else { return nil }
+                area = id
+                project = nil
+                chat = nil
+            case .project(let id):
+                guard let object = state.app.projects.first(where: { $0.id == id }),
+                      object.areaID == nil || state.app.areas.contains(where: { $0.id == object.areaID })
+                else { return nil }
+                area = object.areaID
+                project = id
+                chat = nil
+            case .chat(let id):
+                guard let object = state.app.chats.first(where: { $0.id == id && $0.archivedAt == nil }),
+                      let resolved = try? state.resolve(object) else { return nil }
+                area = resolved.areaID
+                project = resolved.projectID
+                chat = resolved.chatID
+            }
+        }
+    }
+
+    private struct Entry {
+        let source: WorkspaceSource
+        let title: String
+        let text: String
+    }
+
+    private var unavailable: StorageError { StorageError("The saved source is unavailable. Search again.") }
+
+    /// The legacy local-only picker also accepts imports without a Run.
+    /// That exception requires a complete pair and cannot grant workspace lookup.
+    static func canReference(_ id: UUID, in state: ServerState) -> Bool {
+        guard let chat = state.app.chats.first(where: { $0.messages.contains { $0.id == id } }),
+              chat.archivedAt == nil, let scope = try? state.resolve(chat),
+              let position = chat.messages.firstIndex(where: { $0.id == id }) else { return false }
+        let index = chat.messages[position].role == .assistant ? position - 1 : position
+        guard index >= 0, index + 1 < chat.messages.count else { return false }
+        let user = chat.messages[index], reply = chat.messages[index + 1]
+        if let run = state.runs.first(where: { $0.inputMessageID == user.id || $0.id == reply.id }) {
+            return Self().pair(run, chat: chat, index: index, scope: scope, state: state, access: nil) != nil
+        }
+        guard user.role == .user, reply.role == .assistant, !state.legacy.blockedChats.contains(chat.id),
+              state.context.requests[reply.id] == nil else { return false }
+        return [user, reply].allSatisfy { message in
+            !state.legacy.blockedIDs.contains(message.id) && state.context.traces[message.id] == nil &&
+            state.context.mail[message.id] == nil && message.privateReplyExpiry == nil &&
+            message.attachments?.isEmpty != false && message.notificationKind == nil &&
+            CloudBoundary.classify(message.text) != .credential
+        }
+    }
+
+    // Messages are append-only. Completion revisions are assigned by the
+    // host, so admission need not load, hash or persist every conversation.
+    func freeze(in state: ServerState) throws -> [String: String] {
+        var grants = ["cutoff": String(state.app.revision)]
+        for chat in state.app.chats where chat.archivedAt == nil {
+            guard let scope = try? state.resolve(chat) else { continue }
+            grants["chat/\(chat.id)"] = try TaskBasis.fingerprint(scope.path)
+        }
+        for note in state.context.notes.values where note.availableForRead(through: state.app.revision) {
+            guard let owner = Owner(note.scope, state: state) else { continue }
+            grants["note/\(note.id)"] = try noteStamp(note, owner)
+        }
+        return grants
+    }
+
+    private func noteStamp(_ note: ContextNote, _ owner: Owner) throws -> String {
+        try TaskBasis.fingerprint([TaskBasis.fingerprint(note), TaskBasis.fingerprint(owner)])
+    }
+
+    func allows(_ source: WorkspaceSource, frozen: [String: String], in state: ServerState) -> Bool {
+        guard let value = frozen["cutoff"], let cutoff = Int(value), source.workspace == state.workspaceID else {
+            return false
+        }
+        switch source.kind {
+        case .memory:
+            guard let note = state.context.notes[source.id], note.availableForRead(through: cutoff),
+                  let expected = frozen["note/\(source.id)"] else { return false }
+            return expected == source.fingerprint
+        case .message:
+            guard source.version <= cutoff, let id = source.chat, let expected = frozen["chat/\(id)"] else { return false }
+            let scope = ResolvedScope(workspaceID: source.workspace, areaID: source.area, projectID: source.project,
+                                      chatID: id, revision: 0)
+            return expected == (try? TaskBasis.fingerprint(scope.path))
+        default: return false
+        }
+    }
+
+    private func permits(_ source: WorkspaceSource, _ access: WorkspaceReadAccess) -> Bool {
+        guard access.includes(source.kind, area: source.area), access.local || !source.localOnly else { return false }
+        guard let request = access.request else { return true }
+        guard let frozen = access.frozen, request.scope.workspaceID == source.workspace,
+              request.deviceID == access.device, allows(source, frozen: frozen, in: access.state) else { return false }
+        if source.kind == .memory {
+            return (access.state.context.notes[source.id]?.revision ?? .max) <= request.cutoff
+        }
+        return source.version <= request.cutoff
+    }
+
+    private func noteEntry(_ note: ContextNote, state: ServerState, origin: ResolvedScope?) throws -> Entry? {
+        guard let workspace = state.workspaceID, note.availableForRead(through: state.app.revision),
+              let owner = Owner(note.scope, state: state) else { return nil }
+        if let source = note.source {
+            guard origin?.path.contains(note.scope) == true,
+                  !note.automatic || state.context.forgotten[source] == nil else { return nil }
+        }
+        let title = note.topic.isEmpty ? "Saved fact" : note.topic
+        let level = CloudBoundary.classify(note.value, field: note.topic,
+            inherited: CloudBoundary.classify(title, inherited: note.eligible && note.source == nil ? .ordinary : .localOnly))
+        guard level != .credential else { return nil }
+        let source = WorkspaceSource(workspace: workspace, area: owner.area, project: owner.project, chat: owner.chat,
+            kind: .memory, id: note.id, version: note.version, fingerprint: try noteStamp(note, owner),
+            generation: note.generation, localOnly: level != .ordinary)
+        // Standing defaults become plain reference data outside their normal path.
+        return Entry(source: source, title: title, text: note.value)
+    }
+
+    private struct Pair {
+        let user: Message
+        let reply: Message
+        let revision: Int
+        let localOnly: Bool
+    }
+
+    /// Neither side of a restricted turn is independently shareable. Use the
+    /// Run to identify the pair, never proximity or the visible title alone.
+    private func pair(_ run: Run, chat: Chat, index: Int, scope: ResolvedScope,
+                      state: ServerState, access: WorkspaceReadAccess?) -> Pair? {
+        guard run.status == .completed, run.chatID == chat.id, run.handoffID == nil,
+              chat.messages.indices.contains(index + 1), let trace = state.context.traces[run.id],
+              let end = trace.completedAtRevision, end <= state.app.revision, !trace.restricted,
+              state.context.mail[run.id] == nil, state.pendingChatAttachments?[run.id] == nil else { return nil }
+        let user = chat.messages[index], reply = chat.messages[index + 1]
+        guard run.matches(user), reply.id == run.id, reply.role == .assistant,
+              user.notificationKind == nil, reply.notificationKind == nil,
+              user.attachments?.isEmpty != false, reply.attachments?.isEmpty != false,
+              user.privateReplyExpiry == nil, reply.privateReplyExpiry == nil else { return nil }
+        let prior = state.context.requests[run.id]
+        guard run.authority == Run.Authority(prior), prior?.sensitiveReply == nil,
+              prior?.basis?.attachmentDigest == nil, prior?.projectWork == nil else { return nil }
+        if let prior {
+            guard prior.taskID == run.id, prior.origin == user.id,
+                  prior.scope.workspaceID == scope.workspaceID, prior.scope.path == scope.path else { return nil }
+        }
+        let cloud = run.approvedCloud && prior?.basis?.approvedCloud == true && prior?.connectionID != nil
+        if let access {
+            if let request = access.request {
+                guard end <= request.cutoff else { return nil }
+                if run.chatID == request.scope.chatID {
+                    guard state.canReplay(run, for: request, local: access.local) else { return nil }
+                } else if !access.local {
+                    // A cross-chat reference is never a history replay. Retain
+                    // the original recipient ceiling without spoofing a scope.
+                    guard cloud, run.modelID == request.modelID, prior?.connectionID == request.connectionID,
+                          run.cloudCredentialRevision == request.credentialRevision,
+                          prior?.basis?.target == request.basis?.target,
+                          prior?.basis?.method == request.basis?.method else { return nil }
+                }
+            } else {
+                for message in [user, reply] {
+                    let visible = state.projectedMessage(message, chatID: chat.id, deviceID: access.device)
+                    guard visible.privateReplyExpiry == nil, visible.text == message.text else { return nil }
+                }
+            }
+        }
+        var level = CloudBoundary.classify(chat.title, inherited: cloud ? .ordinary : .localOnly)
+        level = CloudBoundary.classify(user.text, inherited: level)
+        level = CloudBoundary.classify(reply.text, inherited: level)
+        guard level != .credential else { return nil }
+        return Pair(user: user, reply: reply, revision: end, localOnly: level != .ordinary)
+    }
+
+    private func messageEntry(_ message: Message, pair: Pair, chat: Chat, scope: ResolvedScope) throws -> Entry {
+        let digest = try TaskBasis.fingerprint([chat.title, pair.user.id.uuidString, pair.user.text,
+                                                pair.reply.id.uuidString, pair.reply.text])
+        let source = WorkspaceSource(workspace: scope.workspaceID, area: scope.areaID, project: scope.projectID,
+            chat: chat.id, kind: .message, id: message.id, version: pair.revision, position: message.role.rawValue,
+            fingerprint: digest, localOnly: pair.localOnly)
+        return Entry(source: source, title: chat.title, text: message.text)
+    }
+
+    func search(_ query: String, access: WorkspaceReadAccess) async throws -> WorkspaceCandidates {
+        let state = access.state
+        try state.requirePairedDevice(access.device)
+        guard state.workspaceID == access.scope.workspaceID else { throw unavailable }
+        var results = WorkspaceCandidates()
+        func append(_ entry: Entry) {
+            guard permits(entry.source, access) else { return }
+            let score = ContextBuilder.score(query, in: entry.source.kind == .memory
+                ? entry.title + " " + entry.text : entry.text)
+            guard score > 0 else { return }
+            let match = entry.text.range(of: query, options: .caseInsensitive)?.lowerBound ?? entry.text.startIndex
+            let start = entry.text.index(match, offsetBy: -72, limitedBy: entry.text.startIndex) ?? entry.text.startIndex
+            results.hits.append(.init(source: entry.source, title: String(entry.title.prefix(120)),
+                excerpt: String(entry.text[start...].prefix(240)), score: score))
+        }
+
+        var linked = [UUID: [ContextNote]]()
+        if access.kind == nil || access.kind == .memory {
+            for (id, note) in state.context.notes where id == note.id {
+                try Task.checkCancellation()
+                if let source = note.source {
+                    linked[source, default: []].append(note)
+                } else if let entry = try noteEntry(note, state: state, origin: nil) { append(entry) }
+            }
+        }
+        guard !linked.isEmpty || access.kind == nil || access.kind == .message else { return results }
+        var runs = [UUID: Int]()
+        for (index, run) in state.runs.enumerated() where run.status == .completed {
+            runs[run.id] = index
+        }
+        for chat in state.app.chats where chat.archivedAt == nil {
+            guard let scope = try? state.resolve(chat) else { continue }
+            let messages = access.includes(.message, area: scope.areaID)
+            guard messages || !linked.isEmpty else { continue }
+            for index in chat.messages.indices.dropLast() where chat.messages[index].role == .user {
+                try Task.checkCancellation()
+                let reply = chat.messages[index + 1]
+                guard messages || linked[chat.messages[index].id] != nil || linked[reply.id] != nil,
+                      let position = runs[reply.id], let turn = pair(state.runs[position], chat: chat,
+                        index: index, scope: scope, state: state, access: access) else { continue }
+                for message in [turn.user, turn.reply] {
+                    if messages { append(try messageEntry(message, pair: turn, chat: chat, scope: scope)) }
+                    for note in linked[message.id] ?? [] {
+                        if let entry = try noteEntry(note, state: state, origin: scope) { append(entry) }
+                    }
+                }
+            }
+        }
+        return results
+    }
+
+    private func resolve(_ source: WorkspaceSource, state: ServerState, access: WorkspaceReadAccess?) throws -> Entry {
+        let note = source.kind == .memory ? state.context.notes[source.id] : nil
+        var origin: ResolvedScope?
+        var entry: Entry?
+        if let id = source.kind == .message ? source.id : note?.source {
+            guard let run = state.runs.first(where: { $0.inputMessageID == id || $0.id == id }),
+                  let chat = state.app.chats.first(where: { $0.id == run.chatID && $0.archivedAt == nil }),
+                  let index = chat.messages.firstIndex(where: { $0.id == run.inputMessageID }) else { throw unavailable }
+            let scope = try state.resolve(chat)
+            guard let turn = pair(run, chat: chat, index: index, scope: scope, state: state, access: access)
+            else { throw unavailable }
+            origin = scope
+            if source.kind == .message {
+                entry = try messageEntry(turn.user.id == id ? turn.user : turn.reply, pair: turn, chat: chat, scope: scope)
+            }
+        }
+        if let note { entry = try noteEntry(note, state: state, origin: origin) }
+        guard let entry, entry.source == source.unsigned else { throw unavailable }
+        return entry
+    }
+
+    func validate(_ source: WorkspaceSource, in state: ServerState) throws {
+        _ = try resolve(source, state: state, access: nil)
+    }
+
+    func read(_ source: WorkspaceSource, access: WorkspaceReadAccess) async throws -> String {
+        try access.state.requirePairedDevice(access.device)
+        guard access.scope.workspaceID == source.workspace, permits(source, access) else { throw unavailable }
+        return try resolve(source, state: access.state, access: access).text
+    }
+}

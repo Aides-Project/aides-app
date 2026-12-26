@@ -106,7 +106,7 @@ extension ServerState {
     }
 
     static func safeNote(_ text: String) -> Bool {
-        (try? CloudBoundary.validate(text)) != nil &&
+        (try? CloudBoundary.validate(text, local: true)) != nil &&
         text.range(of: #"(?i)(password|secret|token|api[_ -]?key|密码|密钥)\s*[:=：]|bearer\s+\S+|[A-Za-z0-9_\-]{40,}"#,
                    options: .regularExpression) == nil
     }
@@ -135,6 +135,12 @@ extension ServerState {
     }
 }
 
+extension ContextNote {
+    func availableForRead(through revision: Int) -> Bool {
+        status == .confirmed && self.revision <= revision && (expires ?? .distantFuture) > .now
+    }
+}
+
 struct NoteSource: ContextSource {
     let notes: [ContextNote]
     let question: String
@@ -145,8 +151,7 @@ struct NoteSource: ContextSource {
         guard purpose == .reply else { return [] }
         var result: [ContextItem] = []
         for level in scope.path {
-            for note in notes where note.scope == level && note.revision <= cutoff && note.status == .confirmed &&
-                (note.expires ?? .distantFuture) > .now {
+            for note in notes where note.scope == level && note.availableForRead(through: cutoff) {
                 if note.type == .instruction {
                     result += try StandingRequirement(scope: level, id: note.id, revision: note.version,
                         text: note.value, eligible: note.eligible, expires: note.expires).items(in: scope, purpose: purpose, budget: budget)

@@ -239,7 +239,7 @@ extension ServerState {
         guard let id = request.selection?.reference else { return nil }
         guard local, let chat = app.chats.first(where: { $0.messages.contains { $0.id == id } }),
               chat.archivedAt == nil, let message = chat.messages.first(where: { $0.id == id && $0.role != .system }),
-              context.traces[id]?.restricted != true,
+              MemoryWorkspaceAdapter.canReference(id, in: self),
               try request.basis?.allows(reference: message, in: resolve(chat)) != false else {
             throw StorageError("Selected message is unavailable. Review the selection and send a new message.")
         }
