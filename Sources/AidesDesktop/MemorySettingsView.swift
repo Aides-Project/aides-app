@@ -5,129 +5,358 @@ struct MemorySettingsView: View {
     let workspace: Workspace
     var initial: ContextScope = .global
     var message: Message?
-    @ViewState private var scope: ContextScope = .global
-    @ViewState private var settings: MemorySettings?
-    @ViewState private var draft: ContextNote?
-    @ViewState private var error: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        Form {
-            if let error { Text(error).foregroundStyle(DesktopWarning()) }
-            if let settings {
-                Section {
-                    Picker(L10n.text("Scope"), selection: $scope) {
-                        Text(L10n.text("Global")).tag(ContextScope.global)
-                        ForEach(workspace.state.areas) { Text(L10n.text("Area") + " · " + $0.name).tag(ContextScope.area($0.id)) }
-                        ForEach(workspace.state.projects) { Text(L10n.text("Project") + " · " + $0.name).tag(ContextScope.project($0.id)) }
-                        ForEach(workspace.state.chats) { Text(L10n.text("Chat") + " · " + chatTitle($0)).tag(ContextScope.chat($0.id)) }
-                    }.disabled(draft != nil && message == nil).desktopSelectionControl()
-                    if message == nil {
-                        Toggle(L10n.text("Automatic chat memory"), isOn: Binding(get: { !settings.disabled.contains(scope) },
-                            set: { edit(.automatic(scope, $0)) })).toggleStyle(.switch)
-                        if scope == .global {
-                            Picker(L10n.text("Local refinement"), selection: Binding(get: { settings.refinementModelID },
-                                set: { edit(.refinement($0)) })) {
-                                Text(L10n.text("Off")).tag(UUID?.none)
-                                ForEach(workspace.state.models.filter { $0.supportsLocalReview }) { model in
-                                    Text(model.name).tag(Optional(model.id))
-                                }
-                            }.desktopSelectionControl()
-                            Text(L10n.text("When idle, use the local model to suggest quotes for review."))
-                                .desktopUIFont(.caption).foregroundStyle(.secondary)
-                        }
-                        Button(L10n.text("Add memory")) { draft = ContextNote(scope: scope, value: "") }
-                        if supportsRequirements {
-                            Button(L10n.text("Standing instructions")) {
-                                draft = settings.notes.first { $0.scope == scope && $0.type == .instruction }
-                                    ?? ContextNote(scope: scope, type: .instruction, value: "")
-                            }
-                        }
-                    }
-                }
-                if let draft { editor(draft) }
-                if message == nil {
-                    Section {
-                        ForEach(settings.notes.filter { $0.scope == scope }) { note in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(note.type == .instruction ? L10n.text("Standing instructions") :
-                                         note.automatic && note.topic == "latest" ? L10n.text("Latest chat goal") : note.topic)
-                                    .desktopUIFont(.caption).foregroundStyle(.secondary)
-                                Text(note.value).textSelection(.enabled)
-                                HStack {
-                                    if note.status == .candidate {
-                                        Button(L10n.text("Accept")) {
-                                            var copy = note
-                                            copy.status = .confirmed
-                                            edit(.save(copy))
-                                        }
-                                    }
-                                    Button(L10n.text("Edit")) { draft = note }
-                                    Button(note.status == .candidate ? L10n.text("Reject") : L10n.text("Forget"), role: .destructive) {
-                                        edit(.forget(note.id))
-                                    }
-                                }
-                            }
-                        }
-                    } footer: {
-                        Text(L10n.text("Forgetting a memory keeps the original chat."))
-                    }
-                }
+        Group {
+            if let session = ChatSession(workspace) {
+                MemorySettingsPage(workspace: workspace, initial: initial, message: message, session: session)
+                    .id(workspace.workspaceResetRevision)
+                    .id(workspace.deviceID)
+                    .id(initial)
+                    .id(message?.id)
+            } else {
+                ContentUnavailableView(L10n.text("Not connected"), systemImage: "wifi.slash")
+                if message != nil { Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction) }
             }
-            Button(L10n.text("Reload")) { Task { await reload() } }
         }
-        .formStyle(.grouped)
-        .preference(key: SettingsDraftKey.self, value: draft != nil)
-        .task {
-            scope = initial
-            if let message { draft = ContextNote(scope: initial, value: message.text, source: message.id) }
-            await reload()
+    }
+}
+
+private struct MemorySettingsPage: View {
+    let workspace: Workspace
+    let initial: ContextScope
+    let message: Message?
+    let session: ChatSession
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.desktopTypography) private var typography
+    @ViewState private var editor: MemorySettingsEditor
+    @ViewState private var search = ""
+    @ViewState private var failure: String?
+    @ViewState private var readFailure: String?
+    @ViewState private var deletion: ContextNote?
+    @ViewState private var saving = false
+    @ViewState private var refresh = 0
+    @ViewState private var dirty = false
+    @ViewState private var blocked = false
+    @ViewState private var saveTask: Task<Void, Never>?
+
+    init(workspace: Workspace, initial: ContextScope, message: Message?, session: ChatSession) {
+        self.workspace = workspace
+        self.initial = initial
+        self.message = message
+        self.session = session
+        _editor = ViewState(initialValue: MemorySettingsEditor(initial: initial, message: message))
+    }
+
+    private var scopes: [ContextScope] {
+        MemoryScopeOptions(state: workspace.state, initial: initial, message: message).scopes
+    }
+
+    var body: some View {
+        Group {
+            if message == nil {
+                page
+                    .alert(L10n.text("Discard unsaved changes?"), isPresented: Binding(
+                        get: { editor.pending != nil }, set: { if !$0 { editor.pending = nil } }
+                    ), presenting: editor.pending) { destination in
+                        Button(L10n.text("Keep editing"), role: .cancel) { editor.pending = nil }
+                        Button(L10n.text("Discard changes"), role: .destructive) {
+                            navigate(destination, discarding: true)
+                        }
+                    }
+            } else {
+                page
+                    .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $editor.pending) { destination in
+                        navigate(destination, discarding: true)
+                    }
+                    .managementSheetSize(messageSize)
+            }
+        }
+        .task(id: ReadKey(session: session, revision: workspace.state.revision, refresh: refresh, saving: saving)) {
+            if !saving { await reload() }
+        }
+        .onDisappear { saveTask?.cancel() }
+        .onChange(of: scopes) { _, options in
+            if !options.contains(editor.scope) {
+                saveTask?.cancel()
+                saving = false
+                editor = MemorySettingsEditor(initial: initial)
+                deletion = nil
+                search = ""
+                failure = nil
+                refresh += 1
+            }
+        }
+        .onChange(of: session) {
+            saveTask?.cancel()
+            saving = false
+            deletion = nil
+            refresh += 1
         }
     }
 
-    private var supportsRequirements: Bool {
-        switch scope { case .area, .project: true; default: false }
+    private var messageSize: CGSize {
+        let size = ManagementLayout.preferred(NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow)
+        return CGSize(width: min(size.width, 520 + max(0, typography.uiSize - 13) * 12),
+                      height: min(size.height, 420 + max(0, typography.uiSize - 13) * 16))
     }
 
-    private func editor(_ note: ContextNote) -> some View {
-        Section {
-            if note.type != .instruction {
-                TextField("", text: Binding(get: { draft?.topic ?? "" }, set: { draft?.topic = $0 })).desktopInput(label: L10n.text("Topic"))
+    private var page: some View {
+        let available = scopes.contains(editor.scope)
+        return VStack(alignment: .leading, spacing: 0) {
+            if available {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            scopeControl.id("scope")
+                            if let draft = editor.draft { fields(draft) }
+                            if let settings = editor.settings, message == nil { overview(settings) }
+                            if editor.settings == nil && readFailure == nil { ProgressView().controlSize(.small) }
+                        }
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .onChange(of: editor.draft?.id) { _, id in
+                        if id != nil { proxy.scrollTo("scope", anchor: .top) }
+                    }
+                }
+            } else {
+                ContentUnavailableView(L10n.text("This memory scope is no longer available."), systemImage: "exclamationmark.triangle")
             }
-            TextField("", text: Binding(get: { draft?.value ?? "" }, set: { draft?.value = $0 }), axis: .vertical)
-                .lineLimit(3...10).desktopInput(.multiline, label: L10n.text("Content"))
-            if note.source == nil {
-                Toggle(L10n.text("Eligible for cloud approval"), isOn: Binding(get: { draft?.eligible == true }, set: { draft?.eligible = $0 })).toggleStyle(.switch)
+            Divider()
+            if let problem = failure ?? readFailure {
+                ScrollView {
+                    Text(verbatim: problem).foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.scrollBounceBehavior(.basedOnSize).frame(maxHeight: 64)
+                    .padding(.horizontal, 18).padding(.top, 8)
             }
             HStack {
-                Button(L10n.text("Cancel")) { if message != nil { dismiss() } else { draft = nil } }
-                Button(L10n.text("Save")) {
-                    var copy = note
-                    copy.scope = scope
-                    edit(.save(copy))
-                }.buttonStyle(.desktopFlatProminent).disabled(note.value.trimmed.isEmpty)
-            }
-        } header: {
-            DesktopSectionHeader(L10n.text("Review before saving"))
+                if available && (message == nil || failure != nil || readFailure != nil) {
+                    Button(L10n.text("Reload")) { failure = nil; refresh += 1 }
+                        .accessibilityIdentifier("memory-reload")
+                }
+                if saving { ProgressView().controlSize(.small) }
+                Spacer(minLength: 4)
+                if editor.draft != nil || message != nil {
+                    Button(L10n.text("Cancel")) { navigate(.cancel) }
+                        .keyboardShortcut(.cancelAction)
+                    if available, let draft = editor.draft {
+                        Button(L10n.text("Save")) { submit(.save(draft), savingDraft: draft.id) }
+                            .buttonStyle(.desktopFlatProminent)
+                            .disabled(!editor.valid || editor.settings == nil)
+                            .accessibilityIdentifier("memory-save")
+                    }
+                }
+            }.padding(.horizontal, 18).padding(.vertical, 12)
         }
+        .desktopUIFont(.body)
+        .disabled(saving)
+        .preference(key: SettingsDraftKey.self, value: editor.dirty)
+        .preference(key: SettingsBusyKey.self, value: saving || deletion != nil)
+        .alert(deletion?.status == .candidate ? L10n.text("Reject this suggestion?") : L10n.text("Delete this memory?"),
+               isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
+               presenting: deletion) { note in
+            Button(L10n.text("Cancel"), role: .cancel) {}
+            Button(note.status == .candidate ? L10n.text("Reject") : L10n.text("Forget"), role: .destructive) {
+                guard editor.settings?.notes.contains(where: { $0.id == note.id && $0.version == note.version }) == true else {
+                    failure = L10n.text("These settings changed. Refresh before saving.")
+                    return
+                }
+                submit(.forget(note.id))
+            }
+        } message: { note in
+            Text(verbatim: String(note.value.prefix(160)) + "\n\n" + L10n.text("Forgetting a memory keeps the original chat."))
+        }
+    }
+
+    private func scopeTitle(_ scope: ContextScope) -> String {
+        switch scope {
+        case .global: return L10n.text("Global")
+        case .area(let id):
+            return L10n.text("Area") + " · " + (workspace.state.areas.first { $0.id == id }?.name ?? "")
+        case .project(let id):
+            let project = workspace.state.projects.first { $0.id == id }
+            return L10n.text("Project") + " · " + (project?.name ?? "") + areaSuffix(project?.areaID)
+        case .chat(let id):
+            guard let chat = workspace.state.chats.first(where: { $0.id == id }) else { return L10n.text("Chat") }
+            let project = workspace.state.projects.first { $0.id == chat.projectID }
+            return L10n.text("Chat") + " · " + chatTitle(chat) + (project.map { " · " + $0.name } ?? "")
+                + areaSuffix(project?.areaID ?? chat.areaID)
+        }
+    }
+
+    private func areaSuffix(_ id: UUID?) -> String {
+        workspace.state.areas.first { $0.id == id }.map { " · " + $0.name } ?? ""
+    }
+
+    @ViewBuilder
+    private var scopeControl: some View {
+        if scopes.count > 1 {
+            SettingsField(L10n.text("Scope")) {
+                Picker("", selection: Binding(get: { editor.scope }, set: { navigate(.scope($0)) })) {
+                    ForEach(scopes, id: \.self) { scope in
+                        Text(verbatim: scopeTitle(scope)).tag(scope)
+                    }
+                }.labelsHidden().desktopSelectionControl().accessibilityIdentifier("memory-scope")
+            }
+        } else {
+            SettingsDetail(L10n.text("Scope"), value: scopeTitle(editor.scope))
+        }
+    }
+
+    @ViewBuilder
+    private func overview(_ settings: MemorySettings) -> some View {
+        let groups = MemorySections(settings, scope: editor.scope, search: search)
+        Divider()
+        Toggle(L10n.text("Automatic chat memory"), isOn: Binding(
+            get: { !settings.disabled.contains(editor.scope) }, set: { submit(.automatic(editor.scope, $0)) }
+        )).toggleStyle(.switch).accessibilityIdentifier("memory-automatic")
+        if initial == .global && editor.scope == .global {
+            Picker(L10n.text("Local refinement"), selection: Binding(
+                get: { settings.refinementModelID }, set: { submit(.refinement($0)) }
+            )) {
+                Text(L10n.text("Off")).tag(UUID?.none)
+                ForEach(workspace.state.models.filter { $0.supportsLocalReview }) { model in
+                    Text(verbatim: model.name).tag(Optional(model.id))
+                }
+            }.desktopSelectionControl()
+            Text(L10n.text("When idle, use the local model to suggest quotes for review."))
+                .desktopUIFont(.caption).foregroundStyle(.secondary)
+        }
+        Divider()
+        TextField(L10n.text("Search memory"), text: $search)
+            .desktopInput(.search).accessibilityIdentifier("memory-search")
+        if !groups.candidates.isEmpty {
+            DesktopSectionHeader(L10n.text("Suggested memories"))
+            ForEach(groups.candidates) { note in row(note) }
+        }
+        SettingsActions {
+            DesktopSectionHeader(L10n.text("Saved memory"))
+            Button(L10n.text("Add memory")) { navigate(.add(.fact)) }.accessibilityIdentifier("memory-add")
+        }
+        if groups.saved.isEmpty {
+            Text(search.isEmpty ? L10n.text("No saved memory.") : L10n.text("No matching memories."))
+                .foregroundStyle(.secondary)
+        }
+        ForEach(groups.saved) { note in row(note) }
+        Text(L10n.text("Forgetting a memory keeps the original chat.")).desktopUIFont(.caption).foregroundStyle(.secondary)
+        if editor.supportsInstructions {
+            Divider()
+            DesktopSectionHeader(L10n.text("Standing instructions"))
+            if groups.instructions.isEmpty {
+                Button(L10n.text("Add instructions")) { navigate(.add(.instruction)) }
+            }
+            ForEach(groups.instructions) { note in row(note) }
+        }
+    }
+
+    private func row(_ note: ContextNote) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if note.type != .instruction && !note.topic.isEmpty {
+                Text(verbatim: note.automatic && note.topic == "latest" ? L10n.text("Latest chat goal") : note.topic)
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+            }
+            Text(verbatim: note.value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            SettingsActions {
+                if note.status == .candidate {
+                    Button(L10n.text("Accept")) { submit(.save(note)) }
+                }
+                Button(L10n.text("Edit")) { navigate(.edit(note.id)) }
+                Button(note.status == .candidate ? L10n.text("Reject") : L10n.text("Forget"), role: .destructive) {
+                    deletion = note
+                }
+            }.disabled(editor.draft?.id == note.id)
+        }.accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private func fields(_ draft: ContextNote) -> some View {
+        DesktopSectionHeader(draft.type == .instruction ? L10n.text("Standing instructions") : L10n.text("Review before saving"))
+        if draft.type != .instruction {
+            TextField("", text: Binding(get: { editor.draft?.topic ?? "" }, set: { editor.draft?.topic = $0 }))
+                .desktopInput(label: L10n.text("Topic")).accessibilityIdentifier("memory-topic")
+        }
+        TextField("", text: Binding(get: { editor.draft?.value ?? "" }, set: { editor.draft?.value = $0 }), axis: .vertical)
+            .lineLimit(3...10).desktopInput(.multiline, label: L10n.text("Content"))
+            .accessibilityIdentifier("memory-content")
+        if !editor.valid && !editor.conflict && !draft.value.isEmpty {
+            Text(L10n.text("Enter up to 2,000 characters for the memory and 100 for its topic."))
+                .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+        }
+        if draft.source == nil {
+            Toggle(L10n.text("Eligible for cloud approval"), isOn: Binding(
+                get: { editor.draft?.eligible == true }, set: { editor.draft?.eligible = $0 }
+            )).toggleStyle(.switch)
+        }
+        if editor.conflict {
+            Text(L10n.text("This memory changed or was removed. Review your draft before saving."))
+                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            if let current = editor.current {
+                Text(verbatim: current.value).textSelection(.enabled)
+                SettingsActions {
+                    Button(L10n.text("Keep my draft")) { editor.resolveConflict(keepDraft: true) }
+                    Button(L10n.text("Use synced value")) { editor.resolveConflict(keepDraft: false) }
+                }
+            }
+        }
+    }
+
+    private func navigate(_ destination: MemorySettingsEditor.Destination, discarding: Bool = false) {
+        guard !saving else { return }
+        if case .scope(let target) = destination, !scopes.contains(target) { return }
+        let old = editor.scope
+        editor.navigate(destination, discarding: discarding)
+        if editor.pending == nil {
+            failure = nil
+            if old != editor.scope { search = "" }
+            if message != nil && destination == .cancel { dismiss() }
+        }
+    }
+
+    private struct ReadKey: Equatable {
+        let session: ChatSession
+        let revision: Int
+        let refresh: Int
+        let saving: Bool
     }
 
     private func reload() async {
+        guard !Task.isCancelled, session == ChatSession(workspace) else { return }
+        if editor.settings != nil {
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard !Task.isCancelled, session == ChatSession(workspace), !saving else { return }
+        }
         do {
-            settings = try await workspace.authenticated().get(["context", "memory"])
-            error = nil
-        } catch { self.error = L10n.error(error.localizedDescription) }
+            let result: MemorySettings = try await workspace.authenticated().get(["context", "memory"])
+            guard !Task.isCancelled, session == ChatSession(workspace), !saving else { return }
+            editor.receive(result)
+            readFailure = nil
+        } catch {
+            guard !Task.isCancelled, session == ChatSession(workspace), !saving else { return }
+            readFailure = L10n.error(error.localizedDescription)
+        }
     }
 
-    private func edit(_ change: MemoryChange) {
-        guard let settings else { return }
-        Task {
+    private func submit(_ change: MemoryChange, savingDraft: UUID? = nil) {
+        guard !saving, scopes.contains(editor.scope), session == ChatSession(workspace),
+              let edit = editor.request(change) else { return }
+        saving = true
+        failure = nil
+        saveTask = Task {
+            defer { if !Task.isCancelled { saving = false } }
+            guard !Task.isCancelled, session == ChatSession(workspace), scopes.contains(editor.scope) else { return }
             do {
-                self.settings = try await workspace.authenticated().post(["context", "memory"], body: MemoryEdit(settings.revision, change))
-                draft = nil
-                error = nil
-                if message != nil { dismiss() }
-            } catch { self.error = L10n.error(error.localizedDescription) }
+                let result: MemorySettings = try await workspace.authenticated().post(["context", "memory"], body: edit)
+                guard !Task.isCancelled, session == ChatSession(workspace), scopes.contains(editor.scope) else { return }
+                editor.receive(result, savedDraft: savingDraft)
+                if message != nil, savingDraft != nil { dismiss() }
+            } catch {
+                guard !Task.isCancelled, session == ChatSession(workspace) else { return }
+                failure = L10n.error(error.localizedDescription)
+            }
         }
     }
 }

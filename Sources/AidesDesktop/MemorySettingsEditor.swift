@@ -132,7 +132,11 @@ struct MemorySettingsEditor {
             begin(nil)
         case .add(let type):
             guard type != .instruction || supportsInstructions else { return }
-            begin(ContextNote(scope: scope, type: type, value: ""))
+            var note = ContextNote(scope: scope, type: type, value: "")
+            // Only new, manually entered facts follow the model preference.
+            // Host-side sensitivity checks and cloud approval still apply.
+            note.eligible = type == .fact
+            begin(note)
         case .edit(let id):
             guard let note = settings?.notes.first(where: { $0.id == id && $0.scope == scope && $0.status != .superseded })
             else { return }
@@ -150,6 +154,7 @@ struct MemorySettingsEditor {
     /// After explicit review, rebase only user-editable content on the live note.
     mutating func resolveConflict(keepDraft: Bool) {
         guard conflict else { return }
+        guard !keepDraft || current != nil else { return }
         let local = draft
         begin(current)
         if keepDraft, let local {

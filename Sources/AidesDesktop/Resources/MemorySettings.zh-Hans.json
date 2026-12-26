@@ -1,0 +1,11 @@
+{
+  "Add instructions": "添加常驻指令",
+  "Enter up to 2,000 characters for the memory and 100 for its topic.": "记忆正文需填写，最多 2,000 字，主题最多 100 字。",
+  "No matching memories.": "没有匹配的记忆。",
+  "Reject this suggestion?": "拒绝这条候选记忆？",
+  "Remove credentials before saving memory.": "请移除凭据后再保存记忆。",
+  "Select an installed local model.": "请选择已安装的本地模型。",
+  "Suggested memories": "候选记忆",
+  "This memory changed or was removed. Review your draft before saving.": "这条记忆已更改或移除。请在保存前核对草稿。",
+  "This memory scope is no longer available.": "此记忆的作用范围已不可用。"
+}
