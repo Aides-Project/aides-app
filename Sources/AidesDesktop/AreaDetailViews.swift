@@ -55,7 +55,7 @@ struct AreaSettingsView: View {
                 .id(area.id)
             Section {
                 Button(L10n.text("Configure components")) { contextSheet = true }
-                Text(L10n.text("Manage permissions, data, sharing, automations and memory."))
+                Text(L10n.text("Manage permissions, data, automations and memory."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
             } header: {
                 DesktopSectionHeader(L10n.text("Data & access"))
