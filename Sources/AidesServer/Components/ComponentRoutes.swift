@@ -337,6 +337,8 @@ extension OperationGateway {
         case "googleDrivePickerStart","googleDrivePickerFinish","googleDrivePickerCancel",
              "ecosystemPickerStart","ecosystemPickerFinish","ecosystemPickerCancel":
             return try await GoogleDrivePickerFlows.shared.manage(p,gateway:self,device:device,service:service)
+        case "nextcloudBegin","nextcloudPoll","nextcloudCancel","nextcloudChoices":
+            return try await NextcloudLoginWire.shared.manage(p,gateway:self,device:device,service:service)
         case "oauthProfiles","oauthBegin","oauthPoll","oauthCancel":
             return try await OAuthCoordinator.current.manage(p,gateway:self,device:device,service:service)
         case "googleDriveAgentPickerStart","googleDriveAgentPickerFinish","googleDriveAgentPickerCancel":
