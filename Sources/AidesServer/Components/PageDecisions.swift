@@ -112,6 +112,7 @@ extension ServerState {
             if let origin = components.receipts[id]?["device"], origin == components.receipts[id]?["approver"] {
                 offerServiceLinks(result, id: id, display: serviceView, until: serviceView.grant.expiresAt)
                 offerMetImage(result, id: id, display: serviceView, until: serviceView.grant.expiresAt)
+                offerBloggerTile(result, id: id, display: serviceView)
             }
         }
         guard let row = components.receipts[id], row["status"] == .string("ok"),
@@ -139,7 +140,7 @@ extension AidesService {
             if let reason = receipt["appleFailure"] { return .object(["status":status,"appleFailure":reason]) }
             return .object(["status":status])
         }
-        return try await store.update { state in
+        let response: CJ = try await store.update { state in
             let latest = try state.pageReceipt(key,payload:payload,device:device)
             guard latest == receipt, let actor = latest["approver"]?.uuid else { throw Abort(.conflict) }
             try state.requirePairedDevice(actor)
@@ -155,11 +156,16 @@ extension AidesService {
             if let display = result.serviceView {
                 state.offerServiceLinks(result.data, id: key, display: display, until: result.expires)
                 state.offerMetImage(result.data, id: key, display: display, until: result.expires)
+                state.offerBloggerTile(result.data, id: key, display: display)
             }
             if let offer = state.context.contactOffers[key], offer.target == nil {
                 return .object(["status":status, "data":result.data, "cardHandoff":.bool(true)])
             }
             return .object(["status":status,"data":result.data])
         }
+        if receipt["operation"] == .string("queue"), response["data"]?["source"] == .string("blogger") {
+            BloggerTile.scheduleExpiry(key, in: store)
+        }
+        return response
     }
 }

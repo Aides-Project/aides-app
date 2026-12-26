@@ -884,7 +884,6 @@ struct ComponentInvocation: Sendable {
                             state.components.receipts[id] = .object(fields)
                         }
                         try state.offerContactEmail(data, id: id, payload: payload, display: serviceView)
-                        if let serviceView { state.offerBloggerTile(data, id: id, display: serviceView) }
                         state.keepPageResult(data, id: id, serviceView: serviceView)
                     }
                 }
@@ -993,7 +992,7 @@ extension AidesService {
         try Task.checkCancellation()
         let delivered = await store.snapshot()
         guard try authorizedKey(delivered) == key else { throw ComponentAdapterError.denied }
-        if binding.entry == "blogger", name == "queue" {
+        if name == "queue", response["displayUntil"] != nil {
             let op = try invocation.resolve(delivered, name: name)
             let tile = try delivered.bloggerTile(device: device, binding: binding.id,
                 resource: invocation.input["resource"]?.text ?? "", operation: op)

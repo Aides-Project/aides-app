@@ -117,6 +117,7 @@ struct GroupBloggerTileTests {
             // Commit the initial account graph before minting the page lease.
             let display = try await store.update { state in
                 state.components.receipts[receipt] = .object([
+                    "area": .id(view.area), "pageVersion": .int(view.version), "version": .int(binding.version),
                     "page": .id(view.id), "binding": .id(binding.id), "device": .id(device), "approver": .id(fixture.owner.id),
                     "source": .string("view"), "serviceView": .bool(true), "status": .string("ok"),
                     "operation": .string("queue"), "pageGrant": .string(try state.pageGrant(view, binding))])
@@ -139,7 +140,11 @@ struct GroupBloggerTileTests {
             #expect(try initial.pageConnector(current).id == binding.id)
             #expect(initial.components.receipts[receipt]?["pageGrant"] == .string(try initial.pageGrant(current, binding)))
             _ = try BloggerTile.accountPin(binding: binding.id, in: initial)
-            try await store.update { state in state.offerBloggerTile(sample, id: receipt, display: display) }
+            try await store.update { state in state.keepPageResult(sample, id: receipt, serviceView: display) }
+            await #expect(throws: ComponentAdapterError.unavailable) { try await invoke(device) }
+            let collected = try await fixture.service.pickupPageResult(receipt, payload: .object([
+                "binding": .id(view.id), "area": .id(view.area), "version": .int(view.version)]), device: device)
+            #expect(collected["data"] == sample)
             let saved = await store.snapshot()
             let tile = try #require(saved.context.bloggerTiles[receipt])
             #expect(try await invoke(device) == sample)
