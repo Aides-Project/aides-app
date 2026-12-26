@@ -130,3 +130,44 @@ extension EcoE01aServiceTests {
         }
     }
 }
+
+extension EcoE01aServiceTests {
+    @Test func secondApprovalNeverQueuesASecondNotification() async throws {
+        let gate = GoogleCalendarGate()
+        let first = try await gate.perform("one") {
+            await #expect(throws:ComponentAdapterError.conflict) {
+                try await gate.perform("one") { .string("unexpected") }
+            }
+            return try await gate.perform("other") { .string("independent") }
+        }
+        #expect(first == .string("independent"))
+        let next = try await gate.perform("one") { .bool(true) }
+        #expect(next == .bool(true))
+    }
+
+    @Test func omittedCalendarsAreNotFreeTime() async throws {
+        let api = try GoogleCalendarService(selector:CalendarPeer.resource,input:.object([
+            "start":.string("2027-01-01"),"end":.string("2027-01-08")]),agent:true,operation:"suggest",
+            send:{ _,_,_,_ in throw ComponentAdapterError.denied },tool:{ name,args in
+                #expect(name == "suggest_time")
+                #expect(args["attendeeEmails"] == .array([.string(CalendarPeer.resource)]))
+                return .object(["omittedAttendees":.array([.string(CalendarPeer.resource)]),"timeSlots":.array([])])
+            })
+        await #expect(throws:ComponentAdapterError.unavailable) { try await api.run() }
+    }
+
+    @Test func rejectMalformedCheckpointAndReadOnlyWrites() async throws {
+        let malformed = try GoogleCalendarService(selector:CalendarPeer.resource,input:.object([:]),
+            agent:false,operation:"refresh",send:{ _,_,_,_ in
+                try CalendarPeer.json(.object(["items":.array([]),"nextPageToken":.string("more"),
+                    "nextSyncToken":.string("premature")]))
+            },tool:{ _,_ in throw ComponentAdapterError.denied })
+        await #expect(throws:ComponentAdapterError.invalid) {
+            try await malformed.delta(.init(baseline:nil,next:nil))
+        }
+        let row = try GoogleCalendarEvent(CalendarPeer.event,resource:CalendarPeer.resource,agent:false,editable:false)
+        #expect(row.role == "reader")
+        let changed = try GoogleCalendarEvent(CalendarPeer.event,resource:CalendarPeer.resource,agent:false,binding:"new")
+        #expect(row.version != changed.version)
+    }
+}

@@ -25,7 +25,9 @@ extension GoogleCalendarService {
             try sent.requireSuccess()
             guard sent.status == 204 else { throw ComponentAdapterError.unknown }
             let check = try await send(.get,target,[],[:])
-            if check.status != 410 && check.status != 404 {
+            // An inaccessible calendar also returns 404. It is not a receipt.
+            if check.status == 404 { throw ComponentAdapterError.unknown }
+            if check.status != 410 {
                 let result = try Self.decode(check)
                 guard result["id"] == .string(previous.id), result["status"] == .string("cancelled")
                 else { throw ComponentAdapterError.unknown }

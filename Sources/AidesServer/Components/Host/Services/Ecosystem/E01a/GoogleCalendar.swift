@@ -75,7 +75,24 @@ enum EcoE01a: ServiceAdapter {
         if route.operation == "refresh" || route.operation == "cached" {
             return try await service.synchronize(session)
         }
+        if ["create","update","delete"].contains(route.action) {
+            let lock = try TaskBasis.fingerprint([account.workspace.uuidString,service.resource.lowercased()])
+            return try await GoogleCalendarGate.shared.perform(lock) { try await service.run() }
+        }
         return try await service.run()
+    }
+}
+
+/// Shared by paired clients and human/MCP connections. Reject a parallel
+/// approval instead of queueing a second write with stale guest information.
+actor GoogleCalendarGate {
+    static let shared = GoogleCalendarGate()
+    private var pending = Set<String>()
+
+    func perform(_ key:String, _ action:@Sendable () async throws -> CJ) async throws -> CJ {
+        guard pending.insert(key).inserted else { throw ComponentAdapterError.conflict }
+        defer { pending.remove(key) }
+        return try await action()
     }
 }
 
