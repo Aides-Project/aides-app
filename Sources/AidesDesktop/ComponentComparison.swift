@@ -67,6 +67,7 @@ struct ComparisonPanel: View {
     let columns: [PageColumn]
     let title: String
     let chinese: Bool
+    @Environment(\.componentMessages) private var messages
     @ViewState private var chart = true
     @ViewState private var selected: Int?
 
@@ -75,14 +76,33 @@ struct ComparisonPanel: View {
         report.source == .sec ? ["year", "metric", "value", "unit", "status", "end", "filed", "form"]
             : report.source.columns
     }
+    private func localized(_ english: String) -> String {
+        L10n.lookup(english, language: chinese ? .simplifiedChinese : .english)
+    }
+
     private func label(_ key: String) -> String {
         columns.first(where: { $0.key == key })?.label ?? key
     }
     private func cell(_ row: ComponentJSON, _ key: String) -> String {
         guard let value = row[key], value != .null else { return "—" }
         let text = ChatTable.text(value)
+        if report.source == .sec {
+            if ["metric", "basis"].contains(key), let name = messages?.message(key + "." + text) { return name }
+            if key == "kind" {
+                if text == "instant" { return localized("Point in time") }
+                if text == "annual" { return localized("Annual period") }
+            }
+            if key == "status", let label = Self.filingStatuses[text] { return localized(label) }
+        }
         return text.isEmpty ? "—" : text
     }
+
+    private static let filingStatuses = [
+        "unverifiedFY": "Fiscal year unverified", "missing": "No comparable value",
+        "unitMismatch": "Unit mismatch", "ambiguous": "Conflicting disclosures",
+        "original": "Original disclosure", "repeated": "Repeated without change",
+        "changed": "Revised value", "partial": "Partial coverage", "ok": "Complete coverage"
+    ]
 
     var body: some View {
         let trends = report.trends(yearLabel: label("year"), valueLabel: label("value"))
@@ -103,6 +123,12 @@ struct ComparisonPanel: View {
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
             }
             if chart && !trends.isEmpty {
+                if report.source == .sec {
+                    let metrics = Set(report.rows.map { $0.text("metric") }).sorted()
+                    ForEach(metrics, id: \.self) { key in
+                        if let name = messages?.message("metric." + key) { field(key, name) }
+                    }
+                }
                 ForEach(trends.indices, id: \.self) { index in
                     ComparisonTrend(trend: trends[index], chinese: chinese, selection: $selected)
                 }
@@ -123,8 +149,8 @@ struct ComparisonPanel: View {
     @ViewBuilder private func switcher(_ trends: [ComparisonReport.Trend]) -> some View {
         if !trends.isEmpty {
             Picker(title, selection: $chart) {
-                Text(chinese ? "趋势图" : "Trend").tag(true)
-                Text(chinese ? "数据表" : "Table").tag(false)
+                Text(localized("Trend")).tag(true)
+                Text(localized("Table")).tag(false)
             }.pickerStyle(.segmented).labelsHidden().fixedSize()
         }
     }
@@ -149,7 +175,7 @@ struct ComparisonPanel: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(Text(verbatim: label(key) + " · " + value))
-                            .accessibilityHint(chinese ? "查看原始行和来源" : "Show the source row and citation")
+                            .accessibilityHint(localized("Show the source row and citation"))
                         }
                     }
                 }
@@ -159,7 +185,7 @@ struct ComparisonPanel: View {
 
     private func details(_ row: ComponentJSON) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(chinese ? "原始数据" : "Source row").desktopUIFont(.headline)
+            Text(localized("Source row")).desktopUIFont(.headline)
             ForEach(report.source.columns, id: \.self) { key in
                 if key == "url", let url = ComparisonReport.filing(row) {
                     link(url)
@@ -182,8 +208,8 @@ struct ComparisonPanel: View {
     }
 
     private var metadata: some View {
-        let labels = chinese ? ["来源", "更新日期", "采集时间", "链接", "许可", "署名", "覆盖范围", "共同年份", "指标定义"]
-            : ["Source", "Updated", "Retrieved", "Links", "License", "Attribution", "Coverage", "Common years", "Definitions"]
+        let labels = ["Source", "Updated", "Retrieved", "Links", "License", "Attribution",
+                      "Coverage", "Common years", "Definitions"].map(localized)
         let names = Dictionary(uniqueKeysWithValues: zip(ComparisonReport.Source.worldbank.metadata, labels))
         return VStack(alignment: .leading, spacing: 6) {
             ForEach(report.source.metadata, id: \.self) { key in
