@@ -86,6 +86,36 @@ function checkScopes(scope, expected, delimiter = ' ') {
   requireValid(parts.length === expected.length && expected.every(item => parts.includes(item)));
 }
 
+async function postJSON(send,url,headers,body) {
+  const reply = await send(url,{method:'POST',headers,body,redirect:'error',cache:'no-store',
+    credentials:'omit',signal:AbortSignal.timeout(6000)});
+  requireValid(reply.status === 200 && !reply.redirected &&
+    /^application\/json(?:\s*;\s*charset="?utf-8"?)?$/i.test(reply.headers.get('content-type')));
+  const data = JSON.parse(await readBounded(reply,65536));
+  requireValid(data && !Object.hasOwn(data,'error'));
+  return data;
+}
+
+export async function withdraw(row,grant,send) {
+  let url,body,type,status;
+  if (row.id === 'asana' && opaque(grant.refresh)) {
+    url = 'https://app.asana.com/-/oauth_revoke';
+    body = new URLSearchParams({client_id:row.client,client_secret:row.secret,token:grant.refresh}).toString();
+    type = 'application/x-www-form-urlencoded';
+    status = 200;
+  } else if (row.id === 'miro' && opaque(grant.revokeAccess)) {
+    url = 'https://api.miro.com/v2/oauth/revoke';
+    body = JSON.stringify({clientId:row.client,clientSecret:row.secret,accessToken:grant.revokeAccess});
+    type = 'application/json';
+    status = 204;
+  } else return false;
+  const result = await send(url,{method:'POST',body,headers:{'content-type':type},redirect:'error',
+    credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(6000)});
+  await result.body?.cancel();
+  return result.status === status && !result.redirected &&
+    !/^text\/html/i.test(result.headers.get('content-type') ?? '');
+}
+
 export async function exchange(row, grant, send) {
   const {id,client,secret,callback,shop} = row;
   const {scopes,code,verifier,refresh} = grant;
@@ -110,12 +140,8 @@ export async function exchange(row, grant, send) {
     headers['content-type'] = 'application/json';
     body = JSON.stringify(params);
   } else body = new URLSearchParams(params).toString();
-  const reply = await send(url,{method:'POST',headers,body,redirect:'error',cache:'no-store',
-    credentials:'omit',signal:AbortSignal.timeout(8000)});
-  requireValid(reply.status === 200 && !reply.redirected &&
-    /^application\/json(?:\s*;\s*charset="?utf-8"?)?$/i.test(reply.headers.get('content-type')));
-  const data = JSON.parse(await readBounded(reply, 65536));
-  requireValid(data && !Object.hasOwn(data,'error') && opaque(data.access_token) &&
+  const data = await postJSON(send,url,headers,body);
+  requireValid(opaque(data.access_token) &&
     Number.isSafeInteger(data.expires_in) && data.expires_in > 0 && data.expires_in <= 86400);
   let subject;
   if (id === 'shopify') {
@@ -125,10 +151,13 @@ export async function exchange(row, grant, send) {
     subject = shop+':'+data.associated_user.id;
   } else {
     requireValid(/^bearer$/i.test(data.token_type));
-    // Asana's code grants are exact by contract but do not return a scope
-    // field. A supplied field must still match. Atlassian/Lark may omit
-    // the offline grant when reporting API scopes, never a resource scope.
-    if (id !== 'asana' || data.scope !== undefined) {
+    if (id === 'asana' && data.scope === undefined) {
+      const info = await postJSON(send,'https://app.asana.com/-/token_info',headers,
+        new URLSearchParams({token:data.access_token}).toString());
+      requireValid(info.active === true && info.client_id === client && info.token_type === 'bearer');
+      checkScopes(info.scope,scopes);
+    } else {
+      // Some providers only include API permissions in this field.
       const expected = (atlassian(id) || lark(id)) && !data.scope?.split(' ').includes('offline_access')
         ? scopes.filter(x => x !== 'offline_access') : scopes;
       checkScopes(data.scope,expected);
