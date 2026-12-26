@@ -16,6 +16,12 @@ struct AreaDashboard: View {
     private struct Setup: Identifiable {
         let id = UUID()
         let installation: String?
+        var generation: String?
+    }
+
+    private func configure(_ installation: String) {
+        guard let item = client.members.first(where: { $0.fieldID == installation }) else { return }
+        setup = Setup(installation: item.fieldID, generation: item.text("generation"))
     }
 
     private var client: ComponentClient { session.client }
@@ -39,7 +45,7 @@ struct AreaDashboard: View {
                       let selected = client.pages("view").first(where: { $0.fieldID == id }),
                       let page = client.filesPage(selected) {
                 FileLocationsPanel(workspace:workspace,client:client,binding:selected,page:page,
-                                   configure:{ show(.areaSettings) },showSource:{ show(.component($0)) }) {
+                                   configure:{ configure(selected.text("installation")) },showSource:{ show(.component($0)) }) {
                     ScrollViewReader { proxy in
                         ScrollView { panel(selected,scroll:proxy) }
                     }
@@ -78,23 +84,31 @@ struct AreaDashboard: View {
             if let daySelection, selection != .component(daySelection.view.fieldID) { self.daySelection = nil }
         }
         .onChange(of:client.epoch) { daySelection = nil }
+        .managementFocusRestore(coveredBy: editor != nil || nextSetup != nil || setup != nil)
+        .onChange(of: workspace.workspaceResetRevision) { editor = nil; setup = nil; nextSetup = nil }
         .sheet(item: $editor, onDismiss: {
             if let nextSetup { setup = nextSetup; self.nextSetup = nil }
         }) { draft in
             WidgetLayoutEditor(client: client, draft: draft) { installation in
-                nextSetup = Setup(installation: installation)
+                if let installation {
+                    guard let row = draft.rows.first(where: { $0.installation == installation }) else { return }
+                    nextSetup = Setup(installation: installation, generation: row.generation)
+                } else {
+                    nextSetup = Setup(installation: nil)
+                }
             }
         }
         .sheet(item: $setup, onDismiss: {
             Task { await client.refresh() }
         }) { target in
-            ContextSettingsSheet(workspace: workspace, area: area.id, installationID: target.installation)
+            ContextSettingsSheet(workspace: workspace, area: area.id, installationID: target.installation,
+                                 generation: target.generation, initialComponents: true, browse: openSettings)
         }
     }
 
     private var dashboard: some View {
         let widgets = client.displayPages("widget")
-        let visible = widgets.filter { $0["widgetLayout"]?.flag("hidden") != true }
+        let visible = DashboardWidgetAccess.visible(client)
         return VStack(alignment: .leading, spacing: 20) {
             HStack {
                 PageHeading(L10n.text("Dashboard"))
@@ -119,7 +133,7 @@ struct AreaDashboard: View {
                     ScrollView {
                         LazyVGrid(columns: columns, spacing: 16) {
                             ForEach(visible, id: \.fieldID) { item in
-                                panel(item)
+                                widget(item)
                                     .frame(minHeight: item.widgetSize == "large" ? 285 :
                                         item.widgetSize == "small" ? 105 : 175, alignment: .topLeading)
                                     .padding(16)
@@ -137,6 +151,24 @@ struct AreaDashboard: View {
         }
     }
 
+    @ViewBuilder private func widget(_ item: ComponentJSON) -> some View {
+        let installation = item.text("installation")
+        if DashboardWidgetAccess.needsRepair(item, in: client) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(verbatim: client.entryTitle(item)).desktopUIFont(.headline)
+                Text(L10n.text("Check the source and page for this widget."))
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button(L10n.text("Repair")) { configure(installation) }
+                    .accessibilityIdentifier("repair-widget-" + item.fieldID)
+            }
+        } else {
+            panel(item)
+                .contextMenu {
+                    Button(L10n.text("Configure components")) { configure(installation) }
+                }
+        }
+    }
+
     private func emptyState(hiddenWidgets: Bool) -> some View {
         let view = client.destinations().first
         let locked = client.bindings.contains {
@@ -148,13 +180,13 @@ struct AreaDashboard: View {
                 .font(.system(size: 28, weight: .light)).foregroundStyle(.secondary)
             if !client.areaEnabled {
                 Text(L10n.text("Components are paused in this Area."))
-                Button(L10n.text("Area Settings")) { show(.areaSettings) }
+                Button(L10n.text("Configure components")) { setup = Setup(installation: nil) }
             } else if client.installations.isEmpty {
                 Text(L10n.text("Install components to add widgets."))
                 Button(L10n.text("Browse components"), action: openSettings)
             } else if !client.installations.contains(where: { client.isMember($0) }) {
-                Text(L10n.text("Add a component in Area Settings → Manage components."))
-                Button(L10n.text("Area Settings")) { show(.areaSettings) }
+                Text(L10n.text("Choose Manage components to add your first component."))
+                Button(L10n.text("Configure components")) { setup = Setup(installation: nil) }
             } else if hiddenWidgets {
                 Text(L10n.text("All widgets are hidden."))
                 Button(L10n.text("Add widgets")) { editor = WidgetLayoutDraft(client) }

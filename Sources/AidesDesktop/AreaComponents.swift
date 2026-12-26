@@ -4,25 +4,22 @@ import SwiftUI
 struct AreaComponentsSection: View {
     let workspace: Workspace
     let area: Area
-    let browse: () -> Void
-    @ViewState private var client: ComponentClient
-    @ViewState private var showing = false
-    @ViewState private var wantsCatalog = false
+    let manage: () -> Void
+    let client: ComponentClient
+    @ViewState private var changing = false
     @ViewState private var failure: String?
-    @FocusState private var focused: Bool
 
     init(workspace: Workspace, area: Area, client: ComponentClient? = nil, browse: @escaping () -> Void) {
         self.workspace = workspace
         self.area = area
-        self.browse = browse
+        self.manage = browse
         let management = client ?? ComponentClient(workspace: workspace, area: area.id)
-        management.includeLegacyIcons = true
-        _client = ViewState(initialValue: management)
+        self.client = management
     }
 
     var body: some View {
         Section {
-            Button { showing = true } label: {
+            Button(action: manage) {
                 HStack {
                     Text(L10n.text("Manage components"))
                     Spacer()
@@ -31,13 +28,16 @@ struct AreaComponentsSection: View {
                     Image(systemName: "chevron.right").desktopUIFont(.callout).foregroundStyle(.secondary)
                 }.frame(minHeight: 30).contentShape(.rect)
             }
-            .buttonStyle(.plain).focused($focused)
+            .buttonStyle(.plain)
             .disabled(!client.supportsMembership || client.busy)
             .accessibilityIdentifier("area-component-management")
             AreaComponentSwitch(enabled: Binding(get: { client.areaEnabled }, set: { enabled in
-                guard !client.busy, let revision = client.revision else { return }
+                guard !client.busy, !changing, let revision = client.revision, let session = ChatSession(workspace) else { return }
                 failure = nil
+                changing = true
                 Task {
+                    defer { changing = false }
+                    guard session == ChatSession(workspace), client.area == area.id else { return }
                     do { try await client.setAreaEnabled(enabled, at: revision) }
                     catch { failure = L10n.error(error.localizedDescription) }
                 }
@@ -50,26 +50,9 @@ struct AreaComponentsSection: View {
         } header: {
             DesktopSectionHeader(L10n.text("Components"))
         }
-        .sheet(isPresented: $showing, onDismiss: {
-            focused = true
-            if wantsCatalog { wantsCatalog = false; browse() }
-        }) {
-            AreaComponentsManager(client: client, area: area) {
-                wantsCatalog = true
-                showing = false
-            }
-        }
-        .componentRefresh(workspace, client: client)
-        .onChange(of: ChatSession(workspace), initial: true) { old, current in
-            if current == nil {
-                failure = L10n.text("Reconnect in Settings → Server to manage components.")
-                showing = false
-            } else if old != current {
-                failure = nil
-                showing = false
-            }
-        }
-        .onDisappear { client.invalidate() }
+        .disabled(changing)
+        .preference(key: SettingsBusyKey.self, value: changing || client.busy)
+        .onChange(of: ChatSession(workspace)) { failure = nil }
     }
 }
 
@@ -115,8 +98,8 @@ struct AreaComponentLayout {
 struct AreaComponentsManager: View {
     let client: ComponentClient
     let area: Area
-    let browse: () -> Void
-    @Environment(\.dismiss) private var dismiss
+    let browse: (() -> Void)?
+    var activate: ((ComponentJSON) -> Void)? = nil
     @Environment(\.desktopTypography) private var typography
     @ViewState private var failure: String?
     @ViewState private var removing: ComponentJSON?
@@ -126,13 +109,6 @@ struct AreaComponentsManager: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Text(L10n.text("Manage components")).desktopUIFont(.title2, weight: .semibold)
-                Text(verbatim: area.name).lineLimit(1).foregroundStyle(.secondary)
-                Spacer()
-                Button(L10n.text("Done")) { dismiss() }.keyboardShortcut(.cancelAction)
-            }.padding(20)
-            Divider()
             if let error = failure ?? client.message {
                 HStack {
                     Text(error).foregroundStyle(DesktopWarning())
@@ -150,78 +126,78 @@ struct AreaComponentsManager: View {
                 GeometryReader { box in
                     let layout = AreaComponentLayout(width: box.size.width, font: typography.uiSize)
                     if layout.stacked {
-                        VStack(spacing: 0) {
-                            joined.frame(height: min(185, box.size.height * 0.4))
-                            Divider()
-                            available(layout)
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                joinedContent.padding(14)
+                                Divider()
+                                availableContent(layout).padding(14)
+                            }
                         }
                     } else {
                         HStack(spacing: 0) {
-                            joined.frame(width: layout.sidebar)
+                            ScrollView { joinedContent.padding(14) }.frame(width: layout.sidebar)
                             Divider()
-                            available(layout)
+                            ScrollView { availableContent(layout).padding(17) }
                         }
                     }
                 }
             }
-            Divider()
-            Text(client.areaEnabled ?
-                 L10n.text("Adding grants no access. Use Configure components in Area Settings to choose permissions.") :
-                 L10n.text("Components are paused in this Area."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 20).padding(.vertical, 14)
+            if !client.areaEnabled {
+                Text(L10n.text("Components are paused in this Area."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).padding(10)
+            }
         }
-        .frame(minWidth: 350, idealWidth: 920, maxWidth: .infinity, minHeight: 400, idealHeight: 600, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .componentArtwork(client: client)
-        .interactiveDismissDisabled(pending != nil)
+        .preference(key: SettingsBusyKey.self, value: pending != nil || removing != nil || client.busy)
         .alert(L10n.text("Remove from Area?"), isPresented: Binding(get: { removing != nil },
             set: { if !$0 { removing = nil } }), presenting: removing) { item in
             Button(L10n.text("Remove"), role: .destructive) {
-                if let revision = removalRevision { change(item, joined: false, at: revision) }
+                if let revision = removalRevision { remove(item, at: revision) }
             }
-            Button(L10n.text("Cancel"), role: .cancel) {}
+            Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: { item in
             Text(item.componentName + " · " + area.name + "\n" +
                  L10n.text("Bindings, dependent permissions and automations in this Area will be removed. The installation, data and other Areas are kept."))
         }
     }
 
-    private var joined: some View {
+    private var joinedContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(L10n.text("Added to this Area")).desktopUIFont(.headline)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    if client.members.isEmpty {
-                        Text(L10n.text("Choose from Workspace components.")).foregroundStyle(.secondary)
-                    }
-                    ForEach(client.members, id: \.fieldID) { item in
-                        card(item, kind: .remove)
-                    }
-                }.padding(3)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }.padding(14)
+            LazyVStack(alignment: .leading, spacing: 8) {
+                if client.members.isEmpty {
+                    Text(L10n.text("Choose from Workspace components.")).foregroundStyle(.secondary)
+                }
+                ForEach(client.members, id: \.fieldID) { item in
+                    card(item, kind: .remove)
+                }
+            }.padding(3)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func available(_ layout: AreaComponentLayout) -> some View {
+    private func availableContent(_ layout: AreaComponentLayout) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(L10n.text("Workspace components")).desktopUIFont(.headline)
             if client.installations.isEmpty {
                 ContentUnavailableView {
                     Label(L10n.text("No components added"), systemImage: "square.stack.3d.up")
                 } actions: {
-                    Button(L10n.text("Browse official catalog"), action: browse).buttonStyle(.desktopFlatProminent)
+                    if let browse {
+                        Button(L10n.text("Browse official catalog"), action: browse).buttonStyle(.desktopFlatProminent)
+                    } else {
+                        Text(L10n.text("Install components in Component Center, then return here."))
+                    }
                 }
             } else {
-                ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12),
-                                             count: layout.columns), spacing: 12) {
-                        ForEach(client.installations, id: \.fieldID) { item in
-                            card(item, kind: client.isMember(item) ? .added : .add)
-                        }
-                    }.padding(3)
-                }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12),
+                                         count: layout.columns), spacing: 12) {
+                    ForEach(client.installations, id: \.fieldID) { item in
+                        card(item, kind: client.isMember(item) ? .added : .add)
+                    }
+                }.padding(3)
             }
-        }.padding(17).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func card(_ item: ComponentJSON, kind: AreaComponentCard.Kind) -> some View {
@@ -231,28 +207,30 @@ struct AreaComponentsManager: View {
                                  invalid: !item.canJoinArea, package: item,
                                  focusID: (kind == .remove ? "remove-" : "add-") + item.fieldID, selection: $focused) {
             guard pending == nil, let revision = client.revision else { return }
-            if kind == .remove && client.bindings.contains(where: { $0.text("installation") == item.fieldID }) {
+            if kind == .remove {
                 removalRevision = revision
                 removing = item
-            } else { change(item, joined: kind == .add, at: revision) }
+            } else if kind == .add, item.canJoinArea, client.areaEnabled,
+                      client.installations.contains(item), !client.isMember(item) {
+                activate?(item)
+            }
         }
-        .disabled(pending != nil || client.busy || !client.supportsMembership)
+        .disabled(pending != nil || client.busy || !client.supportsMembership || (kind == .add && (!client.areaEnabled || activate == nil)))
     }
 
-    private func change(_ item: ComponentJSON, joined: Bool, at revision: Int) {
-        guard pending == nil, !client.busy else { return }
+    private func remove(_ item: ComponentJSON, at revision: Int) {
+        guard pending == nil, !client.busy, client.area == area.id, client.isMember(item) else { return }
         let previous = client.members.firstIndex(of: item) ?? 0
         pending = item.fieldID
         failure = nil
         Task {
             defer { pending = nil }
             do {
-                try await client.setMembership(item, joined: joined, at: revision)
+                try await client.setMembership(item, joined: false, at: revision)
                 pending = nil
                 let members = client.members
                 await Task.yield()
-                if joined { focused = "remove-" + item.fieldID }
-                else if !members.isEmpty { focused = "remove-" + members[min(previous, members.count - 1)].fieldID }
+                if !members.isEmpty { focused = "remove-" + members[min(previous, members.count - 1)].fieldID }
                 else { focused = "add-" + item.fieldID }
             } catch { failure = L10n.error(error.localizedDescription) }
         }

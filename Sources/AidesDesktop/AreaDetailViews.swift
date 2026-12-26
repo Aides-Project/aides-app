@@ -5,13 +5,10 @@ struct AreaSettingsView: View {
     let workspace: Workspace
     let area: Area
 
-    let browse: () -> Void
-    @ViewState private var contextSheet = false
     @ViewState private var form: Fields
     @ViewState private var submitting = false
 
-    init(workspace: Workspace, area: Area, browse: @escaping () -> Void = {}) {
-        self.browse = browse
+    init(workspace: Workspace, area: Area) {
         self.workspace = workspace
         self.area = area
         _form = ViewState(initialValue: Fields(area))
@@ -38,38 +35,38 @@ struct AreaSettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                AreaDetailsFields(name: $form.name.value, icon: $form.icon.value, tint: $form.tint.value,
-                                  submitting: submitting, submitName: save)
-                SettingsConflictNotice(field: $form.name, label: L10n.text("Area name"), summary: form.name.latest)
-                SettingsConflictNotice(field: $form.icon, label: L10n.text("Icon"), summary: AreaIconCatalog.available.first { $0.id == form.icon.latest }?.label)
-                SettingsConflictNotice(field: $form.tint, label: L10n.text("Area color"), summary: L10n.lookup(form.tint.latest.rawValue.capitalized))
-                HStack {
-                    Spacer()
-                    Button(L10n.text("Save"), action: save)
-                        .buttonStyle(.desktopFlatProminent)
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(!canSave)
-                }
-            } header: {
-                DesktopSectionHeader(L10n.text("General"))
-            }
-
-            AreaComponentsSection(workspace: workspace, area: area, browse: browse)
-                .id(area.id)
-            Section {
-                Button(L10n.text("Configure components")) { contextSheet = true }
-                Text(L10n.text("Manage permissions, data, automations and memory."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
-            } header: {
-                DesktopSectionHeader(L10n.text("Data & access"))
-            }
-        }
-        .formStyle(.grouped)
-        .sheet(isPresented: $contextSheet) { ContextSettingsSheet(workspace: workspace, area: area.id) }
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    DesktopSectionHeader(L10n.text("Area details"))
+                    AreaDetailsFields(name: $form.name.value, icon: $form.icon.value, tint: $form.tint.value,
+                                      submitting: submitting, submitName: save)
+                    Text(L10n.text("Use 1 to 80 characters after trimming spaces."))
+                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    SettingsConflictNotice(field: $form.name, label: L10n.text("Area name"), summary: form.name.latest)
+                    SettingsConflictNotice(field: $form.icon, label: L10n.text("Icon"),
+                                           summary: AreaIconCatalog.available.first { $0.id == form.icon.latest }?.label)
+                    SettingsConflictNotice(field: $form.tint, label: L10n.text("Area color"),
+                                           summary: L10n.lookup(form.tint.latest.rawValue.capitalized))
+                    if let error = workspace.error {
+                        Text(L10n.error(error)).foregroundStyle(DesktopWarning())
+                    }
+                }.frame(maxWidth: 640, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 10)
+            }.scrollBounceBehavior(.basedOnSize)
+            Divider()
+            SettingsActions(alignment: .trailing) {
+                Button(L10n.text("Cancel")) { form = Fields(area) }
+                    .disabled(!form.dirty || submitting)
+                Button(L10n.text("Save"), action: save)
+                    .buttonStyle(.desktopFlatProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canSave)
+                    .accessibilityIdentifier("area-save")
+            }.padding(14)
+        }.frame(maxWidth: .infinity)
         .onChange(of: Fields(area)) { _, updated in form.receive(updated) }
         .preference(key: SettingsDraftKey.self, value: form.dirty)
+        .preference(key: SettingsBusyKey.self, value: submitting)
         .accessibilityIdentifier("area-settings")
     }
 

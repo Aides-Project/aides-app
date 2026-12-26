@@ -1,0 +1,183 @@
+import AidesCore
+import AppKit
+import SwiftUI
+import Testing
+@testable import AidesDesktop
+
+@MainActor
+struct ContextSettingsTests {
+    typealias J = ComponentJSON
+    let area = Area(name: "Work · 领域", icon: .book, sortOrder: 0)
+    let installation = UUID().uuidString
+    let generation = UUID().uuidString
+    let connector = UUID().uuidString
+
+    private var item: J {
+        .object([
+            "id": .string(installation), "generation": .string(generation),
+            "manifest": .object(["id": .string("fixture"), "name": .string("Notes · 笔记")]),
+            "memberAreas": .array([.string(area.id.uuidString)]),
+            "connectors": .object(["source": .object(["operations": .array([
+                .object(["id": .string("list"), "execution": .object(["adapter": .string("storage"),
+                                                                        "slot": .string("notes")])])
+            ])])])
+        ])
+    }
+
+    private func grant(_ kind: String = "connector", project: UUID? = nil) -> J {
+        J.object(["id": .string(kind == "connector" ? connector : UUID().uuidString),
+                  "area": .string(area.id.uuidString), "installation": .string(installation),
+                  "kind": .string(kind), "entry": .string("source"), "version": .number(1),
+                  "projects": .array(project.map { [.string($0.uuidString)] } ?? []),
+                  "operations": .array([.string("list")]), "enabled": .bool(true), "configuredEnabled": .bool(true)])
+    }
+
+    private func directory(_ rows: [J], bindings: [J] = [], project: UUID? = nil, enabled: Bool = true) -> ComponentClient {
+        let snapshot = J.object(["workspaceID": .string(UUID().uuidString), "revision": .number(12),
+                                 "memberships": .bool(true), "areaEnabled": .bool(enabled),
+                                 "installations": .array(rows), "bindings": .array(bindings)])
+        return ComponentClient(area: area.id, project: project) { fields in
+            guard fields["action"] == .string("catalog") || fields["action"] == .string("revision") else {
+                Issue.record("Settings navigation must not issue changes")
+                throw ServerError.invalidResponse
+            }
+            return snapshot
+        }
+    }
+
+    @Test func routesSeparateProjectReadOnlySettingsAndAreaEditing() throws {
+        let key = ContextInstallation(item)
+        #expect(ContextPage.entry(project: nil, initialComponents: false, installation: nil) == .general)
+        #expect(ContextPage.entry(project: nil, initialComponents: true, installation: nil) == .components)
+        #expect(ContextPage.entry(project: nil, initialComponents: false, installation: key) == .installation(key))
+        let project = ContextPage.entry(project: UUID(), initialComponents: false, installation: key)
+        #expect(project.sidebar == [.projectComponents, .projectMemory, .checks])
+        #expect(ContextPage.manage.sidebar == [.general, .components, .data, .rules, .memory])
+        var history = ManagementHistory(entry: project)
+        #expect(history.leave(.page(.components), available: { _ in true }) == true)
+        history.dirty = true
+        #expect(history.leave(.page(.installation(key)), available: { _ in true }) == false)
+        #expect(history.page == .components)
+        let pending = try #require(history.pending)
+        #expect(history.leave(pending, discarding: true, available: { _ in false }) == false)
+        #expect(history.dirty && history.pending == nil)
+        let back = try #require(history.target(.back, available: { _ in true }))
+        #expect(history.leave(back, discarding: true, available: { _ in true }) == true)
+        #expect(history.page == .projectComponents)
+    }
+
+    @Test func sameNameReinstallDuplicateAndRemovalCannotRedirectADeepLink() async {
+        let other = item.updating("id", .string(UUID().uuidString))
+        let key = ContextInstallation(item)
+        let valid = directory([other, item])
+        await valid.refresh()
+        #expect(key.resolve(in: valid) == item)
+        for items in [[other], [item, item], [item.updating("generation", .string(UUID().uuidString))],
+                      [item.updating("memberAreas", .array([]))]] {
+            let client = directory(items)
+            await client.refresh()
+            #expect(key.resolve(in: client) == nil)
+        }
+        let adding = directory([item.updating("memberAreas", .array([]))])
+        await adding.refresh()
+        #expect(ContextInstallation(item, adding: true).resolve(in: adding) != nil)
+    }
+
+    @Test func projectsSeeEffectiveBindingsOnly() async {
+        let id = UUID()
+        let permitted = grant(project: id)
+        let denied = grant(project: id).updating("enabled", .bool(false))
+        let rows = [permitted, grant(project: UUID()), denied, grant().updating("area", .string(UUID().uuidString))]
+        for enabled in [true, false] {
+            let client = directory([item], bindings: rows, project: id, enabled: enabled)
+            await client.refresh()
+            #expect(ComponentStatusRow.projectGrants(for: item, in: client) == (enabled ? [permitted] : []))
+        }
+    }
+
+    @Test func brokenWidgetIsOnlyARepairCardAndHiddenOrRevokedWidgetsRemainHidden() async {
+        let widget = grant("widget").updating("connector", .string(connector)).updating("connectorVersion", .number(1))
+        let detached = grant("widget").updating("enabled", .bool(false)).updating("order", .number(1))
+        let hidden = grant("widget").updating("widgetLayout", .object(["hidden": .bool(true)]))
+        let disabled = grant("widget").updating("enabled", .bool(false)).updating("configuredEnabled", .bool(false))
+        let rows = [grant(), widget, detached, hidden, disabled, grant("widget", project: UUID())]
+        let client = directory([item], bindings: rows)
+        await client.refresh()
+        #expect(DashboardWidgetAccess.visible(client) == [detached, widget])
+        #expect(DashboardWidgetAccess.needsRepair(widget, in: client))
+        #expect(DashboardWidgetAccess.needsRepair(detached, in: client))
+        #expect(!client.pages("widget").contains(detached))
+        let paused = directory([item], bindings: rows, enabled: false)
+        await paused.refresh()
+        #expect(DashboardWidgetAccess.visible(paused).isEmpty)
+    }
+
+    @Test func settingsPromptsAreBilingual() {
+        for key in ["Area details", "Choose Manage components to add your first component.",
+                    "Use 1 to 80 characters after trimming spaces.", "Unavailable in this project",
+                    "Choose an Area for this project", "Remove folder access?", "Area data",
+                    "Check the source and page for this widget."] {
+            #expect(L10n.lookup(key, language: .english) == key)
+            #expect(L10n.lookup(key, language: .simplifiedChinese) != key)
+        }
+    }
+}
+
+#if DEBUG
+extension ContextSettingsTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_CONTEXT_SETTINGS_EVIDENCE"] != nil))
+    func isolatedAreaSettingsWindows() async throws {
+        let output = try #require(ProcessInfo.processInfo.environment["AIDES_CONTEXT_SETTINGS_EVIDENCE"])
+        let folder = URL(fileURLWithPath: output, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let suite = "context-settings." + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let local = DesktopLocalization(preferences: preferences)
+        let workspace = Workspace(preview: true)
+        workspace.state.areas = [area]
+        workspace.deviceID = UUID()
+        _ = NSApplication.shared
+        try await DesktopLocalization.$shared.withValue(local) {
+            for (width, height, font, components, dark) in [
+                (1160, 780, 13, false, false), (820, 522, 13, true, true),
+                (570, 420, 13, false, true), (571, 420, 13, true, false),
+                (550, 440, 13, true, false), (650, 440, 20, false, false),
+                (320, 300, 20, false, true)
+            ] {
+                for language in [AppLanguage.english, .simplifiedChinese] {
+                    local.language = language
+                    let type = DesktopTypography(ui: font)
+                    let client = directory([item, item.updating("id", .string(UUID().uuidString))])
+                    await client.refresh()
+                    let size = NSSize(width: width, height: height)
+                    let root = ContextManagement(workspace: workspace, areaID: area.id, projectID: nil, installation: nil,
+                                                 initialComponents: components, browse: nil, directory: client)
+                        .frame(width: size.width, height: size.height)
+                        .defaultAppStorage(preferences)
+                        .environment(\.desktopTypography, type)
+                        .environment(\.colorScheme, dark ? .dark : .light)
+                        .environment(\.desktopAccent, DesktopAccent(dark ? .orange : .blue))
+                        .font(type.uiFont(.body))
+                    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                                          styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+                    window.isReleasedWhenClosed = false
+                    defer { window.close() }
+                    window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                    let view = NSHostingView(rootView: root)
+                    window.contentView = view
+                    view.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(180))
+                    view.layoutSubtreeIfNeeded()
+                    #expect(!window.isVisible && view.bounds.size == size)
+                    let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: bitmap)
+                    let data = try #require(bitmap.representation(using: .png, properties: [:]))
+                    let name = (components ? "components" : "area") + "-\(width)-\(font)-" + language.rawValue
+                    try data.write(to: folder.appending(path: name + (dark ? "-dark" : "-light") + ".png"))
+                }
+            }
+        }
+    }
+}
+#endif
