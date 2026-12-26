@@ -22,10 +22,13 @@ extension InstalledComponent {
             for op in definitions?[entry.entry]?["operations"]?.list ?? [] {
                 guard let execution = op["execution"], execution["adapter"] == .string("host") else { continue }
                 let key = execution["capability"]?.text ?? ""
+                let profile = execution["profile"]?["id"]?.stringValue
+                if HostCapability.isEcosystemProfile(profile) {
+                    required[HostCapability.ecosystemServices] = .int(HostCapability.ecosystemVersion)
+                }
                 // An older View short-circuits the empty query on the first
                 // page and has no way to consume a continuation. Keep legacy
                 // OneDrive versions readable with the original service ABI.
-                let profile = execution["profile"]?["id"]?.stringValue
                 let pagedDrive = profile == "onedrive" && op["id"] == .string("browse") &&
                     op["availability"]?.list.contains(.string("view")) == true &&
                     op["input"]?["properties"]?["offset"]?["type"] == .string("integer") &&
@@ -42,7 +45,10 @@ extension InstalledComponent {
     }
 
     func requireClient(_ payload:CJ) throws {
-        guard HostCapability.accepts(hostRequirements, advertised:payload["hostCapabilities"]) else {
+        let requirements = hostRequirements
+        guard HostCapability.accepts(requirements, advertised: payload["hostCapabilities"]),
+              requirements[HostCapability.ecosystemServices] == nil ||
+                HostCapability.accepts(requirements, advertised: HostCapability.advertisement) else {
             throw StorageError("This page requires a newer Aides client.")
         }
     }

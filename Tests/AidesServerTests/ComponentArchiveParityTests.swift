@@ -40,7 +40,7 @@ struct ComponentArchiveParityTests {
         await #expect(throws: (any Error).self) {
             try await normal.manage(request, device: fixture.owner, service: service)
         }
-        let response = try await call("install", ["zip": encoded])
+        let response = try await call("install", ["zip": encoded, "hostCapabilities": HostCapability.advertisement])
         let key = try response.field("installation")
         let state = try #require(try StateStore<ServerState>.readExisting(directory: registry.workspace))
         let record = try #require(state.installed?[key])
@@ -73,11 +73,25 @@ struct ComponentArchiveParityTests {
         try record.requireClient(.object(current))
         for key in record.hostRequirements.objectValue?.keys.sorted() ?? [] {
             var unsupported = try #require(HostCapability.advertisement.objectValue)
-            unsupported[key] = .int(HostCapability.version + 1)
+            unsupported[key] = .int((record.hostRequirements[key]?.intValue ?? 0) + 1)
             let mismatch = CJ.object(["hostCapabilities": .object(unsupported)])
             #expect(throws: (any Error).self) { try record.requireClient(mismatch) }
             let incompatible = try state.componentCatalog(mismatch)
             #expect(incompatible["installations"]?.list.first?["upgradeClient"] == .bool(true))
+        }
+
+        if record.hostRequirements[HostCapability.ecosystemServices] != nil {
+            let old = HostCapability.capabilities(for: "0.8.2")
+            for peer in [false, true] {
+                for advertised in [nil, old] as [CJ?] {
+                    var fields = ["zip": encoded, "installation": CJ.string(key)]
+                    fields["hostCapabilities"] = advertised
+                    await #expect(throws: StorageError.self) { try await call("install", fields, peer: peer) }
+                    let after = await service.store.snapshot()
+                    #expect(after.installed?[key]?.generation == record.generation)
+                    #expect(after.contextRevision == state.contextRevision)
+                }
+            }
         }
 
         // Every malformed replacement must leave the original generation intact.
@@ -89,7 +103,8 @@ struct ComponentArchiveParityTests {
                 let package = try ComponentArchive.unpack(data)
                 _ = try PackageContract(files: package.files).validate()
             }
-            let input: [String:CJ] = ["zip": .string(data.base64EncodedString()), "installation": .string(key)]
+            let input: [String:CJ] = ["zip": .string(data.base64EncodedString()), "installation": .string(key),
+                                      "hostCapabilities": HostCapability.advertisement]
             await #expect(throws: (any Error).self, "Accepted \(path)") { try await call("install", input) }
             let after = await service.store.snapshot()
             #expect(after.installed?[key]?.generation == record.generation)

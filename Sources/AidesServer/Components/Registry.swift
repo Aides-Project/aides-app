@@ -67,9 +67,20 @@ struct ComponentRegistry: Sendable {
     /// An interrupted update leaves an unreferenced copy, never a torn installation.
     @discardableResult
     func install(_ package: LocalImport, state: inout ServerState, using grant: borrowing ComponentAdministration,
-                 replacing: UUID? = nil, origin: ComponentOrigin? = nil, automatic: Bool = false) throws -> InstalledComponent {
+                 replacing: UUID? = nil, origin: ComponentOrigin? = nil, automatic: Bool = false,
+                 advertised: CJ? = nil) throws -> InstalledComponent {
         try grant.check(self, in: state)
         let (manifest, definitions) = try PackageContract(files: package.files).validate()
+        // The catalog does not carry profiles. Recompute the exact requirements
+        // from the verified archive before publishing any generation, including
+        // debug imports. Only the host's automatic updater has no remote peer.
+        let required = InstalledComponent.hostRequirements(manifest, definitions: definitions)
+        if required[HostCapability.ecosystemServices] != nil {
+            guard HostCapability.accepts(required, advertised: HostCapability.advertisement),
+                  automatic || HostCapability.accepts(required, advertised: advertised) else {
+                throw StorageError("This page requires a newer Aides client.")
+            }
+        }
         let previous = state.installed?[replacing?.uuidString ?? ""]
         let gateway = OperationGateway(registry: self)
         if automatic {

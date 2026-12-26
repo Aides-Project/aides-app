@@ -21,8 +21,8 @@ const {controlRefs} = await load('controls')
 function prepare(root, path, index) {
   const bytes = archive(path)
   const files = unzip(bytes)
-  const {manifest, connectors} = validate(files)
-  const required = requirements(connectors, controlRefs(manifest, files))
+  const {manifest, connectors, chatPages} = validate(files)
+  const required = requirements(connectors, controlRefs(manifest, files), chatPages)
   const key = index + '-' + manifest.id
   const folder = join(root, key)
   mkdirSync(folder)
@@ -65,7 +65,7 @@ function compare({folder, files, required, manifest, rejected, digest}) {
   assert.throws(() => checkInstallation(catalog, {...required, unknown: 1}, installation, generation))
   const row = catalog.installations[0]
   assert.equal(legacy.installations[0].incompatible, Object.keys(required).length > 0)
-  const upgrade = ['apple', 'driveView', 'plotView'].some(k => k in required)
+  const upgrade = ['apple', 'driveView', 'plotView', 'chatSummary', 'ecosystemServices'].some(k => k in required)
   assert.equal(old.installations[0].incompatible, upgrade)
   const expected = {}
   for (const [name, bytes] of files) {

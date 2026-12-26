@@ -482,7 +482,8 @@ extension OperationGateway {
                 // Resolve identity inside the installation transaction. A later catalog
                 // may contain another installation with the same short manifest ID.
                 let record = try registry.install(source.batch, state: &current, using: grant,
-                                                  replacing: p["installation"]?.uuid, origin: source.origin)
+                                                  replacing: p["installation"]?.uuid, origin: source.origin,
+                                                  advertised: p["hostCapabilities"])
                 guard let instance = record.installation, let generation = record.generation else {
                     throw Abort(.conflict)
                 }
