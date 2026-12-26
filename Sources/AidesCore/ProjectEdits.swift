@@ -24,6 +24,18 @@ public struct ProjectEditInput: Codable, Equatable, Sendable, Identifiable {
         self.text = text
         self.model = model
     }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        let keys = Set(fields.allKeys.map(\.stringValue))
+        try EditKey.check(decoder, keys)
+        id = try fields.decode(UUID.self, forKey: .id)
+        kind = try fields.decode(ProjectEditKind.self, forKey: .kind)
+        name = try fields.decode(String.self, forKey: .name)
+        destination = try fields.decodeIfPresent(String.self, forKey: .destination)
+        text = try fields.decodeIfPresent(String.self, forKey: .text)
+        model = try fields.decode(Bool.self, forKey: .model)
+    }
 }
 
 public struct ProjectEditChoice: Codable, Equatable, Sendable {
@@ -48,6 +60,10 @@ public struct ProjectEditChoice: Codable, Equatable, Sendable {
     package static let directory = "Projects/.aides-edit-choices"
 
     package func validate() throws {
+        try Self.validate(items)
+    }
+
+    package static func validate(_ items: [ProjectEditInput]) throws {
         guard (1...16).contains(items.count), Set(items.map(\.id)).count == items.count else {
             throw ChatAttachmentFileError.invalidPath
         }
@@ -159,6 +175,39 @@ public struct ProjectEditChoice: Codable, Equatable, Sendable {
             }
         }
         return id
+    }
+}
+
+/// Only the requester can exchange these short-lived, target-selected
+/// references. IDs used for review rows are independent of the tickets.
+package struct ProjectEditSubmission: Codable, Equatable, Sendable {
+    package let binding: UUID
+    package let target: UUID
+    package let items: [ProjectEditInput]
+    package let tickets: [UUID]
+
+    package init(binding: UUID, target: UUID, items: [ProjectEditInput], tickets: [UUID]) throws {
+        self.binding = binding
+        self.target = target
+        self.items = items
+        self.tickets = tickets
+        try validate()
+    }
+
+    package init(from decoder: Decoder) throws {
+        try EditKey.check(decoder, ["binding", "target", "items", "tickets"])
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(binding: fields.decode(UUID.self, forKey: .binding),
+                      target: fields.decode(UUID.self, forKey: .target),
+                      items: fields.decode([ProjectEditInput].self, forKey: .items),
+                      tickets: fields.decode([UUID].self, forKey: .tickets))
+    }
+
+    private func validate() throws {
+        try ProjectEditChoice.validate(items)
+        guard items.count == tickets.count, Set(items.map(\.id)).isDisjoint(with: tickets) else {
+            throw ChatAttachmentFileError.invalidPath
+        }
     }
 }
 
