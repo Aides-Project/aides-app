@@ -52,6 +52,15 @@ struct OAuthProvider: Sendable {
     var profileEpoch: Int? { service?.epoch }
     /// These interactive flows can start without a user-supplied identifier.
     var verifiesIdentity: Bool { standard != nil || mcp != nil || identityNamespace != nil }
+    private var nativeRefreshLifetime: Int? {
+        guard standard?.native == true else { return nil }
+        switch id {
+        case "airtable": return 60 * 86_400
+        case "zoom": return 90 * 86_400
+        default: return nil
+        }
+    }
+
     private let authorization: ServiceEndpoint
     private let token: ServiceEndpoint
     private let revoke: ServiceEndpoint?
@@ -238,7 +247,7 @@ struct OAuthProvider: Sendable {
         }
         return try OAuthRegistration(client:value,profile:TaskBasis.fingerprint(fields),standard:trusted,
                                      verifiedSubject:verifiesIdentity ? prior?.verifiedSubject : nil,
-                                     refreshExpiresAt:github == nil ? nil : prior?.refreshExpiresAt)
+                                     refreshExpiresAt:github == nil && nativeRefreshLifetime == nil ? nil : prior?.refreshExpiresAt)
     }
 
     func accepts(_ secret: HostAccountSecret, for account: HostAccount) -> Bool {
@@ -381,6 +390,10 @@ struct OAuthProvider: Sendable {
             fields["redirect_uri"] = callback.redirect
         case .refresh(let old):
             guard matchesSubject(registration,account:account) else { throw ComponentAdapterError.denied }
+            if nativeRefreshLifetime != nil {
+                guard let expiry = registration.refreshExpiresAt, expiry > Int(Date.now.timeIntervalSince1970)
+                else { throw ComponentAdapterError.denied }
+            }
             fields["grant_type"] = "refresh_token"
             fields["refresh_token"] = old
             // Entra refresh tokens can cover earlier consents. Ask only for
@@ -432,7 +445,10 @@ struct OAuthProvider: Sendable {
     private func verified(_ body: CJ, grant: Grant, account: HostAccount, registration: OAuthRegistration,
                           remote: Set<String>, start: Int, transport: ServiceTransport,
                           check: @escaping @Sendable () async throws -> Void) async throws -> HostAccountSecret {
-        guard body["error"] == nil, body["token_type"]?.text.lowercased() == "bearer",
+        // Airtable documents exactly one trailing space in token_type.
+        // Do not trim arbitrary text or relax validation for other clients.
+        let airtableBearer = standard?.native == true && id == "airtable" && body["token_type"] == .string("Bearer ")
+        guard body["error"] == nil, airtableBearer || body["token_type"]?.text.lowercased() == "bearer",
               let access = body["access_token"]?.stringValue, let duration = body["expires_in"]?.intValue,
               (1...315_360_000).contains(duration), try granted(body,remote) == remote
         else { throw ComponentAdapterError.denied }
@@ -454,10 +470,15 @@ struct OAuthProvider: Sendable {
         guard body["refresh_token"] == nil || refresh != nil else { throw ComponentAdapterError.denied }
         try HostAccount.validate(access,limit:32768)
         if let refresh { try HostAccount.validate(refresh,limit:32768) }
+        var verified = registration
+        if let lifetime = nativeRefreshLifetime {
+            let ttl = body["refresh_expires_in"] ?? .int(lifetime)
+            guard let seconds = ttl.intValue, seconds > duration else { throw ComponentAdapterError.denied }
+            verified.refreshExpiresAt = start + min(lifetime,seconds)
+        }
         let proof = OAuthProof(access:access,subject:account.subject,scopes:account.scopes,
                                requested:remote,response:body,transport:transport,check:check)
         let subject = try await verify(proof)
-        var verified = registration
         if verifiesIdentity, case .code = grant, account.subject == "oauth" {
             guard ![access,refresh,body["id_token"]?.stringValue].compactMap({ $0 }).contains(where:{
                 !$0.isEmpty && subject.contains($0)
@@ -481,6 +502,18 @@ struct OAuthProvider: Sendable {
 
     private func revokeGrant(access: String?, refresh: String?, registration: OAuthRegistration,
                              transport: ServiceTransport) async -> String {
+        // Public PKCE Zoom revocation takes only the access token and
+        // client_id. Never substitute a refresh token or send a Basic header.
+        if standard?.native == true, id == "zoom" {
+            guard let revoke, let access, (try? HostAccount.validate(access,limit:32768)) != nil
+            else { return "unconfirmed" }
+            return await Task {
+                let fields = ["client_id":registration.client,"token":access]
+                guard let response = try? await post(revoke,fields:fields,transport:transport),
+                      acceptsWithdrawal(response,usedAccess:true) else { return "unconfirmed" }
+                return "accepted"
+            }.value
+        }
         // Todoist's two documented revocation endpoints require a client
         // secret. Never send a public client's refresh token to either one.
         if standard?.native == true, id == "todoist" { return "unsupported" }
@@ -508,6 +541,12 @@ struct OAuthProvider: Sendable {
 
     func acceptsWithdrawal(_ response: ServiceResponse, usedAccess: Bool) -> Bool {
         guard response.status == 200 else { return false }
+        if standard?.native == true, id == "airtable" { return false }
+        if standard?.native == true, id == "zoom" {
+            guard usedAccess, OAuthStandardService.isJSON(response),
+                  let value = try? ComponentJSONDocument.decode(response.body,path:"withdraw") else { return false }
+            return value == .object(["status":.string("success")])
+        }
         // Keep the v1 status-only contract. For v2 and dedicated providers
         // never treat an HTML interstitial or error payload as acceptance.
         guard standard?.minimumCapability == 2 || mcp != nil || ecosystem != nil || id == "cloudflare" ||
