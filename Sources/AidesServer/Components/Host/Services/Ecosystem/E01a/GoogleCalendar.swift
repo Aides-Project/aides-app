@@ -20,7 +20,7 @@ enum EcoE01a: ServiceAdapter {
                     scopes:scopes,callers:callers,inputs:selected ? inputs.union(["resource"]) : inputs,
                     requiresResource:selected,uses:uses))
             }
-            add("events","read",["read"],span.union(["offset"]))
+            add("events","read",["read"],span.union(agent ? ["offset"] : ["offset","master"]))
             add("detail","read",["read"],["id"])
             add("create","create",["read","write"],span.union(["title"]))
             add("move","update",["read","write"],current.union(span))
@@ -76,7 +76,7 @@ struct GoogleCalendarService: Sendable {
         id.utf8.count <= 256 && id.wholeMatch(of:/[a-zA-Z0-9._+#'-]+@[a-zA-Z0-9._-]+/) != nil
     }
     init(selector:String?, input:CJ, agent:Bool, operation:String, send:@escaping Send, tool:@escaping Tool) throws {
-        guard let offset = (input["offset"] ?? .int(0)).intValue, (0...248).contains(offset),
+        guard let offset = (input["offset"] ?? .int(0)).intValue, (0...(operation == "cached" ? 2040 : 248)).contains(offset),
               offset % Self.size == 0 else { throw ComponentAdapterError.invalid }
         self.offset = offset
         if operation == "calendars" {
@@ -104,7 +104,14 @@ struct GoogleCalendarService: Sendable {
     func run() async throws -> CJ {
         switch operation {
         case "calendars": return try await list(nil)
-        case "events": return try await list(GoogleInterval(input:input,allowDefault:!agent,query:true))
+        case "events":
+            if let master = input["master"]?.stringValue, !master.isEmpty {
+                guard !agent, offset == 0 else { throw ComponentAdapterError.denied }
+                let event = try await get(GoogleCalendarEvent.identifier(master))
+                guard event.master else { throw ComponentAdapterError.invalid }
+                return Self.slice([event.row],offset:0)
+            }
+            return try await list(GoogleInterval(input:input,allowDefault:!agent,query:true))
         case "open" where !agent:
             let id = try GoogleCalendarEvent.identifier(input["id"]?.stringValue)
             let raw = try Self.decode(await send(.get,path+[id],[],[:]))
@@ -186,6 +193,7 @@ struct GoogleCalendarService: Sendable {
             page = try Self.token(raw["nextPageToken"])
             if let page, !seen.insert(page).inserted { throw ComponentAdapterError.invalid }
             if page == nil || rows.count >= offset + Self.size {
+                if offset == 248 && (page != nil || rows.count > 256) { throw ComponentAdapterError.limit }
                 return Self.slice(rows,offset:offset,more:page != nil)
             }
         }
