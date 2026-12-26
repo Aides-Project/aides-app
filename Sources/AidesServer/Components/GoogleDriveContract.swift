@@ -18,6 +18,29 @@ enum GoogleDriveContract {
     static func validate(_ body: CJ, entry: String, minimum: String) throws {
         let invalid = StorageError("Invalid Google Drive connector.")
         let operations = try body.entries("operations","connector")
+        // Calendar v3 shares www.googleapis.com with Drive. This is a
+        // connector-only exception. Keep the network reservation unchanged.
+        if entry == "googlecalendar" {
+            guard try !PackageContract.precedes(minimum,"0.8.3"),
+                  body["connections"] == .array([.object([
+                      "id":.string(entry),"origin":.string("https://www.googleapis.com")
+                  ])]), !operations.isEmpty else { throw invalid }
+            for op in operations {
+                guard op["connection"] == .string(entry), let execution = op["execution"],
+                      execution["adapter"] == .string("host"), execution["url"] == nil,
+                      execution["profile"]?["id"] == .string(entry),
+                      let callers = op["availability"]?.strings, !callers.isEmpty,
+                      callers.count == op["availability"]?.arrayValue?.count else { throw invalid }
+                switch execution["capability"]?.stringValue {
+                case "service":
+                    guard Set(callers).isSubset(of:["view","widget"]) else { throw invalid }
+                case "sync":
+                    guard callers == ["automation"], execution["action"] == .string("refresh") else { throw invalid }
+                default: throw invalid
+                }
+            }
+            return
+        }
         guard let purpose = GoogleDrivePurpose(rawValue:entry) else {
             guard !(body["connections"]?.list ?? []).contains(where:{
                 GoogleDrivePurpose(rawValue:$0["id"]?.text ?? "") != nil || reserves($0["origin"]?.text)
