@@ -33,6 +33,10 @@ extension ServerState {
                   let account = try? HostAccount.decode(connection), account.id == accountID,
                   account.entry == "outlookcalendar", links.matchesOutlook(subject: account.subject) else { return }
         }
+        if let group = links.group {
+            guard let binding = try? activeBinding(display.bindingID), binding.entry == group.profile,
+                  group.resource != nil || settings["connection"] == nil else { return }
+        }
         if let group = links.group, group.resource != nil {
             guard let accountID = settings["connection"]?.uuid, let connection = components.connections[accountID],
                   let account = try? HostAccount.decode(connection), account.id == accountID,
