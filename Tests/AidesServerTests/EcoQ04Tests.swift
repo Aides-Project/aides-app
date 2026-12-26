@@ -87,7 +87,16 @@ private actor Q04Studio {
 }
 
 struct EcoQ04Tests {
-    @Test func selectedFileOnlyThenSeparatePreviewAndPublication() async throws {
+    private func contract(_ ops: [String:CJ], _ key: String, _ input: CJ, _ output: CJ? = nil) throws {
+        guard !ops.isEmpty else { return }
+        let op = try #require(ops[key])
+        try ComponentSchema.check(input, #require(op["input"]))
+        if let output { try ComponentSchema.check(output, #require(op["output"]), strict:false) }
+    }
+
+    @Test func selectedFileOnlyThenSeparatePreviewAndPublication() async throws { try await publishStory([:]) }
+
+    private func publishStory(_ ops: [String:CJ]) async throws {
         let studio = Q04Studio(), desk = CanvaDesk()
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
@@ -99,17 +108,21 @@ struct EcoQ04Tests {
                 #expect(ticket == "https://export-download.canva.com/temporary")
                 try CanvaExport.validate(.init(status:200,headers:["content-type":"image/png"],body:bytes),format:format)
                 try bytes.write(to:file,options:.withoutOverwriting)
-                return .object(["items":.array([.object(["status":.string("ok")])])])
+                let item = CJ.object(["index":.int(0),"status":.string("ok"),"name":.string(file.lastPathComponent),
+                                      "digest":.string(ComponentAdapterHost.digest(bytes))])
+                return .object(["receipt":.string("synthetic"),"items":.array([item])])
             })
         func run(_ op: String, _ args: [String:CJ]) async throws -> CJ {
-            try await desk.run("area-a",subject:"red:artist",operation:op,input:.object(args),api:api)
+            let response = try await desk.run("area-a",subject:"red:artist",operation:op,input:.object(args),api:api)
+            try contract(ops,"canva." + op,.object(args),response)
+            return response
         }
         let found = try await run("search",["query":.string("Festival"),"batch":.int(1)])
         let id = try #require(found["items"]?.list.first?["id"])
         let offered = try await run("formats",["id":id,"page":.int(2)])
         #expect(offered["png"] == .bool(true))
         let version = try #require(offered["version"])
-        let request: [String:CJ] = ["id":id,"page":.int(2),"version":version,"format":.string("png"),"directory":.string("chosen")]
+        let request: [String:CJ] = ["id":id,"page":.int(2),"version":version,"format":.string("png"),"directory":.string(String(repeating:"a",count:64))]
         let result = try await run("export",request)
         #expect(!String(describing:result).contains("temporary"))
         await #expect(throws:ComponentAdapterError.conflict) { try await run("export",request) }
@@ -130,22 +143,32 @@ struct EcoQ04Tests {
         let receipt = try await client.upload(image:media,site:site)
         #expect(receipt["site"] == .string(Q04Studio.site))
         #expect(receipt["digest"] == .string(ComponentAdapterHost.digest(bytes)))
+        let upload = CJ.object(["resource":.string("18"),"handle":.string(String(repeating:"b",count:64)),
+            "name":.string(media.name),"digest":.string(ComponentAdapterHost.digest(bytes)),"alt":.string(media.alt)])
+        try contract(ops,"wordpress.upload",upload,receipt)
         let feature = try #require(receipt["id"])
-        let saved = try await client.write("create",input:.object(["title":.string("Festival"),
-            "body":.string("Doors at six"),"image":feature]),site:site)
+        let create = CJ.object(["resource":.string("18"),"title":.string("Festival"),
+            "body":.string("Doors at six"),"image":feature])
+        let saved = try await client.write("create",input:create,site:site)
+        try contract(ops,"wordpress.create",create,saved)
         #expect(saved["status"] == .string("draft"))
         let post = try await client.post("23")
         var fields = post.values
+        fields["resource"] = .string("18")
         fields["version"] = saved["version"]
         fields["id"] = saved["id"]
         fields["zone"] = saved["zone"]
         let unchecked = CJ.object(fields)
         await #expect(throws:ComponentAdapterError.conflict) { try await client.write("publish",input:unchecked,site:site) }
         let preview = try await client.write("compare",input:unchecked,site:site)
+        try contract(ops,"wordpress.compare",unchecked,preview)
         #expect(preview["saved"] == .bool(true) && preview["conflict"] == .bool(false))
         #expect(await studio.changes == ["upload","draft"])
         fields["checked"] = preview["checked"]
+        let publish = try #require(EcoN11.routes.first { $0.operation == "publish" })
+        #expect(Set(fields.keys) == publish.inputs)
         let checked = CJ.object(fields)
+        try contract(ops,"wordpress.publish",checked)
         await #expect(throws:ServiceTransportError.timeout) { try await client.write("publish",input:checked,site:site) }
 
         let reconnected = try studio.siteClient()
@@ -238,16 +261,34 @@ private actor Q04Lists {
 }
 
 extension EcoQ04Tests {
-    @Test func separateListIdentitiesReconcileWithoutReplaying() async throws {
+    @Test func separateListIdentitiesReconcileWithoutReplaying() async throws { try await editLists([:]) }
+
+    private func editLists(_ ops: [String:CJ]) async throws {
         let store = Q04Lists()
-        let select = CJ.object(["playlist":.string("PLprivate"),"video":.string("film0000078")])
+        let select = CJ.object(["resource":.string(Q04Lists.channel),"playlist":.string("PLprivate"),"video":.string("film0000078")])
         let preview = try await store.video("preview",select)
+        try contract(ops,"youtube.preview",select,preview)
         #expect(preview["visibility"] == .string("private") && preview["duplicates"] == .string("0"))
-        let video = try #require(preview["items"]?.list.first)
+        let videoRow = try #require(preview["items"]?.list.first)
         let movies = store.movies()
-        let details = try await movies.read("detail",.object(["query":.string("movie:78")]),caller:"view")
-        let film = try #require(details["items"]?.list.first)
-        #expect(film["title"] == video["title"] && film["listed"] == .bool(false))
+        let detail = CJ.object(["resource":.string("me"),"query":.string("movie:78")])
+        let details = try await movies.read("detail",detail,caller:"view")
+        try contract(ops,"trakt.detail",detail,details)
+        let filmRow = try #require(details["items"]?.list.first)
+        #expect(filmRow["title"] == videoRow["title"] && filmRow["listed"] == .bool(false))
+        // Mirror the native View inputs, not the full preview rows.
+        var fields = try #require(select.objectValue)
+        for key in ["duplicates","preview","revision","visibility"] { fields[key] = preview[key] }
+        let video = CJ.object(fields)
+        let addVideo = try #require(EcoN12.routes.first { $0.operation == "add" })
+        #expect(Set(fields.keys) == addVideo.inputs)
+        var target: [String:CJ] = ["resource":.string("me")]
+        for key in ["title","key","version"] { target[key] = filmRow[key] }
+        let film = CJ.object(target)
+        let addMovie = try #require(EcoN13.routes.first { $0.operation == "add" })
+        #expect(Set(target.keys) == addMovie.inputs)
+        try contract(ops,"youtube.add",video)
+        try contract(ops,"trakt.add",film)
         await #expect(throws:ComponentAdapterError.denied) {
             try await store.video("add",video,owner:"UC0000000000000000000002")
         }
@@ -259,13 +300,17 @@ extension EcoQ04Tests {
         #expect(await store.filmWrites == 0)
         await #expect(throws:ServiceTransportError.timeout) { try await store.video("add",video) }
         await #expect(throws:ServiceTransportError.connection) { try await movies.write("add",film) }
-        let onVideo = try await store.video("items",.object(["query":.string("PLprivate")]))
+        let items = CJ.object(["resource":.string(Q04Lists.channel),"query":.string("PLprivate")])
+        let onVideo = try await store.video("items",items)
+        try contract(ops,"youtube.items",items,onVideo)
         #expect(onVideo["source"] == .string("YouTube"))
         let entry = try #require(onVideo["items"]?.list.first)
         #expect(entry["item"] == .string("entry78"))
         #expect(entry["url"] == .string("https://www.youtube.com/watch?v=film0000078"))
         let newMovies = store.movies()
-        let onMovies = try await newMovies.read("watchlist",.object([:]),caller:"view")
+        let watchlist = CJ.object(["resource":.string("me"),"kind":.string("movie"),"page":.string("1")])
+        let onMovies = try await newMovies.read("watchlist",watchlist,caller:"view")
+        try contract(ops,"trakt.watchlist",watchlist,onMovies)
         #expect(onMovies["items"]?.list.first?["key"] == .string("movie:78"))
         let widget = try await newMovies.read("upnext",.object([:]),caller:"widget")
         #expect(widget["items"] == .array([]))
@@ -296,3 +341,61 @@ extension EcoQ04Tests {
         #expect(upload.uses == [.display] && publish.uses == [.display])
     }
 }
+
+#if DEBUG
+extension EcoQ04Tests {
+    @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_TEST_Q04_PACKS"] != nil))
+    func fourPackagesAndPairedManagement() async throws {
+        let root = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_Q04_PACKS"])
+        let fixture = try await OperationFixture()
+        defer { fixture.cleanup() }
+        let service = fixture.service
+        let registry = ComponentRegistry(workspace:service.host.directory,testImports:true)
+        let gateway = OperationGateway(registry:registry)
+        func manage(_ action: [String:CJ], _ device: UUID) async throws -> CJ {
+            var input = action
+            input["revision"] = .int(await service.store.snapshot().contextRevision ?? 0)
+            return try await gateway.manage(.object(input),device:device,service:service)
+        }
+        var keys = [String]()
+        var ops = [String:CJ]()
+        let profiles = [("canva","canva"),("wordpress","wordpress"),("youtube","youtube"),("movies","trakt")]
+        for (index,pair) in profiles.enumerated() {
+            let (id, profile) = pair
+            let bytes = try Data(contentsOf:URL(filePath:root).appending(path:id + "-1.0.0.zip"))
+            let install: [String:CJ] = ["action":.string("install"),"zip":.string(bytes.base64EncodedString()),
+                                        "hostCapabilities":HostCapability.advertisement]
+            let response = try await manage(install,index.isMultiple(of:2) ? fixture.peer : fixture.owner)
+            let key = try response.field("installation")
+            keys.append(key)
+            let state = await service.store.snapshot()
+            let package = try #require(state.installed?[key])
+            try registry.verifyContents(package)
+            #expect(package.github == nil && package.manifest.id == id)
+            let entry = try #require(package.definitions?["connector/" + profile + ".json"])
+            let definitions = try #require(entry["operations"]?.arrayValue)
+            let routes = ServiceHost.adapters.flatMap { $0.routes }.filter { $0.profile == profile }
+            for route in routes {
+                let op = try #require(definitions.first { $0["id"] == .string(route.operation) })
+                #expect(op["execution"]?["action"] == .string(route.action))
+                #expect(Set(op["availability"]?.strings ?? []) == route.callers)
+                #expect(Set(op["input"]?["properties"]?.objectValue?.keys.map { $0 } ?? []) == route.inputs)
+                if route.action != "read" {
+                    #expect(ComponentInvocation.needsApproval(op,payload:.object(["readOnly":.bool(true)])))
+                }
+                ops[profile + "." + route.operation] = op
+            }
+        }
+        #expect(Set(keys).count == 4 && ops.count == 47)
+        try await publishStory(ops)
+        try await editLists(ops)
+        for (index,key) in keys.enumerated() {
+            _ = try await manage(["action":.string("uninstall"),"installation":.string(key)],
+                                 index.isMultiple(of:2) ? fixture.owner : fixture.peer)
+            let state = await service.store.snapshot()
+            #expect(state.installed?[key] == nil)
+            for retained in keys.dropFirst(index+1) { #expect(state.installed?[retained] != nil) }
+        }
+    }
+}
+#endif
