@@ -113,3 +113,74 @@ struct EcoN05bClientTests {
         }
     }
 }
+
+extension EcoN05bClientTests {
+    @Test func grantsAndBothCollectionsMustAllowDisplay() throws {
+        for route in EcoN05b.routes {
+            #expect(route.callers == ["view"])
+            #expect(route.uses == [.display])
+            #expect(route.methods == ["token"])
+            #expect(route.scopes.contains("bookmarks.read"))
+            #expect(route.scopes.contains("highlights.read") == (route.operation == "highlights"))
+            #expect(route.scopes.contains("bookmarks.write") == (route.action != "read"))
+        }
+        let route = try #require(EcoN05b.routes.first { $0.operation == "move" })
+        let input = CJ.object(["resource":.string("42"),"destination":.string("43")])
+        let roots = CJ.array([.string("42"),.string("43")])
+        let ok = CJ.object(["resources":roots])
+        #expect(try EcoN05b.selected(route,input:input,selector:"42",settings:ok) == 42)
+        let locked = CJ.object(["resources":roots,"resourcePurposes":.object(["42":.array([.string("display")])])])
+        for settings in [locked,.object(["resources":.array([.string("42")])]),.object(["resources":roots,"dataPurposes":.array([])])] {
+            #expect(throws: ComponentAdapterError.denied) { try EcoN05b.selected(route,input:input,selector:"42",settings:settings) }
+        }
+        #expect(throws: ComponentAdapterError.denied) { try EcoN05b.selected(route,input:input,selector:"43",settings:ok) }
+    }
+
+    private var saveInput: CJ {
+        .object(["title":.string("Title"),"tags":.string("study"),"link":.string(link),"resource":.string("42")])
+    }
+
+    @Test func saveOnlyOnceAndVerifyOriginalAddress() async throws {
+        let (api,record) = recorder([collection(), item(row()),item(row())])
+        let result = try await api.change("save",input:saveInput,collection:42)
+        #expect(result["items"]?.arrayValue?.first?["link"] == .string(link))
+        #expect(await record.calls == ["GET collection/42","POST raindrop","GET raindrop/9"])
+        let expected: CJ = .object(["link":.string(link),"title":.string("Title"),
+                                    "tags":.array([.string("study")]),"collection":.object(["$id":.int(42)])])
+        #expect(await record.mutations == [expected])
+    }
+
+    @Test func preciseMoveAndTagWrites() async throws {
+        let before = try observed(account)
+        let newHome = item(row(parent:43))
+        let (moving,moves) = recorder([collection(43),collection(),item(row()),newHome,newHome])
+        var move = before
+        move["destination"] = .string("43")
+        let result = try await moving.change("move",input:.object(move),collection:42)
+        #expect(result["items"]?.arrayValue?.first?["collection"] == .string("43"))
+        #expect(await moves.mutations == [.object(["collection":.object(["$id":.int(43)])])])
+        let updated = item(row(tag:"books"))
+        let (tagging,tags) = recorder([collection(),item(row()),updated,updated])
+        var change = before
+        change["tags"] = .string("books")
+        _ = try await tagging.change("retag",input:.object(change),collection:42)
+        #expect(await tags.mutations == [.object(["tags":.array([.string("books")])])])
+        #expect(await tags.calls == ["GET collection/42","GET raindrop/9","PUT raindrop/9","GET raindrop/9"])
+    }
+
+    @Test func staleAndUnknownNeverReplay() async throws {
+        var stale = try observed(UUID())
+        stale["tags"] = .string("")
+        let draft = CJ.object(stale)
+        let (client,recording) = recorder([collection(),item(row())])
+        await #expect(throws: ComponentAdapterError.conflict) { try await client.change("retag",input:draft,collection:42) }
+        #expect(await recording.mutations.isEmpty)
+        let mismatch = item(row().replacingOccurrences(of:"#first",with:"#second"))
+        for replies in [[collection()], [collection(),item(row())], [collection(),item(row()),mismatch],
+                         [collection(),item(row()),response("{}",status:403)]] {
+            let (api,record) = recorder(replies)
+            await #expect(throws: ComponentAdapterError.unknown) { try await api.change("save",input:saveInput,collection:42) }
+            #expect(await record.mutations.count == 1)
+        }
+    }
+}
