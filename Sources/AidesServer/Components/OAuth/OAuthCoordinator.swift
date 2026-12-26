@@ -68,6 +68,13 @@ actor OAuthCoordinator {
         }
     }
 
+    // Only the legacy callback listener runs on this Mac. A stable vault
+    // namespace cannot attest that the initiating browser is local.
+    private static func permitsServerCallback(_ device: UUID, in state: ServerState) -> Bool {
+        state.devices?.host == device &&
+        state.devices?.profiles.contains { $0.id == device && $0.verifiedHost == true } == true
+    }
+
     private struct Pending: Sendable {
         let session: Session
         let account: HostAccount
@@ -84,6 +91,8 @@ actor OAuthCoordinator {
         /// this flow. Revocation or replacement of its chosen identity does.
         func check(_ state: ServerState) throws {
             try session.check(state)
+            guard callback.onClient || OAuthCoordinator.permitsServerCallback(session.initiator,in:state)
+            else { throw ComponentAdapterError.denied }
             try callback.checkActive()
             try login.check(state)
             try recovery?.check(state)
@@ -349,7 +358,7 @@ actor OAuthCoordinator {
         try p.fields("action revision workspaceID hostCapabilities installation entry name origin declaration method subject scopes port profileEpoch semanticDigest identity reauthorizeConnection drivePurpose deviceFlow","oauthBegin")
         let owner = try HostAccount.custodian(in:state)
         guard let revision = p["revision"]?.intValue, revision == state.contextRevision,
-              p["port"] == nil ? (device == owner || p["deviceFlow"] == .bool(true)) : p["port"]?.intValue != nil
+              p["port"] == nil ? (Self.permitsServerCallback(device,in:state) || p["deviceFlow"] == .bool(true)) : p["port"]?.intValue != nil
         else { throw ComponentAdapterError.denied }
         var fields = p.objectValue ?? [:]
         fields["port"] = nil

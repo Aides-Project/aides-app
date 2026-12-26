@@ -215,6 +215,44 @@ extension OAuthTests {
         }
     }
 
+    @Test(arguments:["default","expired","lost"])
+    func serverCustodyAfterDesktopRemoval(_ scenario: String) async throws {
+        try await fixture(scenario) { x in
+            let grant = try await x.authorize()
+            let (_,page) = try await x.f.bind(grant,in:x.f.area)
+            let (pending,_) = try await x.begin()
+            _ = try await x.f.service.revoke(x.f.owner.id,deviceID:x.f.remote.id)
+            #expect(x.read("revoke").isEmpty)
+            await #expect(throws:(any Error).self) {
+                try await x.manage("oauthPoll",fields:["flow":pending],device:x.f.remote.id)
+            }
+            await #expect(throws:(any Error).self) { try await x.begin(as:x.f.remote.id) }
+            if scenario == "default" {
+                let probe = ComponentDelivery(testHostHandler:{ request in
+                    let access = try await request.accountSecret(grant,requiring:["list"])
+                    #expect(access == "access-two")
+                    return .object(["ok":.bool(true)])
+                })
+                #expect(try await x.f.call(page,"list",using:probe)["data"]?["ok"] == .bool(true))
+                let receipt = try await x.f.manage("disconnect",["connection":.id(grant.id)],as:x.f.remote.id)
+                #expect(receipt["provider"] == .string("accepted"))
+                #expect(x.read("revoke") == "latest")
+            } else {
+                await #expect(throws:(any Error).self) { try await x.secret(grant) }
+                let state = await x.f.service.store.snapshot()
+                #expect(state.accountState(grant.id) == .reauthorizationRequired)
+                if scenario == "expired" {
+                    #expect(state.components.connections[grant.id] == nil)
+                    #expect(throws:ComponentAdapterError.self) { try x.f.vault.read(grant) }
+                } else {
+                    #expect(try x.f.vault.read(grant).refreshPending == true)
+                    await #expect(throws:(any Error).self) { try await x.secret(grant) }
+                }
+            }
+            #expect(x.read("count") == "1")
+        }
+    }
+
     @Test func lostReply() async throws {
         try await fixture("lost") { x in
             let account = try await x.authorize()
