@@ -2,30 +2,6 @@ import AidesCore
 import AppKit
 import SwiftUI
 
-struct CenterLayout {
-    let width: CGFloat
-    let height: CGFloat
-    let sidebar: CGFloat
-    let inset: CGFloat
-    var compact: Bool { sidebar == 0 }
-    var bodyWidth: CGFloat { max(1, width - sidebar - inset * 2) }
-
-    init(size: CGSize, font: CGFloat) {
-        width = size.width
-        height = size.height
-        let extra = max(0, font - 13)
-        sidebar = width <= 570 + extra * 14 ? 0 : min(226, max(176, (width * 0.195).rounded() + extra * 3))
-        inset = width < 705 ? 16 : width < 980 ? 22 : 38
-    }
-
-    @MainActor static func preferred(_ parent: NSWindow?) -> CGSize {
-        let area = (parent?.screen ?? NSScreen.main)?.visibleFrame.size ?? CGSize(width: 1200, height: 840)
-        let window = parent?.contentLayoutRect.size ?? area
-        return CGSize(width: max(300, min(1160, area.width - 32, window.width - 24)),
-                      height: max(260, min(780, area.height - 54, window.height - 24)))
-    }
-}
-
 /// Only the inspector sheet owns a review. The parent window keeps the original
 /// chat, Area, settings draft and workspace lifetime while the center is open.
 struct WorkspaceComponents: View {
@@ -34,13 +10,9 @@ struct WorkspaceComponents: View {
     @Environment(DesktopUpdates.self) private var updates: DesktopUpdates?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.componentSetupNavigation) private var navigation
-    @Environment(\.desktopTypography) private var type
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var opaque
     @ViewState private var model: CenterModel
     @ViewState private var overlay = false
     @ViewState private var focusToken = 0
-    @ViewState private var position = ScrollPosition(edge: .top)
     @ViewState private var installedID: String?
     @ViewState private var refresh = 0
     @ViewState private var host: ComponentUpdateHost?
@@ -77,35 +49,28 @@ struct WorkspaceComponents: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let layout = CenterLayout(size: geometry.size, font: type.uiSize)
-            ZStack(alignment: .leading) {
-                HStack(spacing: 0) {
-                    if !layout.compact { sidebar(layout.sidebar) }
-                    mainPane(layout)
-                }
-                .allowsHitTesting(!overlay).disabled(overlay).accessibilityHidden(overlay)
-                if overlay && layout.compact {
-                    Color.black.opacity(opaque ? 0.65 : 0.20)
-                        .onTapGesture { closeOverlay() }.accessibilityHidden(true)
-                    sidebar(min(208 + max(0, type.uiSize - 13) * 5, layout.width - 36))
-                        .accessibilityAddTraits(.isModal)
+        ManagementShell(drawer: $overlay, onEscape: escape, onFind: { focusToken += 1 }) { width in
+            CenterSidebar(width: width, focusToken: focusToken, closeOverlay: closeOverlay, escape: escape)
+        } toolbar: { layout in
+            ManagementToolbar(
+                compact: layout.compact, title: model.title, showSidebar: { overlay = true }, done: { dismiss() },
+                back: model.back, forward: model.forward, canBack: model.canBack, canForward: model.canForward,
+                identifier: "component-center",
+                information: (ccText("Workspace and Sources", "工作区与数据来源"), { model.navigate(.sources) })
+            )
+        } content: { layout in
+            if !model.connected && model.page != .sources {
+                ContentUnavailableView(L10n.text("Not connected"), systemImage: "wifi.slash",
+                    description: Text(L10n.text("Reconnect in Settings → Server to manage components.")))
+            } else {
+                ManagementScroll(layout: layout, destination: model.navigationID,
+                                 offset: Binding(get: { model.offset }, set: { model.offset = $0 })) {
+                    pages(layout)
                 }
             }
-            .background(DesktopSurface.content(in: scheme))
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .onChange(of: layout.compact) { closeOverlay() }
-            .background {
-                Button("") {
-                    if layout.compact { overlay = true }
-                    focusToken += 1
-                }.keyboardShortcut("f").frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
-            }
-            .onExitCommand(perform: escape)
         }
-        .frame(minWidth: 300, idealWidth: preferred.width, maxWidth: .infinity,
-               minHeight: 260, idealHeight: preferred.height, maxHeight: .infinity)
-        .presentationSizing(.fitted)
+        .managementSheetSize(preferred)
+        .onChange(of: overlay) { if !overlay { focusToken = 0 } }
         .environment(model).environment(model.media)
         .onAppear {
             model.presentReview = { target in if review == nil { review = target } }
@@ -153,33 +118,6 @@ struct WorkspaceComponents: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workspace-component-manager")
-    }
-
-    private func sidebar(_ width: CGFloat) -> some View {
-        CenterSidebar(width: width, focusToken: focusToken, closeOverlay: closeOverlay, escape: escape)
-    }
-
-    private func mainPane(_ layout: CenterLayout) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            CenterToolbar(compact: layout.compact, showSidebar: { overlay = true }, done: { dismiss() })
-            if !model.connected && model.page != .sources {
-                ContentUnavailableView(L10n.text("Not connected"), systemImage: "wifi.slash",
-                    description: Text(L10n.text("Reconnect in Settings → Server to manage components.")))
-            } else {
-                ScrollView {
-                    pages(layout)
-                        .frame(width: layout.bodyWidth, alignment: .topLeading)
-                        .padding(.top, 4).padding(.bottom, 24)
-                        .frame(maxWidth: .infinity)
-                }
-                .scrollPosition($position)
-                .onScrollGeometryChange(for: CGFloat.self) { max(0, $0.contentOffset.y) } action: { _, offset in
-                    model.offset = offset
-                }
-                .onChange(of: model.navigationID) { position.scrollTo(y: model.offset) }
-                .scrollBounceBehavior(.basedOnSize)
-            }
-        }.frame(width: max(1, layout.width - layout.sidebar), height: layout.height, alignment: .topLeading)
     }
 
     @ViewBuilder private func pages(_ layout: CenterLayout) -> some View {

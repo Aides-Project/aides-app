@@ -9,7 +9,6 @@ struct CenterSidebar: View {
     @Environment(CenterModel.self) private var model
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var typography
-    @Environment(\.colorScheme) private var scheme
 
     private var tight: Bool { width < typography.uiSize * 12 }
 
@@ -60,9 +59,6 @@ struct CenterSidebar: View {
             host.padding(.top, 8).padding(.bottom, 15)
         }
         .padding(.horizontal, width >= 212 ? 14 : 9)
-        .frame(width: width)
-        .background(DesktopSurface.sidebar(in: scheme))
-        .overlay(alignment: .trailing) { Divider() }
     }
 
     private func categoryIcon(_ category: String) -> String {
@@ -183,72 +179,5 @@ private struct CenterNavigationButton<Label: View>: View {
         .onKeyPress(.return) { action(); return .handled }
         .onHover { hovered = $0 }
         .accessibilityAddTraits(active ? .isSelected : [])
-    }
-}
-
-struct CenterToolbar: View {
-    let compact: Bool
-    let showSidebar: () -> Void
-    let done: () -> Void
-
-    @Environment(CenterModel.self) private var model
-    @Environment(\.desktopTypography) private var typography
-    @ViewState private var availableWidth: CGFloat = 0
-
-    private var title: some View {
-        Text(model.title)
-            .font(.system(size: typography.uiSize + (compact ? 1 : 3), weight: .semibold))
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    var body: some View {
-        let wrap = availableWidth > 0 && availableWidth < 180 + typography.uiSize * 10
-        return VStack(spacing: 4) {
-            controls(wrap: wrap)
-            if wrap { title.padding(.horizontal, 7) }
-        }
-        .padding(.vertical, wrap ? 6 : 0)
-        .padding(.horizontal, compact || availableWidth < 529 ? 9 : availableWidth < 780 ? 15 : 30)
-        .frame(minHeight: 58)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
-    }
-
-    private func controls(wrap: Bool) -> some View {
-        HStack(spacing: 0) {
-            if compact {
-                tool("sidebar.left", ccText("Show sidebar", "显示侧栏"), action: showSidebar)
-            }
-            tool("arrow.left", ccText("Back", "后退"), action: model.back)
-                .keyboardShortcut("[", modifiers: .command)
-                .disabled(!model.canBack)
-            tool("arrow.right", ccText("Forward", "前进"), action: model.forward)
-                .keyboardShortcut("]", modifiers: .command)
-                .disabled(!model.canForward)
-            if wrap { Spacer(minLength: 0) }
-            else { title.padding(.leading, compact ? 3 : 8) }
-            tool("info.circle", ccText("Workspace and Sources", "工作区与数据来源")) { model.navigate(.sources) }
-            Button(ccText("Done", "完成"), action: done)
-                .desktopUIFont(.body, weight: .semibold)
-                .buttonStyle(.desktopFlat)
-                .focusable(true, interactions: .activate)
-                .onKeyPress(.return) { done(); return .handled }
-                .fixedSize()
-                .padding(.leading, compact ? 2 : 9)
-                .accessibilityIdentifier("component-center-done")
-        }
-    }
-
-    private func tool(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).desktopUIFont(.title3, weight: .light)
-        }
-        .buttonStyle(DesktopIconButtonStyle())
-        .focusable(true, interactions: .activate)
-        .onKeyPress(.return) { action(); return .handled }
-        .help(title)
-        .accessibilityLabel(title)
-        .accessibilityIdentifier("component-center-" + symbol)
     }
 }
