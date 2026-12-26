@@ -37,6 +37,11 @@ for (const [id,[authorize,token,scope]] of Object.entries(origins)) {
       assert.equal(init.redirect,'error');
       const body = init.headers['content-type'] === 'application/json' ?
         JSON.parse(init.body) : Object.fromEntries(new URLSearchParams(init.body));
+      if (url === 'https://demo.myshopify.com/admin/api/2026-10/graphql.json') {
+        assert.equal(init.headers['X-Shopify-Access-Token'],data.access_token);
+        return Response.json({data:{shop:{myshopifyDomain:row.shop},
+          currentAppInstallation:{accessScopes:[{handle:scope}]}}});
+      }
       if (url === 'https://app.asana.com/-/token_info') {
         assert.deepEqual(body,{token:data.access_token});
         return Response.json({active:true,token_type:'bearer',scope,client_id:row.client});

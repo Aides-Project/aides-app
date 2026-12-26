@@ -116,7 +116,8 @@ test('admission withdrawal before exchange leaves no network side effects',async
 
 test('Shopify orders need independent approval and Polar never requests profile scope',() => {
   const options = {permits:()=>true};
-  const shop = {...base,id:'shopify',shop:'demo.myshopify.com',scopes:['read_products','read_orders']};
+  const shop = {...base,id:'shopify',shop:'demo.myshopify.com',managedInstallation:true,storeHandle:'demo',
+    scopes:['read_products','read_inventory','read_orders']};
   assert.throws(() => createRelay(shop,options));
   createRelay({...shop,protectedOrdersReviewed:true},options).close();
   assert.throws(() => createRelay({...shop,protectedOrdersReviewed:true,scopes:['read_all_orders']},options));

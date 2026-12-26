@@ -1,6 +1,6 @@
 // Single-process Fetch handler for a separately reviewed HTTPS service.
 // No listener, defaults, package loader, user-defined destinations or disk vault.
-import {authorization, checkCallback, checkGrantScopes, digest, exchange, withdraw, hubspotResource, hubspotReview, verifyHubspotServer, nonce, opaque, readBounded, requireValid} from './products.mjs';
+import {authorization, shopifyOrderRequest, checkCallback, checkGrantScopes, digest, exchange, withdraw, hubspotResource, hubspotReview, verifyHubspotServer, nonce, opaque, readBounded, requireValid} from './products.mjs';
 
 const common = {'cache-control':'no-store','referrer-policy':'no-referrer',
   'content-security-policy':"default-src 'none'; frame-ancestors 'none'",'x-content-type-options':'nosniff'};
@@ -57,7 +57,7 @@ function miroRegistrations(row) {
 // One row per issuer, environment and public client.
 // An authenticated server-side admission must independently authorize this
 // browser principal for this exact distribution. Never accept request claims.
-export function createRelay(config, {permits, send=fetch}) {
+export function createRelay(config, {permits, canManageShopifyOrders, send=fetch}) {
   const {origin,environment,id,review,clientID,client,secret,expires,approved,scopes} = config;
   requireValid(typeof permits === 'function' && approved === true &&
     ['testing','production'].includes(environment) && Number.isSafeInteger(review) && review > 0 &&
@@ -173,6 +173,21 @@ export function createRelay(config, {permits, send=fetch}) {
   }
   return {
     close() { closed = true; clearInterval(timer); tickets.clear(); },
+    // Private gateway operation only. An authenticated, CSRF-protected
+    // administrator action initiates it. No browser-supplied store or scopes.
+    async requestShopifyOrders(principal) {
+      try {
+        requireValid(!closed && opaque(principal) && expires > now() &&
+          typeof canManageShopifyOrders === 'function');
+        const location = shopifyOrderRequest(row);
+        requireValid(await canManageShopifyOrders({principal,issuer,clientID,shop:row.shop,
+          storeHandle:row.storeHandle,optionalScopes:['read_orders']}) === true &&
+          !closed && expires > now());
+        return new Response(null,{status:303,headers:{...common,location}});
+      } catch {
+        return json({error:'access_denied'},403);
+      }
+    },
     async handle(request,principal) {
       try {
         purge();
