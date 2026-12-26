@@ -77,12 +77,15 @@ struct WorkspaceReadBasis: Codable, Sendable {
         adapter.kinds.map(\.rawValue).sorted().joined(separator: "/")
     }
 
-    init(in state: ServerState, scope: ResolvedScope? = nil) throws {
+    init(in state: ServerState, scope: ResolvedScope? = nil, local: Bool = true, cloudLookup: Bool = false) throws {
         var entries: [String: [String: String]] = [:]
         for adapter in WorkspaceAdapters.all {
             entries[Self.name(adapter)] = try adapter.freeze(in: state)
         }
         grants = entries
+        // An explicit selection or owner handoff may need frozen references
+        // even though the model cannot discover additional sources.
+        guard local || cloudLookup else { return }
         // A capability hint only. Never expose a new planner tool merely
         // because a cutoff or the current conversation was recorded.
         let business = entries.values.contains { items in
@@ -90,15 +93,23 @@ struct WorkspaceReadBasis: Codable, Sendable {
                 key != "cutoff" && !key.hasPrefix("chat/") && !key.hasPrefix("note/") && !key.hasPrefix("run/")
             }
         }
-        let otherNotes = state.context.notes.values.contains { note in
-            scope?.path.contains(note.scope) != true && note.availableForRead(through: state.app.revision)
+        // Local turns already have their path's notes in TurnCatalog. For
+        // cloud turns that catalog contains only explicitly selected notes.
+        // Offer lookup for eligible ordinary facts on either side of the
+        // area boundary, without adding them to the default model context.
+        let memory = entries[Self.name(MemoryWorkspaceAdapter())]
+        let searchableNote = state.context.notes.contains { id, note in
+            guard id == note.id, memory?["note/\(id)"] != nil,
+                  note.availableForRead(through: state.app.revision) else { return false }
+            if local { return scope?.path.contains(note.scope) != true && note.modelContentLevel != .credential }
+            return note.eligible && note.source == nil && note.modelContentLevel == .ordinary
         }
         let otherChats = state.runs.contains { run in
             run.chatID != scope?.chatID && run.status == .completed &&
             state.context.traces[run.id]?.restricted == false &&
             state.app.chats.contains { $0.id == run.chatID && $0.archivedAt == nil }
         }
-        searchable = business || otherNotes || otherChats
+        searchable = business || searchableNote || otherChats
     }
 
     func frozen(for adapter: any WorkspaceSearchAdapter) -> [String: String]? {
