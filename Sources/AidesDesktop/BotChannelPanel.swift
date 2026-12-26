@@ -1,0 +1,241 @@
+import AidesCore
+import SwiftUI
+
+struct BotChannelPanel: View {
+    let workspace: Workspace
+    let client: ComponentClient
+    let binding: ComponentJSON
+    let alias: String
+    let show: (WorkspacePage) -> Void
+    @ViewState private var session: BotChannelSession?
+    @ViewState private var failed = false
+    @ViewState private var reload = UUID()
+
+    private var online: Bool {
+        workspace.isConnected && !workspace.hasPendingTransition && workspace.connectionError == nil && !workspace.isPreview
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(verbatim: alias).desktopUIFont(.title2, weight: .semibold)
+            if !online {
+                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+            } else if let session, session.current {
+                BotChannelForm(workspace: workspace, session: session, show: show)
+            } else if failed || session != nil {
+                Text(L10n.text("Review required")).foregroundStyle(DesktopWarning())
+                Button(L10n.text("Reload")) { reload = UUID() }
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .privacySensitive()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: online ? reload : nil) {
+            clear()
+            guard online else { return }
+            let reset = workspace.workspaceResetRevision, device = workspace.deviceID
+            let epoch = client.epoch, revision = workspace.connectionRevision
+            do {
+                let response = try await client.pageRequest("page", binding: binding)
+                try Task.checkCancellation()
+                guard epoch == client.epoch, let package = client.botPackage(for: binding) else { return }
+                let page = try ComponentPage(response["page"] ?? .null,
+                    tables: package["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
+                session = try BotChannelSession(client: client, binding: binding, page: page) { [workspace] in
+                    workspace.isConnected && !workspace.hasPendingTransition && workspace.connectionError == nil &&
+                        workspace.deviceID == device && workspace.workspaceResetRevision == reset &&
+                        workspace.connectionRevision == revision
+                }
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+        .onChange(of: workspace.workspaceResetRevision) { clear(); reload = UUID() }
+        .onChange(of: workspace.deviceID) { clear(); reload = UUID() }
+        .onChange(of: workspace.connectionRevision) { clear(); reload = UUID() }
+        .onChange(of: session?.current) { if session?.current == false { session?.close() } }
+        .onDisappear { clear() }
+    }
+
+    private func clear() {
+        session?.close()
+        session = nil
+        failed = false
+    }
+}
+
+struct BotChannelForm: View {
+    typealias JSON = ComponentJSON
+    let workspace: Workspace
+    let session: BotChannelSession
+    let show: (WorkspacePage) -> Void
+    @ViewState private var tab = 0
+    var data: BotChannelData { session.data }
+    var discord: Bool { data.platform == "discord" }
+    var platform: String { discord ? "Discord" : "Telegram" }
+    func label(_ en: String, _ zh: String) -> String { session.copy(en, zh) }
+
+    private var origin: String {
+        [platform, session.account.fieldName, label("Area", "领域") + " " + data.area,
+         (data.inbox ?? data.code).map { label("Bot", "机器人") + " " + $0.text("bot") } ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private var approvalSource: String {
+        var result = origin
+        if let op = session.pending?["review"]?.text("operation"),
+           ["notify","reply","subscribe"].contains(op) {
+            result += "\n" + audience
+            if op != "subscribe" {
+                result += "\n" + label("Send once on approval. No mentions.", "审批后立即发送一次，不提及任何人。")
+            }
+        }
+        return result
+    }
+
+    var audience: String {
+        discord ? label("Visible to everyone who can read this server channel.", "所有能访问该服务器频道的成员都能看到。") :
+            label("Visible in this private chat.", "仅此私聊可见。")
+    }
+
+    private var sources: some View {
+        let client = session.client
+        let others = client.pages("view").filter {
+            $0["installation"] == session.binding["installation"] && $0["id"] != session.binding["id"] &&
+                ["discord","telegram"].contains($0.text("entry")) && !client.pagePresentation($0).needsReview
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: origin).desktopUIFont(.callout).foregroundStyle(.secondary)
+            if !others.isEmpty {
+                Menu(label("Switch source", "切换来源")) {
+                    ForEach(others, id: \.fieldID) { row in
+                        Button(client.pagePresentation(row).label) { show(.component(row.fieldID)) }
+                    }
+                }.fixedSize()
+            }
+            Label(label("Receive commands", "接收指令"), systemImage: "tray.and.arrow.down")
+            if session.permits(.outbox) {
+                Label(label("Sending requires chat consent and individual approval.", "外发须会话同意并逐次审批。"),
+                      systemImage: "checkmark.shield")
+            } else {
+                Text(label("Receive only. To send, grant bot.send in Settings → Accounts and enable the corresponding operations in this area.",
+                           "仅收件。如需外发，请在「设置 → 账户」中授权 bot.send，并在此领域启用对应操作。"))
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            sources
+            if let notice = session.notice {
+                Text(verbatim: notice).desktopUIFont(.callout).accessibilityIdentifier("bot-notice")
+            }
+            if session.busy { ProgressView().controlSize(.small) }
+            readControls
+            if let code = data.code { challenge(code) }
+            if let inbox = data.inbox {
+                diagnostics(inbox)
+                if let last = data.lastDelivery { receipt(last) }
+                Picker(label("Section", "分区"), selection: $tab) {
+                    Text(label("Inbox", "收件箱")).tag(0)
+                    Text(label("Bindings", "绑定")).tag(1)
+                    if session.permits(.outbox) { Text(label("Notifications", "通知")).tag(2) }
+                }.desktopSelectionControl()
+                VStack(alignment: .leading, spacing: 12) {
+                    switch tab {
+                    case 1: bindings
+                    case 2: notifications
+                    default: messages
+                    }
+                }.id(data.refreshID)
+            }
+            DisclosureGroup(label("Privacy and revocation", "隐私与撤销")) {
+                Text(label("Only explicit commands are accepted. Incoming text stays out of AI and search. The host encrypts messages and receipts for up to 24 hours. Remove a message or unlink a chat to clear it sooner. Disconnect this account in Settings → Accounts to revoke access.",
+                           "仅接收明确指令，来信不交给 AI 或搜索。主机加密保管来信与回执，最多 24 小时。删除来信或解除绑定可提前清退。在「设置 → 账户」中断开此账户可撤权。"))
+            }.desktopUIFont(.callout)
+        }
+        .buttonStyle(.desktopFlat)
+        .fixedSize(horizontal: false, vertical: true)
+        .disabled(session.busy || session.pending != nil)
+        .environment(\.openURL, OpenURLAction { _ in .discarded })
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("bot-channel-" + data.platform)
+        .task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                session.tick()
+            }
+        }
+        .onChange(of: data.refreshID) {
+            if !data.proposals.isEmpty { tab = 1 }
+            else if data.outbox != nil { tab = 2 }
+            else if data.inbox == nil { tab = 0 }
+        }
+        .sheet(isPresented: Binding(get: { session.pending != nil }, set: { visible in
+            if !visible, let pending = session.pending { session.decide(pending, allow: false) }
+        })) {
+            if let pending = session.pending {
+                ComponentApprovalSheet(source: approvalSource, summary: pending.text("summary"), detail: pending["review"],
+                    devices: DecisionDevices.localReview(in: workspace)) { decision in
+                        session.decide(pending, allow: decision == true)
+                    }
+                    .interactiveDismissDisabled()
+                    .task { await session.pickup(pending) }
+            }
+        }
+    }
+
+    @ViewBuilder private var readControls: some View {
+        if session.permits(.bindcode) {
+            Button(label("Create a one-time code", "生成一次性绑定码")) { session.request(.bindcode) }
+                .accessibilityIdentifier("bot-bindcode")
+        }
+        if session.permits(.inbox) {
+            Button(label("Read inbox", "读取收件箱")) { session.request(.inbox) }
+                .buttonStyle(.desktopFlatProminent).accessibilityIdentifier("bot-inbox")
+            if session.permits(.outbox), data.inbox != nil {
+                Button(label("Read subscriptions and receipts", "读取订阅与回执")) { session.request(.outbox) }
+                    .accessibilityIdentifier("bot-outbox")
+            }
+        } else {
+            Text(label("Enable inbox reads to confirm a chat.", "请启用收件箱读取权限后确认绑定。"))
+        }
+    }
+
+    func date(_ row: JSON, _ key: String) -> String {
+        guard let stamp = row[key]?.intValue, stamp > 0 else { return "—" }
+        let format = Date.FormatStyle(date: .abbreviated, time: .standard)
+            .locale(Locale(identifier: label("en", "zh-Hans")))
+        return Date(timeIntervalSince1970: Double(stamp)).formatted(format)
+    }
+
+    private func challenge(_ row: JSON) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: (discord ? "/bind code:" : "/bind ") + row.text("code")).desktopCodeFont()
+                .accessibilityIdentifier("bot-code")
+            Text(label("Expires", "有效期至") + " · " + date(row, "expires"))
+            Text(discord ?
+                label("Run this slash command in the intended chat. Only add notify:true to consent to posts in a server channel.",
+                      "请在目标会话中执行此斜杠指令。仅同意向服务器频道发帖时添加 notify:true。") :
+                label("Start a private chat first. Only append notify to consent to replies and notifications.",
+                      "请先启动私聊，仅在同意接收回复和通知时追加 notify。"))
+            Text(label("Then read the inbox to confirm. Reading hides this code. A new code replaces the old request.",
+                       "随后读取收件箱确认。读取后将隐藏此码，新码会替换旧请求。"))
+        }.desktopUIFont(.callout)
+    }
+
+    @ViewBuilder private func diagnostics(_ row: JSON) -> some View {
+        let status: String = switch row.text("status") {
+        case "ready": label("Listening", "接收中")
+        case "offline": label("Offline. Check the host or create a code to link a chat.", "离线。请检查主机或生成绑定码连接会话。")
+        case "conflict": label("Receiving paused. Check the webhook or other consumer, then reconnect this account.",
+                               "接收暂停。请检查 webhook 或其他接收端，处理冲突后重新连接账户。")
+        case "paused": label("Paused. Verify the bot ID and token, then reconnect in Accounts.", "已暂停。请核对机器人 ID 和令牌，然后在账户中重连。")
+        default: label("Connecting. Read the inbox again shortly.", "连接中，请稍后重新读取收件箱。")
+        }
+        Label(status + " · " + date(row, "updated"), systemImage: data.ready ? "antenna.radiowaves.left.and.right" : "pause.circle")
+            .desktopUIFont(.callout)
+        if row.flag("gap") {
+            Text(label("Messages may be missing after a disconnect.", "断线后可能有消息漏收。")).foregroundStyle(DesktopWarning())
+        }
+    }
+}
