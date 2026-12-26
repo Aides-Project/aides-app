@@ -42,15 +42,18 @@ enum EcoN01: ServiceAdapter {
             }
             return try await feed.trend(hours:hours)
         }
+        let enabled = Set(request.settings["operations"]?.strings ?? [])
         guard route.profile == "homeassistant", account.method == "oauth",
+              HomeAssist.enabled(route.operation, in: enabled),
               request.caller != "agent" || request.localModel == true else { throw ComponentAdapterError.denied }
         let lease = try TaskBasis.fingerprint([account.id.uuidString,account.generation.uuidString,
-            account.workspace.uuidString,account.installation.uuidString,try TaskBasis.fingerprint(request.binding),
+            account.workspace.uuidString,account.installation.uuidString,account.endpoint ?? "",
+            try TaskBasis.fingerprint(request.binding),
             try TaskBasis.fingerprint(request.settings)])
         let controls = Set(routes.filter {
             request.caller == "view" && $0.profile == route.profile && $0.action == "update" &&
             $0.scopes.isSubset(of:account.scopes) &&
-            request.settings["operations"]?.arrayValue?.contains(.string($0.operation)) == true
+            HomeAssist.enabled($0.operation, in: enabled)
         }.map(\.operation))
         let api = try HomeAssist(room:HomeRoom(selected),resource:selected,instance:account.name,
                                  lease:lease,controls:controls) { tool,args in
