@@ -12,6 +12,34 @@ struct HomeHistory: Sendable {
         let value: Double?
     }
 
+    /// /states/{id} returns an object, /history/period returns nested arrays.
+    /// Wrap the original bytes so the object-only validator checks every key
+    /// before decoding. Only the envelope may add a level or a member.
+    static func decode(_ data: Data) throws -> CJ {
+        guard data.count <= 1_048_576 else { throw ComponentAdapterError.limit }
+        var wrapped = Data(#"{"response":"#.utf8)
+        wrapped.append(data)
+        wrapped.append(125)
+        guard let document = try? ComponentJSONDocument.decode(wrapped,path:"history",maxDepth:17),
+              document.objectValue?.count == 1, let value = document["response"]
+        else { throw ComponentAdapterError.invalid }
+        if value.arrayValue != nil {
+            let records = try periodRecords(value)
+            guard records.allSatisfy({ $0.objectValue != nil }) else { throw ComponentAdapterError.invalid }
+        } else if value["entity_id"]?.stringValue == nil {
+            throw ComponentAdapterError.invalid
+        }
+        return value
+    }
+
+    private static func periodRecords(_ body: CJ) throws -> [CJ] {
+        guard let groups = body.arrayValue, groups.count <= 1 else { throw ComponentAdapterError.denied }
+        if groups.isEmpty { return [] }
+        guard let records = groups.first?.arrayValue else { throw ComponentAdapterError.invalid }
+        guard records.count <= 2048 else { throw ComponentAdapterError.limit }
+        return records
+    }
+
     static func date(_ raw: CJ?) throws -> Date {
         guard let text = raw?.stringValue, text.utf8.count <= 40,
               text.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})/) != nil,
@@ -36,10 +64,7 @@ struct HomeHistory: Sendable {
     }
 
     func samples(_ body: CJ, from: Date, to: Date, kind:String, unit:String) throws -> [Sample] {
-        guard let groups = body.arrayValue, groups.count <= 1 else { throw ComponentAdapterError.denied }
-        if groups.isEmpty { return [] }
-        guard let records = groups.first?.arrayValue else { throw ComponentAdapterError.invalid }
-        guard records.count <= 2048 else { throw ComponentAdapterError.limit }
+        let records = try Self.periodRecords(body)
         var samples = [Sample]()
         for row in records {
             guard row["entity_id"] == .string(sensor), let state = row["state"]?.stringValue
