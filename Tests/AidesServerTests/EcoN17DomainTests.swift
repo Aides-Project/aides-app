@@ -94,3 +94,18 @@ struct EcoN17DomainTests {
         #expect(throws: SEC.Failure.invalid) { try SEC.catalog(Self.submissions(),id:"0000000001") }
     }
 }
+
+extension EcoN17DomainTests {
+    @Test func instantAssetsRemainDistinctFromDurationAndZero() throws {
+        let data = Data("""
+        {"cik":"0000000001","taxonomy":"us-gaap","tag":"Assets","units":{"USD":[
+        {"val":0,"fy":2023,"fp":"FY","form":"10-K","end":"2023-12-31","filed":"2024-03-01","accn":"0000000001-24-000002"},
+        {"val":1,"fy":2023,"fp":"FY","form":"10-K","start":"2023-01-01","end":"2023-12-31","filed":"2024-03-01","accn":"0000000001-24-000002"}]}}
+        """.utf8)
+        let facts = try SEC.facts(data,id:"0000000001",metric:.assets)
+        #expect(facts.count == 1)
+        #expect(facts.first?.kind == "instant")
+        #expect(facts.first?.value == "0")
+        #expect(facts.first?.annual == true)
+    }
+}

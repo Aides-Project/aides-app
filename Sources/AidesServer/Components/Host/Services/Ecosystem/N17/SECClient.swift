@@ -109,7 +109,9 @@ struct SECClient: Sendable {
                     : filings.filter({ (form == "all" || form.isEmpty || $0.form == form) &&
                         (stop.isEmpty || $0.filed <= stop) && $0.filed >= start }).count > offset + 12
                 if oldest.isEmpty ? enough : (filings.last?.filed ?? "9999") < oldest { break }
-                let history = try EDGAR.archive(await get(["submissions",file],2 << 20), id:id)
+                let history: [EDGAR.Filing]
+                do { history = try EDGAR.archive(await get(["submissions",file],2 << 20), id:id) }
+                catch EDGAR.Failure.missing { break }
                 var used = Dictionary(uniqueKeysWithValues:filings.map { ($0.accession,$0) })
                 for row in history {
                     guard let previous = used[row.accession] else {

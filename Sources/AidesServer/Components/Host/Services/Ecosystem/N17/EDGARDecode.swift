@@ -6,21 +6,29 @@ extension EDGAR {
         let rows: [Filing]
         let archives: [String]
     }
+    private struct IssuerKey: Decodable {
+        let id: String
+        init(from decoder: Decoder) throws {
+            let scalar = try decoder.singleValueContainer()
+            if let number = try? scalar.decode(Int.self) { id = try EDGAR.cik(String(number)) }
+            else { id = try EDGAR.cik(scalar.decode(String.self)) }
+        }
+    }
     private struct Submissions: Decodable {
-        let cik: String
+        let cik: IssuerKey
         let name: String
         let filings: Reports
         struct Reports: Decodable {
             let recent: Columns
             let files: [File]
         }
-        struct File: Decodable { let name: String }
+        struct File: Decodable { let name: String; let filingTo: String? }
         struct Columns: Decodable {
             let accessionNumber, filingDate, reportDate, form: [String]
         }
     }
     private struct Concept: Decodable {
-        let cik: Int
+        let cik: IssuerKey
         let taxonomy, tag: String
         let units: [String: [Observation]]
     }
@@ -49,6 +57,7 @@ extension EDGAR {
             while cursor < data.endIndex && (48...57).contains(data[cursor]) { cursor += 1 }
             guard (1...6).contains(cursor - start),
                   keys.insert(String(decoding: data[start..<cursor], as: UTF8.self)).inserted else { throw Failure.invalid }
+            if keys.count % 100 == 0 { try Task.checkCancellation() }
             guard keys.count <= 25_000 else { throw Failure.limit }
             try take(34)
             try take(58)
@@ -101,16 +110,20 @@ extension EDGAR {
 
     static func catalog(_ data: Data, id: String) throws -> Catalog {
         let body = try decode(Submissions.self, data)
-        guard try cik(body.cik) == id else { throw Failure.invalid }
-        var archives = [String]()
+        guard body.cik.id == id else { throw Failure.invalid }
+        var archives = [String:String]()
         for item in body.filings.files {
             guard item.name.hasPrefix("CIK\(id)-"),
                   item.name.wholeMatch(of: /CIK[0-9]{10}-submissions-[0-9]{3}\.json/) != nil,
-                  !archives.contains(item.name), archives.count < 999 else { throw Failure.invalid }
-            archives.append(item.name)
+                  archives[item.name] == nil, archives.count < 999 else { throw Failure.invalid }
+            if let dateText = item.filingTo { _ = try date(dateText) }
+            archives[item.name] = item.filingTo ?? ""
         }
         return Catalog(name: label(body.name), rows: try rows(body.filings.recent, id: id),
-                       archives: archives.sorted())
+                       archives: archives.keys.sorted { a,b in
+                           let x = archives[a] ?? "", y = archives[b] ?? ""
+                           return x == y ? a < b : x > y
+                       })
     }
 
     static func archive(_ data: Data, id: String) throws -> [Filing] {
@@ -123,6 +136,7 @@ extension EDGAR {
         else { throw Failure.invalid }
         var found = [String: Filing]()
         for i in page.form.indices {
+            if i % 100 == 0 { try Task.checkCancellation() }
             let form = page.form[i], acc = page.accessionNumber[i]
             guard reports.contains(form) else { continue }
             let filed = page.filingDate[i], period = page.reportDate[i]
@@ -138,13 +152,14 @@ extension EDGAR {
 
     static func facts(_ data: Data, id: String, metric: EDGARMetric) throws -> [Fact] {
         let body = try decode(Concept.self, data)
-        guard try cik(String(body.cik)) == id, body.taxonomy == "us-gaap", body.tag == metric.tag,
+        guard body.cik.id == id, body.taxonomy == "us-gaap", body.tag == metric.tag,
               body.units.count <= 32 else { throw Failure.invalid }
         var seen = Set<Fact>()
         for (unit, records) in body.units {
             guard unit.wholeMatch(of: /[A-Z]{3}/) != nil else { continue }
             guard records.count <= 5_000 else { throw Failure.limit }
             for row in records where reports.contains(row.form) {
+                try Task.checkCancellation()
                 let end = try date(row.end)
                 guard try date(row.filed) >= end, row.val.isFinite,
                       row.fp?.wholeMatch(of: /[A-Za-z0-9-]{1,12}/) != nil || row.fp == nil,
