@@ -62,6 +62,16 @@ struct GroupX03loginWireTests {
         }
     }
 
+    @Test func priorRetirementReceiptsRemainUnclassified() throws {
+        let id = UUID(), connection = UUID()
+        let prior: CJ = .object(["connection":.id(connection), "provider":.string("unconfirmed")])
+        let row: CJ = .object(["id":.id(id), "scopeDigest":.string("old"), "revision":.int(3),
+                               "removing":.bool(true), "pending":.array([]), "results":.array([prior])])
+        let decoded = try RetirementReceipt.decode(row, id:id)
+        #expect(decoded.projection["results"] == .array([prior]))
+        #expect(try CJ.encoding(decoded) == row)
+    }
+
     @Test func browserReceiptIsDeviceBoundSingleUseAndRevokedAfterLocalDisconnect() async throws {
         try await isolated { f in
             let fields = try await install("nextcloud",in:f)
@@ -102,6 +112,9 @@ struct GroupX03loginWireTests {
             let receipt = try await f.manage("accountDisconnect",review)
             #expect(receipt["local"] == .string("disconnected"))
             #expect(receipt["results"]?.list.first?["provider"] == .string("accepted"))
+            #expect(receipt["results"]?.list.first?["nextcloud"] == .bool(true))
+            let history = try await f.manage("accountReceipts",["workspaceID":workspace],as:remote)
+            #expect(history["receipts"]?.list.first == receipt)
             #expect(throws:ComponentAdapterError.self) { try f.vault.read(account) }
             await #expect(throws:(any Error).self) { try await f.manage("nextcloudChoices",folderRequest) }
             let displayed = try JSONEncoder().encode([directory,impact,receipt,waiting,success,list])
