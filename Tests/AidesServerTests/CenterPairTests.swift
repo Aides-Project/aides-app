@@ -78,8 +78,8 @@ struct CenterPairTests {
 
     /// Inject only the synthetic distribution for network-dependent operations.
     /// The rest of the requests use the registered production responder.
-    private func withMirror(_ f: ComponentUpdateTests.Fixture,
-                            test: (DecisionPeer,DecisionPeer,UUID) async throws -> Void) async throws {
+    private func withMirror(_ f: ComponentUpdateTests.Fixture, reverse: Bool,
+                            test: (DecisionPeer,DecisionPeer,UUID,DecisionPeer) async throws -> Void) async throws {
         let app = try await Application.make(.testing)
         configureRoutes(app,service:f.service)
         do {
@@ -98,19 +98,23 @@ struct CenterPairTests {
             }
             try await app.server.start(address:.hostname("127.0.0.1",port:0))
             let port = try #require(app.http.server.shared.localAddress?.port)
-            let first = try DecisionPeer(port:port), second = try DecisionPeer(port:port)
+            let first = try DecisionPeer(port:port), second = try DecisionPeer(port:port), third = try DecisionPeer(port:port)
             do {
-                let a = try await first.pair(f.service,"Initiator")
-                let b = try await second.pair(f.service,"Manager")
-                try #require(a != b)
-                try await test(first,second,b)
+                let a = try await first.pair(f.service,"Desktop")
+                let b = try await second.pair(f.service,"Desktop")
+                let c = try await third.pair(f.service,"Desktop")
+                try #require(Set([a, b, c]).count == 3)
+                if reverse { try await test(second, first, a, third) }
+                else { try await test(first, second, b, third) }
             } catch {
                 await first.stop()
                 await second.stop()
+                await third.stop()
                 throw error
             }
             await first.stop()
             await second.stop()
+            await third.stop()
         } catch {
             await app.server.shutdown()
             try? await app.asyncShutdown()
@@ -120,11 +124,12 @@ struct CenterPairTests {
         try await app.asyncShutdown()
     }
 
-    @Test func mirroredInstallMembershipUpdateRecoveryAndRevocation() async throws {
+    @Test(arguments: [false, true])
+    func mirroredInstallMembershipUpdateRecoveryAndRevocation(reverse: Bool) async throws {
         let f = try await ComponentUpdateTests.Fixture()
         defer { f.dispose() }
         try await f.remote.publish()
-        try await withMirror(f) { first,second,peer in
+        try await withMirror(f, reverse: reverse) { first,second,peer,third in
             let index = try await send(first,"index",["hostCapabilities":HostCapability.advertisement])
             let entry = try #require(index["entries"]?.list.first)
             let workspace = try #require(index["workspaceID"])
@@ -174,11 +179,20 @@ struct CenterPairTests {
             _ = try await send(second,"leave",member)
             let removed = try await send(first,"catalog")
             #expect(removed["installations"]?.list.first?["memberAreas"] == .array([]))
+            let observer = try await send(third,"catalog")
+            #expect(observer["revision"] == removed["revision"])
+            #expect(observer["installations"]?.list.first?["generation"] == updated["generation"])
             let revoked = try await first.send("devices/" + peer.uuidString,method:"DELETE")
             try #require(revoked["status"] == .int(200))
             _ = try await send(second,"updates",fresh,status:401)
             _ = try await send(second,"catalog",status:401)
             #expect(try await send(first,"catalog")["installations"]?.list.count == 1)
+            let current = try await send(third,"revision")
+            let uninstall: [String:CJ] = ["installation":id, "revision":try #require(current["revision"])]
+            _ = try await send(second,"uninstall",uninstall,status:401)
+            _ = try await send(third,"uninstall",uninstall)
+            _ = try await send(first,"uninstall",uninstall,status:409)
+            #expect(try await send(first,"catalog")["installations"] == .array([]))
             print("Center HTTP: synthetic signed 1.0.0 → truncated update retained generation → explicit retry 1.0.1, stale membership 409, revoked 401")
         }
     }
