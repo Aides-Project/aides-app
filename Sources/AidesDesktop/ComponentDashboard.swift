@@ -1736,7 +1736,8 @@ struct ComponentPanel: View {
                 guard online, cloud == nextcloudStorage, submitted == form.fields, epoch == client.epoch,
                       let id = form.actionID, cloud.nextcloud?.allowed.contains(id) == true,
                       response["data"]?["preview"] == nil || id == "preview" || id == "previewfile",
-                      response["data"]?["file"] == nil || id == "preview" || id == "download"
+                      response["data"]?["file"] == nil || id == "preview" ||
+                        (id == "download" && response["data"]?.text("status") == "ok")
                 else { clearDriveAccess(); return }
             }
             if let documents {
@@ -1804,6 +1805,7 @@ struct ComponentPanel: View {
                         filePreview = try client.consumeFilePreview(&output,action:action,page:binding,submittedEpoch:epoch)
                     } catch is CancellationError { throw CancellationError() }
                     catch {
+                        if cloud != nil { nextcloudStage = nil }
                         message = L10n.text("File preview unavailable. Reload and try again.")
                         return
                     }
@@ -1899,6 +1901,7 @@ struct ComponentPanel: View {
         } catch {
             defer { busy = false }
             clearReceived()
+            if cloud != nil { nextcloudStage = nil }
             form.result = nil
             guard !Task.isCancelled else { return }
             if serviceDraft != nil && (rejected || draftExpired) {
