@@ -41,15 +41,14 @@ enum SystemSamplingHost {
             throw ComponentAdapterError.denied
         }
         let local = state.devices?.host == target
-        @Sendable func read() async throws -> SystemSample {
-            try await request.check()
-            if local { return await sampler.read(grant:selected.grant) }
-            return try await SystemSampleRelay.shared.sample(request, selected:selected)
-        }
-        var sample = try await read()
-        if request.caller == "agent", sample.cpuStatus == .collecting {
-            try await Task.sleep(for:.milliseconds(1100))
-            sample = try await read()
+        // A cold CPU counter is a valid partial sample. Only another explicit
+        // invocation (including a visible page refresh) may request a new one.
+        try await request.check()
+        let sample: SystemSample
+        if local {
+            sample = await sampler.read(grant:selected.grant)
+        } else {
+            sample = try await SystemSampleRelay.shared.sample(request, selected:selected)
         }
         try await request.check()
         let latest = await request.store.snapshot()

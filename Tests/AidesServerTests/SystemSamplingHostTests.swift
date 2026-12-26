@@ -78,6 +78,8 @@ private struct MonitorFixture: Sendable {
     }
 }
 
+// The host's shared sampler resets its CPU baseline when the grant changes.
+@Suite(.serialized)
 struct SystemSamplingHostTests {
     @Test func gatewayOnlyExposesAggregateRowsAndIsolatesHistory() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
@@ -215,12 +217,12 @@ extension SystemSamplingHostTests {
 
 #if DEBUG
 extension SystemSamplingHostTests {
-    @Test(arguments:["local","cloud","wrongTarget","missingConsent"])
+    @Test(arguments:["host","pairedCollecting","local","cloud","wrongTarget","missingConsent"])
     func chatGatewayRespectsUserSelectedDeviceAndCloudGrant(mode:String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let cloud = mode == "cloud" || mode == "missingConsent"
-        let f = try await MonitorFixture(root, remote:true, cloud:mode == "cloud")
+        let f = try await MonitorFixture(root, remote:mode != "host", cloud:mode == "cloud")
         let service = f.service
         let model: ModelProfile
         var consent: TurnSelection?
@@ -248,7 +250,7 @@ extension SystemSamplingHostTests {
         }
         let input = NewMessage(text:"Check CPU and memory",modelID:model.id,approveCloud:cloud,
             cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,toolkitResourceID:nil,
-            toolkitMailAccountID:nil,selection:consent,targetDevice:mode == "wrongTarget" ? f.owner.id : f.peer.id)
+            toolkitMailAccountID:nil,selection:consent,targetDevice:mode == "wrongTarget" ? f.owner.id : f.selector.device)
         _ = try await service.message(in:chat.id,input:input,deviceID:f.owner.id)
         let claim = try #require(try await service.store.claimQueuedReply())
         let pin = try #require(await service.store.snapshot().context.requests[claim.run.id])
@@ -261,17 +263,38 @@ extension SystemSamplingHostTests {
             #expect(try await f.poll(f.peer.id) == nil)
             return
         }
-        let probe = try await f.claim()
-        let sample = try AppJSON.decoder().decode(SystemSample.self, from: Data("""
-        {"timestamp":"\(Date().ISO8601Format())","cpuStatus":"ready","cpuPercent":25,"windowMs":5000,"pressure":"normal"}
-        """.utf8))
-        _ = try await f.poll(f.peer.id,delivery:SystemDelivery(probe:probe,sample:sample))
+        let collecting = mode == "host" || mode == "pairedCollecting"
+        var delivered: SystemDelivery?
+        if mode != "host" {
+            let probe = try await f.claim()
+            #expect(probe.grant == f.grant && probe.tickets.count == 1)
+            let cpu = collecting ? #""cpuStatus":"collecting""# : #""cpuStatus":"ready","cpuPercent":25,"windowMs":5000"#
+            let sample = try AppJSON.decoder().decode(SystemSample.self, from: Data("""
+            {"timestamp":"\(Date().ISO8601Format())",\(cpu),"pressure":"normal"}
+            """.utf8))
+            delivered = SystemDelivery(probe:probe,sample:sample)
+            #expect(try await f.poll(f.peer.id,delivery:delivered) == nil)
+        }
+        // Exactly one delivery must finish the chat, even on a cold CPU sample.
         let data = try await result.value
         let row = try #require(data["items"]?.list.first)
-        #expect(row["device"] == .string("paired") && row["cpuPercent"] == .int(25))
+        #expect(row["device"] == .string(mode == "host" ? "host" : "paired"))
+        if collecting {
+            #expect(row["cpuStatus"] == .string("collecting"))
+            #expect(row["cpuPercent"] == nil && row["windowMs"] == nil)
+        } else {
+            #expect(row["cpuStatus"] == .string("ready") && row["cpuPercent"] == .int(25))
+        }
+        if let delivered {
+            #expect(row["timestamp"] == .string(delivered.sample.timestamp.ISO8601Format()))
+            await #expect { try await f.poll(f.peer.id,delivery:delivered) } throws: {
+                ($0 as? Abort)?.status == .forbidden
+            }
+        }
+        #expect(try await f.poll(f.peer.id) == nil)
         #expect(data["items"]?.list.count == 1)
         let encoded = String(decoding:try JSONEncoder().encode(data),as:UTF8.self)
-        #expect(!encoded.contains("SECRET") && !encoded.contains(f.peer.id.uuidString))
+        #expect(!encoded.contains("SECRET") && !encoded.contains(f.peer.id.uuidString) && !encoded.contains(f.owner.id.uuidString))
         #expect(!encoded.contains(f.grant.uuidString))
     }
 }
