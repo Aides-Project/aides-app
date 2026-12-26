@@ -1,0 +1,258 @@
+import AidesCore
+import SwiftUI
+
+/// Only draw the validated artifact. MapKit tiles can disclose the camera
+/// region, so Apple search, directions and location stay on their existing
+/// authenticated, short-lived ChatMapSurface path.
+struct ChatMapChart: View {
+    let context: ChatChartContext
+    private let plot: ChatMapPlot?
+    @Environment(\.desktopPalette) private var palette
+    @Environment(\.desktopTypography) private var typography
+    @ViewState private var pan = CGSize.zero
+    @ViewState private var hover: Int?
+    @GestureState private var drag = CGSize.zero
+    @GestureState private var magnification = 1.0
+    @FocusState private var focused: Bool
+
+    init(context: ChatChartContext) {
+        self.context = context
+        plot = ChatMapPlot(chart: context.chart, visibleIndices: context.visibleIndices)
+    }
+
+    private var chinese: Bool { context.chinese }
+    private var route: Bool { context.chart.kind == .route }
+    private var hint: String {
+        chinese ? "拖动平移，点按标记或用左右键选择地点。按住 Shift 和方向键平移。"
+            : "Drag to pan. Click a marker or use left and right arrows to select a place. Shift and arrows pan."
+    }
+
+    private var readout: String {
+        if let index = hover ?? context.selection.wrappedValue,
+           let pin = plot?.pins.first(where: { $0.index == index }) {
+            let prefix = context.chart.points[index].series.map { $0 + " · " } ?? ""
+            return prefix + "\(index + 1)  \(pin.name) · \(pin.coordinate.latitude)°, \(pin.coordinate.longitude)°"
+        }
+        let count = context.visibleIndices.count
+        return chinese ? "共 \(count) 个地点 · 北向上" : "\(count) " + (count == 1 ? "place" : "places") + " · North up"
+    }
+
+    var body: some View {
+        if let plot {
+            VStack(alignment: .leading, spacing: 6) {
+                GeometryReader { proxy in
+                    interactive(plot, size: proxy.size)
+                }
+                .frame(height: max(210, typography.uiSize * (context.isExpanded ? 28 : 16)))
+                Text(verbatim: readout).desktopUIFont(.callout, monospacedDigit: true)
+                    .lineLimit(2, reservesSpace: true).help(readout).accessibilityHidden(true)
+                if route {
+                    ForEach(plot.groups.indices, id: \.self) { series in
+                        if let first = plot.groups[series].first {
+                            let name = context.chart.points[first.index].series
+                            let stops = itinerary(plot.groups[series])
+                            Text(verbatim: (name.map { $0 + " · " } ?? "") + stops)
+                                .desktopUIFont(.body).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+                                .help(stops)
+                        }
+                    }
+                }
+                Text(verbatim: route
+                     ? (chinese ? "离线示意图 · 按每条路线的地点顺序直线连接，不用于导航。"
+                        : "Offline map · Straight lines follow the supplied stop order. For illustration only.")
+                     : (chinese ? "离线地图 · 标记编号对应原始行。" : "Offline map · Marker numbers match source rows."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .environment(\.layoutDirection, .leftToRight)
+            .onChange(of: context.visibleIndices) { pan = .zero; hover = nil }
+            .onChange(of: context.resetID) { pan = .zero; hover = nil }
+            .privacySensitive()
+        } else {
+            Text(chinese ? "无法显示地点，请查看数据。" : "Places unavailable. View the data below.")
+                .desktopUIFont(.callout)
+        }
+    }
+
+    /// Keep large routes readable. Following a stop with keys or the table
+    /// walks the window through the ordered original rows of this series.
+    private func itinerary(_ pins: [ChatMapPlot.Pin]) -> String {
+        let index = pins.firstIndex { $0.index == context.selection.wrappedValue } ?? 0
+        let start = max(0, min(pins.count - 5, index - 2))
+        let end = min(pins.count, start + 5)
+        let text = pins[start..<end].map { "\($0.index + 1)  \($0.name)" }.joined(separator: " → ")
+        return (start == 0 ? "" : "… → ") + text + (end == pins.count ? "" : " → …")
+    }
+
+    private func interactive(_ plot: ChatMapPlot, size: CGSize) -> some View {
+        let box = CGRect(origin: .zero, size: size)
+        let scale = context.zoom.wrappedValue * magnification
+        let base = ChatMapPlot.Viewport(plot: plot, box: box, zoom: scale, pan: pan)
+        let view = ChatMapPlot.Viewport(plot: plot, box: box, zoom: scale, pan: base.dragged(drag, plot: plot))
+        let selected = hover ?? context.selection.wrappedValue
+        return Canvas { graphics, _ in
+            drawGrid(&graphics, view: view, seam: plot.seam)
+            drawPins(&graphics, plot: plot, view: view, selected: selected)
+        }
+        .background(palette.link.opacity(0.045))
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .contentShape(Rectangle())
+        .focusable().focused($focused)
+        .onContinuousHover { phase in
+            if case .active(let location) = phase, drag == .zero {
+                hover = view.nearest(location, in: plot)
+            } else { hover = nil }
+        }
+        .onTapGesture { location in
+            focused = true
+            hover = nil
+            context.selection.wrappedValue = view.nearest(location, in: plot)
+        }
+        .gesture(DragGesture(minimumDistance: 3)
+            .updating($drag) { value, state, _ in state = value.translation }
+            .onEnded { value in pan = base.dragged(value.translation, plot: plot); hover = nil })
+        .simultaneousGesture(MagnifyGesture()
+            .updating($magnification) { value, state, _ in state = value.magnification }
+            .onEnded { value in
+                context.zoom.wrappedValue = min(8, max(1, context.zoom.wrappedValue * value.magnification))
+                hover = nil
+            })
+        .onChange(of: context.selection.wrappedValue) { _, next in
+            guard let pin = plot.pins.first(where: { $0.index == next }) else { return }
+            let p = view.position(pin)
+            if !box.insetBy(dx: 12, dy: 12).contains(p) {
+                pan = view.dragged(CGSize(width: box.midX - p.x, height: box.midY - p.y), plot: plot)
+            }
+        }
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
+            if key.modifiers == .shift {
+                let dx: CGFloat = key.key == .leftArrow ? -1 : key.key == .rightArrow ? 1 : 0
+                let dy: CGFloat = key.key == .upArrow ? -1 : key.key == .downArrow ? 1 : 0
+                pan = base.dragged(CGSize(width: dx * box.width / 8, height: dy * box.height / 8), plot: plot)
+                hover = nil
+            } else if key.modifiers.isEmpty, key.key == .leftArrow || key.key == .rightArrow {
+                advance(key.key == .rightArrow)
+            } else { return .ignored }
+            return .handled
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: context.chart.title))
+        .accessibilityValue(Text(verbatim: readout))
+        .accessibilityHint(Text(verbatim: hint))
+        .accessibilityAdjustableAction { direction in advance(direction == .increment) }
+        .accessibilityIdentifier("chat-chart-map")
+        .help(hint)
+    }
+
+    private func advance(_ forward: Bool) {
+        let indices = context.visibleIndices
+        guard !indices.isEmpty else { return }
+        let old = context.selection.wrappedValue.flatMap { indices.firstIndex(of: $0) }
+        let next = old.map { min(indices.count - 1, max(0, $0 + (forward ? 1 : -1))) }
+            ?? (forward ? 0 : indices.count - 1)
+        hover = nil
+        context.selection.wrappedValue = indices[next]
+    }
+}
+
+private extension ChatMapChart {
+    func drawGrid(_ graphics: inout GraphicsContext, view: ChatMapPlot.Viewport, seam: Double) {
+        let box = view.box
+        let font = typography.uiFont(.caption).monospacedDigit()
+        let ink = palette.text.color
+        let west = max(seam, view.center.x - box.width / (2 * view.scale.width))
+        let east = min(seam + 360, view.center.x + box.width / (2 * view.scale.width))
+        let north = min(90, view.center.y + box.height / (2 * view.scale.height))
+        let south = max(-90, view.center.y - box.height / (2 * view.scale.height))
+        let low = view.screen(CGPoint(x: west, y: south))
+        let high = view.screen(CGPoint(x: east, y: north))
+        var grid = Path()
+        func ticks(_ lower: Double, _ upper: Double, _ spacing: CGFloat) -> [Double] {
+            let unit = pow(10.0, floor(log10(spacing)))
+            let step = unit * ([1.0, 2, 5].first { unit * $0 >= spacing } ?? 10)
+            return Array(stride(from: ceil(lower / step) * step, through: upper, by: step))
+        }
+        func label(_ value: Double, latitude: Bool) -> GraphicsContext.ResolvedText {
+            let suffix = latitude ? (value >= 0 ? "N" : "S") : (value >= 0 ? "E" : "W")
+            let number = abs(value).formatted(.number.precision(.fractionLength(0...7)))
+            return graphics.resolve(Text(verbatim: number + "°" + suffix).font(font).foregroundColor(ink))
+        }
+        for lon in ticks(west, east, typography.uiSize * 7 / view.scale.width) {
+            let x = view.screen(CGPoint(x: lon, y: 0)).x
+            grid.move(to: CGPoint(x: x, y: low.y))
+            grid.addLine(to: CGPoint(x: x, y: high.y))
+            let mark = label(lon > 180 ? lon - 360 : lon, latitude: false)
+            let width = mark.measure(in: box.size).width
+            if x > 4 && x + width + 8 < box.maxX {
+                graphics.draw(mark, at: CGPoint(x: x + 3, y: box.maxY - 5), anchor: .bottomLeading)
+            }
+        }
+        for lat in ticks(south, north, typography.uiSize * 4 / view.scale.height) {
+            let y = view.screen(CGPoint(x: 0, y: lat)).y
+            grid.move(to: CGPoint(x: low.x, y: y))
+            grid.addLine(to: CGPoint(x: high.x, y: y))
+            if y > typography.uiSize + 10 && y < box.maxY - typography.uiSize - 12 {
+                graphics.draw(label(lat, latitude: true), at: CGPoint(x: 6, y: y - 3), anchor: .bottomLeading)
+            }
+        }
+        graphics.stroke(grid, with: .color(ink.opacity(palette.increased ? 0.36 : 0.15)))
+        graphics.draw(Text(verbatim: chinese ? "↑ 北" : "↑ N").font(font.bold()).foregroundColor(ink),
+                      at: CGPoint(x: box.maxX - 8, y: 6), anchor: .topTrailing)
+    }
+
+    func drawPins(_ graphics: inout GraphicsContext, plot: ChatMapPlot,
+                  view: ChatMapPlot.Viewport, selected: Int?) {
+        let surface = palette.surface.color
+        let font = typography.uiFont(.caption, weight: .semibold).monospacedDigit()
+        var occupied = [CGRect]()
+        if route {
+            for (id, pins) in plot.groups.enumerated() where pins.count > 1 {
+                let path = CGMutablePath()
+                path.move(to: view.position(pins[0]))
+                for (a, b) in zip(pins, pins.dropFirst()) {
+                    for (part, segment) in plot.segments(from: a, to: b).enumerated() {
+                        if part > 0 { path.move(to: view.screen(segment.0)) }
+                        path.addLine(to: view.screen(segment.1))
+                    }
+                }
+                let style = StrokeStyle(lineWidth: palette.increased ? 4 : 2.5, lineCap: .round,
+                                        lineJoin: .round, dash: ChatChartInk.dash(id))
+                graphics.stroke(Path(path), with: .color(ChatChartInk.color(id, palette: palette)), style: style)
+            }
+        }
+
+        for (id, pins) in plot.groups.enumerated() where !pins.isEmpty {
+            let ink = ChatChartInk.color(id, palette: palette)
+            let dots = CGMutablePath()
+            for pin in pins where pin.index != selected {
+                let p = view.position(pin)
+                guard view.box.contains(p) else { continue }
+                dots.addEllipse(in: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8))
+            }
+            graphics.fill(Path(dots), with: .color(ink))
+            graphics.stroke(Path(dots), with: .color(surface), lineWidth: 1)
+        }
+
+        func badge(_ pin: ChatMapPlot.Pin, active: Bool) {
+            let p = view.position(pin)
+            guard view.box.contains(p) else { return }
+            let ink = ChatChartInk.color(pin.series, palette: palette)
+            let label = graphics.resolve(Text(verbatim: String(pin.index + 1)).font(font).foregroundColor(ink))
+            let size = label.measure(in: view.box.size)
+            let radius = max(size.width, size.height) / 2 + 4
+            let rect = CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2)
+            if !active, occupied.contains(where: { $0.intersects(rect) }) { return }
+            occupied.append(rect.insetBy(dx: -3, dy: -3))
+            graphics.fill(Path(ellipseIn: rect), with: .color(surface))
+            graphics.stroke(Path(ellipseIn: rect), with: .color(ink), lineWidth: active ? 3 : 1.5)
+            if active {
+                graphics.stroke(Path(ellipseIn: rect.insetBy(dx: -4, dy: -4)), with: .color(ink), lineWidth: 1.5)
+            }
+            graphics.draw(label, at: p)
+        }
+        if let pin = plot.pins.first(where: { $0.index == selected }) { badge(pin, active: true) }
+        if plot.pins.count <= 64 {
+            for pin in plot.pins where pin.index != selected { badge(pin, active: false) }
+        }
+    }
+}
