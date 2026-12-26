@@ -21,6 +21,18 @@ final class Workspace {
         if case .remote(let endpoint) = value.mode { address = endpoint }
         localServerStatus = "Local App Server is disabled."
     }
+
+    /// Bind a synthetic timeline to a dedicated loopback peer. No saved
+    /// connection, credential store, subscriptions or service startup.
+    func previewPeer(_ peer: ServerClient, cursor: SyncCursor) {
+        guard isPreview, client == nil, peer.endpoint.url.host == "127.0.0.1",
+              let port = peer.endpoint.url.port, (1024...65535).contains(port), port != 8317,
+              let credential = peer.credential, peer.requests != nil else { return }
+        address = peer.endpoint.url.absoluteString
+        deviceID = credential.deviceID
+        client = peer
+        syncCursor = cursor
+    }
     #endif
 
     func stopContextPreview() {
