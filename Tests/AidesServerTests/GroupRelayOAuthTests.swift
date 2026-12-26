@@ -80,6 +80,37 @@ struct GroupRelayOAuthTests {
         }
     }
 
+    @Test func miroSelectsOnlyReviewedGrantsAndSentryStaysSeparate() async throws {
+        #expect(ReviewedRelay.Product(rawValue:"sentry") == nil)
+        #expect(!ReviewedRelay.Product.allCases.contains { $0.origin == "https://sentry.io" })
+        for map in [["write":"boards:write"],["read":"boards:write"],["read":"boards:read","admin":"boards:write"],
+                    ["read":"boards:read","write":"boards:read"],["read":"boards:read","write":"boards:write","extra":"identity:read"]] {
+            #expect(throws:ComponentAdapterError.denied) { try Relay.profile(row(.miro,map:map)) }
+        }
+        let reader = try Relay.profile(row(.miro))
+        let editor = try Relay.profile(row(.miro,map:["read":"boards:read","write":"boards:write"]))
+        let transport = ServiceTransport(loopbackTestAnchor:Data(),port:0)
+        func begin(_ profile: OAuthProvider, _ scopes: [String]) async throws -> String? {
+            let account = try HostAccount.decode(.object(["id":.id(UUID()),"generation":.id(UUID()),
+                "workspace":.id(UUID()),"owner":.id(UUID()),"installation":.id(UUID()),
+                "entry":.string("miro"),"declaration":.string("miro"),"origin":.string("https://api.miro.com"),
+                "name":.string("Test"),"subject":.string("oauth"),"method":.string("oauth"),
+                "privateNetwork":.bool(false),"permissions":.array(scopes.map(CJ.string))]))
+            let callback = try OAuthCallback(provider:profile,port:53210,expiry:.now + .seconds(30))
+            defer { callback.close() }
+            let (login,_) = try await profile.begin(account,callback:callback,transport:transport)
+            return URLComponents(url:login,resolvingAgainstBaseURL:false)?.queryItems?.first { $0.name == "scope" }?.value
+        }
+        let readOnly = try await begin(reader,["read"])
+        let reduced = try await begin(editor,["read"])
+        let editing = try await begin(editor,["read","write"])
+        #expect(readOnly == "boards:read")
+        #expect(reduced == "boards:read")
+        #expect(editing == "boards:read boards:write")
+        await #expect(throws:ComponentAdapterError.denied) { try await begin(editor,["write"]) }
+        await #expect(throws:ComponentAdapterError.denied) { try await begin(reader,["read","write"]) }
+    }
+
     @Test func tokenAudienceScopesAndGrantChain() throws {
         let config = row(.polar)
         let reply: [String:CJ] = ["access_token":.string("fixture"),"token_type":.string("Bearer"),

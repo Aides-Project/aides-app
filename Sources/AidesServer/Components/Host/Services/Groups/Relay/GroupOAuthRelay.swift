@@ -20,7 +20,7 @@ enum GroupOAuthRelay {
             authorize:row.issuer + "/authorize",token:row.issuer + "/token",revoke:row.issuer + "/revoke",
             issuer:row.issuer,client:.registered(row.clientID),scopes:Set(row.scopeMap.keys),
             ecosystem:review,requested:{ selected in
-                guard row.current(), product != .miro || selected == Set(row.scopeMap.keys)
+                guard row.current(), product != .miro || selected.contains("read")
                 else { throw ComponentAdapterError.denied }
                 return try review.requested(selected)
             },granted:{ reply,requested in

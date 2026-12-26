@@ -75,6 +75,12 @@ public struct ReviewedRelay: Sendable, Equatable {
                   Set(scopeMap.values).isSubset(of:["read_products","read_inventory","read_locations","read_orders"]),
                   !scopeMap.values.contains("read_orders") || protectedOrdersReviewed else { return false }
         } else if endpoint != nil { return false }
+        // A single public relay identity can offer two independently
+        // provisioned Miro applications. Write access always includes read.
+        if product == .miro {
+            return scopeMap == ["read":"boards:read"] ||
+                scopeMap == ["read":"boards:read","write":"boards:write"]
+        }
         if product == .polar {
             let allowed = ["sleep":"sleep:read","training":"training_sessions:read"]
             guard scopeMap.allSatisfy({ allowed[$0.key] == $0.value }) else { return false }
