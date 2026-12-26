@@ -14,14 +14,15 @@ struct ActivationTransaction: Sendable {
     let revision: Int
     let id: UUID
     private let fingerprint: String
-    private let sessionFingerprint: String
+    private let lookupFingerprint: String
     private static let common = "action activationVersion workspaceID area installation generation version revision hostCapabilities presentationVersions intent"
 
     static func validateEnvelope(_ p: CJ) throws {
         let preview = p["action"] == .string("activationPreview")
+        let lookup = p["action"] == .string("activationReceipt") && p["intent"] == nil
         try p.fields(common + (preview ? "" : " digest requestID"), "activation")
         guard p["activationVersion"] == .int(1), p["hostCapabilities"]?.objectValue != nil,
-              p["intent"]?.objectValue != nil, let versions = p["presentationVersions"]?.arrayValue,
+              lookup || p["intent"]?.objectValue != nil, let versions = p["presentationVersions"]?.arrayValue,
               !versions.isEmpty, versions.count <= 64, Set(versions.compactMap(\.intValue)).count == versions.count,
               let revision = p["revision"]?.intValue, revision >= 0, revision < Int.max else { throw Abort(.badRequest) }
     }
@@ -42,9 +43,15 @@ struct ActivationTransaction: Sendable {
         var fields = p.objectValue ?? [:]
         fields["action"] = nil
         fields["device"] = .id(device)
-        sessionFingerprint = try Self.session(device, in: state)
-        fields["session"] = .string(sessionFingerprint)
+        fields["session"] = .string(try Self.session(device, in: state))
         fingerprint = try TaskBasis.fingerprint(fields)
+        // A restarted client has only the reviewed digest and request identity.
+        // Never require saving an OAuth selection, a short-lived resource ticket
+        // or a user configuration in order to recover an acknowledgement.
+        fields["intent"] = nil
+        fields["presentationVersions"] = nil
+        fields["hostCapabilities"] = nil
+        lookupFingerprint = try TaskBasis.fingerprint(fields)
     }
 
     private static func session(_ device: UUID, in state: ServerState) throws -> String {
@@ -56,7 +63,9 @@ struct ActivationTransaction: Sendable {
         try state.requirePairedDevice(device)
         guard workspace == state.workspaceID, try Self.session(device, in:state) == sessionFingerprint else { throw Abort(.conflict) }
         guard let saved = state.components.activationReceipts?[id] else { return nil }
-        guard saved["fingerprint"] == .string(fingerprint), let result = saved["result"],
+        let lookup = request["action"] == .string("activationReceipt") && request["intent"] == nil
+        let matches = lookup ? saved["lookup"] == .string(lookupFingerprint) : saved["fingerprint"] == .string(fingerprint)
+        guard matches, let result = saved["result"],
               result["requestID"] == .id(id), result["area"] == .id(area),
               result["installation"] == .id(installation), result["generation"] == .id(generation),
               state.installed?[installation.uuidString]?.generation == generation,
@@ -96,6 +105,7 @@ struct ActivationTransaction: Sendable {
             ($0.value["result"]?["revision"]?.intValue ?? 0) < ($1.value["result"]?["revision"]?.intValue ?? 0)
         }) { records[oldest.key] = nil }
         var row: [String:CJ] = ["installation":.id(installation), "result":result, "fingerprint":.string(fingerprint)]
+        row["lookup"] = .string(lookupFingerprint)
         row["epoch"] = state.components.areaEpochs?[area].map(CJ.id)
         records[id] = .object(row)
         state.components.activationReceipts = records

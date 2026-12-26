@@ -67,6 +67,20 @@ struct ActivationTransactionTests {
         query["action"] = .string("activationReceipt")
         let result = try await fresh.manage(.object(query), device:w.f.peer, service:reopened)
         #expect(result == first)
+        query["intent"] = nil
+        let compact = try await fresh.manage(.object(query), device:w.f.peer, service:reopened)
+        #expect(compact == first)
+        await #expect(throws: (any Error).self) {
+            try await fresh.manage(.object(query), device:w.f.owner, service:reopened)
+        }
+        for (key, value) in ["action":CJ.string("activate"), "area":.id(UUID()), "version":.string("0.0.0"),
+                             "digest":.string("other"), "generation":.id(UUID()), "revision":.int(0),
+                             "requestID":.id(UUID()), "intent":.object([:]), "intentWithSecret":.object([:])] {
+            let forged = CJ.object(query.merging([key:value]) { _, replacement in replacement })
+            await #expect(throws: (any Error).self) {
+                try await fresh.manage(forged, device:w.f.peer, service:reopened)
+            }
+        }
         #expect(snapshot.contextRevision == (request["revision"]?.intValue ?? -2) + 1)
         #expect(snapshot.components.activationReceipts?.count == 1)
         #expect(snapshot.components.datasets.count == 1 && snapshot.bindings?.count == 4)
@@ -134,6 +148,8 @@ struct ActivationTransactionTests {
         }
         await #expect(throws:(any Error).self) { try await w.call("activationReceipt", request) }
         await #expect(throws:(any Error).self) { try await w.call("activate", request) }
+        let compact = request.filter { $0.key != "intent" }
+        await #expect(throws:(any Error).self) { try await w.call("activationReceipt", compact) }
     }
 }
 #endif
