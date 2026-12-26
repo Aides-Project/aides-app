@@ -144,7 +144,7 @@ struct ConfluenceAPI: Sendable {
                     let page = try await checked(id,content:false)
                     guard !tree || page.parent == scope.id else { continue }
                     rows.append(.object(row(page,space:space)))
-                } catch ComponentAdapterError.denied, ComponentAdapterError.failed { continue }
+                } catch ComponentAdapterError.denied, is ConfluenceMissing { continue }
             }
             let more = cursor != nil
             return result(space,rows:rows,partial:more || rows.count != ids.count,
