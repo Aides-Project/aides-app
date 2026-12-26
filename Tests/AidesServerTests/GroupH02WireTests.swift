@@ -19,7 +19,7 @@ struct GroupH02WireTests {
     }
 
     @Test func fixedStoreAndHeader() throws {
-        let shop = try ServiceEndpoint(official: "https://example.myshopify.com")
+        let shop = try ServiceEndpoint(official: "https://a.myshopify.com")
         let foreign = try ServiceEndpoint(official: "https://shop.myshopify.com.example")
         let command = ServiceCommand.graphql("query Products { products(first: 1) { nodes { id } } }", variables: .object([:]))
         let path = GroupHTTP.shopPath
@@ -36,6 +36,27 @@ struct GroupH02WireTests {
                 try bad.prepare(on: shop, path: path, action: "read", headers: [:], profile: "shopify")
             }
         }
+    }
+
+    @Test func requireExactReviewedShopOrigin() throws {
+        func allowed(_ origin: String) -> Bool {
+            guard let endpoint = try? ServiceEndpoint(official: origin) else { return false }
+            return GroupHTTP.shop(endpoint)
+        }
+        for label in ["a", "0", "az", "a-1", String(repeating: "x", count: 63)] {
+            #expect(allowed("https://\(label).myshopify.com"))
+        }
+        for label in ["", "A", "-a", "a-", "a.b", "a_b", "%61", String(repeating: "x", count: 64)] {
+            #expect(!allowed("https://\(label).myshopify.com"))
+        }
+        for invalid in ["http://a.myshopify.com", "https://myshopify.com", "https://a.myshopify.com.evil.test",
+                        "https://evil.test/a.myshopify.com", "https://user@a.myshopify.com",
+                        "https://a.myshopify.com@evil.test", "https://a.myshopify.com:443",
+                        "https://a.myshopify.com/", "https://a.myshopify.com/admin", "https://a.myshopify.com?x=1"] {
+            #expect(!allowed(invalid))
+        }
+        let local = try ServiceEndpoint(bound: "https://a.myshopify.com", privateNetwork: true)
+        #expect(!GroupHTTP.shop(local))
     }
 
     @Test func credentialPiecesCannotInjectHeaders() throws {
