@@ -45,6 +45,8 @@ struct GroupS16ScopeTests {
     }
 
     @Test func rejectUnboundAndUntrustedValues() throws {
+        #expect(SentryScope.validID("10000000000000000000"))
+        #expect(!SentryScope.validID("100000000000000000000"))
         #expect(throws: ComponentAdapterError.denied) { try F.scope(grant: "12/55/production") }
         for bad in ["11/34/prod", "12/-1/prod", "12/00/prod", "12/34/", "12/34/None", "12/34/a?x",
                     "12/34/prod/demo/..", F.mapped + "/x", F.mapped.replacingOccurrences(of: "dpl_", with: ".")] {
