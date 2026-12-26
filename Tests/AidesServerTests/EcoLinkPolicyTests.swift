@@ -63,6 +63,28 @@ struct EcoLinkPolicyTests {
         }
     }
 
+    @Test func documentLinksRequireTheExactProductAndPickerSelection() {
+        for (profile, path) in [("googledocs", "document"), ("googlesheets", "spreadsheets"), ("googleslides", "presentation")] {
+            let operation = CJ.object(["id": .string("open"), "execution": .object([
+                "adapter": .string("host"), "version": .int(1), "capability": .string("service"),
+                "profile": .object(["id": .string(profile)]), "action": .string("read")])])
+            let base = "https://docs.google.com/" + path + "/d/"
+            func result(_ id: String, suffix: String = "") -> CJ {
+                .object(["id":.string(id), "link":.string(base + id + "/edit" + suffix)])
+            }
+            let good = result("aB-123")
+            let allowed = ServiceLinks(operation: operation, result: good)
+            #expect(ServiceLinks.privateOutput(operation))
+            #expect(allowed?.matches(resource: "aB-123") == true)
+            #expect(allowed?.matches(resource: "ab-123") == false)
+            #expect(allowed?.matches(resource: nil) == false)
+            #expect(links(profile, "open", result("root")).isEmpty)
+            #expect(links(profile, "open", result("aB-123", suffix:"?authuser=1")).isEmpty)
+            #expect(links(profile + "agent", "open", good).isEmpty)
+            #expect(links(profile == "googledocs" ? "googleslides" : "googledocs", "open", good).isEmpty)
+        }
+    }
+
     @Test func bookDestinationsMatchEachSpecificVolumeWorkOrEdition() {
         let google = "https://books.google.com/books?id=_LettPDhwR0C"
         let book = "https://openlibrary.org/books/OL123M"

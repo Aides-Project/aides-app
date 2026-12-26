@@ -40,7 +40,7 @@ struct ComponentServiceLinks {
 
     func destination(column: String, item: ComponentJSON, index: Int) -> ComponentDestination? {
         switch links.source {
-        case .zoom, .canva:
+        case .zoom, .canva, .googleOffice:
             guard column == "link", links.destinations.indices.contains(index) else { return nil }
             return links.destinations[index]
         case .sec:
@@ -89,6 +89,7 @@ struct ServiceLinkButton: View {
         switch context.links.source {
         case .zoom: L10n.text("Open Zoom meeting…")
         case .canva: L10n.text("Open in Canva…")
+        case .googleOffice: L10n.text("Open selected Google file…")
         case .sec, .worldBank, .books: target.url.absoluteString
         }
     }

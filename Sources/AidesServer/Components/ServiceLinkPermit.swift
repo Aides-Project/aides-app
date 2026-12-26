@@ -22,7 +22,7 @@ extension ServerState {
               row["chatGesture"] == nil, row["pageGrant"] != nil, row["page"]?.uuid != nil,
               let origin = row["device"]?.uuid, let actor = row["approver"]?.uuid,
               let links = ServiceLinks(operation: display.operation, result: result),
-              links.source != .zoom || display.resource == "me",
+              links.matches(resource: display.resource),
               display.valid(in: self), until > .now,
               (try? requirePairedDevice(origin)) != nil, (try? requirePairedDevice(actor)) != nil
         else { return }
