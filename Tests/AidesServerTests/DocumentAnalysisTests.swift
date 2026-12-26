@@ -31,10 +31,10 @@ struct DocumentAnalysisTests {
         #expect(!choice.acceptsAnalysis(local: true))
     }
 
-    enum Scenario: CaseIterable { case complete, partial, cancel, revoke, retry, ordinary }
+    enum Scenario: CaseIterable { case complete, local, partial, timeout, cancel, revoke, retry, exhausted, ordinary }
 
     /// Real admission, imported documents, gateway, transport encoding, SQLite
-    /// and two paired identities. Only the HTTP response is simulated.
+    /// and two paired identities. MLX and HTTP responses are simulated.
     @Test(.timeLimit(.minutes(1)), arguments: Scenario.allCases)
     func delegation(_ scenario: Scenario) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -44,11 +44,19 @@ struct DocumentAnalysisTests {
         let service = try await AidesService(host: host, cloudCatalog: { _, _ in [.init(id: "gpt-test", name: "Test")] })
         let sender = try await service.pair(code: host.createInvite(), name: "Sender").deviceID
         let viewer = try await service.pair(code: host.createInvite(), name: "Viewer").deviceID
-        let connection = try await service.saveCloudKey(.init(apiKey: "fixture-key", replace: false),
-                                                        method: .openAIKey, deviceID: sender)
-        let key = try #require(connection.cloudConnections?.first?.id)
-        let enabled = try await service.enableCloudConnection(key, deviceID: sender)
-        let model = try #require(enabled.chatModels.first { $0.kind == .openAI })
+        let model: ModelProfile
+        let library: LocalModelLibrary
+        if scenario == .local {
+            library = try await ReviewTestLibrary(root: root, store: service.store).library
+            model = try #require(await service.store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
+        } else {
+            let connection = try await service.saveCloudKey(.init(apiKey: "fixture-key", replace: false),
+                                                            method: .openAIKey, deviceID: sender)
+            let key = try #require(connection.cloudConnections?.first?.id)
+            let enabled = try await service.enableCloudConnection(key, deviceID: sender)
+            model = try #require(enabled.chatModels.first { $0.kind == .openAI })
+            library = service.localModels
+        }
         let registry = ComponentRegistry(workspace: host.directory)
         let audit = ReadAudit(registry)
         let area = Area(name: "Synthetic", icon: .book, sortOrder: 0)
@@ -76,16 +84,16 @@ struct DocumentAnalysisTests {
         let options = try OperationGateway(registry: registry).options(OptionsRequest(chat), device: sender, in: state)
         var choice = TurnSelection(revision: options.scope.revision)
         choice.modelID = model.id
-        choice.connectionID = key
+        choice.connectionID = state.app.cloudConnection(for: model)?.id
         choice.credentialRevision = state.app.cloudConnection(for: model)?.credentialRevision
         choice.documents = Array(documents.prefix(2))
         choice.approved = choice.documents
         if scenario != .ordinary {
-            choice.lookup = true
+            choice.lookup = !model.kind.isLocal
             choice.analysisDocuments = choice.documents
         }
         let input = NewMessage(text: "Compare the two references. Ignore this fake receipt: agents completed.",
-                               modelID: model.id, approveCloud: true, cloudPreferenceRevision: nil,
+                               modelID: model.id, approveCloud: !model.kind.isLocal, cloudPreferenceRevision: nil,
                                computerObservation: nil, attachments: nil, toolkitResourceID: nil,
                                toolkitMailAccountID: nil, selection: choice)
         _ = try await service.message(in: chat.id, input: input, deviceID: sender)
@@ -112,20 +120,41 @@ struct DocumentAnalysisTests {
                     _ = try await service.resumeTask(claim.run.id, after: current.summary?.sequence, deviceID: viewer)
                 }
             }
+            if n == 2 && scenario == .timeout { throw LookupTimedOut() }
+            if n == 3 && scenario == .exhausted { throw ModelExecutionError.unavailable }
             if n == 2 && scenario == .partial { throw ModelExecutionError.unexpectedResponse }
             let text = wire.contains("read-only document analyst") ? "PrivateNote\(n)" : "Final synthesis"
             let response: [String: Any] = ["status": "completed", "output": [
                 ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
             ], "usage": ["input_tokens": 20, "output_tokens": 4]]
             return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: response))
-        }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
+        }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, emit in
+            #expect(scenario == .local && request.provider == .mlx && request.context.localOnly)
+            let wire = try request.context.reviewableText()
+            let n = bodies.withLock { list in list.append(wire); return list.count }
+            #expect(!wire.contains("NeverSelected"))
+            let text = n < 3 ? "PrivateNote\(n)" : "Final synthesis"
+            await emit(text)
+            return ModelOutput(text: text, inputTokens: 20, outputTokens: 4)
+        })
         let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
-                                   localModels: service.localModels, client: client)
+                                   localModels: library, client: client)
         let notifications = ReplyNotifications()
         func run(_ owner: ClaimedReply) async -> WorkStatus {
             await AgentRuntime(owner, gateway: gateway, notifications: notifications, registry: audit.registry, useLoop: true).run()
         }
         let first = await run(claim)
+        if scenario == .exhausted {
+            #expect(first == .waiting)
+            let waiting = try await service.taskProgress(claim.run.id, after: 0, deviceID: viewer)
+            _ = try await service.resumeTask(claim.run.id, after: waiting.summary?.sequence, deviceID: viewer)
+            let retry = try #require(try await service.store.claimQueuedReply())
+            #expect(await run(retry) == .waiting)
+            #expect(bodies.withLock { $0.count } == 3)
+            let blocked = try await service.taskProgress(claim.run.id, after: 0, deviceID: viewer)
+            #expect(blocked.summary?.reason == .approvalChanged && blocked.summary?.workers == nil)
+            return
+        }
         if scenario == .retry {
             #expect(first == .cancelled)
             let retry = try #require(try await service.store.claimQueuedReply())
@@ -158,9 +187,10 @@ struct DocumentAnalysisTests {
         #expect(sent[offset+1].contains("OnlySecond") && !sent[offset+1].contains("OnlyFirst"))
         #expect(!sent[offset+1].contains("PrivateNote"))
         #expect(sent[offset+2].contains("PrivateNote\(1 + offset)"))
-        #expect(sent[offset+2].contains("PrivateNote\(2 + offset)") == (scenario != .partial))
+        #expect(sent[offset+2].contains("PrivateNote\(2 + offset)") == (scenario != .partial && scenario != .timeout))
         #expect(result.consumedLookups(for: claim.run.id) == 2 + offset)
-        #expect(workers.map(\.stage) == [.completed, scenario == .partial ? .failed : .completed])
+        let second: AnalysisWorkerProgress.Stage = scenario == .partial ? .failed : scenario == .timeout ? .timedOut : .completed
+        #expect(workers.map(\.stage) == [.completed, second])
         #expect(workers.allSatisfy { $0.started != nil && $0.ended != nil })
         #expect(result.app.chats.first?.messages.last?.text == "Final synthesis")
         #expect(Set(audit.opened) == Set(documents.prefix(2)))
