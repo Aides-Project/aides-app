@@ -38,7 +38,7 @@ struct ComponentSettings: View {
     private var detail: Detail? {
         guard client.area != nil, client.project == nil, let revision = client.revision,
               let item = selection?.resolve(client.installations), setup?.valid(in: workspace) != false else { return nil }
-        let target = setup ?? ComponentSetupTarget(item, device: workspace.deviceID, reset: workspace.workspaceResetRevision)
+        let target = setup ?? ComponentSetupTarget(item, device: workspace.deviceID, reset: workspace.workspaceResetRevision, alternatives: client.installations)
         return Detail(revision: revision, item: item, target: target, activation: client.supportsActivation && ComponentDetailSelection.canActivate(item),
                       enabled: client.areaEnabled, joined: client.isMember(item))
     }
@@ -285,7 +285,7 @@ struct ComponentSources: View {
             Section {
                 Text(item.sourceLabel + " · " + (item["manifest"]?.text("version") ?? ""))
                     .desktopUIFont(.callout).textSelection(.enabled)
-                if let target = ComponentSetupTarget(item, device: workspace.deviceID, reset: workspace.workspaceResetRevision) {
+                if let target = ComponentSetupTarget(item, device: workspace.deviceID, reset: workspace.workspaceResetRevision, alternatives: client.installations) {
                     Button(L10n.text("Set up in an Area")) { setup = target }
                         .accessibilityIdentifier("setup-installation-" + item.fieldID)
                 }
