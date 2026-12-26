@@ -109,8 +109,10 @@ extension ComponentInvocation {
             guard !product.agent, case .page(let page) = source, page.kind == .view,
                   WorkspaceOffice.isOutputList(op), let selector,
                   let export = definition["operations"]?.list.first(where:{ WorkspaceOffice.isExport($0,binding:binding) }),
-                  let grant = try purposeGrant(export,in:state,selector:selector),
-                  grant.allowed.isSuperset(of:[.display,.storage])
+                  // Preflight the export ceiling without issuing an export
+                  // grant to this local directory listing.
+                  let grant = try DataPurposePolicy.grant(for:export,binding:binding,state:state,resource:selector),
+                  ManualServiceCopy.permitted(grant)
             else { throw ComponentAdapterError.denied }
             try WorkspaceOffice.verifyOutput(settings,binding:binding,target:state.devices?.host)
             pins += grant.sources.sorted()

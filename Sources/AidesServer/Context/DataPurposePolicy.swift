@@ -197,6 +197,57 @@ enum DataPurposePolicy {
     }
 }
 
+/// Only an explicit file-copy action may carry storage into a View service
+/// request. CSV comparisons authorize their later Save gesture separately.
+enum ManualServiceCopy {
+    static func permitted(_ grant: DataPurposeGrant) -> Bool {
+        grant.expiresAt > .now && grant.allowed.isSuperset(of: [.display, .storage])
+    }
+
+    static func pageGrant(_ live: DataPurposeGrant, operation: CJ, binding: ComponentBinding,
+                          page: ComponentBinding, component: String?, definition: CJ?,
+                          payload: CJ, selector: String?) throws -> DataPurposeGrant {
+        let denied = ComponentAdapterError.denied
+        guard live.expiresAt > .now, live.allowed.contains(.display),
+              let name = operation["id"]?.stringValue else { throw denied }
+        let execution = operation["execution"]
+        let profile = execution?["profile"]?["id"]?.stringValue
+        let expected: (component: String, slot: String)
+        switch (profile, name) {
+        case ("dropbox", "download"): expected = ("dropbox", "folder")
+        case ("immich", "download"): expected = ("photos", "album")
+        case ("canva", "export"): expected = ("canva", "service")
+        case ("googledocs", "export"), ("googlesheets", "export"), ("googleslides", "export"):
+            guard WorkspaceOffice.isExport(operation, binding: binding),
+                  let product = GoogleOfficeFile(rawValue: binding.entry) else { throw denied }
+            switch product {
+            case .docs: expected = ("documents", "service")
+            case .sheets: expected = ("spreadsheets", "service")
+            case .slides: expected = ("presentations", "service")
+            default: throw denied
+            }
+        default:
+            return live.restricted(to: [.display, .index, .vector])
+        }
+
+        guard permitted(live), binding.kind == .connector, binding.entry == profile,
+              page.kind == .view, page.component == binding.component, page.area == binding.area,
+              component == expected.component, selector?.isEmpty == false,
+              operation["connection"] == .string(binding.entry),
+              operation["resources"] == .array([.string(expected.slot)]),
+              operation["availability"] == .array([.string("view")]),
+              execution?["adapter"] == .string("host"), execution?["capability"] == .string("service"),
+              execution?["action"] == .string("create"), HostContract.permits(operation, "view"),
+              payload["operation"] == .string(name), payload["readOnly"] == .bool(false),
+              payload["chatGesture"] == nil, payload["selectionSource"] == nil, payload["selectionGrant"] == nil,
+              let action = payload["source"]?.stringValue, !action.isEmpty,
+              definition?["actions"]?.list.contains(where: {
+                  $0["id"] == .string(action) && $0["operation"] == .string(name)
+              }) == true else { throw denied }
+        return live.restricted(to: [.display, .storage])
+    }
+}
+
 extension ComponentInvocation {
     /// HostRequest pins this selection on approval, before each write and on
     /// delivery. A page cannot opt itself into automation or either model.
@@ -215,16 +266,9 @@ extension ComponentInvocation {
             required = try DataPurposePolicy.modelPurposes(basis)
             selection = required
         case .page(let page):
-            // File export is an approved, user-directed copy. Neither a
-            // routine page read nor a widget receives persistent use.
-            if WorkspaceOffice.isExport(operation,binding:binding) {
-                guard page.kind == .view else { throw ComponentAdapterError.denied }
-                required = [.display, .storage]
-                selection = required
-            } else {
-                required = [.display]
-                selection = [.display, .index, .vector]
-            }
+            let package = state.installed?[binding.component]
+            return try ManualServiceCopy.pageGrant(live, operation: operation, binding: binding, page: page,
+                component: package?.manifest.id, definition: package?.definition(page), payload: payload, selector: selector)
         case .rule:
             required = [.automation, .storage]
             selection = [.display, .automation, .storage, .index, .vector]
