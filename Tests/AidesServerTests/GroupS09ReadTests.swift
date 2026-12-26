@@ -98,6 +98,25 @@ struct GroupS09ReadTests {
         #expect(deleted["items"] == .array([]))
     }
 
+    @Test func boostRespectsBothLayersBeforeFiltering() async throws {
+        for (outer, inner, sensitive) in [("", "", true), ("Outside", "", false),
+                                          ("Outside", "Inside", true), ("", "Inside", false)] {
+            let original = R.row(["spoiler_text": .string(inner)])
+            let boost = R.row(["id": .string("2000"), "reblog": original,
+                               "sensitive": .bool(sensitive), "spoiler_text": .string(outer)])
+            let response = try R.response(.array([boost]))
+            let server = R([response, response])
+            let rows = try await server.client("home").list()
+            let item = try #require(rows["items"]?.list.first)
+            #expect(item["body"] == .string(""))
+            #expect(item["sensitive"] == .bool(sensitive))
+            let warning = [outer, inner].filter { !$0.isEmpty }.joined(separator: "\n")
+            #expect(item["warning"] == .string(warning))
+            let filtered = try await server.client("bookmarks", ["query": .string("views")]).list()
+            #expect(filtered["items"] == .array([]))
+        }
+    }
+
     @Test func bookmarkChecksCurrentAndReadback() async throws {
         for operation in ["bookmark", "unbookmark"] {
             let initial = R.row(["bookmarked": .bool(operation != "bookmark")])
