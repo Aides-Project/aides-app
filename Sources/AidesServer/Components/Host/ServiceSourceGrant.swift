@@ -124,9 +124,9 @@ extension HostAccount {
         guard package.installation == installation, package.generation != nil, entry == declaration,
               !ComponentServiceSource.reserves(endpoint) else { throw ComponentAdapterError.denied }
         if EcosystemOAuthReview.requiresReview(entry) {
-            guard method == "oauth", endpoint == nil, !privateNetwork,
+            guard method == "oauth", !privateNetwork,
                   let provider = OAuthCoordinator.current.profile(origin:origin,declaration:entry),
-                  provider.id == entry, let review = provider.ecosystem,
+                  provider.id == entry, let review = provider.ecosystem, review.endpoint == endpoint,
                   review.permits(id:entry,origin:origin,declaration:declaration,scopes:provider.scopes),
                   review.trusts(provider,package:package,installation:installation)
             else { throw ComponentAdapterError.denied }
@@ -200,7 +200,8 @@ extension HostAccount {
         guard let live = state.components.connections[id], live["generation"]?.uuid == generation,
               (try? state.requireActiveConnection(id)) != nil, (try? validateOwner(in:state)) != nil,
               (try? validateAuthorization(in:state)) != nil, !expired else { return .object(fields) }
-        let manual = ComponentServiceSource.source(entry).flatMap {
+        let manual = method == "oauth" && EcosystemOAuthReview.requiresReview(entry) ? nil :
+            ComponentServiceSource.source(entry).flatMap {
             try? ServiceSourceGrant(source:$0,component:package.manifest.id,definition:body)
         }
         let standard = Self.referencesStandard(body) ? state.oauthIdentity(entry)?.profile : nil

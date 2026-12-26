@@ -52,6 +52,7 @@ struct OAuthProvider: Sendable {
     var profileEpoch: Int? { service?.epoch }
     /// These interactive flows can start without a user-supplied identifier.
     var verifiesIdentity: Bool { standard != nil || mcp != nil || identityNamespace != nil }
+    private var onlineShop: Bool { id == "shopify" && ecosystem?.family == .relay }
     private var trakt: Bool { standard?.native == true && id == "trakt" }
     private var nativeRefreshLifetime: Int? {
         guard standard?.native == true else { return nil }
@@ -167,9 +168,10 @@ struct OAuthProvider: Sendable {
     }
 
     private func permissions(_ account: HostAccount, cleanup: Bool = false) throws -> Set<String> {
-        guard account.origin == origin, account.declaration == declaration, account.method == "oauth",
+        guard cleanup || ecosystem?.current != false,
+              account.origin == origin, account.declaration == declaration, account.method == "oauth",
               account.scopes.isSubset(of:scopes),
-              mcp?.matches(account) ?? (account.endpoint == nil && !account.privateNetwork)
+              mcp?.matches(account) ?? (account.endpoint == ecosystem?.endpoint && !account.privateNetwork)
         else { throw ComponentAdapterError.denied }
         if let purpose = GoogleDrivePurpose(rawValue:id) {
             guard account.entry == id, purpose.origin == origin else { throw ComponentAdapterError.denied }
@@ -255,7 +257,10 @@ struct OAuthProvider: Sendable {
         guard let stored = secret.oauth,
               let actual = try? registration(stored.client,account:account,preserving:stored), actual == stored
         else { return false }
-        if standard?.minimumCapability == 2 || ecosystem != nil {
+        if onlineShop {
+            guard secret.refresh == nil, let expiry = secret.expiresAt,
+                  expiry <= Int(Date.now.timeIntervalSince1970) + 86_400 else { return false }
+        } else if standard?.minimumCapability == 2 || ecosystem != nil {
             guard let refresh = secret.refresh, refresh != secret.access, secret.expiresAt != nil,
                   (try? HostAccount.validate(refresh,limit:32768)) != nil else { return false }
         }
@@ -400,7 +405,7 @@ struct OAuthProvider: Sendable {
             fields["code_verifier"] = callback.verifier
             fields["redirect_uri"] = callback.redirect
         case .refresh(let old):
-            guard matchesSubject(registration,account:account) else { throw ComponentAdapterError.denied }
+            guard !onlineShop, matchesSubject(registration,account:account) else { throw ComponentAdapterError.denied }
             if nativeRefreshLifetime != nil {
                 guard let expiry = registration.refreshExpiresAt, expiry > Int(Date.now.timeIntervalSince1970)
                 else { throw ComponentAdapterError.denied }
@@ -476,7 +481,9 @@ struct OAuthProvider: Sendable {
             }
             if service != nil || ecosystem != nil, access == old { throw ComponentAdapterError.denied }
         }
-        if service != nil || ecosystem != nil {
+        if onlineShop {
+            guard duration <= 86_400, body["refresh_token"] == nil else { throw ComponentAdapterError.denied }
+        } else if service != nil || ecosystem != nil {
             guard let refresh, refresh != access else { throw ComponentAdapterError.denied }
         }
         guard body["refresh_token"] == nil || refresh != nil else { throw ComponentAdapterError.denied }

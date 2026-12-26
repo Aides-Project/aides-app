@@ -4,7 +4,7 @@ import Foundation
 /// Pins an audited native client to one connector and one official package.
 /// Reviews come only from the host build, never the package or login request.
 struct EcosystemOAuthReview: Sendable, Equatable {
-    enum Family: String, Sendable { case google, microsoft }
+    enum Family: String, CaseIterable, Sendable { case google, microsoft, relay }
 
     let family: Family
     let component: String
@@ -12,9 +12,12 @@ struct EcosystemOAuthReview: Sendable, Equatable {
     let scopeMap: [String:String]
     let requiredScopes: Set<String>
     let reviewID: String
+    let endpoint: String?
+    let expiresAt: Date?
+    var current: Bool { expiresAt.map { $0 > .now } ?? true }
 
     static var installed: [OAuthProvider] {
-        let all = EcosystemGoogleOAuth.installed + EcosystemGraphOAuth.installed
+        let all = EcosystemGoogleOAuth.installed + EcosystemGraphOAuth.installed + GroupOAuthRelay.installed
         // Distinct product grants cannot share a public desktop registration.
         let clients = Dictionary(grouping:all.compactMap(\.registeredClientID),by:{ $0 })
         return all.filter {
@@ -24,7 +27,17 @@ struct EcosystemOAuthReview: Sendable, Equatable {
     }
 
     init(family: Family, component: String, repositoryID: Int, scopeMap: [String:String],
-         requiredScopes: Set<String> = [], reviewID: String) throws {
+         requiredScopes: Set<String> = [], reviewID: String, endpoint: String? = nil, expiresAt: Date? = nil) throws {
+        guard (family == .relay) == (expiresAt != nil),
+              expiresAt.map({ $0 > Date.now && $0.timeIntervalSince1970.isFinite }) != false
+        else { throw ComponentAdapterError.invalid }
+        self.expiresAt = expiresAt
+        if family == .relay && component == "shopify" {
+            guard let endpoint,
+                  endpoint.wholeMatch(of:#/https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com/#) != nil
+            else { throw ComponentAdapterError.invalid }
+        } else if endpoint != nil { throw ComponentAdapterError.invalid }
+        self.endpoint = endpoint
         try HostAccount.validate(reviewID,limit:256)
         let external = Set(scopeMap.values).union(requiredScopes)
         guard PackageContract.validID(component), repositoryID > 0, (1...128).contains(scopeMap.count),
@@ -46,13 +59,14 @@ struct EcosystemOAuthReview: Sendable, Equatable {
         switch family {
         case .google:
             return EcosystemGoogleOAuth.Product.reviewed(entry)?.component
+        case .relay: return ReviewedRelay.Product(rawValue:entry)?.component
         case .microsoft:
             return ["outlookcalendar":"calendar","mstodo":"tasks","onenote":"notes"][entry]
         }
     }
 
     static func requiresReview(_ entry: String) -> Bool {
-        product(entry,family:.google) != nil || product(entry,family:.microsoft) != nil
+        Family.allCases.contains { product(entry,family:$0) != nil }
     }
 
     static func acceptsGraph(entry: String, declaration: String, origin: String) -> Bool {
@@ -60,11 +74,15 @@ struct EcosystemOAuthReview: Sendable, Equatable {
     }
 
     func permits(id: String, origin: String, declaration: String, scopes: Set<String>) -> Bool {
-        guard id == declaration, Self.product(id,family:family) == component,
+        guard current, id == declaration, Self.product(id,family:family) == component,
               Set(scopeMap.keys) == scopes else { return false }
         switch family {
+        case .relay:
+            return reviewID.hasPrefix(id + ".") && ReviewedRelay.Product(rawValue:id)?.origin == origin
         case .microsoft: return Self.acceptsGraph(entry:id,declaration:declaration,origin:origin)
         case .google:
+            if ["blogger","googlehealth","searchconsole","searchconsoleagent","ga4","ga4agent"].contains(id),
+               !reviewID.hasPrefix(id + ".") { return false }
             return origin == EcosystemGoogleOAuth.Product.reviewed(id)?.origin(agent:id.hasSuffix("agent"))
         }
     }
@@ -75,12 +93,17 @@ struct EcosystemOAuthReview: Sendable, Equatable {
     }
 
     func digest() throws -> String {
-        try TaskBasis.fingerprint([family.rawValue,component,String(repositoryID),reviewID,
-                                   TaskBasis.fingerprint(scopeMap),requiredScopes.sorted().joined(separator:" ")])
+        var fields = [family.rawValue,component,String(repositoryID),reviewID,
+                      try TaskBasis.fingerprint(scopeMap),requiredScopes.sorted().joined(separator:" ")]
+        // Preserve existing grants. A tenant-specific client also binds the
+        // exact reviewed host across browser return, refresh and withdrawal.
+        if let endpoint { fields.append(endpoint) }
+        if let expiresAt { fields.append(String(expiresAt.timeIntervalSince1970)) }
+        return try TaskBasis.fingerprint(fields)
     }
 
     func trusts(_ provider: OAuthProvider, package: InstalledComponent, installation: UUID) -> Bool {
-        guard provider.ecosystem == self,
+        guard current, provider.ecosystem == self,
               package.installation == installation, package.generation != nil,
               package.manifest.id == component, let source = package.github, source.official,
               source.repository == "Aides-Project/comp-" + component, source.repositoryID == repositoryID,
@@ -97,7 +120,7 @@ struct EcosystemOAuthReview: Sendable, Equatable {
     }
 
     func requireCurrent(_ provider: OAuthProvider, account: HostAccount, in state: ServerState) throws {
-        guard account.method == "oauth", account.endpoint == nil, !account.privateNetwork,
+        guard account.method == "oauth", account.endpoint == endpoint, !account.privateNetwork,
               account.entry == provider.id, account.declaration == provider.declaration,
               account.origin == provider.origin, let package = state.installed?[account.installation.uuidString],
               trusts(provider,package:package,installation:account.installation)
