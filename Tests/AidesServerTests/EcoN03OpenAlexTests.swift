@@ -89,3 +89,35 @@ struct EcoN03OpenAlexTests {
         }
     }
 }
+
+extension EcoN03OpenAlexTests {
+    @Test func keyedContinuationDoesNotRewindAfterInterruption() async throws {
+        let api = OpenAlex { _, query in
+            if query.contains(.init(name:"cursor", value:"*")) {
+                return response(#"{"meta":{"count":10,"next_cursor":"abc1=="},"results":[{"id":"https://openalex.org/W1","title":"Synthetic","publication_date":"2026-01-01"}]}"#)
+            }
+            #expect(query.contains(.init(name:"cursor", value:"abc1==")))
+            throw ServiceTransportError.timeout
+        }
+        let page = try await api.run(.object(["query": .string("graph")]), operation: "cursor", compact: true)
+        let cursor = try #require(page["coverage"]?.list.first?["next"])
+        #expect(page["status"] == .string("partial"))
+        #expect(page["items"]?.list.first?["record"] == nil)
+        await #expect(throws: ServiceTransportError.timeout) {
+            try await api.run(.object(["query": .string("graph"), "cursor":cursor]), operation:"cursor")
+        }
+    }
+
+    @Test func omitBrokenLocationsAndMarkPartialUnicodeTitles() async throws {
+        let title = String(repeating: "测", count: 300)
+        let api = OpenAlex { _, _ in
+            response("{\"meta\":{\"count\":1},\"results\":[{\"id\":\"https://openalex.org/W1\",\"title\":\"\(title)\",\"doi\":\"10.5555/../foo\",\"publication_date\":\"2025-12-10\"}]}")
+        }
+        let output = try await api.run(.object(["query":.string("test")]), operation:"works")
+        let row = try #require(output["items"]?.list.first)
+        #expect(output["status"] == .string("partial"))
+        #expect(row["doi"] == nil)
+        #expect(row["title"]?.text.contains("�") == false)
+        #expect(row["title"]?.text.hasSuffix("…") == true)
+    }
+}
