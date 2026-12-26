@@ -19,7 +19,7 @@ struct ChatCardProjection {
         guard (1...12).contains(fields.count), fields.count == Set(fields).count else {
             throw ComponentAdapterError.invalid
         }
-        partial = ["partial","truncated","hasMore"].contains { result[$0] == .bool(true) }
+        partial = ["partial","truncated","hasMore","more"].contains { result[$0] == .bool(true) }
             || (result["total"]?.intValue ?? 0) > (result["items"]?.arrayValue?.count ?? Int.max)
             || result["next"]?.stringValue?.isEmpty == false
         var output = schema

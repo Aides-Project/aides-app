@@ -108,6 +108,7 @@ actor AgentRuntime {
                     state.context.finalCoverage = (policy.claim.run.id, coverage.verified, coverage.missing)
                     try state.completeReply(policy.claim, model: model, result: result, trace: saved, prepared: prepared)
                 }
+                await gateway.store.scheduleChatCardExpiry(policy.claim.run.id)
             } catch {
                 // Account for a known model result without committing its text to a superseding attempt.
                 if error is ObsoleteAttempt || error is ApprovalExpired || error is CancellationError {

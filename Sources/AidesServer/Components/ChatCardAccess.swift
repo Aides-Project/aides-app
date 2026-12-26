@@ -129,3 +129,25 @@ extension ServerState {
         }
     }
 }
+
+extension StateStore where State == ServerState {
+    /// No result data is captured by this task. Revocation can drop the rows
+    /// earlier; expiry is still checked on every read, even if cleanup fails.
+    func scheduleChatCardExpiry(_ task: UUID) {
+        let deadlines = Set(snapshot().context.chatCards[task]?.compactMap(\.expires) ?? [])
+        for deadline in deadlines {
+            Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(max(0, min(300, deadline.timeIntervalSinceNow)))) }
+                catch { return }
+                guard let self, await self.snapshot().context.chatCards[task]?.contains(where: { $0.expires == deadline }) == true
+                else { return }
+                try? await self.update { state in
+                    state.context.chatCards[task]?.removeAll { $0.expires == deadline }
+                    if state.context.chatCards[task]?.isEmpty == true { state.context.chatCards[task] = nil }
+                    state.context.replyRevision = nil
+                    state.revise()
+                }
+            }
+        }
+    }
+}

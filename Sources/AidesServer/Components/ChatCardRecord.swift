@@ -24,6 +24,7 @@ struct ChatCardRecord: Codable, Sendable {
     let records: [Row?]
     let declaration: String
     let pageGrant: String?
+    let targetGrant: String?
     let receipt: UUID?
     let authorizedBy: [UUID]
     let seal: String
@@ -98,19 +99,33 @@ struct ChatCardRecord: Codable, Sendable {
                 if summary.mode == "temporary", required != ["connector:" + binding.entry] {
                     return (entry.entry, summary, nil)
                 }
-                guard required == ["connector:" + binding.entry], let basis = request.basis else { throw denied }
-                let candidates = (state.bindings ?? []).filter { candidate in
-                    candidate.kind == kind && candidate.component == binding.component &&
-                    candidate.area == binding.area && candidate.entry == entry.id &&
-                    (candidate.projects.isEmpty || candidate.projects.contains(where: { $0 == request.scope.projectID })) &&
-                    candidate.generation != nil && basis.allows(candidate, package: package) &&
-                    (try? state.activeBinding(candidate.id)) != nil &&
-                    (try? state.pageConnector(candidate).id) == binding.id
-                }
+                guard required == ["connector:" + binding.entry] else { throw denied }
+                let candidates = pages(in: state, request: request, kind: kind, entry: entry.id)
                 guard candidates.count <= 1 else { throw denied }
                 if let candidate = candidates.first { return (entry.entry, summary, candidate) }
             }
             throw denied
+        }
+
+        private func pages(in state: ServerState, request: ContextRequest, kind: EntryKind,
+                           entry: String) -> [ComponentBinding] {
+            guard let basis = request.basis else { return [] }
+            return (state.bindings ?? []).filter { candidate in
+                candidate.kind == kind && candidate.component == binding.component &&
+                candidate.area == binding.area && candidate.entry == entry &&
+                (candidate.projects.isEmpty || candidate.projects.contains(where: { $0 == request.scope.projectID })) &&
+                candidate.generation != nil && basis.allows(candidate, package: package) &&
+                (try? state.activeBinding(candidate.id)) != nil &&
+                (try? state.pageConnector(candidate).id) == binding.id
+            }
+        }
+
+        func target(of page: ComponentBinding?, in state: ServerState, request: ContextRequest) -> ComponentBinding? {
+            guard let page else { return nil }
+            if page.kind == .view { return page }
+            guard page.kind == .widget, let target = package.definition(page)?["target"]?.stringValue else { return nil }
+            let matches = pages(in: state, request: request, kind: .view, entry: target)
+            return matches.count == 1 ? matches.first : nil
         }
 
         var collection: CJ? {
@@ -152,7 +167,8 @@ struct ChatCardRecord: Codable, Sendable {
             guard end > .now else { throw denied }
             expiry = end
         }
-        let page = match.page.flatMap { $0.kind == .view && match.summary.mode == "summary" ? $0.id : nil }
+        let target = match.summary.mode == "summary" ? grant.target(of: match.page, in: state, request: request) : nil
+        let page = target?.id
         var action: String?
         if let ref = match.summary.action, page != nil, grant.collection != nil, !temporary,
            let name = grant.package.definitions?[match.path]?["actions"]?.list.first(where: {
@@ -178,6 +194,7 @@ struct ChatCardRecord: Codable, Sendable {
         self.records = rows
         self.declaration = match.path
         self.pageGrant = try match.page.map { try state.pageGrant($0, grant.binding) }
+        self.targetGrant = try target.map { try state.pageGrant($0, grant.binding) }
         self.stamp = grant.stamp
         self.receipt = receipt
         self.authorizedBy = reviewers
@@ -198,9 +215,11 @@ struct ChatCardRecord: Codable, Sendable {
         guard grant.package.installation == card.installation, stamp == grant.stamp,
               revision == grant.operation.revision else { throw denied }
         let match = try grant.match(in: state, request: request, entryPath: declaration)
+        let target = match.summary.mode == "summary" ? grant.target(of: match.page, in: state, request: request) : nil
         guard card.fields == match.summary.fields, card.layout == match.summary.layout,
               pageGrant == (try match.page.map { try state.pageGrant($0, grant.binding) }),
-              card.page == nil || card.page == match.page?.id,
+              targetGrant == (try target.map { try state.pageGrant($0, grant.binding) }),
+              card.page == target?.id,
               card.action == nil || card.action == match.summary.action else { throw denied }
         for reviewer in authorizedBy { try state.requirePairedDevice(reviewer) }
         if ContentUse.privateTurn(grant.execution) {
