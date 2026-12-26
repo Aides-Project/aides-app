@@ -119,6 +119,7 @@ struct ChatProjectEditReview: View {
                     .desktopCodeFont()
                 Spacer()
                 Button(L10n.text("View diff…")) { expanded = item }
+                    .accessibilityIdentifier("project-edits-diff-" + item.id.uuidString)
                     .accessibilityLabel(L10n.text("View diff for \(item.name)"))
             }
             if item.before == "" || item.after == "" {
@@ -247,6 +248,7 @@ private struct ProjectEditDifference: View {
                     NSPasteboard.general.setString(text, forType: .string)
                 }
                 Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("project-edits-close-diff")
             }
             DisclosureGroup(L10n.text("Content digests · SHA-256")) {
                 Text(verbatim: (item.beforeDigest ?? "—") + " → " + (item.afterDigest ?? "—"))
