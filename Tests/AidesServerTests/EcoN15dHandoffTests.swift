@@ -43,6 +43,8 @@ struct EcoN15dHandoffTests {
             "hostCapabilities":HostCapability.advertisement])
         try await activate(fixture, try install.identifier("installation"), in:travel.id)
         try await activate(fixture, fixture.installation, in:fixture.area)
+        // A second same-name calendar in Travel must never replace the owner.
+        try await activate(fixture, fixture.installation, in:travel.id)
         let before = await store.snapshot()
         let binding = try #require(before.bindings?.first { $0.area == travel.id && $0.kind == .connector && $0.entry == "itinerary" })
         let plans = try #require(before.components.datasets.values.first {
@@ -65,6 +67,27 @@ struct EcoN15dHandoffTests {
             state.components.datasets[plans]?.records["items"] = [departure]
             state.revise()
         }
+        let active = await store.snapshot()
+        let page = try #require(active.bindings?.first { $0.area == travel.id && $0.kind == .view && $0.entry == "itinerary" })
+        let local = try #require(active.bindings?.first { $0.area == travel.id && $0.kind == .connector && $0.entry == "calendar" })
+        let foreign = try #require(active.bindings?.first { $0.area == fixture.area && $0.kind == .connector && $0.entry == "calendar" })
+        let localSet = try #require(active.components.datasets.values.first {
+            $0.area == travel.id && $0.definition["id"] == .string("calendar")
+        })
+        let proposal = CalendarHandoff(departure:event,revision:localSet.revision)
+        func pin(_ state:ServerState, _ destination:ComponentBinding, _ input:CJ) throws -> String {
+            try TravelCalendarHandoff.localPin(travel:binding,calendar:destination,page:page,input:input,state:state)
+        }
+        let grant = try pin(active,local,proposal.commit)
+        #expect(!grant.isEmpty)
+        #expect(throws: (any Error).self) { try pin(active,foreign,proposal.commit) }
+        var tampered = try #require(event.record.objectValue)
+        tampered["title"] = .string("SECRET-410")
+        let edit = CJ.object(["revision":.int(localSet.revision),"records":.array([.object(tampered)])])
+        #expect(throws: (any Error).self) { try pin(active,local,edit) }
+        var lost = active
+        lost.components.datasets[plans]?.records["items"] = []
+        #expect(throws: (any Error).self) { try pin(lost,local,proposal.commit) }
         let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: .init())
         func run(_ claim:ClaimedReply) async -> WorkStatus {
@@ -102,6 +125,7 @@ struct EcoN15dHandoffTests {
             let events = result.components.datasets[target]?.records["events"] ?? []
             #expect(events.count == (allow ? 1 : 0))
             if allow { #expect(events.first?["id"] == event.record["id"]) }
+            #expect(result.components.datasets[localSet.id]?.revision == localSet.revision)
             #expect(result.context.calls.isEmpty)
         }
     }
