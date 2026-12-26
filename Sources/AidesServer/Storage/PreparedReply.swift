@@ -83,7 +83,7 @@ extension ServerState {
         let files = ArtifactFiles(directory: workspace)
         var objects: [PreparedArtifact] = []
         var remaining = MessagePresentationLimits.maxFileBytes
-        let presentation = proposal.materialize { block in
+        func resolveBlock(_ block: PresentationProposal.Block) -> MessageBlock? {
             guard !Task.isCancelled else { return nil }
             switch block.kind {
             case "table": return plan.trace.restricted ? nil : MessageBlock.proposedTable(block)
@@ -102,7 +102,16 @@ extension ServerState {
             default: return projection.resolve(block)
             }
         }
-        let blocks = presentation?.blocks ?? []
+        let presentation = proposal.materialize(resolveBlock)
+        var blocks = presentation?.blocks ?? []
+        if proposal.blocks.isEmpty, context.requests[id]?.selection?.canvasSummary == nil,
+           proposal.text.utf8.elementsEqual(result.output.text.utf8) {
+            // A plain answer cannot suggest a path, issue a command, select a
+            // source or provide a value. A failed proposal is never repaired
+            // by quietly constructing an attachment from its fallback.
+            let verified = projection.requestedAttachments(plan).compactMap(resolveBlock)
+            if !verified.isEmpty { blocks = [Self.summaryBlock(proposal.text)] + verified }
+        }
         let citations = projection.remaining(excluding: blocks)
         guard !blocks.isEmpty || !citations.isEmpty else { return prepared() }
         let rich = blocks.isEmpty ? [Self.summaryBlock(proposal.text)] : blocks

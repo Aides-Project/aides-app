@@ -165,6 +165,36 @@ struct TrustedReplyProjection: Sendable {
         }
     }
 
+    /// A plain-text answer can still carry a requested chart or export.
+    /// Never inspect the reply for instructions. Require one complete source,
+    /// no unresolved lookups and the same per-turn negotiation as a proposal.
+    func requestedAttachments(_ plan: ContextPlan) -> [PresentationProposal.Block] {
+        guard canvasInput == nil, plan.canvasInput == nil, let offer, plan.presentationOffer?.header == offer.header,
+              plan.coverage.missing == 0, let item = sources.first, let origin = item.origin,
+              Set(sources.map(\.key)) == offer.sources,
+              sources.allSatisfy({ $0.origin == origin && $0.table != nil }) else { return [] }
+        var requests = [PresentationProposal.Block]()
+        if offer.kinds.contains("chart") {
+            let question = plan.input.currentMessage.text.lowercased()
+            let names = [
+                ("line", #"折线图|趋势图|\b(?:line|trend) (?:chart|graph|plot)\b"#),
+                ("area", #"面积图|\barea (?:chart|graph|plot)\b"#),
+                ("bar", #"柱状图|柱形图|条形图|\b(?:bar|column) (?:chart|graph|plot)\b"#),
+                ("pie", #"饼图|饼状图|\bpie chart\b"#),
+                ("donut", #"环形图|\b(?:donut|doughnut) chart\b"#)
+            ]
+            let charts = names.filter { question.range(of: $0.1, options: .regularExpression) != nil }
+            if charts.count == 1, let kind = charts.first?.0 {
+                requests.append(.init(id: "source-chart", kind: "chart", fallback: "Chart",
+                                     payload: .object(["kind": .string(kind)]), source: item.key))
+            }
+        }
+        if exportRequested {
+            requests.append(.init(id: "source-file", kind: "file", fallback: "CSV", source: item.key))
+        }
+        return requests
+    }
+
     func fallback(_ block: PresentationProposal.Block) -> String? {
         guard allowed(block)?.table != nil else { return nil }
         switch block.kind {

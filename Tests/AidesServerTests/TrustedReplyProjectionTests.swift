@@ -192,3 +192,34 @@ extension TrustedReplyProjectionTests {
         #expect(partial.attachment(file) == nil)
     }
 }
+
+extension TrustedReplyProjectionTests {
+    @Test func plainReplyProjectsOnlyRequestedOutputsFromUniqueHostData() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root, question: "给我折线图，并导出 CSV", file: "Daily.csv",
+                                  contents: "day,count\nMonday,5\nTuesday,8", chooseBoth: true)
+        var turn = try await f.session()
+        var plan = try turn.plan(.reply, model: f.model)
+        plan.selectPresentation(for: f.model)
+        let claim = try claim(f)
+        let answer = "周二比周一多 3。"
+        for (raw, expected) in [(answer, ["markdown","chart","file","citation"]),
+                                ("AIDES-PRESENTATION/1 stale\n{}", ["markdown","citation"])] {
+            let result = CallResult(id: UUID(), output: .init(text: raw, inputTokens: 8, outputTokens: 5))
+            var state = f.state
+            try state.reserveCall(result.id, for: claim, purpose: .reply, modelID: f.model.id)
+            state.context.calls[result.id]?.dispatchedAt = .now
+            let prepared = state.prepareReply(claim: claim, result: result, plan: plan, workspace: root)
+            defer { withExtendedLifetime(prepared) {} }
+            try state.completeReply(claim, model: f.model, result: result, trace: plan.trace, prepared: prepared)
+            let blocks = try #require(state.app.chats[0].messages.last?.presentation?.blocks)
+            #expect(blocks.map(\.kind) == expected)
+            if raw == answer {
+                #expect(blocks.first?.text == answer && state.artifacts.count == 2)
+            } else {
+                #expect(state.artifacts.isEmpty)
+            }
+        }
+    }
+}
