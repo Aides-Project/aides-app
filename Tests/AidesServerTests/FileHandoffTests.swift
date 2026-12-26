@@ -121,6 +121,11 @@ struct FileHandoffTests {
         let delivered = await store.snapshot()
         #expect(delivered.agentReceipts(origin.run.id).isEmpty)
         #expect(try Data(contentsOf: before) == bytes)
+        if mode == "wrongDevice" {
+            #expect(delivered.handoffs?.records.isEmpty != false)
+            #expect(try await store.claimQueuedReply() == nil)
+            return
+        }
         let handoff = try #require(delivered.handoffs?.records.values.first)
         let task = handoff.targetTaskID
         #expect(handoff.sourceTaskID == origin.run.id && handoff.targetAreaID == owner.id)
@@ -128,7 +133,7 @@ struct FileHandoffTests {
         let target = try #require(try await store.claimQueuedReply())
         #expect(target.run.id == task)
         let first = try await AreaHandoffExecution.run(target, gateway: gateway, registry: registry)
-        if ["differentRoot", "readOnly", "wrongDevice"].contains(mode) {
+        if ["differentRoot", "readOnly"].contains(mode) {
             #expect(first == .failed)
             #expect(await store.snapshot().agentReceipts(task).isEmpty)
             #expect(try Data(contentsOf: before) == bytes)

@@ -45,6 +45,12 @@ struct AreaHandoffProposal: Codable, Equatable, Sendable {
         }
         try state.validateHandoffSource(source, for: pin)
         if case .markRead = action, !ExternalWorkspaceAdapter.isMail(source) { throw Issue.target }
+        if case .rename = action {
+            let file = try WorkspaceFileGrant.resolve(source, in: state)
+            guard file.provider == .host,
+                  pin.deviceTurn?.target == nil || pin.deviceTurn?.target == file.target
+            else { throw Issue.target }
+        }
         let input = try claim.run.acceptedInput(in: chat, request: pin).message
         try CloudBoundary.validate(input.text, local: model.kind.isLocal)
         guard let intent = try AreaHandoffIntent.parse(input.text, areas: state.app.areas),
