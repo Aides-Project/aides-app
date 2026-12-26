@@ -269,8 +269,19 @@ private extension OAuthLoopbackReceiver {
                       !GoogleOfficeFile.allCases.contains(where:{ $0.callback == path }),
                       !["/oauth/googledrive-picker","/oauth/googledriveagent-picker"].contains(path),
                       path.dropFirst(7).wholeMatch(of: /[a-z][a-z0-9-]{0,62}/) != nil,
-                      issuer == nil || issuer == "https://\(host)" || reviewedMCP != nil
+                      issuer == nil || issuer == "https://\(host)" || reviewedMCP != nil ||
+                        ReviewedRelay.Product(rawValue: String(path.dropFirst(7))) != nil
                 else { throw Failure.invalidRequest }
+                if let product = ReviewedRelay.Product(rawValue: String(path.dropFirst(7))) {
+                    // The relay issuer includes a product and review revision.
+                    // Allow that exact path only for a current local registration.
+                    guard reviewedMCP == nil,
+                          let relay = ReviewedRelay.installed.first(where: { $0.product == product }),
+                          relay.current(), issuer == relay.issuer, fields["client_id"] == relay.clientID,
+                          url.absoluteString.hasPrefix(relay.issuer + "/authorize?") else {
+                        throw Failure.invalidRequest
+                    }
+                }
                 // A reviewed MCP instance can include a port and tenant path.
                 // Bind both its audience and the issuer used for callback checks.
                 if let reviewedMCP {
