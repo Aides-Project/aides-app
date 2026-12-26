@@ -112,6 +112,9 @@ enum ServiceCommand: Sendable {
                 guard ["/2/files/list_folder", "/2/files/list_folder/continue", "/2/files/get_metadata",
                        "/2/files/search_v2", "/2/files/search/continue_v2", "/2/files/list_revisions"]
                     .contains(resource) else { throw denied }
+            case ("googlecalendar", "www.googleapis.com"):
+                guard action == "read", endpoint.scheme == "https", !endpoint.privateNetwork,
+                      resource == "/calendar/v3/freeBusy", path == ["freeBusy"] else { throw denied }
             case ("airtable", "api.airtable.com"):
                 guard resource.wholeMatch(of: /\/v0\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/listRecords/) != nil else { throw denied }
             case ("immich", _):
