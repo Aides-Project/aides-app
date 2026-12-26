@@ -34,7 +34,7 @@ enum ComponentActivationCopy {
         let kind = row.text("kind")
         let entry = item["manifest"]?.items(kind + "s").first { $0["id"] == row["entry"] }
         let label = L10n.lookup(kind == "view" ? "Page" : kind.capitalized)
-        return label + " · " + (entry.map { item.displayName(kind, $0) } ?? row.text("entry"))
+        return label + " · " + (entry.map { kind == "connector" ? item.sourceTitle($0) : item.displayName(kind, $0) } ?? row.text("entry"))
     }
 
     static func effects(_ rows: [ComponentJSON]) -> String {

@@ -5,7 +5,7 @@ import Foundation
 /// an online catalog entry establishes access to an installation.
 @MainActor
 enum CenterAreaStatus: Equatable {
-    case unknown, notAdded, paused, unconfigured, account, resource, missingStorage, pending, review, available, unavailable, disabled
+    case unknown, notAdded, paused, unconfigured, account, resource, missingStorage, pending, review, available, partial, unavailable, disabled
 
     var label: String {
         switch self {
@@ -18,6 +18,7 @@ enum CenterAreaStatus: Equatable {
         case .missingStorage: ccText("Workspace data not linked · Repair setup", "工作区数据未绑定，请修复设置")
         case .pending: ccText("Awaiting approval", "待审批")
         case .review: L10n.text("Review required")
+        case .partial: ccText("Some sources need attention", "部分来源需处理")
         case .available: ccText("Available", "可使用")
         case .unavailable: L10n.text("Unavailable")
         case .disabled: ccText("Disabled", "已停用")
@@ -57,8 +58,22 @@ enum CenterAreaStatus: Equatable {
         let grants = client.bindings.filter { $0.text("installation") == row.fieldID }
         guard !grants.isEmpty else { return .unconfigured }
         let statuses = grants.map { bindingStatus($0, package: row, client: client, pending: pending) }
+        // Keep approvals actionable. Report partial coverage only across
+        // different service connectors, never from an unrelated ready page.
+        if statuses.contains(.pending) { return .pending }
+        let services = row.serviceEntries
+        if services.count > 1 {
+            var working = Set<String>(), blocked = Set<String>()
+            for (grant, status) in zip(grants, statuses) where grant.text("kind") == "connector" {
+                let id = grant.text("entry")
+                guard services.contains(id) else { continue }
+                if status == .available { working.insert(id) }
+                else if status != .disabled { blocked.insert(id) }
+            }
+            if working.contains(where: { !blocked.subtracting([$0]).isEmpty }) { return .partial }
+        }
         // A working connector is no evidence that a dependent view is ready.
-        for state in [Self.pending, .account, .resource, .missingStorage, .review, .unknown, .unavailable, .available] {
+        for state in [Self.account, .resource, .missingStorage, .review, .unknown, .unavailable, .available] {
             if statuses.contains(state) { return state }
         }
         return .disabled

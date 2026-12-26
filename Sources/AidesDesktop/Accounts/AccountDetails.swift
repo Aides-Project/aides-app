@@ -119,7 +119,8 @@ struct AccountDetails: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: connection.name + (duplicate ? " · " + connection.id.accountTag : ""))
-                            Text(verbatim: connection.accessLabel).desktopUIFont(.callout).foregroundStyle(.secondary)
+                            Text(verbatim: [connectionPurpose(connection), connection.accessLabel].joined(separator: " · "))
+                                .desktopUIFont(.callout).foregroundStyle(.secondary)
                         }
                         .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
@@ -149,7 +150,7 @@ struct AccountDetails: View {
         guard let item = client.installations.first(where: { $0.fieldID == row.installation.uuidString }),
               let entry = item["manifest"]?.items("connectors").first(where: { $0.fieldID == row.entry })
         else { return row.entry }
-        return item.displayName("connector", entry)
+        return item.sourceTitle(entry)
     }
 
     private func connectionDetail(_ connection: AccountConnectionSummary) -> some View {
