@@ -125,7 +125,8 @@ extension ServerState {
         if let serviceView, !serviceView.valid(in: self) { return }
         let ephemeral = serviceView != nil || row["driveView"] == .bool(true) || row["gmailView"] == .bool(true)
         let digest = ephemeral ? CJ.string(LocalImport.digest(bytes)) : nil
-        let expiry = min(Date.now.addingTimeInterval(300), serviceView?.grant.expiresAt ?? .distantFuture)
+        let expiry = min(Date.now.addingTimeInterval(300), serviceView?.pageDeadline(result) ?? .distantFuture)
+        guard expiry > .now else { return }
         context.pageResults[id] = PageDecisionResult(data: result, device: origin, expires: expiry,
                                                      privateDigest: digest, serviceView: serviceView)
     }

@@ -23,6 +23,7 @@ extension KeyedEncodingContainer {
 struct ContextRows: Sendable {
     var sealedBotInbox: Data?
     var botSchedule: BotSchedule?
+    var botPages = BotPageAccess()
     // Ephemeral coverage markers. These are never encoded as context rows.
     let commandOutputs = CommandOutputCache()
     var gitPreviews = [UUID:[String:GitChatPreview]]()
