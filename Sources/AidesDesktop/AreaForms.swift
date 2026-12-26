@@ -49,7 +49,7 @@ struct AreaDetailsFields: View {
             iconControls
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 4) { colors }.fixedSize()
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 27), spacing: 4)], spacing: 4) { colors }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: typography.controlHeight(27)), spacing: 4)], spacing: 4) { colors }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(L10n.text("Area color"))
@@ -102,14 +102,15 @@ struct AreaDetailsFields: View {
         let options = AreaIconCatalog.results(category: category, search: search, recent: recent)
         let searching = !search.trimmed.isEmpty
         let compact = options.count <= columns * 2
+        let pitch = typography.controlHeight(39)
         return ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 33), spacing: 6)], alignment: .leading, spacing: 6) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: typography.controlHeight(33)), spacing: 6)], alignment: .leading, spacing: 6) {
                 ForEach(options) { option in
                     let selected = icon == option.id
                     Button { icon = option.id } label: {
                         Image(systemName: option.id.rawValue)
                             .desktopUIFont(.body)
-                            .frame(width: 33, height: 32)
+                            .frame(width: typography.controlHeight(33), height: typography.controlHeight(32))
                             .foregroundStyle(selected ? palette.selection.foreground : palette.text.color)
                             .background(selected ? palette.selection.background : .clear, in: .rect(cornerRadius: 6))
                             .contentShape(.rect)
@@ -126,8 +127,9 @@ struct AreaDetailsFields: View {
         }
         .scrollPosition(id: searching ? $filtered : $browsing, anchor: .top)
         .onChange(of: search) { filtered = nil }
-        .onGeometryChange(for: Int.self) { max(1, Int(($0.size.width - 2) / 39)) } action: { columns = $0 }
-        .frame(height: compact ? 78 : 154)
+        .onGeometryChange(for: Int.self) { max(1, Int(($0.size.width - 2) / pitch)) }
+            action: { columns = $0 }
+        .frame(height: typography.controlHeight(38) * (compact ? 2 : 4) + 2)
         .overlay {
             if options.isEmpty { Text(L10n.text("No matching icons")).foregroundStyle(palette.secondary.color) }
         }
@@ -138,7 +140,7 @@ struct AreaDetailsFields: View {
             Button { tint = option } label: {
                 Circle()
                     .fill(option.color)
-                    .frame(width: 18, height: 18)
+                    .frame(width: typography.controlHeight(18), height: typography.controlHeight(18))
                     .overlay {
                         if tint == option {
                             Image(systemName: "checkmark")
@@ -146,7 +148,7 @@ struct AreaDetailsFields: View {
                                 .foregroundStyle(palette.areaCheckmark(option).color)
                         }
                     }
-                    .frame(width: 27, height: 27)
+                    .frame(width: typography.controlHeight(27), height: typography.controlHeight(27))
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)

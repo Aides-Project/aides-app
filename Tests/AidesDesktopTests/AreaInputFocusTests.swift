@@ -180,13 +180,14 @@ struct AreaInputFocusTests {
         return matches + view.subviews.flatMap { views(type, in: $0) }
     }
 
-    private func withPanel<Content: View>(_ content: Content, test: (Panel, NSView) async throws -> Void) async throws {
+    private func withPanel<Content: View>(_ content: Content, language: AppLanguage = .simplifiedChinese,
+                                          test: (Panel, NSView) async throws -> Void) async throws {
         _ = NSApplication.shared
         let suite = "aides.tests.focus-panel." + UUID().uuidString
         let preferences = try #require(UserDefaults(suiteName: suite))
         defer { preferences.removePersistentDomain(forName: suite) }
         let localization = DesktopLocalization(preferences: preferences)
-        localization.language = .simplifiedChinese
+        localization.language = language
         try await DesktopLocalization.$shared.withValue(localization) {
             let host = NSHostingView(rootView: content.defaultAppStorage(preferences))
             let panel = Panel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
@@ -199,6 +200,62 @@ struct AreaInputFocusTests {
             panel.orderBack(nil)
             try await panel.settle()
             try await test(panel, host)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_AREA_APPEARANCE"] != nil))
+    func themedAreaNameAndIconControls() async throws {
+        let directory = try #require(ProcessInfo.processInfo.environment["AIDES_AREA_APPEARANCE"])
+        let destination = URL(fileURLWithPath: directory, isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        for theme in DesktopTheme.allCases {
+            for dark in [false, true] {
+                let typography = DesktopTypography(ui: dark ? 20 : 13)
+                // Run once per process language. AppKit can schedule redraws
+                // outside a test task's localization override.
+                let language = DesktopLocalization.shared.language.resolved
+                let draft = Draft()
+                draft.name = language == .simplifiedChinese ? "产品规划与季度目标" : "Design"
+                draft.icon = .briefcase
+                draft.tint = .indigo
+                let content = AreaDetailsFields(name: Bindable(draft).name, icon: Bindable(draft).icon,
+                    tint: Bindable(draft).tint, submitting: false, submitName: { draft.submissions += 1 }, showNameHint: true)
+                    .padding(22)
+                    .frame(width: dark ? 340 : 520, height: dark ? 600 : 440, alignment: .topLeading)
+                    .background(theme.palette(dark: dark).surface.color)
+                    .environment(\.desktopTypography, typography)
+                    .environment(\.desktopAccent, DesktopAccent(theme: theme))
+                    .environment(\.colorScheme, dark ? .dark : .light)
+                    .environment(\.locale, Locale(identifier: language.rawValue))
+                try await withPanel(content, language: language) { panel, host in
+                    panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                    try await panel.settle()
+                    @MainActor func snapshot(_ state: String) throws {
+                        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                        host.cacheDisplay(in: host.bounds, to: bitmap)
+                        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+                        let mode = dark ? "dark" : "light"
+                        let name = "\(theme.rawValue)-\(language.rawValue)-\(mode)-\(state).png"
+                        try png.write(to: destination.appendingPathComponent(name))
+                    }
+                    let category = try #require(views(DesktopPickerTrigger.self, in: host).first)
+                    let search = try #require(inputs(in: host).first)
+                    #expect(inputs(in: host).count == 1)
+                    #expect(category.accessibilityValue() as? String == L10n.lookup("All", language: language))
+                    try snapshot("locked")
+                    try await panel.click(pencil(host, inset: 22))
+                    let field = try activeName(host, search: search)
+                    #expect(field.stringValue == draft.name)
+                    for view in [category as NSView, search, field] {
+                        let rect = view.convert(view.bounds, to: host)
+                        #expect(!rect.isEmpty && host.bounds.contains(rect))
+                    }
+                    #expect(category.accessibilityValue() as? String == L10n.lookup("All", language: language))
+                    try snapshot("editing")
+                    try await panel.click(NSPoint(x: 8, y: 8))
+                    #expect(inputs(in: host).count == 1 && draft.submissions == 0)
+                }
+            }
         }
     }
 
@@ -333,7 +390,7 @@ struct AreaInputFocusTests {
         for _ in 0..<2 {
             let content = AreaDetailsFields(name: Bindable(draft).name, icon: .constant(.folder),
                 tint: .constant(.monochrome), submitting: false, submitName: { draft.submissions += 1 })
-                .padding(22).frame(width: 415)
+                .padding(22).frame(width: 415, height: 480, alignment: .topLeading)
             try await withPanel(content) { panel, host in
                 let search = try #require(inputs(in: host).first)
                 #expect(inputs(in: host).count == 1)
@@ -347,7 +404,10 @@ struct AreaInputFocusTests {
                 editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
                 try await panel.settle()
                 #expect(name.currentEditor() == nil && draft.name == "工作 Draft")
-                if panel.firstResponder is DesktopPickerTrigger {
+                // Depending on the user's keyboard navigation setting, Tab
+                // also visits the pencil and the category trigger.
+                for _ in 0..<2 where search.currentEditor() == nil {
+                    #expect(inputs(in: host).count == 1)
                     panel.selectNextKeyView(nil)
                     try await panel.settle()
                 }
@@ -380,7 +440,7 @@ struct AreaInputFocusTests {
                 let submit = try #require(submitField.currentEditor() as? NSTextView)
                 submit.doCommand(by: #selector(NSResponder.insertNewline(_:)))
                 try await panel.settle()
-                #expect(draft.submissions == start + 1)
+                #expect(draft.submissions == start + 1 && inputs(in: host).count == 1)
                 try await panel.click(edit)
                 _ = try activeName(host, search: search)
             }
