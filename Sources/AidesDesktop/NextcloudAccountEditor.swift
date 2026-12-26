@@ -39,7 +39,7 @@ struct NextcloudAccountEditor: View {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
                         ComponentLabel(item: item)
-                        Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
+                        Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         if let error {
                             Text(verbatim: error).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
                         }
@@ -125,7 +125,7 @@ struct NextcloudAccountEditor: View {
                     .onChange(of: address) { confirmed = false }
                 Text(ccText("Include the port and deployment path, for example https://cloud.example:8443/work. Leave out the DAV endpoint.",
                             "请包含端口和部署子路径，例如 https://cloud.example:8443/work。省略 DAV 接口路径。"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(ccText("Allow this instance on a private network", "允许此实例使用私有网络"), isOn: $privateNetwork)
@@ -165,7 +165,7 @@ struct NextcloudAccountEditor: View {
             if entry == "nextcloud", selected.contains("dav.agent") != selected.contains("dav.local") {
                 Text(ccText("For file queries in chat, allow both metadata queries and local model access.",
                             "如需在聊天中查询文件，请同时允许元数据查询和本地模型访问。"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             Toggle(ccText("I confirm the instance, port, path, network and permissions.",
                           "我已核实实例、端口、路径、网络和权限。"), isOn: $confirmed)

@@ -445,9 +445,9 @@ struct ComponentAccountEditor: View {
                         }
                         if entry.fieldID == "trakt", item["manifest"]?.fieldID == "movies" {
                             Text(L10n.text("Aides uses Trakt but is not endorsed or certified by Trakt."))
-                                .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
                         }
-                        Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
+                        Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } header: {

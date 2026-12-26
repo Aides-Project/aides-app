@@ -65,7 +65,7 @@ struct ComponentMailForm: View {
                     }
                     if !profile.sending {
                         Text(L10n.text("For replies and forwards, use the same full email address for IMAP and SMTP. A username alone works for receiving only."))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
                     }
                 }
                 if !profile.preset {
@@ -109,10 +109,10 @@ struct ComponentMailForm: View {
             },draft:$draft)
             if profile.sending && !draft.scopes.contains("mail.send") {
                 Text(L10n.text("An SMTP connection requires permission to send."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             } else if profile.sending && !draft.scopes.contains("mail.draft") {
                 Text(L10n.text("You can check sending identities and receipts. Enable draft staging to submit a message."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             }
         } header: {
             DesktopSectionHeader(L10n.text("Account permissions"))
@@ -128,7 +128,7 @@ struct ComponentMailForm: View {
                     secret = ""
                 }
             Text(L10n.text("For Gmail, Outlook, Fastmail or iCloud, use the dedicated connection. Enter only the server and encrypted port supplied by another provider."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
         }
         VStack(alignment: .leading, spacing: 6) {
             SettingsPairLayout(labelWidthLimit: type.uiSize * 14) {

@@ -95,7 +95,7 @@ struct ComponentNotionAccount: View {
                 })).toggleStyle(.switch).disabled(scope == NotionConnection.required).help(scope)
             }
             Text(L10n.text("Enable Insert content in Notion to create items, or Update content to edit them. Aides cannot expand the connection’s permissions."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         } header: {
             DesktopSectionHeader(L10n.text("Account permissions"))
         }

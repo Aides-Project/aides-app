@@ -27,7 +27,7 @@ struct ReplaceComponentHTTPToken: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(verbatim: review.account.fieldName + " · " + String(review.account.fieldID.prefix(8)))
                         Text(verbatim: review.account.accountDetail)
-                        Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
+                        Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                 } header: { DesktopSectionHeader(L10n.text("Replace credential")) }
                 Section {

@@ -79,7 +79,7 @@ struct ComponentSignInIdentityPicker: View {
                 DesktopPicker(L10n.text("Workspace account"), selection: $selected, options: options)
                 if showsProviderNotice && selected.id != nil {
                     Text(L10n.text("Sign in with the selected account. This service gets only the permissions you choose below."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
                 }
             }
         }

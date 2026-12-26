@@ -40,7 +40,7 @@ struct ComponentManagedAccounts: View {
                 Text(L10n.text("Reconnect in Settings → Server to manage components."))
             } else {
                 Text(verbatim: workspace.accountDevices)
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 switch access {
                 case .loading:
                     ProgressView().controlSize(.small)
@@ -50,7 +50,7 @@ struct ComponentManagedAccounts: View {
                 case .legacy, .workspace:
                     if access == .legacy {
                         Text(L10n.text("Update the App Server to test connections and replace credentials from any paired device."))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                     if case .workspace(let workspaceID) = access, directoryVersion == 1, installationID == nil {
                         Button(L10n.text("Manage accounts…")) { navigation?.open(workspaceID, nil) }
@@ -59,7 +59,7 @@ struct ComponentManagedAccounts: View {
                     let rows = Self.scoped(client.connections, to: installationID)
                     if rows.isEmpty {
                         Text(L10n.text("No accounts are connected to this installation."))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DesktopSecondary())
                     }
                     ForEach(rows, id: \.fieldID) { account in
                         ManagedAccountRow(workspace: workspace, client: client, account: account, revision: revision,
@@ -147,12 +147,12 @@ struct ManagedAccountRow: View {
                 if let installation {
                     ComponentLabel(item: installation).desktopUIFont(.callout)
                 }
-                Text(verbatim: account.accountDetail).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(verbatim: account.accountDetail).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 if let review {
                     Text(review.status.message).desktopUIFont(.callout)
                     if review.allowsReplacement, review.status == .connected {
                         Text(L10n.text("The host will contact this service to test the credential without changing your data."))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary)
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     }
                     if let testResult {
                         Text(CloudflareConnection.testMessage(testResult,account:account))
@@ -224,7 +224,7 @@ struct ManagedAccountRow: View {
                     .disabled(navigation == nil)
                     .accessibilityIdentifier("manage-account-" + account.fieldID)
             } else {
-                Text(L10n.text("Update Aides to manage this connection.")).foregroundStyle(.secondary)
+                Text(L10n.text("Update Aides to manage this connection.")).foregroundStyle(DesktopSecondary())
             }
         } else {
             Button(L10n.text("Disconnect"), role: .destructive, action: disconnect)

@@ -85,7 +85,7 @@ struct CloudflareAccountForm: View {
     }
 
     private func note(_ text: String) -> some View {
-        Text(verbatim:text).desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        Text(verbatim:text).desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
     }
 
     private func permission(_ scope: String) -> some View {

@@ -300,7 +300,7 @@ struct ServiceAccountForm: View {
                         Text(verbatim:title ?? scope)
                         let remote = consent?.map[scope] ?? scope
                         if title != nil || remote != scope {
-                            Text(verbatim:remote == scope ? scope : scope + " · " + remote).desktopUIFont(.caption).foregroundStyle(.secondary)
+                            Text(verbatim:remote == scope ? scope : scope + " · " + remote).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                                 .fixedSize(horizontal:false,vertical:true)
                         }
                     }
@@ -310,7 +310,7 @@ struct ServiceAccountForm: View {
             if draft.declaration == "shopify" {
                 Text(ccText("For the low-stock report, select both products and inventory. Inventory includes location names. Orders require separate permission.",
                             "低库存报表需要同时勾选商品和库存。库存权限已包含库位名称，订单需要单独授权。"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             }
             let missing = draft.missingServiceScopes(draft.declaration)
             if !missing.isEmpty {
@@ -338,7 +338,7 @@ struct ServiceAccountForm: View {
             DesktopEditableField(L10n.text("Instance URL"), text: $draft.endpoint, placeholder: "https://example.org/team")
                 .onChange(of:draft.endpoint) { _,_ in draft.privateNetwork = false; secret = "" }
             Text(L10n.text("Enter the HTTPS address of your instance, including any tenant path. Omit API paths and credentials."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if !draft.endpoint.trimmed.isEmpty {
                 if !ComponentServiceSource.validInstance(draft.endpoint.trimmed) ||
                     (profile != nil && draft.endpoint.trimmed != profile?.text("issuer")) {
