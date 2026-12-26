@@ -44,9 +44,11 @@ actor AgentRuntime {
             outcome = .waiting
         } catch is OperationStopped {
             outcome = .failed
-        } catch is CancellationError {
-            // User cancellation already committed. Interrupted claims are recovered at startup.
-            outcome = .cancelled
+        } catch let error as CancellationError {
+            // User cancellation has already committed, and shutdown is recovered
+            // at startup. A provider can also interrupt its own stream while the
+            // worker is still live. Release that claim for an explicit retry.
+            outcome = Task.isCancelled ? .cancelled : await fail(error)
         } catch is ObsoleteAttempt {
             // A stale callback owns nothing. A stale permit or review can
             // instead belong to the *current* claim. Release its serial slot.
@@ -66,32 +68,45 @@ actor AgentRuntime {
 
     private func reply(_ model: ModelProfile, plan initial: ContextPlan) async throws {
         var plan = initial
+        // A private operation can leave a turn even if no excerpt survived
+        // fitting. Do not infer preview access from the fitted excerpts alone.
+        let privateTurn = await gateway.store.snapshot().context.mail[claim.run.id] != nil
         while true {
-            let stream = try await notifications.openStream(claim.owner)
-            streamID = stream
+            try Task.checkCancellation()
             let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
+            // A structured provider may omit the header, or start with code.
+            // Only the final validated answer can safely expose these replies.
+            let previewsText = !privateTurn && !plan.dependencies.mail && plan.presentationOffer == nil
+            let stream = try await notifications.openStream(claim.owner, previewsText: previewsText)
+            streamID = stream
             let result: CallResult
             do {
+                defer { streamID = nil }
                 result = try await gateway.invoke(policy) { [weak self] delta in
-                    if !policy.plan.dependencies.mail { await self?.append(delta, stream: stream) }
+                    if previewsText { await self?.append(delta, stream: stream) }
                 }
             } catch MLXRuntimeError.contextExceeded {
-                streamID = nil
                 firstText = nil
                 guard try plan.trimOptional() else { throw MLXRuntimeError.contextExceeded }
                 continue
             }
-            streamID = nil
             var trace = plan.trace
             trace.firstTextMilliseconds = firstText ?? elapsedMilliseconds
             let saved = trace
             let coverage = plan.coverage
             do {
+                let snapshot = await gateway.store.snapshot()
+                try policy.validate(snapshot, verifyFiles: false)
+                // Parse once, outside SQLite, against only the final fitted offer.
+                // Keep prepared files pinned until commit or rollback completes.
+                let prepared = snapshot.prepareReply(claim: policy.claim, result: result, plan: policy.plan,
+                                                     workspace: gateway.host.directory)
+                defer { withExtendedLifetime(prepared) {} }
                 try policy.validate(await gateway.store.snapshot())
                 try await gateway.store.update { state in
                     try policy.validate(state, verifyFiles: false)
                     state.context.finalCoverage = (policy.claim.run.id, coverage.verified, coverage.missing)
-                    try state.completeReply(policy.claim, model: model, result: result, trace: saved)
+                    try state.completeReply(policy.claim, model: model, result: result, trace: saved, prepared: prepared)
                 }
             } catch {
                 // Account for a known model result without committing its text to a superseding attempt.
@@ -111,8 +126,8 @@ actor AgentRuntime {
 
     private func append(_ delta: String, stream: UUID) async {
         guard !Task.isCancelled, !delta.isEmpty, stream == streamID else { return }
-        if firstText == nil { firstText = elapsedMilliseconds }
-        await notifications.append(delta, owner: claim.owner, stream: stream)
+        let shown = await notifications.append(delta, owner: claim.owner, stream: stream)
+        if shown, streamID == stream, firstText == nil { firstText = elapsedMilliseconds }
     }
 
     private func fail(_ error: any Error) async -> WorkStatus {
