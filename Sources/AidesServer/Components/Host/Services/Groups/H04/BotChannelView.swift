@@ -78,6 +78,37 @@ extension BotLedger {
         }
     }
 
+    /// Project directly from the local ledger. Do not build either View page:
+    /// both contain private identities, and the inbox page is truncated.
+    func widgetStatus(_ scope: BotScope, sendGranted: Bool, now: Date) -> CJ {
+        let linked = bindings.filter { $0.key == $0.value.id && $0.value.scope == scope }
+        let pending = messages.values.count { $0.expires > now && linked[$0.binding] != nil }
+        let unknown = sendGranted ? outbox.deliveries.values.count { row in
+            guard row.status == .unknown, now.timeIntervalSince(row.updated) < Self.retention,
+                  let target = linked[row.binding] else { return false }
+            return BotOutbox.eligible(target)
+        } : 0
+        // One bot can serve several Areas. An unrelated Area must not
+        // learn whether another Area is connected, or when it last synced.
+        let active = !linked.isEmpty || challenges.contains { $0.scope == scope && $0.expires > now }
+            || proposals.values.contains { $0.scope == scope && $0.expires > now }
+        var status = active ? "connecting" : "offline"
+        var gap = false
+        var updated = 0
+        if active, let stream = streams[scope.key], stream.connection == scope.connection,
+           stream.generation == scope.generation {
+            switch stream.status {
+            case "ready": status = canSend(scope) ? "ready" : "offline"
+            case "connecting", "conflict", "paused": status = stream.status
+            default: status = "offline"
+            }
+            gap = stream.checkpoint.gap || (status == "offline" && now.timeIntervalSince(stream.updated) >= Self.retention)
+            updated = Int(stream.updated.timeIntervalSince1970)
+        }
+        return .object(["pending": .int(pending), "status": .string(status), "gap": .bool(gap),
+                        "unknown": .int(unknown), "updated": .int(updated)])
+    }
+
     private func inbox(_ scope: BotScope) -> CJ {
         let stream = streams[scope.key]
         var status = stream?.status ?? (scopes.contains(scope) ? "connecting" : "offline")

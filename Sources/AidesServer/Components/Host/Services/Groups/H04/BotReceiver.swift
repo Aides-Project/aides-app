@@ -116,7 +116,9 @@ struct BotReceiver: Sendable {
         }
         try await BotChannel.update(host: host, store: store) { ledger, _ in
             var row = try stream(ledger)
-            let missed = gap || row.checkpoint.gap || Date.now.timeIntervalSince(row.updated) >= 86_400
+            let now = Date.now
+            let missed = gap || row.checkpoint.gap || now.timeIntervalSince(row.updated) >= BotLedger.retention
+            row.updated = now
             row.checkpoint = .init(value: row.checkpoint.value, gap: missed)
             row.lease = lease
             row.status = status
