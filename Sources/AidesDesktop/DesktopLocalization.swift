@@ -136,10 +136,7 @@ enum L10n {
     }
 
     private static func load(_ name: String) -> [String: String] {
-        // SwiftPM's development bundle and the installed app carry the same resources.
-        let packaged = Bundle.main.url(forResource: "Aides_AidesDesktop", withExtension: "bundle").flatMap(Bundle.init(url:))
-        let bundle = packaged ?? Bundle.module
-        guard let file = bundle.url(forResource: name, withExtension: "json"),
+        guard let file = DesktopResources.root?.appending(component: name + ".json"),
               let data = try? Data(contentsOf: file) else { return [:] }
         return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
     }
