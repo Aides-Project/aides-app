@@ -95,6 +95,44 @@ struct GroupX03bReplayTests {
         return .object(values)
     }
 
+    @Test func bindingActionsRequireBothSelectedOperationsAndAccountGrants() throws {
+        let all: Set<String> = ["cal.read","cal.move","cal.cancel","cal.reply","cal.create","cal.agent","cal.sync"]
+        #expect(GroupX03b.bindingScopes(account:all,operations:["events"]) == ["cal.read"])
+        #expect(GroupX03b.bindingScopes(account:all,operations:[]).isEmpty)
+        #expect(GroupX03b.bindingScopes(account:all,operations:["cal.move"]).isEmpty)
+        for action in ["move","cancel","reply","create"] {
+            let scope = "cal." + action
+            let selected = ["events",action]
+            #expect(GroupX03b.bindingScopes(account:all,operations:selected) == ["cal.read",scope])
+            #expect(GroupX03b.bindingScopes(account:all.subtracting([scope]),operations:selected) == ["cal.read"])
+            #expect(GroupX03b.bindingScopes(account:[scope],operations:selected).isEmpty)
+        }
+        #expect(GroupX03b.bindingScopes(account:all,operations:["agenda","refresh"]) == ["cal.read","cal.agent","cal.sync"])
+    }
+
+    @Test func limitedBindingSuppressesActionsAndRejectsWritesBeforeLookup() async throws {
+        let site = CalReplay(.normal)
+        let all: Set<String> = ["cal.read","cal.move","cal.cancel","cal.reply","cal.create"]
+        for selected in [[],["move"],["cancel"]] {
+            let scopes = GroupX03b.bindingScopes(account:all,operations:["events"] + selected)
+            let service = CalDAVService(dav:site,path:CalReplay.path,binding:"limited",scopes:scopes,
+                                        check:{ try await site.check() })
+            let result = try await service.list(query,caller:"view")
+            let item = try #require(result["items"]?.list.first)
+            #expect(item["canMove"] == .bool(selected.contains("move")))
+            #expect(item["canCancel"] == .bool(selected.contains("cancel")))
+            #expect(item["canReply"] == .bool(false))
+            let before = await site.reads
+            for action in ["move","cancel","reply","create"] where !selected.contains(action) {
+                await #expect(throws:ComponentAdapterError.denied) {
+                    try await service.write(action,input:.object([:]),request:UUID())
+                }
+            }
+            #expect(await site.reads == before)
+            #expect(await site.writes == 0)
+        }
+    }
+
     @Test func reviewWriteAndReadback() async throws {
         let site = CalReplay(.normal)
         let service = await site.service()

@@ -28,6 +28,12 @@ enum GroupX03b: ServiceAdapter {
         ]
     }()
 
+    // An account may be shared by multiple bindings. Only advertise an
+    // operation when this binding selected it and all its grants still exist.
+    static func bindingScopes(account: Set<String>, operations: [String]) -> Set<String> {
+        Set(routes.filter { operations.contains($0.operation) && $0.scopes.isSubset(of:account) }.flatMap(\.scopes))
+    }
+
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let request = session.request
         let route = session.route
@@ -37,6 +43,7 @@ enum GroupX03b: ServiceAdapter {
               account.entry == "caldav", account.declaration == "caldav", account.method == "appPassword",
               account.installation.uuidString == request.binding.component, request.binding.entry == "caldav",
               !account.expired, account.endpoint != nil, request.caller != "agent" || request.localModel == true,
+              let operations = request.settings["operations"]?.strings, operations.contains(route.operation),
               let selector = request.selector, let resources = request.settings["resources"]?.strings,
               resources.count == 1, resources[0].utf8.elementsEqual(selector.utf8),
               request.input["resource"] == nil || request.input["resource"]?.stringValue?.utf8.elementsEqual(selector.utf8) == true
@@ -47,7 +54,8 @@ enum GroupX03b: ServiceAdapter {
         let identity = try TaskBasis.fingerprint([account.workspace.uuidString,account.installation.uuidString,
             account.id.uuidString,account.generation.uuidString,account.subject,account.endpoint ?? "",
             request.binding.id.uuidString,request.binding.generation?.uuidString ?? "",String(request.binding.version)])
-        let service = CalDAVService(dav:dav,path:path,binding:identity,scopes:account.scopes,
+        let scopes = bindingScopes(account:account.scopes,operations:operations)
+        let service = CalDAVService(dav:dav,path:path,binding:identity,scopes:scopes,
                                     check:{ try await session.check() })
         switch route.operation {
         case "events","agenda":
