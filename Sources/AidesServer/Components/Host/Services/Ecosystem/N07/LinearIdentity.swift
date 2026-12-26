@@ -1,7 +1,7 @@
 import AidesCore
 import Foundation
 
-enum EcoN07 {
+extension EcoN07 {
     static let origin = "https://api.linear.app"
 
     static func identity(_ proof: OAuthProof) async throws -> String {
