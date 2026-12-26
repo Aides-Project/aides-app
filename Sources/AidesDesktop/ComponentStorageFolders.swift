@@ -51,6 +51,7 @@ struct ComponentStorageFolders: Equatable {
             let path = row.text("path")
             let steps = path.components(separatedBy:"/")
             guard row.text(drive ? "type" : "kind") == "folder", safe(name),
+                  storage.nextcloud == nil || row["code"]?.intValue == 200,
                   steps.count == parts.count + 1, let leaf = steps.last, safe(leaf),
                   path.utf8.elementsEqual(((current.isEmpty ? "" : current + "/") + row.text(drive ? "id" : "name")).utf8),
                   !dropbox || (parts.count < 5 && leaf.wholeMatch(of:/id:[A-Za-z0-9_-]{1,128}/) != nil),
@@ -99,7 +100,11 @@ struct ComponentStorageToolbar: View {
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
             Label(account,systemImage:"folder").desktopUIFont(.headline).textSelection(.enabled)
-            if let output = storage.binding["fileSelections"]?["output"]?["name"]?.stringValue {
+            if let files = storage.nextcloud, !files.allowed.contains("save") {
+                Text(ccText("To save a copy, allow downloads and storage, then choose an output folder and enable file listing and saving.",
+                            "如需另存副本，请允许下载和存储，选择输出文件夹，并启用文件列表与保存。"))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+            } else if let output = storage.binding["fileSelections"]?["output"]?["name"]?.stringValue {
                 Text(L10n.text("Download folder") + " · " + output).desktopUIFont(.callout).textSelection(.enabled)
             }
             if !Set(storage.binding.strings("operations")).isDisjoint(with:["upload","replace"]) {
@@ -123,8 +128,8 @@ struct ComponentStorageToolbar: View {
     }
 
     private var account: String {
-        var parts = [storage.profile.title,storage.account.fieldName,String(storage.account.fieldID.prefix(8))]
-        if storage.profile != .webdav { parts.append(contentsOf:storage.binding.strings("resources")) }
+        var parts = [storage.nextcloud == nil ? storage.profile.title : "Nextcloud",storage.account.fieldName,String(storage.account.fieldID.prefix(8))]
+        if storage.profile != .webdav || storage.nextcloud != nil { parts.append(contentsOf:storage.binding.strings("resources")) }
         if let folders, !folders.current.isEmpty { parts.append(folders.current) }
         return parts.joined(separator:" · ")
     }

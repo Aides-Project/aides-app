@@ -10,7 +10,7 @@ enum WebDAVDisplay {
                 && $0["execution"]?["version"]?.intValue == 1
         }
         let service = available.filter {
-            $0["execution"]?["capability"] == .string("service") && $0["execution"]?["profile"]?.fieldID == "webdav"
+            $0["execution"]?["capability"] == .string("service") && ["webdav","nextcloud"].contains($0["execution"]?["profile"]?.fieldID ?? "")
         }
         guard !service.isEmpty else { return [] }
         let saves = available.filter {
@@ -24,7 +24,8 @@ extension ComponentClient {
     func webDAVOperations(_ page: ComponentJSON) -> Set<String> {
         guard let id = page["connector"]?.stringValue,
               let connector = bindings.first(where:{ $0.fieldID == id }),
-              connector.strings("resources") == ["dav"],
+              connector.strings("resources") == ["dav"] ||
+                (connector.text("entry") == "nextcloud" && connector.items("resources").count == 1),
               page.flag("enabled"), bindings.contains(page), !pagePresentation(page).needsReview,
               let package = installations.first(where:{ $0.fieldID == page.text("installation") }),
               let definition = package["connectors"]?[connector.text("entry")] else { return [] }
