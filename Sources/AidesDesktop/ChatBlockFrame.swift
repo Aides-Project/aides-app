@@ -56,7 +56,7 @@ struct ChatBlockFrame<Content: View>: View {
                 return .handled
             }
             .onKeyPress(keys: [.leftArrow, .rightArrow]) { event in
-                guard buttonFocused, open, event.modifiers.isEmpty,
+                guard buttonFocused, open, context.block.kind != "chart", event.modifiers.isEmpty,
                       let target = widths.page(from: anchor.horizontal, forward: event.key == .rightArrow) else {
                     return .ignored
                 }
@@ -66,7 +66,10 @@ struct ChatBlockFrame<Content: View>: View {
 
             ScrollView(.horizontal) {
                 content(open ? context.expanded : context)
-                    .frame(width: widths.content(expanded: open), alignment: .leading)
+                    // Charts already pan and zoom inside their own axes. A
+                    // second, wider viewport would crop the selected mark.
+                    .frame(width: widths.content(expanded: open, fit: context.block.kind == "chart"),
+                           alignment: .leading)
             }
             .scrollPosition($pan)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.x } action: { _, x in
@@ -124,9 +127,9 @@ struct ChatReadingWidths: Equatable {
     }
 
     func container(expanded: Bool) -> CGFloat? { expanded ? available : row }
-    func content(expanded: Bool) -> CGFloat? {
+    func content(expanded: Bool, fit: Bool = false) -> CGFloat? {
         guard expanded, let available else { return row }
-        return max(960, available)
+        return fit ? available : max(960, available)
     }
 }
 

@@ -55,9 +55,6 @@ struct ChatTrendChart: View {
                     .help(readout(plot)).accessibilityHidden(true)
             }
             .environment(\.layoutDirection, .leftToRight)
-            .onChange(of: context.resetID) { clear() }
-            .onChange(of: context.visibleIndices) { clear() }
-            .onChange(of: context.zoom.wrappedValue) { if context.zoom.wrappedValue == 1 { clear() } }
         case .failure(let error):
             if case ChatTrendPlot.Failure.noValues = error {
                 Text(chinese ? "所选系列没有数值，请查看数据。" : "No values in the selected series. View the data below.")
@@ -68,11 +65,6 @@ struct ChatTrendChart: View {
                     .desktopUIFont(.callout)
             }
         }
-    }
-
-    private func clear() {
-        offset = 0
-        hover = nil
     }
 
     private func interactive(_ plot: ChatTrendPlot, size: CGSize) -> some View {
@@ -121,16 +113,10 @@ struct ChatTrendChart: View {
             } else { return .ignored }
             return .handled
         }
-        .onChange(of: context.selection.wrappedValue) {
+        .onChartFocus(context, box: box, scale: zoom) { row, reset in
             hover = nil
-            guard let selected = context.selection.wrappedValue else { return }
-            for group in plot.series {
-                if let sample = group.first(where: { $0.index == selected }) {
-                    let x = base.x(sample.x)
-                    if x < box.minX || x > box.maxX { offset = base.dragged(box.midX - x) }
-                    break
-                }
-            }
+            let viewport = reset ? Viewport(plot: plot, box: box, zoom: zoom, offset: 0) : base
+            offset = viewport.revealing(row)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("chat-trend-chart")
@@ -245,5 +231,18 @@ private extension ChatTrendChart {
             graphics.fill(marker, with: .color(palette.surface.color))
             graphics.stroke(marker, with: .color(color), lineWidth: 2.5)
         }
+    }
+}
+
+extension ChatTrendPlot.Viewport {
+    func revealing(_ index: Int?) -> Double {
+        guard let index else { return offset }
+        for group in plot.series {
+            if let sample = group.first(where: { $0.index == index }) {
+                let position = x(sample.x)
+                return position < box.minX || position > box.maxX ? dragged(box.midX - position) : offset
+            }
+        }
+        return offset
     }
 }

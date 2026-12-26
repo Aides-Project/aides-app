@@ -63,17 +63,10 @@ struct ChatFunctionChart: View {
                     .accessibilityHidden(true)
             }
             .environment(\.layoutDirection, .leftToRight)
-            .onChange(of: context.resetID) { clearLocalState() }
-            .onChange(of: context.visibleIndices) { clearLocalState() }
         } else {
             Text(verbatim: context.chinese ? "没有可显示的样本。" : "No samples to display.")
                 .desktopUIFont(.callout)
         }
-    }
-
-    private func clearLocalState() {
-        hover = nil
-        pan = .zero
     }
 
     private func interactivePlot(_ plot: ChatFunctionPlot, size: CGSize) -> some View {
@@ -113,6 +106,11 @@ struct ChatFunctionChart: View {
                 context.zoom.wrappedValue = min(8, max(1, context.zoom.wrappedValue * value.magnification))
                 hover = nil
             })
+        .onChartFocus(context, box: box, scale: scale) { row, reset in
+            hover = nil
+            let viewport = reset ? Viewport(plot: plot, box: box, zoom: scale, pan: .zero) : base
+            pan = viewport.revealing(row, in: plot)
+        }
         .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
             if key.modifiers == .shift {
                 let dx: CGFloat = key.key == .leftArrow ? -1 : key.key == .rightArrow ? 1 : 0
@@ -120,7 +118,7 @@ struct ChatFunctionChart: View {
                 pan = base.dragged(by: CGSize(width: dx * box.width / 8, height: dy * box.height / 8))
                 hover = nil
             } else if key.modifiers.isEmpty, key.key == .leftArrow || key.key == .rightArrow {
-                advance(key.key == .rightArrow, view: base)
+                advance(key.key == .rightArrow)
             } else { return .ignored }
             return .handled
         }
@@ -128,25 +126,32 @@ struct ChatFunctionChart: View {
         .accessibilityLabel(Text(verbatim: context.chart.title))
         .accessibilityValue(Text(verbatim: readout))
         .accessibilityHint(Text(verbatim: hint))
-        .accessibilityAdjustableAction { direction in advance(direction == .increment, view: base) }
+        .accessibilityAdjustableAction { direction in advance(direction == .increment) }
         .help(hint)
     }
 
-    private func advance(_ forward: Bool, view: Viewport) {
+    private func advance(_ forward: Bool) {
         let indices = context.visibleIndices
         guard !indices.isEmpty else { return }
         let old = context.selection.wrappedValue.flatMap { indices.firstIndex(of: $0) }
         let next = old.map { min(indices.count - 1, max(0, $0 + (forward ? 1 : -1))) }
             ?? (forward ? 0 : indices.count - 1)
-        let index = indices[next]
-        guard context.chart.points.indices.contains(index),
-              let x = context.chart.points[index].x, let y = context.chart.points[index].y else { return }
         hover = nil
-        context.selection.wrappedValue = index
-        let location = view.screen(view.project(CGPoint(x: x, y: y)))
-        if !view.box.contains(location) {
-            pan = view.dragged(by: CGSize(width: view.box.midX - location.x, height: view.box.midY - location.y))
+        context.selection.wrappedValue = indices[next]
+    }
+}
+
+extension ChatFunctionPlot.Viewport {
+    func revealing(_ row: Int?, in plot: ChatFunctionPlot) -> CGSize {
+        guard let row else { return pan }
+        for series in plot.series {
+            if let sample = series.first(where: { $0.index == row }) {
+                let point = screen(project(sample.coordinate))
+                guard !box.insetBy(dx: 7, dy: 7).contains(point) else { return pan }
+                return dragged(by: CGSize(width: box.midX - point.x, height: box.midY - point.y))
+            }
         }
+        return pan
     }
 }
 

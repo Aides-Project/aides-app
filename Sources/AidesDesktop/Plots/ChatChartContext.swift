@@ -13,3 +13,26 @@ struct ChatChartContext {
     let isExpanded: Bool
     let chinese: Bool
 }
+
+/// Reconcile the same original row after a zoom, resize or filter. A manual
+/// pan is deliberately not a focus change, so the user can still look around.
+private struct ChartFocus: Equatable {
+    let row: Int?
+    let scale: Double
+    let box: CGRect
+    let indices: [Int]
+    let resetID: Int
+}
+
+extension View {
+    @MainActor func onChartFocus(_ context: ChatChartContext, box: CGRect, scale: Double,
+                                 update: @escaping @MainActor (_ row: Int?, _ reset: Bool) -> Void) -> some View {
+        let focus = ChartFocus(row: context.selection.wrappedValue, scale: min(8, max(1, scale)),
+                               box: box, indices: context.visibleIndices, resetID: context.resetID)
+        return onChange(of: focus, initial: true) { previous, current in
+            let reset = previous.resetID != current.resetID || previous.indices != current.indices ||
+                (previous.scale != current.scale && current.scale == 1)
+            update(current.row, reset)
+        }
+    }
+}

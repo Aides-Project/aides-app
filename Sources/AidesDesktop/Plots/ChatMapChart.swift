@@ -65,8 +65,6 @@ struct ChatMapChart: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .environment(\.layoutDirection, .leftToRight)
-            .onChange(of: context.visibleIndices) { pan = .zero; hover = nil }
-            .onChange(of: context.resetID) { pan = .zero; hover = nil }
             .privacySensitive()
         } else {
             Text(chinese ? "无法显示地点，请查看数据。" : "Places unavailable. View the data below.")
@@ -85,13 +83,18 @@ struct ChatMapChart: View {
     }
 
     private func interactive(_ plot: ChatMapPlot, size: CGSize) -> some View {
-        let box = CGRect(origin: .zero, size: size)
+        // Projection already leaves 18 pt at each edge. Add space for
+        // large interface fonts and multi-digit source-row numbers.
+        let digits = CGFloat(String(context.chart.points.count).count)
+        let margin = max(18, ceil((typography.uiSize - 2) * max(0.7, 0.35 * digits)) + 10)
+        let inset = min(margin - 18, min(size.width, size.height) / 4)
+        let box = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
         let scale = context.zoom.wrappedValue * magnification
         let base = ChatMapPlot.Viewport(plot: plot, box: box, zoom: scale, pan: pan)
         let view = ChatMapPlot.Viewport(plot: plot, box: box, zoom: scale, pan: base.dragged(drag, plot: plot))
         let selected = hover ?? context.selection.wrappedValue
         return Canvas { graphics, _ in
-            drawGrid(&graphics, view: view, seam: plot.seam)
+            drawGrid(&graphics, view: view, plot: plot, selected: selected, margin: margin)
             drawPins(&graphics, plot: plot, view: view, selected: selected)
         }
         .background(palette.link.opacity(0.045))
@@ -117,12 +120,10 @@ struct ChatMapChart: View {
                 context.zoom.wrappedValue = min(8, max(1, context.zoom.wrappedValue * value.magnification))
                 hover = nil
             })
-        .onChange(of: context.selection.wrappedValue) { _, next in
-            guard let pin = plot.pins.first(where: { $0.index == next }) else { return }
-            let p = view.position(pin)
-            if !box.insetBy(dx: 12, dy: 12).contains(p) {
-                pan = view.dragged(CGSize(width: box.midX - p.x, height: box.midY - p.y), plot: plot)
-            }
+        .onChartFocus(context, box: box, scale: scale) { row, reset in
+            hover = nil
+            let viewport = reset ? ChatMapPlot.Viewport(plot: plot, box: box, zoom: scale, pan: .zero) : base
+            pan = viewport.revealing(row, in: plot)
         }
         .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
             if key.modifiers == .shift {
@@ -155,9 +156,31 @@ struct ChatMapChart: View {
     }
 }
 
+extension ChatMapPlot.Viewport {
+    func revealing(_ row: Int?, in plot: ChatMapPlot) -> CGSize {
+        guard let row, let pin = plot.pins.first(where: { $0.index == row }) else {
+            return dragged(.zero, plot: plot)
+        }
+        let point = position(pin)
+        guard !box.insetBy(dx: 17, dy: 17).contains(point) else { return dragged(.zero, plot: plot) }
+        return dragged(CGSize(width: box.midX - point.x, height: box.midY - point.y), plot: plot)
+    }
+}
+
 private extension ChatMapChart {
-    func drawGrid(_ graphics: inout GraphicsContext, view: ChatMapPlot.Viewport, seam: Double) {
+    func drawGrid(_ graphics: inout GraphicsContext, view: ChatMapPlot.Viewport,
+                  plot: ChatMapPlot, selected: Int?, margin: CGFloat) {
         let box = view.box
+        let seam = plot.seam
+        // Leave the foreground pin badges unobstructed. Dense maps draw
+        // only one numbered badge, so layout is bounded to 64 exclusions.
+        var occupied = [CGRect]()
+        for pin in plot.pins where plot.pins.count <= 64 || pin.index == selected {
+            let point = view.position(pin)
+            guard box.contains(point) else { continue }
+            occupied.append(CGRect(x: point.x - margin, y: point.y - margin,
+                                   width: margin * 2, height: margin * 2))
+        }
         let font = typography.uiFont(.caption).monospacedDigit()
         let ink = palette.text.color
         let west = max(seam, view.center.x - box.width / (2 * view.scale.width))
@@ -177,27 +200,42 @@ private extension ChatMapChart {
             let number = abs(value).formatted(.number.precision(.fractionLength(0...7)))
             return graphics.resolve(Text(verbatim: number + "°" + suffix).font(font).foregroundColor(ink))
         }
+        func place(_ mark: GraphicsContext.ResolvedText, origins: [CGPoint]) {
+            let size = mark.measure(in: box.size)
+            for origin in origins {
+                let rect = CGRect(origin: origin, size: size)
+                guard box.contains(rect), !occupied.contains(where: { $0.intersects(rect) }) else { continue }
+                graphics.draw(mark, at: origin, anchor: .topLeading)
+                occupied.append(rect.insetBy(dx: -4, dy: -2))
+                return
+            }
+        }
+        let northMark = graphics.resolve(Text(verbatim: chinese ? "↑ 北" : "↑ N").font(font.bold()).foregroundColor(ink))
+        let width = northMark.measure(in: box.size).width
+        place(northMark, origins: [CGPoint(x: box.maxX - width - 8, y: box.minY + 6),
+                                   CGPoint(x: box.maxX - width - 8 - 2 * margin, y: box.minY + 6),
+                                   CGPoint(x: box.minX + 8, y: box.minY + 6)])
         for lon in ticks(west, east, typography.uiSize * 7 / view.scale.width) {
             let x = view.screen(CGPoint(x: lon, y: 0)).x
             grid.move(to: CGPoint(x: x, y: low.y))
             grid.addLine(to: CGPoint(x: x, y: high.y))
             let mark = label(lon > 180 ? lon - 360 : lon, latitude: false)
-            let width = mark.measure(in: box.size).width
-            if x > 4 && x + width + 8 < box.maxX {
-                graphics.draw(mark, at: CGPoint(x: x + 3, y: box.maxY - 5), anchor: .bottomLeading)
-            }
+            let size = mark.measure(in: box.size)
+            let y = box.maxY - 5 - size.height
+            place(mark, origins: [CGPoint(x: x + 3, y: y), CGPoint(x: x - size.width - 3, y: y)])
         }
         for lat in ticks(south, north, typography.uiSize * 4 / view.scale.height) {
             let y = view.screen(CGPoint(x: 0, y: lat)).y
             grid.move(to: CGPoint(x: low.x, y: y))
             grid.addLine(to: CGPoint(x: high.x, y: y))
-            if y > typography.uiSize + 10 && y < box.maxY - typography.uiSize - 12 {
-                graphics.draw(label(lat, latitude: true), at: CGPoint(x: 6, y: y - 3), anchor: .bottomLeading)
+            if y > box.minY + typography.uiSize + 10 && y < box.maxY - typography.uiSize - 12 {
+                let mark = label(lat, latitude: true)
+                let height = mark.measure(in: box.size).height
+                place(mark, origins: [CGPoint(x: box.minX + 6, y: y - 3 - height),
+                                      CGPoint(x: box.minX + 6, y: y + 3)])
             }
         }
         graphics.stroke(grid, with: .color(ink.opacity(palette.increased ? 0.36 : 0.15)))
-        graphics.draw(Text(verbatim: chinese ? "↑ 北" : "↑ N").font(font.bold()).foregroundColor(ink),
-                      at: CGPoint(x: box.maxX - 8, y: 6), anchor: .topTrailing)
     }
 
     func drawPins(_ graphics: inout GraphicsContext, plot: ChatMapPlot,

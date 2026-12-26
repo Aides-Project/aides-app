@@ -106,19 +106,11 @@ struct ChatDistributionChart: View {
                     .accessibilityHidden(true)
             }
             .environment(\.layoutDirection, .leftToRight)
-            .onChange(of: context.resetID) { reset() }
-            .onChange(of: context.visibleIndices) { reset() }
-            .onChange(of: context.zoom.wrappedValue) { _, zoom in
-                hover = nil
-                if zoom == 1 { pan = .zero }
-            }
         } else {
             Text(verbatim: chinese ? "没有可显示的观测值，请查看数据。" : "No observations to plot. View the data below.")
                 .desktopUIFont(.callout)
         }
     }
-
-    private func reset() { hover = nil; pan = .zero }
 
     private func graph(_ plot: Plot, size: CGSize, value: String) -> some View {
         let font = typography.uiSize
@@ -176,9 +168,10 @@ struct ChatDistributionChart: View {
             } else { return .ignored }
             return .handled
         }
-        .onChange(of: context.selection.wrappedValue) { _, row in
+        .onChartFocus(context, box: box, scale: zoom) { row, reset in
             hover = nil
-            if let row { reveal(row, in: view) }
+            let viewport = reset ? Viewport(plot: plot, box: box, zoom: zoom, pan: .zero) : base
+            pan = viewport.revealing(row)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: context.chart.title))
@@ -193,13 +186,16 @@ struct ChatDistributionChart: View {
         hover = nil
         context.selection.wrappedValue = view.plot.next(after: context.selection.wrappedValue, forward: forward)
     }
+}
 
-    private func reveal(_ row: Int, in view: Viewport) {
-        guard let sample = view.plot.samples.first(where: { $0.index == row }) else { return }
-        let mark = view.location(sample)
-        if !view.box.contains(mark) {
-            pan = view.dragged(by: CGSize(width: view.box.midX - mark.x, height: view.box.midY - mark.y))
+extension ChatDistributionPlot.Viewport {
+    func revealing(_ row: Int?) -> CGSize {
+        guard let row, let sample = plot.samples.first(where: { $0.index == row }) else {
+            return dragged(by: .zero)
         }
+        let mark = location(sample)
+        if box.insetBy(dx: 7, dy: 7).contains(mark) { return dragged(by: .zero) }
+        return dragged(by: CGSize(width: box.midX - mark.x, height: box.midY - mark.y))
     }
 }
 
