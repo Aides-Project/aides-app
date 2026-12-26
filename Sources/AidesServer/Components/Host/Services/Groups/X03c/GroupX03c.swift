@@ -29,6 +29,17 @@ enum GroupX03c: ServiceAdapter {
         return routes
     }()
 
+    /// Credentials may be shared across Areas. Optional fields on a write
+    /// never substitute for choosing the corresponding field read here.
+    static func bindingScopes(account: Set<String>, operations: [String], operation: String) throws -> Set<String> {
+        let chosen = Set(operations)
+        let selected = routes.filter { chosen.contains($0.operation) && $0.scopes.isSubset(of:account) }
+        // Several routes share card.read. Check the exact operation as well.
+        guard selected.contains(where:{ $0.operation == operation }),
+              operation != "create" || chosen.contains("duplicates") else { throw ComponentAdapterError.denied }
+        return Set(selected.flatMap(\.scopes))
+    }
+
     static func references(_ account: HostAccount, binding: ComponentBinding, device: UUID,
                            selector: String) throws -> CardReferences {
         guard let endpoint = account.endpoint, let generation = binding.generation else {
@@ -51,11 +62,14 @@ enum GroupX03c: ServiceAdapter {
         guard request.profile == profile, account.entry == profile, account.declaration == profile,
               account.installation.uuidString == request.binding.component, request.binding.entry == profile,
               account.origin == origin, account.endpoint != nil, !account.expired,
+              request.binding.enabled, request.binding.kind == .connector, request.operation["id"] == .string(route.operation),
+              let operations = request.settings["operations"]?.strings,
               request.operation["connection"] == .string(profile), request.binding.generation != nil,
               let selector = request.selector, let resources = request.settings["resources"]?.arrayValue,
               resources.count == 1, resources.first?.stringValue?.utf8.elementsEqual(selector.utf8) == true,
               request.input["resource"] == nil || request.input["resource"]?.stringValue?.utf8.elementsEqual(selector.utf8) == true,
               request.caller != "agent" || request.localModel == true else { throw ComponentAdapterError.denied }
+        let scopes = try bindingScopes(account:account.scopes,operations:operations,operation:route.operation)
         let dav = try DAVClient(session)
         let path = dav.scope.home + [selector]
         try dav.scope.check(path,collection:true)
@@ -82,7 +96,7 @@ enum GroupX03c: ServiceAdapter {
         }
         let refs = try references(account, binding: request.binding, device: request.device, selector: selector)
         let book = CardBook(dav:dav,path:path)
-        return try await CardOperations(book:book,refs:refs,scopes:account.scopes).run(op,request.input)
+        return try await CardOperations(book:book,refs:refs,scopes:scopes).run(op,request.input)
     }
 }
 
