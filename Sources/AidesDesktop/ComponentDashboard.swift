@@ -299,6 +299,9 @@ struct BoundComponentPanel: View {
             ComponentSystemMonitor(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .environment(\.selectionSource,item)
                 .id(client.epoch.uuidString + item.fieldID)
+        } else if client.usesServiceWidget(item) {
+            ServiceWidgetPanel(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else {
             let lease = client.isArtWidget(item) || client.isBotWidget(item) ? String(workspace.connectionRevision) : ""
             ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
