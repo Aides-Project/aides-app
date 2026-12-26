@@ -1,32 +1,38 @@
 import AidesCore
 import Foundation
 
-/// A Paperless category is both the remote document boundary and the resource
+/// A Paperless tag or WordPress user ID is also the selected resource
 /// for a separately granted host file. It never represents a download folder.
-enum PaperlessSelection {
+enum ServiceUploadSelection {
     static let local: Set<String> = ["list", "read"]
     static let transfer = local.union(["upload"])
 
-    static func validID(_ value: String) -> Bool {
+    static func handles(_ entry: String) -> Bool { entry == "paperless" || entry == "wordpress" }
+
+    static func validID(_ value: String, entry: String) -> Bool {
+        if entry == "wordpress" { return value.wholeMatch(of:/[1-9][0-9]{0,14}/) != nil }
+        guard entry == "paperless" else { return false }
         guard let id = Int32(value) else { return false }
         return id > 0 && String(id) == value
     }
 
-    static func tag(_ binding: ComponentJSON) -> String? {
+    static func resource(_ binding: ComponentJSON) -> String? {
         let values = binding.items("resources")
-        guard values.count == 1, let id = values.first?.stringValue, validID(id) else { return nil }
+        guard values.count == 1, let id = values.first?.stringValue, validID(id,entry:binding.text("entry")) else { return nil }
         return id
     }
 
     static func permitted(_ service: ServiceResourceSelection, account: ComponentJSON?) -> Set<String> {
-        guard service.entry == "paperless", let account, service.accepts(account),
-              account.text("origin") == ComponentServiceSource.source("paperless")?.origin,
-              account.strings("scopes").contains("documents.read") else { return [] }
+        let entry = service.entry
+        let wordpress = entry == "wordpress"
+        guard handles(entry), service.profile == entry, let account, service.accepts(account),
+              account.text("origin") == ComponentServiceSource.source(entry)?.origin,
+              account.strings("scopes").contains(wordpress ? "posts.read" : "documents.read") else { return [] }
         let scopes = Set(account.strings("scopes"))
         let remote = Set(account.strings("serviceOperations"))
         let result = Set(service.operations.filter { op in
             guard let exec = op["execution"], exec.text("adapter") == "host", exec["version"]?.intValue == 1,
-                  op.strings("resources") == ["tag"] else { return false }
+                  op.strings("resources") == [wordpress ? "service" : "tag"] else { return false }
             let id = op.fieldID
             let callers = Set(op.strings("availability"))
             if local.contains(id) {
@@ -34,8 +40,13 @@ enum PaperlessSelection {
                     exec["profile"] == nil && op["connection"] == nil &&
                     callers == ["view"] && op.strings("effects") == ["read"]
             }
-            guard remote.contains(id), op.text("connection") == "paperless", exec["profile"]?.fieldID == "paperless",
-                  exec.text("capability") == "service", callers.contains("view"),
+            guard remote.contains(id), op.text("connection") == entry, exec["profile"]?.fieldID == entry,
+                  exec.text("capability") == "service" else { return false }
+            if wordpress {
+                return id != "upload" || (exec.text("action") == "create" &&
+                    callers == ["view"] && scopes.contains("media.upload"))
+            }
+            guard callers.contains("view"),
                   callers == ["view"] || (id == "search" && callers == ["view","agent"]) ||
                     (id == "count" && callers == ["view","widget"]) else { return false }
             switch (id, exec.text("action")) {
@@ -50,7 +61,7 @@ enum PaperlessSelection {
     }
 
     static func hasSource(_ binding: ComponentJSON) -> Bool {
-        guard let tag = tag(binding), let grant = binding["fileSelections"]?["source"],
+        guard let tag = resource(binding), let grant = binding["fileSelections"]?["source"],
               grant.text("resource") == tag else { return false }
         // The catalog omits local file paths and pin type. The host checks
         // that read alone identifies a single file when listing the source.
@@ -71,7 +82,7 @@ enum PaperlessSelection {
         guard retained.union(files.roles).isSubset(of:["source"]) else { return false }
         let picking = files.roles.contains("source")
         guard picking || retained.contains("source") else { return true }
-        return tag(binding) != nil && transfer.isSubset(of:allowed) &&
+        return resource(binding) != nil && transfer.isSubset(of:allowed) &&
             chosen(binding,files:files)
     }
 

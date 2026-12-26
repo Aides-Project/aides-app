@@ -307,9 +307,9 @@ struct ComponentBindingEditor: View {
         return driveSelection
     }
     private var storageRoles: Set<String>? {
-        if let serviceResources, serviceResources.profile == "paperless" {
-            return PaperlessSelection.tag(draft.value) != nil &&
-                PaperlessSelection.transfer.isSubset(of:serviceResources.permitted(selectedAccount)) ? ["source"] : []
+        if let serviceResources, serviceResources.uploadSource {
+            return ServiceUploadSelection.resource(draft.value) != nil &&
+                ServiceUploadSelection.transfer.isSubset(of:serviceResources.permitted(selectedAccount)) ? ["source"] : []
         }
         if TranslationSession.recognizes(connector) { return ["source","output"] }
         if storage == .googledrive { return checkedDriveItem?.roles(selectedAccount) ?? [] }
@@ -437,8 +437,8 @@ struct ComponentBindingEditor: View {
         if let standard { return selectedAccount == nil ? [] : [standard.operation] }
         if let serviceResources {
             let all = serviceResources.permitted(selectedAccount)
-            if serviceResources.profile == "paperless" {
-                return PaperlessSelection.chosen(draft.value,files:fileChoices) ? all : all.subtracting(PaperlessSelection.transfer)
+            if serviceResources.uploadSource {
+                return ServiceUploadSelection.chosen(draft.value,files:fileChoices) ? all : all.subtracting(ServiceUploadSelection.transfer)
             }
             guard EcosystemFilePicker.handles(entry.fieldID) else { return all }
             if let pick = draft.ecosystemFile { return all.intersection(pick.operations) }
@@ -484,8 +484,8 @@ struct ComponentBindingEditor: View {
         }
         if let standard { return !standard.valid(draft.value,account:selectedAccount) }
         if let serviceResources {
-            if serviceResources.profile == "paperless" {
-                guard PaperlessSelection.validFiles(draft.value,files:fileChoices,allowed:serviceResources.permitted(selectedAccount)),
+            if serviceResources.uploadSource {
+                guard ServiceUploadSelection.validFiles(draft.value,files:fileChoices,allowed:serviceResources.permitted(selectedAccount)),
                       let permitted, Set(draft.value.strings("operations")).isSubset(of:permitted) else { return true }
             }
             if EcosystemFilePicker.handles(entry.fieldID),
@@ -537,7 +537,7 @@ struct ComponentBindingEditor: View {
                                                       remote: remoteDirectory) }
         if kind == "connector", RSSBinding.matches(connector), draft.value.flag("enabled"),
            RSSBinding.source(draft.value) == nil { return true }
-        if (storage != nil || serviceResources?.profile == "paperless") && !fileChoices.roles.isEmpty { return invalidAccountSelection }
+        if (storage != nil || serviceResources?.uploadSource == true) && !fileChoices.roles.isEmpty { return invalidAccountSelection }
         return draft.value.flag("enabled") && (missing || invalidAccountSelection)
     }
     private var requiresConnector: Bool { entry.strings("requires").contains { $0.hasPrefix("connector:") } }
@@ -827,7 +827,7 @@ struct ComponentBindingEditor: View {
                 }.desktopSelectionControl()
             }
             if offersFilePicker {
-                if storageRoles == ["source"], serviceResources?.profile == "paperless" {
+                if storageRoles == ["source"], serviceResources?.uploadSource == true {
                     Text(L10n.text("Allow reading for a selected file. For a folder, also allow listing. Review each upload separately."))
                         .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
@@ -862,10 +862,10 @@ struct ComponentBindingEditor: View {
                     ServiceResourceEditor(service:serviceResources,
                         hint:item.componentCopy.message("connector." + entry.fieldID + ".resourceHint"),
                         value:Binding(get:{ draft.value }, set:{ next in
-                            if serviceResources.profile == "paperless", next["resources"] != draft.value["resources"] {
-                                PaperlessSelection.clearFiles(draft.value,files:&fileChoices)
+                            if serviceResources.uploadSource, next["resources"] != draft.value["resources"] {
+                                ServiceUploadSelection.clearFiles(draft.value,files:&fileChoices)
                                 draft.value = next.updating("operations",.array(draft.value.items("operations").filter {
-                                    !PaperlessSelection.transfer.contains($0.stringValue ?? "")
+                                    !ServiceUploadSelection.transfer.contains($0.stringValue ?? "")
                                 }))
                             } else { draft.value = next }
                         }))

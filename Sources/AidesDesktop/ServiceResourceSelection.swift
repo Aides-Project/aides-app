@@ -28,7 +28,9 @@ struct ServiceResourceSelection {
         self.origin = connector.items("connections").first { $0.fieldID == entry }?.text("origin")
         self.operations = operations
         let slots = Set(connector.items("resources").filter {
-            $0.text("type") == "resource" || (profile == "paperless" && $0.fieldID == "tag")
+            $0.text("type") == "resource" || ($0.text("type") == "directory" &&
+                ((profile == "paperless" && $0.fieldID == "tag") ||
+                    (["wordpress","canva"].contains(profile) && $0.fieldID == "service")))
         }.map(\.fieldID))
         resourceOperations = Set(operations.filter { !slots.isDisjoint(with:$0.strings("resources")) }.map(\.fieldID))
     }
@@ -42,8 +44,10 @@ struct ServiceResourceSelection {
         return !account.strings("serviceOperations").isEmpty
     }
 
+    var uploadSource: Bool { ServiceUploadSelection.handles(profile) }
+
     func permitted(_ account: ComponentJSON?) -> Set<String> {
-        if profile == "paperless" { return PaperlessSelection.permitted(self,account:account) }
+        if uploadSource { return ServiceUploadSelection.permitted(self,account:account) }
         let approved: Set<String>
         if let account, accepts(account) { approved = Set(account.strings("serviceOperations")) }
         else { approved = [] }
@@ -77,7 +81,7 @@ struct ServiceResourceSelection {
               binding.text("connection") == (account?.fieldID ?? ""),
               binding.text("entry") == entry, binding.text("installation") == installation,
               account.map(accepts) ?? true else { return false }
-        if profile == "paperless" { return PaperlessSelection.tag(binding) != nil }
+        if uploadSource { return ServiceUploadSelection.resource(binding) != nil }
         let resources = binding.strings("resources")
         guard resources.count == binding.items("resources").count, Set(resources).count == resources.count,
               resources.allSatisfy(validID) else { return false }
@@ -90,7 +94,7 @@ struct ServiceResourceSelection {
         else { return false }
         if let fixed { return id == fixed }
         switch profile {
-        case "paperless": return PaperlessSelection.validID(id)
+        case "paperless","wordpress": return ServiceUploadSelection.validID(id,entry:profile)
         case "zotero": return id.wholeMatch(of: #/(users|groups)/[1-9][0-9]*/#) != nil
         case "todoist": return id.wholeMatch(of: /[a-zA-Z0-9_-]{1,128}/) != nil
         case "linear":
@@ -106,6 +110,7 @@ struct ServiceResourceSelection {
 
     var help: String {
         switch profile {
+        case "wordpress": L10n.text("Enter the numeric ID of the signed-in WordPress user. Changing the ID clears file access.")
         case "paperless": L10n.text("Enter one numeric tag ID from Paperless. Changing the tag clears file access for this connection.")
         case "zotero": L10n.text("Enter a library ID such as users/123 or groups/456.")
         case "todoist": L10n.text("Enter the ID of each Todoist project you want to use, including destinations for moves.")
@@ -131,10 +136,10 @@ struct ServiceResourceEditor: View {
     }
 
     var body: some View {
-        if service.profile == "paperless" {
+        if service.uploadSource {
             TextField("",text:Binding(get:{ selection.joined(separator:", ") },set:{ update([$0]) }))
-                .desktopInput(label:L10n.text("Paperless category tag ID"))
-                .accessibilityIdentifier("paperless-tag")
+                .desktopInput(label:service.profile == "paperless" ? L10n.text("Paperless category tag ID") : L10n.text("WordPress user ID"))
+                .accessibilityIdentifier(service.profile == "paperless" ? "paperless-tag" : "wordpress-user")
             Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         } else if let fixed = service.fixed {
@@ -149,7 +154,7 @@ struct ServiceResourceEditor: View {
             Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         }
-        if (service.profile == "paperless" && selection.count != 1) || !selection.allSatisfy(service.validID) || Set(selection).count != selection.count {
+        if (service.uploadSource && selection.count != 1) || !selection.allSatisfy(service.validID) || Set(selection).count != selection.count {
             Text(L10n.text("Check for empty or repeated IDs, extra spaces and invalid formats."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
         } else if selection.isEmpty && !service.resourceOperations.isDisjoint(with:value.strings("operations")) {

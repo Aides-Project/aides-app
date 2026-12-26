@@ -36,6 +36,7 @@ extension ComponentAccountDraft {
         case "raindrop": required = ["bookmarks.read"]
         case "zotero": required = ["library.read"]
         case "homeassistant": required = ["assist.read"]
+        case "wordpress": required = ["posts.read"]
         case "reader","paperless": required = ["documents.read"]
         case "readwise": required = ["highlights.read"]
         default:

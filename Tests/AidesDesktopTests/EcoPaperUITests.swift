@@ -65,16 +65,39 @@ import Testing
 
     @Test func uploadRequiresSeparateSourceGrant() {
         var files = ComponentFileChoices()
-        #expect(PaperlessSelection.validFiles(binding,files:files,allowed:Set(names)))
-        #expect(!PaperlessSelection.validFiles(binding,files:files,allowed:["count"]))
-        #expect(!PaperlessSelection.hasSource(binding.updating("resources",strings(["74"]))))
+        #expect(ServiceUploadSelection.validFiles(binding,files:files,allowed:Set(names)))
+        #expect(!ServiceUploadSelection.validFiles(binding,files:files,allowed:["count"]))
+        #expect(!ServiceUploadSelection.hasSource(binding.updating("resources",strings(["74"]))))
         for actions in [["list"],["read","transfer"],["read","create"],["read","delete"]] {
             let source = ComponentJSON.object(["resource":tag,"actions":strings(actions)])
-            #expect(!PaperlessSelection.hasSource(binding.updating("fileSelections",.object(["source":source]))))
+            #expect(!ServiceUploadSelection.hasSource(binding.updating("fileSelections",.object(["source":source]))))
         }
-        PaperlessSelection.clearFiles(binding,files:&files)
+        ServiceUploadSelection.clearFiles(binding,files:&files)
         #expect(files.removed == ["source"])
-        #expect(!PaperlessSelection.chosen(binding,files:files))
-        #expect(PaperlessSelection.validFiles(binding,files:files,allowed:["count"]))
+        #expect(!ServiceUploadSelection.chosen(binding,files:files))
+        #expect(ServiceUploadSelection.validFiles(binding,files:files,allowed:["count"]))
+    }
+}
+
+extension EcoPaperUITests {
+    @Test func wordpressMediaAndCanvaExportStaySeparate() throws {
+        for entry in ["wordpress","canva"] {
+            let json = definition.prettyJSON.replacingOccurrences(of:"paperless",with:entry)
+                .replacingOccurrences(of:"\"tag\"",with:"\"service\"")
+            let connector = try JSONDecoder().decode(ComponentJSON.self,from:Data(json.utf8))
+            let service = try #require(ServiceResourceSelection(connector:connector,entry:entry,installation:installation))
+            #expect(service.resourceOperations.contains("list"))
+            #expect(service.uploadSource == (entry == "wordpress"))
+            guard entry == "wordpress" else { continue }
+            #expect(service.validID("123456789012345"))
+            #expect(!service.validID("1234567890123456"))
+            #expect(!service.validID("000123"))
+            let user = account.updating("entry",.string(entry)).updating("declaration",.string(entry))
+                .updating("origin",.string("https://wordpress.invalid")).updating("method",.string("appPassword"))
+                .updating("scopes",strings(["posts.read","media.upload"]))
+                .updating("serviceOperations",strings(["upload"]))
+            #expect(service.permitted(user) == ["list","read","upload"])
+            #expect(service.permitted(user.updating("scopes",strings(["posts.read"]))).isEmpty)
+        }
     }
 }
