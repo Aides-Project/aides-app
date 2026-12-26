@@ -1,0 +1,339 @@
+import AidesCore
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ChatTableBlock: View {
+    let context: ChatBlockContext
+
+    var body: some View {
+        if context.block.artifact == nil, context.block.text == nil,
+           let payload = context.block.payload, let table = ChatTable(payload) {
+            ChatDataTable(table: table, context: context)
+        } else {
+            context.fallback
+        }
+    }
+}
+
+/// Native Table virtualizes its rows, keeps the headers visible, and exposes
+/// the same selection to VoiceOver, the keyboard and the action menu.
+struct ChatDataTable: View {
+    let table: ChatTable
+    let context: ChatBlockContext
+    @Environment(\.desktopTypography) private var typography
+    @Environment(\.selectionContext) private var selection
+    @ViewState private var selected: Set<Int> = []
+    @ViewState private var query = Query()
+    @ViewState private var filterOpen = false
+    @ViewState private var detailOpen = false
+    @ViewState private var projection: Projection?
+    @ViewState private var pending: Task<Void, Never>?
+    @ViewState private var panel: NSSavePanel?
+    @ViewState private var failure: String?
+
+    private struct Query: Equatable, Sendable {
+        var filters: [Int: String] = [:]
+        var sort: [ChatTable.Sort] = []
+    }
+
+    private struct Request: Equatable {
+        let table: ChatTable
+        let query: Query
+    }
+
+    private struct Projection {
+        let request: Request
+        let rows: [ChatTable.Row]
+
+        @concurrent static func compute(_ table: ChatTable, query: Query) async throws -> Self {
+            if !query.filters.isEmpty { try await Task.sleep(for: .milliseconds(120)) }
+            try Task.checkCancellation()
+            let rows = table.project(filters: query.filters, sort: query.sort)
+            try Task.checkCancellation()
+            return Projection(request: Request(table: table, query: query), rows: rows)
+        }
+    }
+
+    private var chinese: Bool { DesktopLocalization.shared.language.resolved == .simplifiedChinese }
+
+    private func label(_ english: String, _ chineseLabel: String) -> String {
+        chinese ? chineseLabel : english
+    }
+
+    private var request: Request { Request(table: table, query: query) }
+    private var rows: [ChatTable.Row] {
+        guard let projection, projection.request.table == table else { return [] }
+        return projection.rows
+    }
+    private var updating: Bool { projection?.request != request }
+    private var busy: Bool { pending != nil || panel != nil || updating }
+    private var filtered: [Int] { rows.map(\.id) }
+    private var chosen: [Int] { rows.compactMap { selected.contains($0.id) ? $0.id : nil } }
+
+    private var count: String {
+        let total = table.totalRows, shown = rows.count
+        if table.rows.count < total {
+            let n = table.rows.count
+            return label("\(shown) matches · first \(n) of \(total) rows available",
+                         "匹配 \(shown) 行 · 共 \(total) 行，仅载入前 \(n) 行")
+        }
+        if query.filters.isEmpty { return label("Rows: \(total)", "共 \(total) 行") }
+        return label("\(shown) of \(total) rows", "匹配 \(shown) 行，共 \(total) 行")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if projection?.request.table == table {
+                data
+            } else {
+                Color.clear.frame(height: tableHeight)
+            }
+            HStack(spacing: 6) {
+                if updating {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(verbatim: count).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout, monospacedDigit: true)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                controls
+            }
+            if let failure {
+                Text(verbatim: failure).foregroundStyle(DesktopWarning())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .desktopUIFont(.body)
+        .privacySensitive()
+        .onChange(of: table) {
+            cancel()
+            reset()
+            filterOpen = false
+            detailOpen = false
+        }
+        .task(id: request) {
+            do {
+                let value = try await Projection.compute(table, query: query)
+                try Task.checkCancellation()
+                selected.formIntersection(value.rows.map(\.id))
+                projection = value
+            } catch { /* A superseded projection is never displayed. */ }
+        }
+        .onDisappear { cancel() }
+        .accessibilityIdentifier("chat-data-table")
+    }
+
+    private var tableHeight: CGFloat {
+        let count = CGFloat(max(1, min(context.isExpanded ? 16 : 7, table.rows.count)))
+        return count * (typography.contentSize + 11) + typography.uiSize + 26
+    }
+
+    private var data: some View {
+        Table(rows, selection: $selected, sortOrder: $query.sort) {
+            TableColumnForEach(table.columns.indices, id: \.self) { column in
+                TableColumn(table.columns[column], sortUsing: ChatTable.Sort(column: column)) { row in
+                    let value = row.cells[column]
+                    let raw = ChatTable.text(value)
+                    let text = value == .null ? label("No value", "空值") : (raw.isEmpty ? "“”" : raw)
+                    Text(verbatim: text)
+                        .desktopContentFont().monospacedDigit().lineLimit(1)
+                        .italic(value == .null)
+                        .foregroundStyle(value == .null ? .secondary : .primary)
+                        .help(text)
+                        .accessibilityLabel(Text(verbatim: table.columns[column] + " · " + text))
+                }
+                .width(min: typography.contentSize * 6, ideal: typography.contentSize * 9)
+            }
+        }
+        .frame(height: tableHeight)
+        .environment(\.defaultMinListRowHeight, typography.contentSize + 11)
+        .tableStyle(.inset)
+        .overlay {
+            if !updating && rows.isEmpty {
+                Text(label("No matching rows", "没有匹配的行")).foregroundStyle(.secondary)
+            }
+        }
+        .onKeyPress("c", phases: .down) { key in
+            guard key.modifiers == .command, !busy, !selected.isEmpty else { return .ignored }
+            copy(chosen)
+            return .handled
+        }
+        .contextMenu(forSelectionType: Int.self) { ids in
+            if !ids.isEmpty { selectionActions(ids) }
+        } primaryAction: { ids in
+            selected = ids
+            detailOpen = ids.count == 1
+        }
+    }
+
+    @ViewBuilder private var controls: some View {
+        Button { filterOpen.toggle() } label: {
+            Label(label("Filter columns", "按列筛选"),
+                  systemImage: query.filters.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+        }
+        .popover(isPresented: $filterOpen) { filters }
+        .help(label("Filter columns", "按列筛选"))
+        .labelStyle(.iconOnly).buttonStyle(.desktopFlat)
+        if query != Query() {
+            Button { reset() } label: {
+                Label(label("Reset table", "重置表格"), systemImage: "arrow.counterclockwise")
+            }
+            .help(label("Reset table", "重置表格"))
+            .labelStyle(.iconOnly).buttonStyle(.desktopFlat)
+        }
+        Menu {
+            if !selected.isEmpty {
+                if selected.count == 1 {
+                    Button(label("View full row", "查看完整行")) { detailOpen = true }
+                }
+                selectionActions(selected)
+                Divider()
+            }
+            Button(label("Copy visible data", "复制当前结果")) { copy(filtered) }
+                .disabled(rows.isEmpty)
+            Button(label("Export current result as CSV…", "将当前结果导出为 CSV…")) { export(filtered) }
+                .disabled(rows.isEmpty)
+            Button(label("Export all loaded rows as CSV…", "将已载入的全部行导出为 CSV…")) {
+                export(Array(table.rows.indices))
+            }.disabled(table.rows.isEmpty)
+        } label: {
+            Label(label("Table actions", "表格操作"), systemImage: "ellipsis.circle")
+        }
+        .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .disabled(busy)
+        .popover(isPresented: $detailOpen) { details }
+    }
+
+    private func selectionActions(_ ids: Set<Int>) -> some View {
+        let indices = rows.compactMap { ids.contains($0.id) ? $0.id : nil }
+        return Group {
+            Button(label("Copy selected rows", "复制所选行")) { copy(indices) }
+            Button(label("Attach selected rows to draft", "将所选行引用到草稿")) { cite(indices) }
+                .disabled(selection?.ask == nil)
+            Button(label("Export selected rows as CSV…", "将所选行导出为 CSV…")) { export(indices) }
+        }.disabled(busy || indices.isEmpty)
+    }
+
+    private var filters: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(label("Filter columns", "按列筛选")).desktopUIFont(.headline)
+                Spacer()
+                Button(label("Reset", "重置")) { reset() }
+                Button(label("Done", "完成")) { filterOpen = false }.keyboardShortcut(.defaultAction)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(table.columns.indices, id: \.self) { column in
+                        Text(verbatim: table.columns[column]).desktopUIFont(.callout)
+                        TextField(label("Contains", "包含"), text: Binding(
+                            get: { query.filters[column] ?? "" },
+                            set: { query.filters[column] = $0.isEmpty ? nil : String($0.prefix(256)) }
+                        ))
+                        .desktopInput(.search)
+                        .accessibilityLabel(Text(verbatim: table.columns[column]))
+                    }
+                }
+            }
+            .frame(height: min(320, CGFloat(table.columns.count) * (typography.uiSize * 2 + 43)))
+        }
+        .padding(14).frame(width: 300)
+    }
+
+    private var details: some View {
+        ScrollView {
+            if let row = chosen.first, table.rows.indices.contains(row) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(table.columns.indices, id: \.self) { column in
+                        let value = table.rows[row][column]
+                        Text(verbatim: table.columns[column]).desktopUIFont(.headline)
+                        Text(verbatim: value == .null ? label("No value", "空值") : ChatTable.text(value))
+                            .desktopContentFont().fixedSize(horizontal: false, vertical: true)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.padding(16).frame(width: 320, height: 300)
+    }
+
+    private func reset() {
+        query = Query()
+        selected = []
+        failure = nil
+    }
+
+    private func cancel() {
+        pending?.cancel()
+        pending = nil
+        let active = panel
+        panel = nil
+        active?.cancel(nil)
+    }
+
+    @concurrent private static func prepare(_ table: ChatTable, indices: [Int], export: Bool) async -> String {
+        export ? table.csv(indices: indices) : table.clipboard(indices: indices)
+    }
+
+    private func perform(_ purpose: ArtifactPurpose, indices: [Int],
+                         action: @escaping @MainActor (String) throws -> Void) {
+        guard pending == nil else { return }
+        failure = nil
+        pending = Task {
+            defer { if !Task.isCancelled { pending = nil } }
+            do {
+                let text = await Self.prepare(table, indices: indices, export: purpose == .export)
+                try Task.checkCancellation()
+                if context.block.artifact != nil { _ = try await context.artifact(for: purpose) }
+                try Task.checkCancellation()
+                guard context.isCurrent else { throw CancellationError() }
+                try action(text)
+            } catch {
+                if !Task.isCancelled {
+                    failure = label("Could not complete the table action. Check access and try again.",
+                                    "表格操作失败，请检查访问权限后重试。")
+                }
+            }
+        }
+    }
+
+    private func copy(_ indices: [Int]) {
+        perform(.copy, indices: indices) { text in
+            let board = NSPasteboard.general
+            board.clearContents()
+            guard board.setString(text, forType: .string) else { throw CancellationError() }
+        }
+    }
+
+    private func cite(_ indices: [Int]) {
+        perform(.cite, indices: indices) { text in
+            guard let selection, selection.active(), let ask = selection.ask,
+                  let excerpt = SelectionExcerpt(text, range: NSRange(location: 0, length: text.utf16.count)) else {
+                failure = label("Select fewer rows to attach to the draft.", "请减少要引用到草稿的行数。")
+                return
+            }
+            try ask(excerpt.attachment)
+        }
+    }
+
+    private func export(_ indices: [Int]) {
+        guard panel == nil else { return }
+        let picker = NSSavePanel()
+        picker.allowedContentTypes = [.commaSeparatedText]
+        picker.nameFieldStringValue = "Table.csv"
+        panel = picker
+        picker.begin { response in
+            guard panel === picker else { return }
+            panel = nil
+            guard response == .OK, let destination = picker.url else { return }
+            perform(.export, indices: indices) { text in
+                let bytes = Data(text.utf8)
+                do { try PlotExport.write(bytes, to: destination) }
+                catch {
+                    failure = label("Could not save the CSV. Choose a new filename and try again.",
+                                    "无法保存 CSV，请换一个文件名后重试。")
+                }
+            }
+        }
+    }
+}
