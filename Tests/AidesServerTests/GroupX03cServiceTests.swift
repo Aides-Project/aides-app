@@ -4,7 +4,7 @@ import Testing
 @testable import AidesServer
 
 /// Replay 207 XML and conditional writes under a subpath without a real account.
-private actor ContactReplay: CardStore {
+actor ContactReplay: CardStore {
     enum Mode { case success, forbidden, weak, race, changed, lost, removed, truncated, revoked, throttled, empty }
     var mode: Mode = .success
     var requests: [String] = []
