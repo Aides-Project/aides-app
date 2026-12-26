@@ -40,8 +40,9 @@ struct SearchConsoleScope: Sendable {
               scopes == route.scopes, let fields = input.objectValue, route.inputs.isSuperset(of: fields.keys)
         else { throw ComponentAdapterError.denied }
         if route.requiresResource {
-            guard let selector, Self.allowed(selector), input["resource"] == .string(selector),
-                  settings["resources"]?.strings.contains(selector) == true
+            guard let selector, Self.allowed(selector),
+                  input["resource"]?.stringValue?.utf8.elementsEqual(selector.utf8) == true,
+                  settings["resources"]?.strings.contains(where: { $0.utf8.elementsEqual(selector.utf8) }) == true
             else { throw ComponentAdapterError.denied }
         } else if selector != nil { throw ComponentAdapterError.denied }
 
