@@ -142,14 +142,22 @@ public struct ChatChart: Codable, Equatable, Sendable {
     }
 
     public init(_ payload: ComponentJSON) throws {
-        guard let object = payload.objectValue, object.keys.allSatisfy({ CodingKeys(stringValue: $0) != nil }),
-              let name = payload["kind"]?.stringValue, let kind = Kind(rawValue: name),
-              let title = payload["title"]?.stringValue, let rows = payload["points"]?.arrayValue,
+        guard var fields = payload.objectValue, let rows = fields.removeValue(forKey: "points")?.arrayValue,
               (1...Self.maxPoints).contains(rows.count) else { throw PlotPresentation.invalid }
+        try self.init(metadata: .object(fields), points: rows.map(Point.init))
+    }
+
+    /// Server-generated samples use the same metadata validation without a
+    /// second JSON round trip. A supplied points field cannot override them.
+    package init(metadata payload: ComponentJSON, points: [Point]) throws {
+        guard let object = payload.objectValue, object["points"] == nil,
+              object.keys.allSatisfy({ CodingKeys(stringValue: $0) != nil }),
+              let name = payload["kind"]?.stringValue, let kind = Kind(rawValue: name),
+              let title = payload["title"]?.stringValue else { throw PlotPresentation.invalid }
         try self.init(kind: kind, title: title, unit: payload.chartField("unit", \.stringValue),
                       timeZone: payload.chartField("timeZone", \.stringValue),
                       xLabel: payload.chartField("xLabel", \.stringValue), yLabel: payload.chartField("yLabel", \.stringValue),
-                      sample: payload.chartField("sample", \.boolValue) ?? false, points: rows.map(Point.init))
+                      sample: payload.chartField("sample", \.boolValue) ?? false, points: points)
     }
 
     /// Use at byte boundaries to catch repeated (including escaped) members

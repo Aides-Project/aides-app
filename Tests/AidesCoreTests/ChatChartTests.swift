@@ -37,6 +37,9 @@ struct ChatChartTests {
     @Test func noUnknownFieldsLossyTypesOrImplicitZeros() throws {
         let chart = try ChatChart.decode(Data(trend.utf8))
         #expect(chart.sample && chart.points[1].y == nil)
+        #expect(throws: StorageError.self) {
+            try ChatChart(metadata: ComponentJSON.encoding(chart), points: [.init(x: 0, y: 0)])
+        }
         for (source, replacement) in [
             (#""kind":"line""#, #""kind":"line","source":"trusted""#),
             (#""kind":"line""#, #""kind":"line","sampling":{}"#),
