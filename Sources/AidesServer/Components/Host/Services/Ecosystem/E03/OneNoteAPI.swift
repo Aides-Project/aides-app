@@ -158,20 +158,35 @@ struct OneNoteAPI: Sendable {
                             "location":.string([selected.name,selected.sectionName,original.title,id].joined(separator:" › ")),
                             "version":.string(original.version),"media":.int(original.content.mediaCount)])
         }
-        guard write, ["append","replace","create"].contains(operation) else { throw ComponentAdapterError.denied }
+        guard write, ["preview","append","replace","create"].contains(operation) else { throw ComponentAdapterError.denied }
         let selected = try await scope(section,writing:true)
-        return try await mutate(operation,input,scope:selected)
+        let change = operation == "preview" ? input["change"]?.text ?? "" : operation
+        guard ["append","replace","create"].contains(change) else { throw ComponentAdapterError.invalid }
+        return try await mutate(change,input,scope:selected,preview:operation == "preview")
     }
 
-    func mutate(_ operation: String, _ input: CJ, scope: Scope) async throws -> CJ {
+    func mutate(_ operation: String, _ input: CJ, scope: Scope, preview: Bool) async throws -> CJ {
         let text = try input.field("text")
         guard OneNoteWire.safe(text,limit:8192,lines:true), let title = input["title"]?.stringValue else {
             throw ComponentAdapterError.invalid
+        }
+        func review(_ version: String) throws -> CJ? {
+            let signature = try TaskBasis.fingerprint([operation,scope.version,version,title,text,
+                                                       input["previous"]?.text ?? "",input["ordinal"]?.text ?? ""])
+            guard preview else {
+                guard input["review"] == .string(signature) else { throw ComponentAdapterError.conflict }
+                return nil
+            }
+            let location = [scope.name,scope.sectionName,title,input["page"]?.text ?? ""].filter { !$0.isEmpty }
+            return .object(["location":.string(location.joined(separator:" › ")),"shared":.bool(scope.shared),
+                            "before":.string(input["previous"]?.text ?? ""),"after":.string(text),
+                            "version":.string(version),"review":.string(signature)])
         }
         let id: String
         if operation == "create" {
             guard input["version"] == .string(scope.version) else { throw ComponentAdapterError.conflict }
             guard OneNoteWire.safe(title,limit:256) else { throw ComponentAdapterError.invalid }
+            if let proposal = try review(scope.version) { return proposal }
             let response = try await send(.oneNoteCreate(title:title,text:text),["sections",scope.section,"pages"],[],false)
             let row = try Self.json(response,status:201)
             id = try row.field("id")
@@ -188,6 +203,7 @@ struct OneNoteAPI: Sendable {
                 guard previous != text else { throw ComponentAdapterError.invalid }
                 target = try old.content.replacing(ordinal,previous:previous)
             }
+            if let proposal = try review(old.version) { return proposal }
             let response = try await send(.oneNotePatch(target:target,text:text),["pages",id,"content"],[],false)
             try response.requireSuccess()
             guard response.status == 204 else { throw ComponentAdapterError.unknown }

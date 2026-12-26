@@ -6,7 +6,7 @@ enum EcoE03: ServiceAdapter {
         func route(_ op: String, _ keys: Set<String>, _ action: String = "read") -> ServiceRoute {
             ServiceRoute(profile:"onenote",operation:op,action:action,origin:OutlookOAuth.origin,
                          endpoint:.official(OneNoteWire.base),methods:["oauth"],
-                         scopes:action == "read" ? ["read"] : ["read","write"],
+                         scopes:action == "read" && op != "preview" ? ["read"] : ["read","write"],
                          callers:["view"],inputs:keys.union(["resource"]),uses:[.display])
         }
         let section: Set<String> = ["section"]
@@ -14,8 +14,10 @@ enum EcoE03: ServiceAdapter {
         let write = page.union(["version","title","text"])
         return [route("browse",["offset"]),route("pages",section.union(["search","offset"])),
                 route("read",page.union(["offset"])),
-                route("create",section.union(["version","title","text"]),"create"),
-                route("append",write,"update"),route("replace",write.union(["ordinal","previous"]),"update")]
+                route("preview",write.union(["change","ordinal","previous"])),
+                route("create",section.union(["version","title","text","review"]),"create"),
+                route("append",write.union(["review"]),"update"),
+                route("replace",write.union(["ordinal","previous","review"]),"update")]
     }()
 
     static func execute(_ session: ServiceSession) async throws -> CJ {

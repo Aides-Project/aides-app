@@ -79,6 +79,15 @@ struct EcoE03Tests {
         return .object(row)
     }
 
+    private func reviewed(_ api: OneNoteAPI, _ input: CJ, _ operation: String) async throws -> CJ {
+        var row = input.objectValue ?? [:]
+        row["change"] = .string(operation)
+        let preview = try await api.execute("preview",.object(row))
+        row.removeValue(forKey:"change")
+        row["review"] = preview["review"]
+        return .object(row)
+    }
+
     @Test func boundPageSelectionAndEscapedSearch() async throws {
         let fixture = OneNoteFixture()
         let api = fixture.api()
@@ -100,7 +109,8 @@ struct EcoE03Tests {
             let fixture = OneNoteFixture()
             let api = fixture.api()
             let info = try await api.execute(op == "create" ? "pages":"read",base)
-            let request = draft(info["version"],op)
+            let request = try await reviewed(api,draft(info["version"],op),op)
+            await #expect(throws: (any Error).self) { try await api.execute(op,draft(info["version"],op)) }
             await #expect(throws: (any Error).self) { try await fixture.api("changed-grant").execute(op,request) }
             #expect(await fixture.writes == 0)
             let result = try await api.execute(op,request)
@@ -116,7 +126,8 @@ struct EcoE03Tests {
             let fixture = OneNoteFixture(role:role,lost:true)
             let api = fixture.api()
             let page = try await api.execute("read",base)
-            let request = draft(page["version"],"append")
+            let proposed = draft(page["version"],"append")
+            let request = role == "Reader" ? proposed : try await reviewed(api,proposed,"append")
             await #expect(throws: (any Error).self) { try await api.execute("append",request) }
             #expect(await fixture.writes == (role == "Reader" ? 0:1))
         }
