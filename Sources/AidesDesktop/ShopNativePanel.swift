@@ -24,7 +24,7 @@ struct ShopNativePanel: View {
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             Text(verbatim:access.shop).desktopUIFont(.headline)
-            Text(verbatim:access.accountLabel).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim:access.accountLabel).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 .help(access.accountID)
             ViewThatFits(in:.horizontal) {
                 HStack { catalog }.fixedSize()
@@ -43,7 +43,7 @@ struct ShopNativePanel: View {
             } else {
                 Text(label("Orders need separate access. Check approval and account permissions.",
                            "订单需单独授权。请核实审核状态和账号权限。"))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if widget && selection == nil && access.allowed.contains("low") {
                 Text(verbatim:label("Widget location · ","小组件地点 · ") + fields.text("location"))
@@ -130,7 +130,7 @@ struct ShopNativePanel: View {
                      label(" · Available < "," · 可售 < ") + (input["threshold"]?.printable ?? "—"))
             }
             Text(verbatim:label("Checked at ","查询时间 ") + utc(result.text("asOf")) + " UTC")
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         if selection.ready {
             if result.text("status") == "partial" || selection.read.page == 10 {

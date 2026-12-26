@@ -54,30 +54,30 @@ struct HubSpotTile: View {
                 ComponentSourceButton(workspace:workspace,client:client,binding:binding)
             }
             if !online {
-                Text(ExternalServiceState.offline.message).foregroundStyle(.secondary)
+                Text(ExternalServiceState.offline.message).foregroundStyle(DesktopSecondary())
             } else if let grant {
                 Text(verbatim:label("Portal #","门户 #") + grant.portal)
-                    .monospacedDigit().desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .monospacedDigit().desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 if let receipt = session.current(grant) {
                     projection(receipt)
                 } else if session.busy {
                     ProgressView().controlSize(.small)
                 } else if let failure = session.failure {
                     Text(verbatim:failure).foregroundStyle(DesktopWarning())
-                    Text(verbatim:copy.message("tile.error") ?? login).foregroundStyle(.secondary)
+                    Text(verbatim:copy.message("tile.error") ?? login).foregroundStyle(DesktopSecondary())
                 } else {
-                    Text(verbatim:login).foregroundStyle(.secondary)
+                    Text(verbatim:login).foregroundStyle(DesktopSecondary())
                 }
                 Button(label("Open HubSpot", "打开 HubSpot")) { open(grant) }
                     .buttonStyle(.desktopFlat)
                     .accessibilityIdentifier("hubspot-tile-open")
                     .accessibilityHint(label("Review tasks in this portal.", "在此门户中核对任务。"))
                 if unavailable {
-                    Text(L10n.text("Choose a compatible view in Area Settings.")).foregroundStyle(.secondary)
+                    Text(L10n.text("Choose a compatible view in Area Settings.")).foregroundStyle(DesktopSecondary())
                 }
             } else if visible && active && phase == .active {
                 Text(label("Sign in and check task access, the portal and its view in Area Settings.",
-                           "请登录并在领域设置中检查任务权限、门户及对应视图。")).foregroundStyle(.secondary)
+                           "请登录并在领域设置中检查任务权限、门户及对应视图。")).foregroundStyle(DesktopSecondary())
             }
         }
         .privacySensitive()
@@ -119,14 +119,14 @@ struct HubSpotTile: View {
                 }
                 Text(verbatim:label("Updated \(time) · Valid for up to 60 seconds",
                                     "更新于 \(time) · 最长有效期 60 秒"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             .accessibilityElement(children:.combine)
         case .unknown:
             Text(label("Count unknown. Check task access and refresh in HubSpot.",
                        "数量未知。请检查任务读取权限并在 HubSpot 刷新。")).foregroundStyle(DesktopWarning())
         case .login:
-            Text(verbatim:login).foregroundStyle(.secondary)
+            Text(verbatim:login).foregroundStyle(DesktopSecondary())
         }
     }
 }

@@ -106,14 +106,14 @@ struct SentryNativeContent: View {
         VStack(alignment:.leading,spacing:12) {
             let parts = query.resource.components(separatedBy:"/")
             Text(verbatim:session.access.label)
-                .desktopUIFont(.callout).foregroundStyle(.secondary).help(session.access.account)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).help(session.access.account)
             Text(verbatim:t("Organization \(parts[0]) · Project \(parts[1]) · \(parts[2])",
                             "组织 \(parts[0]) · 项目 \(parts[1]) · \(parts[2])"))
                 .desktopUIFont(.headline)
             filters
             if session.busy { ProgressView().controlSize(.small) }
             if !session.notice.isEmpty {
-                Text(notice).foregroundStyle(.secondary)
+                Text(notice).foregroundStyle(DesktopSecondary())
             }
             if let until = session.retry {
                 Text(t("Retry after \(date(until)) UTC.","请在 UTC \(date(until)) 后重试。"))
@@ -163,7 +163,7 @@ struct SentryNativeContent: View {
                 .accessibilityIdentifier("sentry-trend")
             Text(t("Compare activity in two equal windows across all releases. Only issues still unresolved today count.",
                    "比较所有版本在相邻两期的活跃情况，仅统计目前仍未解决的问题。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
     }
 
@@ -184,7 +184,7 @@ struct SentryNativeContent: View {
     @ViewBuilder private func results(_ result: SentryNativeResult) -> some View {
         Divider()
         Text(t("Updated \(date(result.fetched)) UTC","更新于 \(date(result.fetched)) UTC"))
-            .desktopUIFont(.callout).foregroundStyle(.secondary)
+            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         Text(verbatim:date(result.start) + " – " + date(result.end) + " UTC")
         if result.operation == "trend" {
             if let row = result.rows.first, let a = row["current"]?.intValue, let b = row["previous"]?.intValue {
@@ -194,14 +194,14 @@ struct SentryNativeContent: View {
                 let previous = result.start.addingTimeInterval(-Double(query.days * 86400))
                 Text(t("Previous window from \(date(previous)) UTC. Each issue counts once per window. Past resolution status is unknown.",
                        "上期从 \(date(previous)) UTC 开始，每期分别去重，无法还原当时的解决状态。"))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         } else {
             if result.operation == "issues" {
                 if !session.access.allowed.contains("detail") {
                     Text(t("Enable issue details in Area settings to inspect a result.",
                            "要查看问题详情，请先在领域设置中启用相应权限。"))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 Text(t("Unresolved errors by frequency · Page \(query.page)","按频次排列的未解决错误 · 第 \(query.page) 页"))
                     .desktopUIFont(.headline)
@@ -254,7 +254,7 @@ struct SentryNativeContent: View {
             Text(t("Occurrences reported by Sentry · \(number(count))","Sentry 记录的发生次数 · \(number(count))"))
             Text(t("First seen \(date(first)) UTC\nLast seen \(date(last)) UTC",
                    "首次发生 \(date(first)) UTC\n最近发生 \(date(last)) UTC"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         if detail {
             release(row)
@@ -283,7 +283,7 @@ struct SentryNativeContent: View {
         }
         Text(t("A match cannot establish the cause. Browser access is checked separately.",
                "关联不能证明故障原因。浏览器访问权限另行核验。"))
-            .desktopUIFont(.callout).foregroundStyle(.secondary)
+            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         Text(t("Redacted stack positions","已脱敏的栈帧位置")).desktopUIFont(.headline)
         if row.items("frames").isEmpty { Text(unavailable) }
         ForEach(row.items("frames").indices,id:\.self) { index in

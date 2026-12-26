@@ -69,9 +69,9 @@ struct ServiceWidgetPanel: View {
                 Text(L10n.text("Choose a compatible view in Area Settings.")).foregroundStyle(DesktopWarning())
             }
             if !online {
-                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if visible && phase == .active && request.lease == nil {
-                Label(L10n.text("Permission denied."),systemImage:"lock").foregroundStyle(.secondary)
+                Label(L10n.text("Permission denied."),systemImage:"lock").foregroundStyle(DesktopSecondary())
             } else if let snapshot {
                 if request.lease?.kind == .botStatus {
                     // The local receiver state is not a provider error. Only
@@ -119,7 +119,7 @@ struct ServiceWidgetPanel: View {
             Text(snapshot.failures.joined(separator:"\n")).foregroundStyle(DesktopWarning())
         } else if issues.isEmpty && !snapshot.page.sources.isEmpty &&
                     snapshot.data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
-            Text(snapshot.page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
+            Text(snapshot.page.emptyMessage ?? L10n.text("No results")).foregroundStyle(DesktopSecondary())
         }
         ForEach(ExternalServiceState.allCases.filter(issues.contains),id:\.self) { issue in
             Text(issue.message).foregroundStyle(DesktopWarning())

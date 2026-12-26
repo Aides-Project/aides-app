@@ -116,13 +116,13 @@ struct AnalyticsNativeControls: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Label { Text(verbatim:access.accountLabel) } icon: { Image(systemName:"person.crop.circle") }
-                .desktopUIFont(.caption).foregroundStyle(.secondary).help(access.accountID)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).help(access.accountID)
                 .accessibilityHint(access.accountID)
             if access.allowed.contains(access.source.directory) { button(access.source.directory) }
             if access.resources.isEmpty || (!report && !details) {
                 Text(page.localize("@l10n:page."+access.source.rawValue+".intro"))
                 Text(text("Allow the report or details and display access for the selected resource.",
-                          "请为选中的资源允许读取报表或明细，并授予展示权限。")).foregroundStyle(.secondary)
+                          "请为选中的资源允许读取报表或明细，并授予展示权限。")).foregroundStyle(DesktopSecondary())
             } else {
                 DesktopPicker(ga ? text("GA4 property","GA4 属性") : text("Site","站点"),
                               selection: selection("resource"), options: [
@@ -163,7 +163,7 @@ struct AnalyticsNativeControls: View {
     private var filters: some View {
         VStack(alignment:.leading,spacing:10) {
             Text(page.localize("@l10n:page."+access.source.rawValue+".scope"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             DesktopPicker(text("Days per period","每期天数"), selection: selection("days"),
                           options: ["7","14","28"].map { DesktopOption($0, $0) })
             Toggle(text("Choose an end date","指定截止日期"),isOn:Binding(
@@ -186,7 +186,7 @@ struct AnalyticsNativeControls: View {
             if report && session.fields.text("keyword").isEmpty { button("report") }
             if details {
                 let label = text("Exact query for both periods (optional)","两期完全匹配的关键词（可选）")
-                Text(label).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(label).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 TextField(label,text:selection("keyword")).accessibilityLabel(label)
                     .desktopInput()
                 if !session.fields.text("keyword").isEmpty {

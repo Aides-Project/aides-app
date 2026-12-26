@@ -8,7 +8,7 @@ struct HealthReviewResult: View {
     var body: some View {
         let columns = report.items("columns")
         VStack(alignment: .leading, spacing: 12) {
-            Text(method).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(method).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 20)], alignment: .leading, spacing: 18) {
                 ForEach(choices.indices, id: \.self) { index in
                     if columns.indices.contains(index) {
@@ -41,9 +41,9 @@ struct HealthReviewResult: View {
             if let fetched = row["fetched"]?.intValue {
                 let time = Date(timeIntervalSince1970: Double(fetched))
                 let stamp = time.formatted(.dateTime.locale(L10n.locale).month().day().hour().minute().timeZone())
-                Text(verbatim: ccText("Last sync", "上次同步") + " " + stamp).foregroundStyle(.secondary)
+                Text(verbatim: ccText("Last sync", "上次同步") + " " + stamp).foregroundStyle(DesktopSecondary())
             }
-            if let notice = Self.notice(row.text("status")) { Text(notice).foregroundStyle(.secondary) }
+            if let notice = Self.notice(row.text("status")) { Text(notice).foregroundStyle(DesktopSecondary()) }
             if let wait = row["retryAfter"]?.intValue {
                 Text(ccText("Retry after \(wait) s", "\(wait) 秒后重试"))
             }
@@ -92,7 +92,7 @@ struct HealthReviewResult: View {
             }
             Text(ccText("Measured \(valid)/\(days.count) · Missing \(missing - unknown) · Unknown \(unknown)",
                         "有效 \(valid)/\(days.count) · 缺测 \(missing - unknown) · 未知 \(unknown)"))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if valid > 0 { HealthReviewTrend(days: days, unit: unit) }
             DisclosureGroup(ccText("Daily details", "逐日明细")) {
                 ForEach(days.indices, id: \.self) { index in

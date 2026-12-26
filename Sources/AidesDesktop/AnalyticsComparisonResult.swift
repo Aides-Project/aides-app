@@ -42,7 +42,7 @@ struct AnalyticsComparisonResult: View {
             Text(title).desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
             if let resource = row["resource"]?.stringValue {
                 Text(verbatim: resource).lineLimit(2).truncationMode(.middle).help(resource)
-                Text(verbatim: row.text("timeZone")).foregroundStyle(.secondary)
+                Text(verbatim: row.text("timeZone")).foregroundStyle(DesktopSecondary())
                 period(row, key: "previous", title: ccText("Previous", "前期"))
                 period(row, key: "current", title: ccText("Current", "本期"))
                 if let delta = row["delta"]?.intValue {
@@ -56,9 +56,9 @@ struct AnalyticsComparisonResult: View {
                     }
                 }
                 Text(verbatim: ccText("Fetched", "获取时间") + "  " + row.text("fetched"))
-                    .foregroundStyle(.secondary).desktopUIFont(.caption)
+                    .foregroundStyle(DesktopSecondary()).desktopUIFont(.caption)
             }
-            if let problem = Self.notice(row) { warning(problem).foregroundStyle(.secondary) }
+            if let problem = Self.notice(row) { warning(problem).foregroundStyle(DesktopSecondary()) }
         }
         .frame(idealWidth: 310, maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
@@ -69,7 +69,7 @@ struct AnalyticsComparisonResult: View {
         return VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: title + "  " + text).monospacedDigit()
             Text(verbatim: row.text(key + "Start") + " – " + row.text(key + "End"))
-                .foregroundStyle(.secondary).desktopUIFont(.callout)
+                .foregroundStyle(DesktopSecondary()).desktopUIFont(.callout)
         }
     }
 

@@ -22,7 +22,7 @@ struct HealthReview: View {
                 }
                 if choices.isEmpty {
                     Text(ccText("Connect a source and allow at least one health metric in this Area.",
-                                "请连接来源，并在此领域允许至少一项健康指标。")).foregroundStyle(.secondary)
+                                "请连接来源，并在此领域允许至少一项健康指标。")).foregroundStyle(DesktopSecondary())
                 }
             }
             .sheet(isPresented: $presented) {
@@ -101,13 +101,13 @@ private struct HealthReviewSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(ccText("For personal review on this workspace host and authorized device. No saved copy or AI access. Close this sheet to discard readings and summaries.",
                                 "仅供本人在工作区主机和授权设备上回顾。不保存副本，不交给 AI。关闭后清除读数和汇总。"))
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                     metricControls
                     periodControls
                     actions
                     if failed {
                         Text(ccText("Check access and connectivity, or try a shorter period.",
-                                    "请检查授权和连接，或缩短查询区间重试。")).foregroundStyle(.secondary)
+                                    "请检查授权和连接，或缩短查询区间重试。")).foregroundStyle(DesktopSecondary())
                     }
                     if current, reviewed == filter, let report, let deadline, deadline > .now {
                         Divider()
@@ -178,7 +178,7 @@ private struct HealthReviewSheet: View {
         } else {
             Text(ccText("Includes the end date. Compares the preceding period of the same length. Sources are never added together.",
                         "包含结束日，并对照此前等长区间。不同来源分别统计。"))
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
         }
     }
 

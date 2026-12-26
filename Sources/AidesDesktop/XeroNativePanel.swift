@@ -27,7 +27,7 @@ struct XeroNativePanel: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(verbatim:access.accountLabel).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim:access.accountLabel).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if access.allowed.contains("organisations") {
                 Button(text("Organisations","组织列表")) { perform(.read("organisations")) }
                     .accessibilityIdentifier("xero-organisations")
@@ -126,7 +126,7 @@ struct XeroNativePanel: View {
                     perform(.read("payables"))
                 }.disabled(!periodValid)
                 Text(text("Move the start date back to include earlier overdue bills.",
-                          "如需纳入更早逾期的账单，请提前开始日期。")).desktopUIFont(.caption).foregroundStyle(.secondary)
+                          "如需纳入更早逾期的账单，请提前开始日期。")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             if access.allowed.contains("week") {
                 Button(text("Bills due this week · Mon–Sun UTC","本周到期未清应付 · UTC 周一至周日")) { perform(.read("week")) }
@@ -140,7 +140,7 @@ struct XeroNativePanel: View {
             } else {
                 Text(text("Profit and loss requires separate report access in Xero and Area settings.",
                           "损益表需在 Xero 和领域设置中单独允许读取报表。"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
         }
     }
@@ -156,7 +156,7 @@ struct XeroNativePanel: View {
         ForEach(result.rows,id:\.fieldID) { row in
             VStack(alignment:.leading,spacing:5) {
                 Text(verbatim:row.fieldName).desktopUIFont(.headline)
-                Text(verbatim:row.fieldID).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(verbatim:row.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 if access.tenants.contains(row.fieldID) {
                     Button(text("Choose organisation","选择此组织")) {
                         guard current, result.value == form.result else { return }

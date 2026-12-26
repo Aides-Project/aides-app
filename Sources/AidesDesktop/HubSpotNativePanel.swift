@@ -20,7 +20,7 @@ struct HubSpotNativePanel: View {
         VStack(alignment:.leading,spacing:10) {
             Text(verbatim:label("Portal ","门户 ") + access.portal).desktopUIFont(.headline)
             Text(verbatim:access.accountLabel)
-                .desktopUIFont(.callout).foregroundStyle(.secondary).lineLimit(2).help(access.accountLabel)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).lineLimit(2).help(access.accountLabel)
             ViewThatFits(in:.horizontal) {
                 HStack { roots }.fixedSize()
                 VStack(alignment:.leading) { roots }
@@ -68,7 +68,7 @@ struct HubSpotNativePanel: View {
     }
 
     private func note(_ en: String, _ zh: String) -> some View {
-        Text(verbatim:label(en,zh)).desktopUIFont(.callout).foregroundStyle(.secondary)
+        Text(verbatim:label(en,zh)).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
     }
 
     @ViewBuilder private func send(_ read: HubSpotNativeRead, _ title: String) -> some View {

@@ -40,7 +40,7 @@ struct StripeNativeSummary: View {
     @ViewBuilder private func amount(_ title: String, _ key: String) -> some View {
         if let minor = value[key]?.intValue {
             HStack(alignment:.firstTextBaseline) {
-                Text(verbatim:title).foregroundStyle(.secondary)
+                Text(verbatim:title).foregroundStyle(DesktopSecondary())
                 Spacer(minLength:8)
                 Text(verbatim:String(minor)).monospacedDigit().textSelection(.enabled)
             }
@@ -64,7 +64,7 @@ struct StripeNativeSummary: View {
                 }
             } else {
                 Text(verbatim:copy("Allocation total and match are unknown.","分摊合计与核对结果未知。"))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
             }
         }
     }
@@ -109,7 +109,7 @@ struct StripeNativeSummary: View {
                 Text(verbatim:copy("Created · UTC ", "创建时间 · UTC ") + start + " – " + end)
             }
             Text(verbatim:copy("Stripe sandbox · Checked ", "Stripe 沙箱 · 查询于 ") + value.text("fetched"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             reconciliation
             controls
         }

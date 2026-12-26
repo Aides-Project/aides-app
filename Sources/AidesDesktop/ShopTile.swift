@@ -74,11 +74,11 @@ struct ShopTile: View {
                 ComponentSourceButton(workspace:workspace,client:client,binding:binding)
             }
             if !online {
-                Text(ExternalServiceState.offline.message).foregroundStyle(.secondary)
+                Text(ExternalServiceState.offline.message).foregroundStyle(DesktopSecondary())
             } else if let grant {
                 controls(grant)
                 if unavailable || client.pageDestination("shopify",from:binding) == nil {
-                    Text(L10n.text("Choose a compatible view in Area Settings.")).foregroundStyle(.secondary)
+                    Text(L10n.text("Choose a compatible view in Area Settings.")).foregroundStyle(DesktopSecondary())
                 }
                 if session.current(grant.lease), let snapshot = session.snapshot {
                     contents(snapshot,filter:grant.filter)
@@ -87,7 +87,7 @@ struct ShopTile: View {
                 }
             } else if visible && active && phase == .active {
                 Text(label("Check the shop, location ID, threshold and inventory access in Area Settings.",
-                           "请在领域设置中检查店铺、地点编号、阈值及库存权限。")).foregroundStyle(.secondary)
+                           "请在领域设置中检查店铺、地点编号、阈值及库存权限。")).foregroundStyle(DesktopSecondary())
             }
         }
         .privacySensitive()
@@ -113,7 +113,7 @@ struct ShopTile: View {
 
     @ViewBuilder private func controls(_ grant: ShopTileAccess) -> some View {
         let filter = grant.filter
-        Text(verbatim:filter.shop + " · " + grant.accountLabel).desktopUIFont(.caption).foregroundStyle(.secondary)
+        Text(verbatim:filter.shop + " · " + grant.accountLabel).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         Text(verbatim:label("Location #\(filter.location) · Available < \(filter.threshold)",
                             "地点 #\(filter.location) · 可售少于 \(filter.threshold) 件"))
             .desktopUIFont(.callout).monospacedDigit()
@@ -151,21 +151,21 @@ struct ShopTile: View {
         let time = stock.asOf.formatted(.dateTime.locale(L10n.locale).month().day().hour().minute())
         Text(verbatim:stock.warehouse).desktopUIFont(.headline)
         Text(verbatim:label("Updated \(time) · Checked \(stock.checked)", "更新于 \(time) · 已检查 \(stock.checked) 项"))
-            .desktopUIFont(.caption).foregroundStyle(.secondary)
+            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         if stock.unknown > 0 || stock.untracked > 0 {
             Text(label("Missing quantities \(stock.unknown) · Untracked \(stock.untracked)",
                        "数量缺失 \(stock.unknown) 项 · 未追踪 \(stock.untracked) 项"))
                 .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
         }
         if stock.variants.isEmpty {
-            Text(label("No measured matches on this page.", "本页没有可确认的低库存项。")).foregroundStyle(.secondary)
+            Text(label("No measured matches on this page.", "本页没有可确认的低库存项。")).foregroundStyle(DesktopSecondary())
         }
         let limit = binding.widgetSize == "large" ? 6 : 3
         ForEach(stock.variants.prefix(limit)) { row in
             VStack(alignment:.leading,spacing:2) {
                 Text(verbatim:row.title).lineLimit(2)
                 Text(verbatim:"#\(row.id) · " + label("Available \(row.available)", "可售 \(row.available) 件"))
-                    .monospacedDigit().foregroundStyle(.secondary).desktopUIFont(.caption)
+                    .monospacedDigit().foregroundStyle(DesktopSecondary()).desktopUIFont(.caption)
             }
             .accessibilityElement(children:.combine)
         }

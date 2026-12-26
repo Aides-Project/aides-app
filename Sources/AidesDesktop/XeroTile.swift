@@ -70,12 +70,12 @@ struct XeroTile: View {
                 ComponentSourceButton(workspace:workspace,client:client,binding:binding)
             }
             if !online {
-                Text(ExternalServiceState.offline.message).foregroundStyle(.secondary)
+                Text(ExternalServiceState.offline.message).foregroundStyle(DesktopSecondary())
             } else if let grant {
-                Text(verbatim:grant.accountLabel).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(verbatim:grant.accountLabel).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 let tenant = String(grant.tenant.suffix(8))
                 Text(verbatim:chinese ? "Xero · 组织 …\(tenant)" : "Xero · Organisation …\(tenant)")
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     .accessibilityLabel(Text(verbatim:"Xero · " + grant.tenant))
                     .help(grant.tenant)
                 if session.busy {
@@ -100,7 +100,7 @@ struct XeroTile: View {
             } else if visible && active && phase == .active {
                 Text(verbatim:chinese ? "请在领域设置中选择已授权的 Xero 组织，并允许查询本周应付。" :
                     "In Area Settings, choose a connected Xero organisation and allow this week’s bills.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
             }
         }
         .privacySensitive()
@@ -138,7 +138,7 @@ struct XeroTileSummary: View {
             }
             let stamp = week.fetched.formatted(.dateTime.year().month().day().hour().minute().second()
                 .timeZone().locale(locale))
-            Text(verbatim:(chinese ? "更新于 " : "Updated ") + stamp).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:(chinese ? "更新于 " : "Updated ") + stamp).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
         .fixedSize(horizontal:false,vertical:true)
         .accessibilityElement(children:.combine)

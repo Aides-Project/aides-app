@@ -86,14 +86,14 @@ private struct AnalyticsComparisonSheet: View {
             if current {
                 Text(ccText("Choose one source or pair a property with a site. Sessions and clicks measure different events. Each period uses the source’s own time zone.",
                             "可单选来源，或手动配对属性和站点。会话与点击是两种独立指标，日期均按各自来源的时区计算。"))
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                 picker("GA4", source: "ga4", value: $property)
                 picker("Search Console", source: "searchconsole", value: $site)
                 ViewThatFits(in: .horizontal) {
                     HStack { filters }
                     VStack(alignment: .leading) { filters }
                 }
-                if let message { Text(verbatim: message).foregroundStyle(.secondary) }
+                if let message { Text(verbatim: message).foregroundStyle(DesktopSecondary()) }
                 ScrollView {
                     if let value = report?.visible(at: .now) {
                         AnalyticsComparisonResult(report: value)
