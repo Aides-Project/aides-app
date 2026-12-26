@@ -93,15 +93,15 @@ struct ExternalWorkspaceGrant: Sendable {
             resources = [nil]
             account = nil
         } else {
+            let host = try HostAccount.custodian(in: state)
             guard let connection = settings["connection"]?.uuid, let row = state.components.connections[connection],
                   binding.entry == profile.rawValue, op["connection"] == .string(profile.rawValue),
                   row["entry"] == .string(binding.entry), row["installation"] == .string(binding.component),
-                  let host = state.devices?.host, row["owner"]?.uuid == host,
+                  row["owner"]?.uuid == host,
                   ContentUse.mail(op["execution"] ?? .null, account: row) == profile.mail,
                   DriveUse.matches(op["execution"] ?? .null, account: row) == (profile == .googledrive)
             else { throw denied }
             try state.checkConnection(row, id: connection, operation: op, definition: definition)
-            try state.requireDeviceParticipant(host)
             let principal = try HostAccount.decode(row)
             let routes = ServiceHost.adapters.flatMap { $0.routes }.filter {
                 $0.profile == profile.rawValue && $0.operation == profile.operation
