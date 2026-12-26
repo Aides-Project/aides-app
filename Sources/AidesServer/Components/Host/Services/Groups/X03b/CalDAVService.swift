@@ -25,6 +25,10 @@ struct CalDAVService: Sendable {
         let id, version: String
         var scheduleTag: String? { row.properties["schedule-tag"] }
         var event: CalEvent { document.events[item.index] }
+
+        func reviewedVersion(_ meeting: CalMeeting) throws -> String {
+            try TaskBasis.fingerprint([version,meeting.identity ?? "",meeting.role,meeting.notify])
+        }
     }
 
     func collection() async throws -> DAVRow {
@@ -85,7 +89,7 @@ struct CalDAVService: Sendable {
         let editable = caller == "view" && own.canUpdate
         let scheduled = editable && page.contains { $0.event.scheduled }
         let addresses = scheduled ? try await dav.calendarAddresses(path:path) : []
-        let items = page.map { entry -> CJ in
+        let items = try page.map { entry -> CJ in
             let item = entry.item
             var row: [String:CJ] = [
                 "source":.string("Nextcloud CalDAV"),"title":.string(entry.event.title),
@@ -98,7 +102,7 @@ struct CalDAVService: Sendable {
             let organizer = canEdit && meeting.role == "organizer"
             row["resource"] = .string(calendar)
             row["id"] = .string(entry.id)
-            row["version"] = .string(entry.version)
+            row["version"] = .string(try entry.reviewedVersion(meeting))
             row["series"] = .bool(entry.document.events[entry.document.master].recurring)
             row["role"] = .string(meeting.role)
             row["guests"] = .int(meeting.guests)
@@ -129,11 +133,15 @@ struct CalDAVService: Sendable {
             let window = try GoogleInterval(formatter.string(from:date),formatter.string(from:date.addingTimeInterval(1)))
             let items = try await entries(window)
             guard let entry = items.first(where:{ input["id"] == .string($0.id) }),
-                  let tag = entry.row.etag, input["version"] == .string(entry.version) else {
+                  let tag = entry.row.etag else {
                 throw ComponentAdapterError.conflict
             }
             target = entry.row.name
             let addresses = entry.event.scheduled ? try await dav.calendarAddresses(path:path) : []
+            let meeting = CalMeeting(entry.event,addresses:addresses,scheduleTag:entry.scheduleTag)
+            guard input["version"] == .string(try entry.reviewedVersion(meeting)) else {
+                throw ComponentAdapterError.conflict
+            }
             proposed = try entry.document.changing(operation,input:input,item:entry.item,addresses:addresses,
                                                    scheduleTag:entry.scheduleTag,now:now)
             let rows = try await dav.find(path:path+[target],depth:0,collection:false)

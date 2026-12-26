@@ -85,3 +85,26 @@ struct GroupX03bChangesTests {
         }
     }
 }
+
+extension GroupX03bChangesTests {
+    @Test func previewShowsTargetsAndRejectsHiddenMail() throws {
+        let doc = try CalDocument(Self.fixture)
+        let item = try doc.occurrences(in:GoogleInterval("2027-03-11","2027-03-15"))[0]
+        let meeting = CalMeeting(doc.events[0],addresses:["host@example.test"],scheduleTag:"\"tag\"")
+        var draft = try #require(Self.input(doc,item,meeting).objectValue)
+        draft["version"] = .string(String(repeating:"a",count:64))
+        draft["id"] = .string(String(repeating:"b",count:64))
+        func preview(_ data: CJ) throws -> String {
+            try GroupX03b.preview("move",input:data,account:"work",calendar:"personal",endpoint:"https://cloud.example")
+        }
+        let summary = try preview(.object(draft))
+        #expect(summary.contains("guest@example.test, other@example.test"))
+        #expect(summary.contains(item.start))
+        #expect(summary.contains("单次日程"))
+        draft["notify"] = .string("unknown")
+        #expect(throws:ComponentAdapterError.self) { try preview(.object(draft)) }
+        let alarm = try CalDocument(Self.fixture.replacingOccurrences(of:"END:VEVENT",with:"BEGIN:VALARM\nACTION:EMAIL\nEND:VALARM\nEND:VEVENT"))
+        #expect(CalMeeting(alarm.events[0],addresses:["host@example.test"],scheduleTag:"\"tag\"").role == "reader")
+        #expect(try !doc.matches(alarm))
+    }
+}

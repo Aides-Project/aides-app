@@ -12,6 +12,10 @@ struct CalMeeting: Sendable, Equatable {
     var identity: String?
 
     init(_ event: CalEvent, addresses: Set<String>, scheduleTag: String?) {
+        // Embedded mail alarms may send to additional recipients that do
+        // not appear in the meeting's attendee list.
+        guard !event.alarms.contains(where:{ $0.key == "ATTENDEE" ||
+            ($0.key == "ACTION" && !["AUDIO","DISPLAY"].contains($0.value.uppercased())) }) else { return }
         if !event.scheduled {
             self.role = "organizer"
             self.notify = "none"
