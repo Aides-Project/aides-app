@@ -32,7 +32,7 @@ struct EcoN09WritesTests {
         for payload in ["abc","xyz","a"] {
             let api = try DropboxPeer.api { command,path,headers,_ in
                 guard case let .dropboxDownload(args) = command else { throw ComponentAdapterError.invalid }
-                #expect(args == .object(["path":.string("id:doc"),"rev":.string("123456789a")]))
+                #expect(args == .object(["path":.string("rev:123456789a")]))
                 #expect(path == ["2","files","download"])
                 #expect(headers.isEmpty)
                 return ServiceResponse(status:200,headers:["dropbox-api-result":header],body:Data(payload.utf8))

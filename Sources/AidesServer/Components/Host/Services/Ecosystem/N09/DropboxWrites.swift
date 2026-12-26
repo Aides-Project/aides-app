@@ -33,7 +33,7 @@ extension DropboxAPI {
     func bytes(_ file: DropboxItem) async throws -> Data {
         guard file.size <= Self.byteLimit else { throw ComponentAdapterError.limit }
         guard let revision = file.rev, file.downloadable else { throw ComponentAdapterError.denied }
-        let args = CJ.object(["path":.string(file.id),"rev":.string(revision)])
+        let args = CJ.object(["path":.string("rev:" + revision)])
         var data = Data()
         let step = 4 << 20
         repeat {
@@ -115,7 +115,7 @@ extension DropboxAPI {
             original = selected
             route = "move_v2"
             args = .object(["from_path":.string(selected.id),"to_path":.string(path),
-                            "allow_shared_folder":.bool(false),"autorename":.bool(false),
+                            "autorename":.bool(false),
                             "allow_ownership_transfer":.bool(false)])
         default: throw ComponentAdapterError.denied
         }
