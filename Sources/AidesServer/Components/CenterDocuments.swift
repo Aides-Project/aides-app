@@ -131,3 +131,28 @@ enum CenterDocuments {
         return .object(fields)
     }
 }
+
+extension CenterArtworkIndex {
+    /// Only a v1 index already filtered against the signed catalog may be used.
+    /// Keep the manifest's canonical order even if the catalog order changes.
+    func project(locale: String, digest: String, index: CJ) throws -> CJ {
+        guard index["locale"] == .string(locale), content["center"]?[locale] == .string(digest),
+              var fields = content.objectValue else { throw CenterDocuments.failure }
+        var visible = Set<String>()
+        for row in index["entries"]?.list ?? [] {
+            for kind in ["illustration","banner"] {
+                for original in row["assets"]?[kind]?.list ?? [] {
+                    guard let png = original["sha256"]?.stringValue, let scale = original["scale"]?.intValue,
+                          file(png:png,kind:kind,scale:scale) != nil else { continue }
+                    visible.insert(png + kind + String(scale))
+                }
+            }
+        }
+        fields["entries"] = .array((content["entries"]?.list ?? []).filter { item in
+            guard let png = item["png"]?.stringValue, let kind = item["kind"]?.stringValue,
+                  let scale = item["scale"]?.intValue else { return false }
+            return visible.contains(png + kind + String(scale))
+        })
+        return .object(fields)
+    }
+}
