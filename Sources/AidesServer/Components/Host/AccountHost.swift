@@ -110,6 +110,15 @@ extension ServerState {
         if row["generation"] != nil {
             let account = try HostAccount.decode(row)
             let fields = CJ.object(["scopes":row["permissions"] ?? .null,"hostCapabilities":HostCapability.advertisement])
+            if account.isNextcloud {
+                // This is a browser grant even though the server issues an
+                // application password. Never advertise a manual secret form.
+                let secret = try? vault.read(account)
+                let valid = (try? account.validateOwner(in:self)) != nil &&
+                    (try? account.validateAuthorization(in:self)) != nil &&
+                    secret.flatMap { try? NextcloudCredential.decode($0.access,subject:account.subject) } != nil
+                return .object(["status":.string(AccountHost.status(valid ? secret : nil)), "canRotate":.bool(false)])
+            }
             canRotate = (try? account.rotating(fields,device:device,generation:UUID(),in:self)) != nil
             if account.method == "oauth", let provider, (try? provider.requireCurrent(for:account,in:self)) != nil,
                (try? account.validateAuthorization(in:self)) != nil,
