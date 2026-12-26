@@ -6,6 +6,7 @@ struct MastoTileState: Equatable {
     struct Grant: Hashable {
         let workspace, generation, view, connector, account: UUID
         let viewVersion, connectorVersion: Int
+        let resourceDigest: Data
     }
 
     enum Refresh: Equatable {
