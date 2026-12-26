@@ -120,6 +120,7 @@ struct AnalyticsNativeReceipt {
         }
         guard value.text("resource").utf8.elementsEqual(input.text("resource").utf8),
               value["partial"] == .bool(status == "partial"), Self.validPeriod(value, input:input),
+              Self.validChange(value),
               value.text("keyword").utf8.elementsEqual(input.text("keyword").utf8),
               input["keyword"] != nil || value["keyword"] == nil,
               status != "ok" || (value["current"]?.intValue != nil && value["previous"]?.intValue != nil),
@@ -142,9 +143,32 @@ struct AnalyticsNativeReceipt {
         }) else { return nil }
     }
 
+    private static func validChange(_ value: ComponentJSON) -> Bool {
+        for key in ["previous","current"] where value[key] != nil {
+            guard let count = value[key]?.intValue, (0...9_007_199_254_740_991).contains(count) else { return false }
+        }
+        guard value.text("status") == "ok", let a = value["previous"]?.intValue,
+              let b = value["current"]?.intValue else { return value["delta"] == nil && value["changePercent"] == nil }
+        guard value["delta"]?.intValue == b-a else { return false }
+        if a == 0 { return value["changePercent"] == nil }
+        guard case let .number(rate) = value["changePercent"] else { return false }
+        let expected = Double(b-a) * 100 / Double(a)
+        return abs(rate - expected) <= max(1, abs(expected)) * 1e-10
+    }
+
     private static func validPeriod(_ value: ComponentJSON, input: ComponentJSON) -> Bool {
         guard let days = input["days"]?.intValue, let end = CivilDate.parse(value.text("currentEnd")),
               input["endDate"] == nil || input["endDate"] == value["currentEnd"] else { return false }
+        if input["endDate"] == nil {
+            guard let zone = TimeZone(identifier:value.text("timeZone")),
+                  let fetched = ISO8601DateFormatter().date(from:value.text("fetched")) else { return false }
+            var calendar = Calendar(identifier:.gregorian)
+            calendar.timeZone = zone
+            let offset = value.text("source") == "ga4" ? -1 : -3
+            guard let last = calendar.date(byAdding:.day,value:offset,to:fetched),
+                  calendar.dateComponents([.year,.month,.day],from:last) ==
+                    CivilDate.calendar.dateComponents([.year,.month,.day],from:end) else { return false }
+        }
         for (key,offset) in [("currentStart",days-1),("previousEnd",days),("previousStart",days*2-1)] {
             guard let date = CivilDate.calendar.date(byAdding:.day,value:-offset,to:end),
                   CivilDate.key(date) == value.text(key) else { return false }
