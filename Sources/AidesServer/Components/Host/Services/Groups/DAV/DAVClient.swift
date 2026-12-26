@@ -95,13 +95,6 @@ struct DAVClient: Sendable {
             try own.requireReadable()
             return (own, rows.filter { $0.path != path })
         }
-        func verify(_ field: String?, equals path: [String]) throws {
-            guard let field, let actual = try? site.resolve(field) else { throw ComponentAdapterError.denied }
-            let expected = try site.endpoint.url(segments:path).path(percentEncoded:false)
-            let returned = actual.path(percentEncoded:false)
-            guard returned.utf8.elementsEqual(expected.utf8) || returned.utf8.elementsEqual((expected + "/").utf8)
-            else { throw ComponentAdapterError.denied }
-        }
         if profile == "nextcloud" {
             let (root,_) = try await read(scope.home)
             guard root.properties["resourcetype"] == scope.kind, root.canRead else { throw ComponentAdapterError.denied }
@@ -109,14 +102,28 @@ struct DAVClient: Sendable {
         }
         let principal = DAVRead.root + ["principals","users",uid]
         let (root,_) = try await read(DAVRead.root)
-        try verify(root.properties["current-user-principal"],equals:principal)
+        guard try site.matchesDAV(root.properties["current-user-principal"], path: principal)
+        else { throw ComponentAdapterError.denied }
         let (account,_) = try await read(principal)
-        try verify(account.properties[scope.kind + "-home-set"],equals:scope.home)
+        guard try site.matchesDAV(account.properties[scope.kind + "-home-set"], path: scope.home)
+        else { throw ComponentAdapterError.denied }
         let (_,candidates) = try await read(scope.home,depth:1)
         return candidates.filter {
             $0.properties["resourcetype"] == scope.kind && $0.canRead &&
                 (try? $0.requireReadable()) != nil && (try? DAVRead.checkSegment($0.name)) != nil
         }
+    }
+
+    /// Only the native calendar view needs a scheduling identity. Do not
+    /// cache or return it to a widget, agent, or background refresh.
+    func calendarAddresses(path: [String]) async throws -> Set<String> {
+        guard session.request.caller == "view", session.route.scopes.contains("cal.read") else { return [] }
+        return try await DAVSchedule.addresses(in: site, scope: scope, path: path,
+            selector: session.request.selector, options: {
+                try await session.send(.options, path: path, limit: 65_536, trailingSlash: true)
+            }, fetch: { target in
+                try await session.send(.nextcloudDAV(.scheduling), path: target, limit: 65_536, trailingSlash: true)
+            })
     }
 
     func report(path: [String], _ query: DAVRead) async throws -> [DAVRow] {

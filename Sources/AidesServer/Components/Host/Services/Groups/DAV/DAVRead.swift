@@ -4,6 +4,7 @@ import Foundation
 /// from an operation, a manifest or a data provider.
 enum DAVRead: Sendable {
     case find(depth: Int)
+    case scheduling
     case calendar(start: String, end: String)
     case contacts(text: String)
     case multiget(names: [String])
@@ -63,6 +64,16 @@ enum DAVRead: Sendable {
                                                 "accept":"application/xml, text/xml"], body:Data(xml.utf8), mutating:false)
         }
         switch self {
+        case .scheduling:
+            guard profile == "caldav", path.count == 5 else { throw denied }
+            let properties: String
+            if path[2] == "calendars" {
+                properties = "<d:current-user-principal/><d:owner/><d:resourcetype/><d:current-user-privilege-set/>"
+            } else if path[2] == "principals", path[3] == "users" {
+                properties = "<c:calendar-home-set/><c:calendar-user-address-set/>"
+            } else { throw denied }
+            return body("<d:propfind \(namespaces)><d:prop>\(properties)</d:prop></d:propfind>",
+                        depth:0, method:"PROPFIND")
         case .find(let depth):
             guard depth == 0 || depth == 1 else { throw denied }
             let extra: String

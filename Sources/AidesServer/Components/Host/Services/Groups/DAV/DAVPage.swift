@@ -2,6 +2,17 @@ import Foundation
 
 struct DAVMissing: Error {}
 
+extension ServiceInstance {
+    /// Collection links may omit the final slash. Compare the decoded bytes
+    /// to avoid treating canonically equivalent, distinct UIDs as identical.
+    func matchesDAV(_ field: String?, path: [String]) throws -> Bool {
+        guard let field, let actual = try? resolve(field) else { return false }
+        let expected = try endpoint.url(segments: path).path(percentEncoded: false)
+        let returned = actual.path(percentEncoded: false)
+        return returned.utf8.elementsEqual(expected.utf8) || returned.utf8.elementsEqual((expected + "/").utf8)
+    }
+}
+
 struct DAVRow: Sendable {
     let path: [String]
     let url: URL
@@ -9,6 +20,7 @@ struct DAVRow: Sendable {
     fileprivate(set) var properties: [String:String] = [:]
     fileprivate(set) var failures: [String:Int] = [:]
     fileprivate(set) var privileges = Set<String>()
+    fileprivate(set) var calendarUserHrefs: [String]?
 
     var name: String { path.last ?? "" }
     var etag: String? { properties["getetag"].flatMap { Self.strong($0) ? $0 : nil } }
@@ -46,7 +58,7 @@ struct DAVRow: Sendable {
             "d:displayname", "d:getetag", "d:getlastmodified", "d:getcontentlength", "d:getcontenttype",
             "d:resourcetype", "d:current-user-principal", "d:current-user-privilege-set", "d:sync-token",
             "c:calendar-home-set", "a:addressbook-home-set", "oc:fileid", "oc:permissions", "c:calendar-data", "a:address-data",
-            "c:schedule-tag"
+            "c:schedule-tag", "d:owner", "c:calendar-user-address-set"
         ]
         let fields = try propstat.one("d:prop").group()
         guard !(code == 401 || code == 403) || fields.contains(where:{ known.contains($0.key) }) else {
@@ -54,7 +66,9 @@ struct DAVRow: Sendable {
         }
         for property in fields where known.contains(property.key) {
             let name = String(property.key.split(separator:":")[1])
-            guard failures[name] == nil, properties[name] == nil else { throw ComponentAdapterError.invalid }
+            guard failures[name] == nil, properties[name] == nil,
+                  name != "calendar-user-address-set" || calendarUserHrefs == nil
+            else { throw ComponentAdapterError.invalid }
             if code != 200 { failures[name] = code; continue }
             let text: String
             switch name {
@@ -75,7 +89,15 @@ struct DAVRow: Sendable {
                     if entries[0].key.hasPrefix("d:") { privileges.insert(String(entries[0].key.dropFirst(2))) }
                 }
                 text = privileges.sorted().joined(separator:" ")
-            case "current-user-principal", "calendar-home-set", "addressbook-home-set":
+            case "calendar-user-address-set":
+                let links = try property.group()
+                guard links.count <= 64, links.allSatisfy({ $0.key == "d:href" }) else {
+                    throw ComponentAdapterError.invalid
+                }
+                calendarUserHrefs = try links.map { try $0.scalar() }
+                continue
+            case "current-user-principal", "owner", "calendar-home-set", "addressbook-home-set":
+                guard try property.group().count == 1 else { throw ComponentAdapterError.invalid }
                 let href = try property.one("d:href").scalar()
                 text = try site.resolve(href, relativeTo:url).absoluteString
             default:
