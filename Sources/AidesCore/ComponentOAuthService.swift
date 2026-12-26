@@ -50,7 +50,13 @@ package enum ComponentOAuthService: String, CaseIterable, Sendable {
         "googlesheetsagent":"https://sheetsmcp.googleapis.com",
         "googleslidesagent":"https://slidesmcp.googleapis.com",
         "youtube":"https://youtube.googleapis.com",
-        "googlebookslibrary":"https://books.googleapis.com"
+        "googlebookslibrary":"https://books.googleapis.com",
+        "blogger":"https://www.googleapis.com",
+        "ga4":"https://analyticsdata.googleapis.com",
+        "ga4agent":"https://analyticsdata.googleapis.com",
+        "searchconsole":"https://www.googleapis.com",
+        "searchconsoleagent":"https://www.googleapis.com",
+        "googlehealth":"https://health.googleapis.com"
     ]
 
     private static func pinnedOrigin(_ id: String) -> String? {

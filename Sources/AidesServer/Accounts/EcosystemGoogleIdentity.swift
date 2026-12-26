@@ -6,7 +6,10 @@ import Security
 /// Only the fixed Google token endpoint can supply an ID token. UserInfo
 /// independently binds the access token to its stable subject on every grant.
 enum EcosystemGoogleIdentity {
-    static func verify(_ proof: OAuthProof, client: String) async throws -> String {
+    struct HealthNotLinked: Error {}
+
+    static func verify(_ proof: OAuthProof, client: String, health: Bool = false) async throws -> String {
+        let previous = health ? String(proof.subject.prefix { $0 != ":" }) : proof.subject
         guard proof.access.utf8.allSatisfy({ (33...126).contains($0) }) else { throw ComponentAdapterError.denied }
         let subject: String
         if proof.response["id_token"] != nil {
@@ -16,16 +19,38 @@ enum EcosystemGoogleIdentity {
             // coordinator has already authenticated the registration and
             // pinned the subject, client, connection and scope set.
             guard proof.subject != "oauth" else { throw ComponentAdapterError.denied }
-            subject = proof.subject
+            subject = previous
         }
-        guard subject != "oauth", proof.subject == "oauth" || subject == proof.subject else {
+        guard subject != "oauth", proof.subject == "oauth" || subject == previous else {
             throw ComponentAdapterError.denied
         }
         try await proof.check()
         let info = try await GmailAgentOAuth.identity(proof.access,transport:proof.transport,beforeWrite:proof.check)
         guard info["sub"] == .string(subject) else { throw ComponentAdapterError.denied }
         try await proof.check()
-        return subject
+        guard health else { return subject }
+
+        // A Google login alone is not a linked Health profile. Pin the pair
+        // again on refresh, even when the issuer omits the ID token.
+        let target = try ServiceEndpoint(official:"https://health.googleapis.com/v4/users/me/identity")
+        let response = try await proof.transport.send(target,url:target.url(),method:"GET",
+            headers:["Authorization":"Bearer " + proof.access,"Accept":"application/json"],
+            limit:65_536,timeout:15,beforeWrite:proof.check)
+        try await proof.check()
+        guard OAuthStandardService.isJSON(response),
+              let body = try? ComponentJSONDocument.decode(response.body,path:"identity",maxDepth:12)
+        else { throw ComponentAdapterError.unavailable }
+        if response.status == 400, body["error"]?["status"] == .string("FAILED_PRECONDITION"),
+           body["error"]?["details"]?.list.contains(where:{
+               $0["reason"] == .string("ACCOUNT_NOT_LINKED") && $0["domain"] == .string("health.googleapis.com")
+           }) == true {
+            if proof.subject == "oauth" { throw HealthNotLinked() }
+            throw ComponentAdapterError.denied
+        }
+        guard response.status == 200, body["error"] == nil, body["name"] == .string("users/me/identity"),
+              let linked = body["healthUserId"]?.stringValue,
+              linked.wholeMatch(of:/[A-Za-z0-9_-]{1,255}/) != nil else { throw ComponentAdapterError.denied }
+        return subject + ":" + linked
     }
 
     private static func encoded(_ data: Data) -> String {

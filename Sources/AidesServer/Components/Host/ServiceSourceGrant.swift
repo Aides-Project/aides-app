@@ -105,7 +105,8 @@ extension HostAccount {
     /// clients on authorities shared with existing integrations. This predicate
     /// alone never authorizes a grant, an installation or a service route.
     static func sharedOAuthOrigin(entry: String, declaration: String, origin: String) -> Bool {
-        (entry == "googlecalendar" && declaration == entry && origin == "https://www.googleapis.com") ||
+        (entry == declaration && origin == "https://www.googleapis.com" &&
+         EcosystemGoogleOAuth.Product.reviewed(entry)?.origin(agent:entry.hasSuffix("agent")) == origin) ||
             EcosystemOAuthReview.acceptsGraph(entry:entry,declaration:declaration,origin:origin)
     }
 

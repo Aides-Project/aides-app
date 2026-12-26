@@ -603,6 +603,9 @@ actor OAuthCoordinator {
                                                      registration:flow.registration,transport:transport) {
                 try flow.check(await service.store.snapshot())
             }
+        } catch is EcosystemGoogleIdentity.HealthNotLinked {
+            try flow.check(await service.store.snapshot())
+            return .object(["denied":.bool(true),"healthNotLinked":.bool(true)])
         } catch let refusal as EntraRefusal {
             try flow.check(await service.store.snapshot())
             return refusal.reply

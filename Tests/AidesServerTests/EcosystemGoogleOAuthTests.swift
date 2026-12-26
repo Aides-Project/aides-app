@@ -17,7 +17,10 @@ struct EcosystemGoogleOAuthTests {
         ]
         if product.workspace { checks.formUnion([.adminAccess,.standardTier]) }
         if product.file { checks.formUnion([.driveAPI,.picker]) }
-        if agent { checks.formUnion([.agentClient,.mcpAPI]) }
+        if agent {
+            checks.insert(.agentClient)
+            if product.workspace { checks.insert(.mcpAPI) }
+        }
         else { checks.insert(.humanOnly) }
         if let missing { checks.remove(missing) }
         return Row(product:product,agent:agent,environment:environment,repositoryID:901,
@@ -38,6 +41,8 @@ struct EcosystemGoogleOAuthTests {
             EcosystemGoogleOAuth.profiles(rows,environment:.testing)
         }
         for rejected in [
+            review(.googlehealth,agent:true), review(.blogger,agent:true),
+            review(.ga4,agent:true,missing:.agentClient),
             review(.books,agent:true), review(.youtube,agent:true), review(.docs,missing:.picker),
             review(.tasks,agent:true,missing:.agentClient), review(.calendar,missing:.humanOnly),
             review(.slides,agent:true,missing:.mcpAPI), review(.tasks,missing:.loopbackPKCE),
@@ -55,19 +60,20 @@ struct EcosystemGoogleOAuthTests {
         #expect(profiles([readOnly]).first?.scopes == ["read"])
     }
 
-    @Test func twelveDistinctLogins() async throws {
+    @Test func independentLoginsOnSharedAuthorities() async throws {
         var rows = [Row]()
         for product in Product.allCases {
             rows.append(review(product,project:87000 + rows.count))
-            if product.workspace { rows.append(review(product,agent:true,project:87000 + rows.count)) }
+            if product.supportsAgent { rows.append(review(product,agent:true,project:87000 + rows.count)) }
         }
         let providers = EcosystemGoogleOAuth.profiles(rows,environment:.testing)
-        #expect(Set(providers.map(\.id)).count == 12)
-        #expect(Set(providers.map(\.origin)).count == 12)
-        #expect(Set(providers.map(\.callbackPath)).count == 12)
+        #expect(Set(providers.map(\.id)).count == 18)
+        #expect(Set(providers.map(\.origin)).count == 14)
+        #expect(Set(providers.map(\.callbackPath)).count == 18)
         let transport = ServiceTransport(loopbackTestAnchor:Data(),port:0)
         for provider in providers {
-            #expect(provider.identityNamespace?.domain == "google")
+            #expect(provider.identityNamespace?.domain == (provider.id == "googlehealth" ? "google-health" : "google"))
+            #expect(ComponentOAuthService.matches(entry:provider.id,declaration:provider.id,origin:provider.origin))
             let callback = try OAuthCallback(provider:provider,port:55555,expiry:.now + .seconds(30))
             defer { callback.close() }
             let grant = try account(provider,provider.scopes)
@@ -109,20 +115,24 @@ struct EcosystemGoogleOAuthTests {
         let transport = ServiceTransport(loopbackTestAnchor:anchor,port:port)
         let provider = try #require(EcosystemGoogleOAuth.profiles([review()],environment:.testing).first)
         let login = try account(provider,["read"])
+        let health = try #require(EcosystemGoogleOAuth.profiles([review(.googlehealth)],environment:.testing).first)
+        let healthLogin = try account(health,["sleep"])
         func use(_ mode: String) throws {
             try Data(mode.utf8).write(to:root.appending(path:"scenario"))
         }
         func signIn(_ mode: String) async throws -> HostAccountSecret {
             try use(mode)
-            let callback = try OAuthCallback(provider:provider,port:55555,expiry:.now + .seconds(30))
+            let selected = mode.hasPrefix("health") ? health : provider
+            let principal = mode.hasPrefix("health") ? healthLogin : login
+            let callback = try OAuthCallback(provider:selected,port:55555,expiry:.now + .seconds(30))
             defer { callback.close() }
-            let (_,registration) = try await provider.begin(login,callback:callback,transport:transport)
-            let target = provider.callbackPath + "?state=" + callback.state + "&code=" + OAuthProvider.challenge(callback.verifier)
+            let (_,registration) = try await selected.begin(principal,callback:callback,transport:transport)
+            let target = selected.callbackPath + "?state=" + callback.state + "&code=" + OAuthProvider.challenge(callback.verifier)
             #expect(throws:ComponentAdapterError.denied) { try callback.consume(target + "&iss=https://other.invalid") }
             let reply = target + "&iss=https://accounts.google.com"
             guard case .code(let code) = try callback.consume(reply) else { throw ComponentAdapterError.denied }
             #expect(throws:ComponentAdapterError.denied) { try callback.consume(reply) }
-            return try await provider.exchange(.code(code,callback),account:login,registration:registration,transport:transport)
+            return try await selected.exchange(.code(code,callback),account:principal,registration:registration,transport:transport)
         }
         let first = try await signIn("normal")
         let registration = try #require(first.oauth)
@@ -152,6 +162,23 @@ struct EcosystemGoogleOAuthTests {
         let log = try String(contentsOf:root.appending(path:"revocations"),encoding:.utf8)
         #expect(log.split(separator:"\n").map(String.init) == ["switch"] + rejected)
         #expect(await provider.withdraw(rotated,for:bound,transport:transport) == "accepted")
+
+        await #expect(throws:EcosystemGoogleIdentity.HealthNotLinked.self) { try await signIn("health-unlinked") }
+        let linked = try await signIn("health-linked")
+        let pin = try #require(linked.oauth)
+        #expect(pin.verifiedSubject == "1099887766:119900")
+        var active = try #require(CJ.encoding(healthLogin).objectValue)
+        active["subject"] = .string("1099887766:119900")
+        let principal = try HostAccount.decode(.object(active))
+        #expect(health.accepts(linked,for:principal))
+        #expect(!provider.accepts(linked,for:principal))
+        try use("health-renew")
+        let next = try await health.exchange(.refresh(refresh),account:principal,registration:pin,transport:transport)
+        #expect(health.accepts(next,for:principal))
+        try use("health-switch")
+        await #expect(throws:ComponentAdapterError.denied) {
+            try await health.exchange(.refresh(refresh),account:principal,registration:pin,transport:transport)
+        }
     }
 }
 #endif
