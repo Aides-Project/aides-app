@@ -53,25 +53,30 @@ struct ComponentStorageForm: View {
 
     var body: some View {
         Section {
-            Text(verbatim:profile.title).desktopUIFont(.headline)
             if let replacing {
-                Text(verbatim:replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
-                Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
-                    .desktopUIFont(.callout)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim:replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
+                    Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
+                        .desktopUIFont(.callout)
+                }
             } else {
-                TextField("",text:$draft.name).desktopInput(label:L10n.text("Account name"))
+                DesktopEditableField(L10n.text("Account name"), text: $draft.name)
                 if profile == .onedrive { microsoft } else { webDAV }
             }
             if profile == .webdav {
-                Text(L10n.text("Use a revocable app password restricted to this folder. Test the connection to verify access to the root."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                SecureField("",text:$secret).desktopInput(label:L10n.text("App-specific password"))
-                    .disabled(reservedEndpoint || (replacing == nil && !profile.accepts(draft)))
-                if !secret.isEmpty && !ManualConnectionPolicy.validSecret(secret, declaration:"webdav", subject:draft.subject.trimmed) {
-                    Text(L10n.text("Check the password length and remove any surrounding spaces or line breaks."))
-                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L10n.text("Use a revocable app password restricted to this folder. Test the connection to verify access to the root."))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    DesktopEditableField(L10n.text("App-specific password"), text: $secret, secure: true)
+                        .disabled(reservedEndpoint || (replacing == nil && !profile.accepts(draft)))
+                    if !secret.isEmpty && !ManualConnectionPolicy.validSecret(secret, declaration:"webdav", subject:draft.subject.trimmed) {
+                        Text(L10n.text("Check the password length and remove any surrounding spaces or line breaks."))
+                            .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                    }
                 }
             }
+        } header: {
+            DesktopSectionHeader(profile.title)
         }
         Section {
             let offered = profile == .onedrive ? oauthScopes : profile.permissions
@@ -111,33 +116,36 @@ struct ComponentStorageForm: View {
             Text(L10n.text("Aides will verify your Microsoft account after sign-in."))
                 .desktopUIFont(.caption).foregroundStyle(.secondary)
         } else if oauthScopes.contains(profile.required) {
-            TextField("",text:$draft.subject,prompt:Text(verbatim:"tenant-uuid:user-id"))
-                .desktopInput(label:L10n.text("Microsoft tenant ID and user ID"))
-            Text(L10n.text("Enter the lowercase tenant UUID, a colon and the Graph user ID. Sign in with that same account."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                DesktopEditableField(L10n.text("Microsoft tenant ID and user ID"), text: $draft.subject,
+                                     placeholder: "tenant-uuid:user-id")
+                Text(L10n.text("Enter the lowercase tenant UUID, a colon and the Graph user ID. Sign in with that same account."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
     @ViewBuilder private var webDAV: some View {
-        Text(L10n.text("Name this connection for its folder. Use a separate connection for each WebDAV root."))
-            .desktopUIFont(.callout)
-        TextField("",text:$draft.subject).desktopInput(label:L10n.text("WebDAV username"))
-            .onChange(of:draft.subject) { secret = "" }
-        TextField("",text:$draft.endpoint,prompt:Text(verbatim:"https://dav.example.org:8443/Work/"))
-            .desktopInput(label:L10n.text("HTTPS folder address"))
+        VStack(alignment: .leading, spacing: 6) {
+            Text(L10n.text("Name this connection for its folder. Use a separate connection for each WebDAV root."))
+                .desktopUIFont(.callout)
+            DesktopEditableField(L10n.text("WebDAV username"), text: $draft.subject)
+                .onChange(of:draft.subject) { secret = "" }
+        }
+        DesktopEditableField(L10n.text("HTTPS folder address"), text: $draft.endpoint,
+                             placeholder: "https://dav.example.org:8443/Work/")
             .onChange(of:draft.endpoint) { draft.privateNetwork = false; secret = "" }
-        Toggle(L10n.text("Allow this private network endpoint"),isOn:$draft.privateNetwork)
-            .toggleStyle(.switch).disabled(draft.endpoint.trimmed.isEmpty).onChange(of:draft.privateNetwork) { secret = "" }
-        if !draft.endpoint.trimmed.isEmpty {
-            if reservedEndpoint {
-                Text(L10n.text("This service requires its own sign-in. Enter a WebDAV folder address instead."))
-                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
-            } else if ComponentStorageProfile.validDAVRoot(draft.endpoint.trimmed,privateNetwork:draft.privateNetwork) {
-                Text(verbatim:draft.endpoint.trimmed).desktopUIFont(.callout).textSelection(.enabled)
-                    .fixedSize(horizontal:false,vertical:true)
-            } else {
-                Text(L10n.text("Check the HTTPS folder URL and network setting. Encode spaces as %20 and omit credentials, queries and fragments."))
-                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(L10n.text("Allow this private network endpoint"),isOn:$draft.privateNetwork)
+                .toggleStyle(.switch).disabled(draft.endpoint.trimmed.isEmpty).onChange(of:draft.privateNetwork) { secret = "" }
+            if !draft.endpoint.trimmed.isEmpty {
+                if reservedEndpoint {
+                    Text(L10n.text("This service requires its own sign-in. Enter a WebDAV folder address instead."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                } else if !ComponentStorageProfile.validDAVRoot(draft.endpoint.trimmed, privateNetwork: draft.privateNetwork) {
+                    Text(L10n.text("Check the HTTPS folder URL and network setting. Encode spaces as %20 and omit credentials, queries and fragments."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                }
             }
         }
     }
