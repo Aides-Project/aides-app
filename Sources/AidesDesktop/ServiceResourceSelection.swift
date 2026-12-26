@@ -30,7 +30,7 @@ struct ServiceResourceSelection {
         let slots = Set(connector.items("resources").filter {
             $0.text("type") == "resource" || ($0.text("type") == "directory" &&
                 ((profile == "paperless" && $0.fieldID == "tag") ||
-                    (["wordpress","canva"].contains(profile) && $0.fieldID == "service")))
+                    ((["wordpress","canva"].contains(profile) || GoogleOfficeFile(rawValue:profile)?.agent == false) && $0.fieldID == "service")))
         }.map(\.fieldID))
         resourceOperations = Set(operations.filter { !slots.isDisjoint(with:$0.strings("resources")) }.map(\.fieldID))
     }
@@ -72,7 +72,8 @@ struct ServiceResourceSelection {
 
     func switching(_ binding: ComponentJSON, to id: String) -> ComponentJSON {
         guard id != binding.text("connection") else { return binding }
-        let keep = permitted(nil).intersection(binding.strings("operations"))
+        let keep: Set<String> = GoogleOfficeFile(rawValue:entry) == nil
+            ? permitted(nil).intersection(binding.strings("operations")) : []
         return binding.updating("connection",id.isEmpty ? nil : .string(id))
             .updating("resources",.array([])).updating("operations",.array(keep.sorted().map(ComponentJSON.string)))
             .updating("eligible",.bool(false))

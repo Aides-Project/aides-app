@@ -22,7 +22,11 @@ struct EcosystemPickedFile {
         self.scope = scope
         self.id = id
         self.editable = editable
-        operations = Set(allowed)
+        // The local H1 directory handle belongs to the manual export
+        // operation. The server must never advertise it as an OAuth scope.
+        var operations = Set(allowed)
+        if !scope.product.agent, operations.contains("export") { operations.insert("list") }
+        self.operations = operations
     }
 }
 

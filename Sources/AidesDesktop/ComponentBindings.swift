@@ -306,7 +306,19 @@ struct ComponentBindingEditor: View {
         guard let driveSelection, driveSelection.matches(driveScope,binding:draft.value) else { return nil }
         return driveSelection
     }
+    private var officeOutput: Bool {
+        GoogleOfficeFile(rawValue:entry.fieldID)?.agent == false && kind == "connector"
+    }
+    private var officeFolderChosen: Bool {
+        if fileChoices.roles.contains("output") { return true }
+        guard !fileChoices.removed.contains("output"), let prior = draft.value["fileSelections"]?["output"],
+              prior.strings("actions") == ["create"], let file = draft.ecosystemFile else { return false }
+        return prior.text("resource") == file.id
+    }
     private var storageRoles: Set<String>? {
+        if officeOutput {
+            return draft.ecosystemFile?.operations.contains("export") == true ? ["output"] : []
+        }
         if let serviceResources, serviceResources.uploadSource {
             return ServiceUploadSelection.resource(draft.value) != nil &&
                 ServiceUploadSelection.transfer.isSubset(of:serviceResources.permitted(selectedAccount)) ? ["source"] : []
@@ -442,7 +454,10 @@ struct ComponentBindingEditor: View {
                 return ServiceUploadSelection.chosen(draft.value,files:fileChoices) ? all : all.subtracting(ServiceUploadSelection.transfer)
             }
             guard EcosystemFilePicker.handles(entry.fieldID) else { return all }
-            if let pick = draft.ecosystemFile { return all.intersection(pick.operations) }
+            if let pick = draft.ecosystemFile {
+                let allowed = all.intersection(pick.operations)
+                return officeOutput && !officeFolderChosen ? allowed.subtracting(["list","export"]) : allowed
+            }
             // A newly selected file expands this set, so the existing activation
             // observer can reapply the requested actions except those switched off.
             return all.intersection(serviceResources.unscopedCreation)
@@ -488,6 +503,11 @@ struct ComponentBindingEditor: View {
             if serviceResources.uploadSource {
                 guard ServiceUploadSelection.validFiles(draft.value,files:fileChoices,allowed:serviceResources.permitted(selectedAccount)),
                       let permitted, Set(draft.value.strings("operations")).isSubset(of:permitted) else { return true }
+            }
+            if officeOutput {
+                let selected = Set(draft.value.strings("operations"))
+                guard selected.contains("list") == selected.contains("export"),
+                      officeFolderChosen == selected.contains("export") else { return true }
             }
             if EcosystemFilePicker.handles(entry.fieldID),
                !EcosystemFilePicker.valid(draft,account:selectedAccount) { return true }
@@ -638,7 +658,15 @@ struct ComponentBindingEditor: View {
                                             allowed: scope.allowed, switchedOff: switchedOff)
             put("operations", .array(scope.withDependencies(wanted).sorted().map(ComponentJSON.string)))
         }
+        .onChange(of: draft.value["resources"]) { _, _ in
+            if officeOutput { ServiceUploadSelection.clearFiles(draft.value,files:&fileChoices) }
+        }
         .onChange(of: permitted) { _, allowed in
+            if officeOutput, let allowed, !allowed.contains("export") {
+                let current = draft.value.items("operations")
+                let retained = current.filter { !["list","export"].contains($0.stringValue ?? "") }
+                if current != retained { put("operations",.array(retained)) }
+            }
             if serviceResources?.uploadSource == true, let allowed, activation == nil {
                 let selected = draft.value.items("operations")
                 let retained = selected.filter {
@@ -836,6 +864,11 @@ struct ComponentBindingEditor: View {
                 }.desktopSelectionControl()
             }
             if offersFilePicker {
+                if officeOutput, storageRoles == ["output"] {
+                    Text(ccText("To export a copy, choose an output folder and enable export. After setup, allow storage under Source data use.",
+                                "如需导出副本，请选择输出文件夹并启用导出。设置完成后，在来源数据用途里允许保存副本。"))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
                 if storageRoles == ["source"], serviceResources?.uploadSource == true {
                     Text(L10n.text("Allow reading for a selected file. For a folder, also allow listing. Review each upload separately."))
                         .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -1087,7 +1120,16 @@ struct ComponentBindingEditor: View {
             if (activation != nil || draft.sourceDefaults != nil) && key == "operations" {
                 if value { switchedOff.remove(id) } else { switchedOff.insert(id) }
             }
-            if value { set.insert(id) } else { set.remove(id) }
+            if key == "operations", officeOutput, ["list","export"].contains(id) {
+                if value {
+                    set.formUnion(["list","export"])
+                    switchedOff.subtract(["list","export"])
+                } else {
+                    set.subtract(["list","export"])
+                    switchedOff.formUnion(["list","export"])
+                    ServiceUploadSelection.clearFiles(draft.value,files:&fileChoices)
+                }
+            } else if value { set.insert(id) } else { set.remove(id) }
             if key == "operations", !value, let scope = additionalScope { set = scope.withDependencies(set) }
             put(key, .array(set.sorted().map(ComponentJSON.string)))
         })
