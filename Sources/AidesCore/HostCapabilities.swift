@@ -42,9 +42,9 @@ package enum HostCapability: String, CaseIterable, Sendable {
     private static let ecosystemFloor = [0, 8, 3]
     package static let ecosystemMinimum = ecosystemFloor.map(String.init).joined(separator: ".")
     private static let ecosystemProfiles: Set<String> = [
-        "homeassistant", "zotero", "openalex", "crossref", "pubmed", "readwise", "reader", "raindrop",
+        "homeassistant", "homehistory", "zotero", "openalex", "crossref", "pubmed", "readwise", "reader", "raindrop",
         "todoist", "linear", "airtable", "dropbox", "canva", "wordpress", "youtube", "youtubepublic",
-        "trakt", "tmdb", "usda", "aeroapi", "worldbank", "sec", "paperless", "zoom", "googlebooks",
+        "trakt", "tmdb", "usda", "aeroapi", "worldbank", "sec", "paperless", "zoom", "googlebooks", "googlebookslibrary",
         "openlibrary", "googlecalendar", "outlookcalendar", "googletasks", "mstodo", "onenote",
         "googledocs", "googlesheets", "googleslides", "immich", "toggl"
     ]

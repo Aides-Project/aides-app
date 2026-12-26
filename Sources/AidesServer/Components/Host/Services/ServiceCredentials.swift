@@ -64,9 +64,9 @@ enum ServiceCredentials {
         case "paperless": roots = ["/api/"]
         case "immich": roots = ["/api/"]
         case "wordpress": roots = ["/wp-json/wp/v2/"]
-        case "homeassistant": roots = ["/api/history/period/"]
-        case "readwise": roots = ["/api/v2/", "/api/auth/"]
-        case "reader": roots = ["/api/v3/", "/api/auth/"]
+        case "homehistory": roots = ["/api/history/period/"]
+        case "readwise": roots = ["/api/v2/"]
+        case "reader": roots = ["/api/v3/", "/api/v2/auth/"]
         case "zotero": roots = ["/users/", "/groups/", "/keys/current"]
         case "toggl": roots = ["/api/v9/"]
         case "usda": roots = ["/fdc/v1/"]
@@ -95,7 +95,7 @@ enum ServiceCredentials {
             parts.percentEncodedQuery = query + key + "=" + value
             guard let absolute = parts.string else { throw denied }
             url = try endpoint.validate(absolute)
-        case "homeassistant", "tmdb": headers["Authorization"] = "Bearer " + secret
+        case "homehistory", "tmdb": headers["Authorization"] = "Bearer " + secret
         default: throw denied
         }
     }
