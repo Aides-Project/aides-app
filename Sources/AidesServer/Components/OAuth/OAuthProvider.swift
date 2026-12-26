@@ -132,7 +132,9 @@ struct OAuthProvider: Sendable {
         guard id == other.id, origin == other.origin, declaration == other.declaration,
               authorizationURL == other.authorizationURL, issuer == other.issuer, scopes == other.scopes,
               registeredClientID == other.registeredClientID, parameters == other.parameters,
-              rotating == other.rotating, mcp == other.mcp, ecosystem == other.ecosystem
+              rotating == other.rotating, mcp == other.mcp, ecosystem == other.ecosystem,
+              let tokenURL = try? token.url(), tokenURL == (try? other.token.url()),
+              (try? revoke?.url()) == (try? other.revoke?.url())
         else { return false }
         switch (service,other.service) {
         case (nil,nil): return true // The adapter registry is immutable for this coordinator.

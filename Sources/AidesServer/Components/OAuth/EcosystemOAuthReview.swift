@@ -43,15 +43,15 @@ struct EcosystemOAuthReview: Sendable, Equatable {
     }
 
     private static func product(_ entry: String, family: Family) -> String? {
-        if entry == "youtubeagent" || entry == "googlebookslibraryagent" { return nil }
-        let service = entry.hasSuffix("agent") ? String(entry.dropLast(5)) : entry
         switch family {
         case .google:
+            if entry == "youtubeagent" || entry == "googlebookslibraryagent" { return nil }
+            let service = entry.hasSuffix("agent") ? String(entry.dropLast(5)) : entry
             return ["googlecalendar":"calendar","googletasks":"tasks","googledocs":"documents",
                     "googlesheets":"spreadsheets","googleslides":"presentations","youtube":"youtube",
                     "googlebookslibrary":"books"][service]
         case .microsoft:
-            return ["outlookcalendar":"calendar","mstodo":"tasks","onenote":"notes"][service]
+            return ["outlookcalendar":"calendar","mstodo":"tasks","onenote":"notes"][entry]
         }
     }
 

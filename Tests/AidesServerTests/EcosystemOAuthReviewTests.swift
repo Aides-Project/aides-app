@@ -15,7 +15,8 @@ struct EcosystemOAuthReviewTests {
         #expect(try grant.requested(["read"]) == ["openid","tasks.read"])
         #expect(throws:ComponentAdapterError.denied) { try grant.requested([]) }
         #expect(throws:ComponentAdapterError.denied) { try grant.requested(["other"]) }
-        #expect(try grant.digest() != review("isolated-2").digest())
+        let updatedDigest = try review("isolated-2").digest()
+        #expect(try grant.digest() != updatedDigest)
         func accepts(_ id: String, _ host: String) -> Bool {
             grant.permits(id:id,origin:"https://" + host,declaration:id,scopes:["read","write"])
         }
@@ -28,6 +29,7 @@ struct EcosystemOAuthReviewTests {
         #expect(!accepts("gmail","gmail.googleapis.com"))
         #expect(EcosystemOAuthReview.acceptsGraph(entry:"mstodo",declaration:"mstodo",origin:OutlookOAuth.origin))
         #expect(!EcosystemOAuthReview.acceptsGraph(entry:"mstodo",declaration:"outlook",origin:OutlookOAuth.origin))
+        #expect(!EcosystemOAuthReview.acceptsGraph(entry:"mstodoagent",declaration:"mstodoagent",origin:OutlookOAuth.origin))
         #expect(!EcosystemOAuthReview.acceptsGraph(entry:"mstodo",declaration:"mstodo",origin:"https://graph.microsoft.com:444"))
     }
 
