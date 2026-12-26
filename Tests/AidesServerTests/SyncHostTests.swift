@@ -165,6 +165,73 @@ struct SyncHostTests {
         #expect(a.id != b.id && a.id != c.id)
     }
 
+    @Test func concurrentReadersCoalesceAndOtherBindingsWaitForTheSameConnection() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AccountFixture(root)
+        let account = try await f.connect()
+        let (one,_) = try await f.bind(account,in:f.area)
+        let (two,_) = try await f.bind(account,in:f.second)
+        let first = try await f.installRule(one)
+        let second = try await f.installRule(two)
+        let before = await f.service.store.snapshot().contextRevision ?? 0
+        @Sendable func refresh(_ device: UUID) async throws -> String? {
+            try await f.service.triggerAutomation(.object(["action":.string("runRule"),
+                "requestID":.id(UUID()), "rule":.id(first)]),device:device)["status"]?.stringValue
+        }
+        async let left = refresh(f.owner.id)
+        async let right = refresh(f.remote.id)
+        let responses = try await [left,right]
+        #expect(responses.compactMap { $0 }.sorted() == ["duplicate","queued"])
+        try await f.run { session, _ in
+            #expect(session.request.binding.id == one.id)
+            try await f.queue(second)
+            // A second tick racing the fetch must leave the sibling pending.
+            let competing = try await f.service.store.update { state in
+                try state.claimAutomation(second, now:.now)
+            }
+            #expect(competing == nil)
+            return .page([.versioned("item",.string("a"),revision:1)],next:nil,baseline:"1")
+        }
+        let completed = try await f.rule(first)
+        #expect(completed.spent == 1 && completed.events.count == 1 && completed.status == .completed)
+        let waiting = try await f.rule(second)
+        #expect(waiting.spent == 0 && waiting.pending.count == 1)
+        try await f.run { session, cursor in
+            #expect(session.request.binding.id == two.id)
+            #expect(cursor.baseline == nil)
+            return .page([],next:nil,baseline:"other")
+        }
+        #expect(try await f.rule(second).status == .completed)
+        let after = await f.service.store.snapshot()
+        #expect((after.contextRevision ?? 0) >= before + 2)
+        #expect(try after.components.checkpoint(first)?.committed?.token == "1")
+        #expect(try after.components.checkpoint(second)?.committed?.token == "other")
+    }
+
+    @Test func sameSecondAndCountStillFenceReplacedRowsInFlight() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try await AccountFixture(root)
+        let (source,page) = try await f.bind(f.connect(),in:f.area)
+        let id = try await f.installRule(source)
+        try await f.queue(id)
+        try await f.run { _,_ in .page([.upsert("id",.string("old"))],next:nil,baseline:"1") }
+        let replace: @Sendable () async throws -> Void = {
+            try await f.service.store.update { state in
+                var checkpoint = try #require(try state.components.checkpoint(id))
+                try checkpoint.accept(.page([.upsert("id",.string("new"))],next:nil,baseline:"2"))
+                try checkpoint.publish()
+                try state.components.saveCheckpoint(checkpoint,for:id)
+            }
+        }
+        await #expect(throws:ComponentAdapterError.denied) {
+            try await SyncFixtureAdapter.$afterRead.withValue(replace) {
+                try await f.call(page,"list",using:SyncFixtureAdapter.delivery)
+            }
+        }
+    }
+
     @Test func restartDuringClaimReclaimsOnlyItsReadSlot() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
