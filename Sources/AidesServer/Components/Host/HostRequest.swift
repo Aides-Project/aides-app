@@ -297,6 +297,10 @@ extension ComponentInvocation {
             return try await GroupX03b.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
         if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("mastodon") {
+            return try await GroupS09.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
            op["execution"]?["profile"]?["id"] == .string("nextcloud") {
             return try await GroupX03a.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }

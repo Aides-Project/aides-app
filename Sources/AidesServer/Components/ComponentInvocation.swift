@@ -537,6 +537,9 @@ struct ComponentInvocation: Sendable {
         row["hostGrant"] = grant.map(CJ.string)
         row["fileJournal"] = fileJournal
         if status == "waiting" { row["payload"] = payload }
+        if binding.entry == "mastodon" {
+            GroupS09.stamp(&row, entry: binding.entry, input: input, result: result)
+        }
         return .object(row)
     }
 
