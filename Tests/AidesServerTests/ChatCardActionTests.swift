@@ -1,0 +1,190 @@
+import AidesCore
+@testable import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct ChatCardActionTests {
+    private static func row(_ id: String, title: String = "Same title", status: String = "open",
+                            version: Int = 1) -> CJ {
+        .object(["id": .string(id), "version": .int(version), "title": .string(title),
+                 "priority": .string(id == "A" ? "low" : "high"), "status": .string(status),
+                 "due": .string(id == "A" ? "2026-01-01" : "2026-01-02")])
+    }
+
+    @Test func actionMustPreserveEveryBoundField() throws {
+        let data = Data(#"""
+        {"layout":[{"type":"table","source":"rows","children":[
+            {"type":"input","id":"label","initialField":"title","required":true},
+            {"type":"date","id":"when","initialField":"due"},
+            {"type":"picker","id":"kind","options":["low","high"],"initialField":"priority"},
+            {"type":"segmented","id":"state","options":["open","done"],"initialField":"status"},
+            {"type":"button","action":"finish"}]}],
+         "actions":[{"id":"finish","input":{"revision":"$data.rows.revision","records":[
+            {"id":"$row.id","version":"$row.version","title":"$state.label","due":"$state.when",
+             "priority":"$state.kind","status":"$state.state"}]}}]}
+        """#.utf8)
+        let view = try JSONDecoder().decode(CJ.self, from: data)
+        let action = try #require(view["actions"]?.list.first)
+        let shown: [String:CJ] = ["items.title": .string("Same title"), "items.due": .string("2026-01-02"),
+                                 "items.priority": .string("high"), "items.status": .string("open")]
+        let value = try ChatCardEdit.completedRow(Self.row("B"), displayed: shown, view: view, source: "rows", editor: action)
+        #expect(value == Self.row("B", status: "done"))
+        for row in [Self.row("A"), Self.row("B", title: "Changed"), Self.row("B", status: "done")] {
+            #expect(throws: (any Error).self) {
+                try ChatCardEdit.completedRow(row, displayed: shown, view: view, source: "rows", editor: action)
+            }
+        }
+        for edit in [("$row.version", "1"), ("$state.label", "$state.kind"), ("$data.rows", "$data.another"),
+                     ("open", "cancel"), ("initialField", "other")] {
+            let bad = String(decoding: data, as: UTF8.self).replacingOccurrences(of: edit.0, with: edit.1)
+            let copy = try JSONDecoder().decode(CJ.self, from: Data(bad.utf8))
+            let changed = try #require(copy["actions"]?.list.first)
+            #expect(throws: (any Error).self) {
+                try ChatCardEdit.completedRow(Self.row("B"), displayed: shown, view: copy, source: "rows", editor: changed)
+            }
+        }
+    }
+
+    #if DEBUG
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TASKS_ZIP"] != nil),
+          arguments: ["confirm", "deny", "rename", "complete", "disable", "revoke", "peer"])
+    func installedTaskRow(_ scenario: String) async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_TASKS_ZIP"])
+        let package = try ComponentArchive.unpack(Data(contentsOf: URL(fileURLWithPath: path)))
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let registry = ComponentRegistry(workspace: service.host.directory)
+        let area = try #require(f.chat.areaID)
+        let (binding, dataset, page) = try await service.store.update { state -> (UUID, UUID, UUID) in
+            try registry.install(package, state: &state)
+            let installed = try #require(state.installed?.values.first)
+            let key = CJ.string(installed.storageKey)
+            state.components.areaMembers = [area: [installed.storageKey]]
+            state.contextRevision = state.contextRevision ?? 0
+            _ = try state.editDataset(.object(["action": .string("createDataset"), "installation": key,
+                "area": .id(area), "entry": .string("tasks"), "name": .string("Plans")]), in: registry)
+            let id = try #require(state.components.datasets.keys.first)
+            state.components.datasets[id]?.records["tasks"] = [Self.row("A"), Self.row("B")]
+            try state.saveBinding(.object(["installation": key, "area": .id(area), "entry": .string("tasks"),
+                "kind": .string("connector"), "operations": .array([.string("list"), .string("save")]),
+                "dataset": .id(id)]), registry: registry, device: f.owner)
+            let connector = try #require(state.bindings?.last?.id)
+            try state.saveBinding(.object(["installation": key, "area": .id(area), "entry": .string("tasks"),
+                "kind": .string("view"), "connector": .id(connector)]), registry: registry, device: f.owner)
+            return (connector, id, try #require(state.bindings?.last?.id))
+        }
+        let latest: @Sendable () async -> ServerState = { await service.store.snapshot() }
+        var choice = TurnSelection(revision: await latest().contextRevision ?? 0)
+        choice.lookup = true
+        choice.modelID = f.model.id
+        choice.approved = [binding]
+        let input = NewMessage(text: "Read the tasks list.", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice)
+        _ = try await service.message(in: f.chat.id, input: input, deviceID: f.owner)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let task = claim.run.id
+        let initial = await latest()
+        let request = try #require(initial.context.requests[task])
+        let context = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)
+        var turn = try await TurnSession(request, latest: latest, work: claim.run, model: f.model, registry: registry,
+            base: context, componentStore: service.store, componentHost: service.host)
+        let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        let op = try #require(turn.catalog.operations.first { $0.binding.id == binding && $0.id == "list" })
+        let range = try #require(prompt.range(of: op.handle + "-[0-9A-Fa-f]{8}", options: .regularExpression))
+        let command = #"{"requests":[{"op":"invoke_operation","handle":"\#(prompt[range])","input":{"sort":"due"}}]}"#
+        let observation = try await turn.evaluate(command, latest: latest)
+        #expect(observation.verified == 1)
+        let plan = try turn.plan(.reply, model: f.model)
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: registry)
+        let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+            localModels: service.localModels, client: ModelClient())
+        let answer = try await gateway.invoke(policy)
+        try await service.store.update { state in
+            try state.completeReply(policy.claim, model: f.model, result: answer, trace: plan.trace)
+        }
+        let state = await latest()
+        let original = try #require(state.app.chats.first?.messages.first { $0.id == task })
+        let block = try #require(original.presentation?.blocks.first { $0.kind == "component" })
+        let id = try #require(block.componentChatID)
+        let card = try state.chatCard(task: task, id: id, device: f.peer)
+        #expect(card.rows.count == 2 && card.action == "edit" && card.page == page)
+        let key = UUID()
+        func call(_ phase: String, _ digest: CJ? = nil, index: Int = 1, number: UUID? = nil,
+                  device: UUID? = nil) async throws -> CJ {
+            var body: [String:CJ] = ["phase": .string(phase), "index": .int(index), "requestID": .id(number ?? key)]
+            body["reviewDigest"] = digest
+            return try await service.chatCardAction(task: task, card: id, body: .object(body), device: device ?? f.peer)
+        }
+        await #expect(throws: (any Error).self) { try await call("confirm", .string("forged")) }
+        await #expect(throws: (any Error).self) { try await call("review", index: -1) }
+        await #expect(throws: (any Error).self) { try await call("review", device: UUID()) }
+        let review = try await call("review")
+        let digest = try #require(review["reviewDigest"])
+        #expect(review["status"] == .string("waiting"))
+        #expect(review["review"]?["operation"] == .string("save"))
+        #expect(try await call("review") == review)
+        await #expect(throws: (any Error).self) { try await call("review", number: UUID()) }
+        await #expect(throws: (any Error).self) { try await call("confirm", .string("forged")) }
+        await #expect(throws: (any Error).self) { try await call("confirm", digest, index: 0) }
+        let pending = await latest()
+        let payload = try #require(pending.components.receipts[key]?["payload"])
+        #expect(payload["input"]?["records"] == .array([Self.row("B", status: "done")]))
+        await #expect(throws: (any Error).self) { try await service.invokePage(payload, device: f.peer) }
+        #expect(pending.components.datasets[dataset]?.revision == 0)
+        let completed = Self.row("B", status: "done", version: 2)
+        switch scenario {
+        case "confirm":
+            let result = try await call("confirm", digest)
+            #expect(result["status"] == .string("ok"))
+            #expect(result["timestamp"]?.intValue != nil)
+            #expect(try await call("confirm", digest) == result)
+            #expect(try await call("receipt") == result)
+            let reopened = try await AidesService(host: service.host)
+            let replay = try await reopened.chatCardAction(task: task, card: id, body: .object([
+                "phase": .string("receipt"), "requestID": .id(key), "index": .int(1)]), device: f.peer)
+            #expect(replay == result)
+        case "peer":
+            let other = try pending.reviewPage(key, payload: payload, device: f.owner)
+            let proof = try #require(other["reviewDigest"])
+            #expect(proof != digest)
+            _ = try await service.invokePage(.object(["action": .string("approve"), "approval": .id(key),
+                "allow": .bool(true), "reviewDigest": proof, "binding": .id(page), "area": .id(area),
+                "version": try #require(payload["version"]), "presentationVersion": .int(4),
+                "hostCapabilities": HostCapability.advertisement]), device: f.owner)
+            #expect(try await call("receipt")["status"] == .string("ok"))
+        case "deny":
+            #expect(try await call("deny", digest)["status"] == .string("denied"))
+            #expect(try await call("confirm", digest)["status"] == .string("denied"))
+        default:
+            try await service.store.update { current in
+                switch scenario {
+                case "disable": current.bindings?.removeAll { $0.id == page }
+                case "revoke": current.app.devices.removeAll { $0.id == f.peer }
+                default:
+                    let value = scenario == "rename" ? Self.row("B", title: "New title", version: 2) : completed
+                    current.components.datasets[dataset]?.records["tasks"] = [Self.row("A"), value]
+                    current.components.datasets[dataset]?.revision += 1
+                }
+                current.revise()
+            }
+            await #expect(throws: (any Error).self) { try await call("confirm", digest) }
+        }
+        let final = await latest()
+        let didWrite = scenario == "confirm" || scenario == "peer"
+        let expected = scenario == "rename" ? Self.row("B", title: "New title", version: 2) :
+            (didWrite || scenario == "complete" ? completed : Self.row("B"))
+        #expect(final.components.datasets[dataset]?.records["tasks"] == [Self.row("A"), expected])
+        #expect(final.components.datasets[dataset]?.revision == (expected == Self.row("B") ? 0 : 1))
+        #expect(final.components.receipts[key]?["source"] == .string("view"))
+        #expect(final.components.receipts[key]?["device"] == .id(f.peer))
+        if didWrite {
+            #expect(final.components.receipts[key]?["payload"] == nil)
+            #expect(final.components.receipts[key]?["resultDigest"] != nil)
+            #expect(throws: (any Error).self) { try final.chatCard(task: task, id: id, device: f.peer) }
+        }
+    }
+    #endif
+}
