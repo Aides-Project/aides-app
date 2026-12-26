@@ -67,4 +67,49 @@ struct ChatSummaryContractTests {
             }
         }
     }
+
+    @Test func oldPageDialectsStillInstallWithoutSummaryDeclarations() throws {
+        let manifest = #"""
+        {"schemaVersion":1,"id":"legacy","name":"Legacy","version":"1.0.0","minAidesVersion":"0.6.0",
+         "views":[{"id":"view","name":"View","entry":"views/view.json"}]}
+        """#
+        for version in [1,2] {
+            var fields: [String:CJ] = ["title": .string("Legacy"), "layout": .array([.object(["type": .string("text")])])]
+            if version == 2 { fields["presentationVersion"] = .int(2) }
+            let page = CJ.object(fields)
+            let files = ["component.json": Data(manifest.utf8), "views/view.json": try JSONEncoder().encode(page)]
+            _ = try ComponentMessages.preflight(files)
+            let (model, definitions) = try PackageContract(files: files).validate()
+            #expect(definitions["views/view.json"] == page)
+            #expect(InstalledComponent.hostRequirements(model, definitions: definitions) == .object([:]))
+        }
+    }
+
+    @Test func archiveReviewChecksActualPageRequirementsAgainstBothPeers() throws {
+        let rows = try vectors("chat-summary")
+        for fixture in ["legacy-unchanged", "entry-only"] {
+            let package = try #require(rows.first { $0["name"] == .string(fixture) }?["files"]?.objectValue)
+            let files = try package.mapValues { try JSONEncoder().encode($0) }
+            let manifest = try #require(package["component.json"])
+            let minimum = try manifest.field("minAidesVersion")
+            let batch = LocalImport(source: "fixture", files: files)
+            let entry = CJ.object([
+                "id": .string("demo"), "name": .string("Demo"), "description": .string(""),
+                "version": .string("1.1.0"), "minAidesVersion": .string(minimum),
+                "entries": .array([.object(["kind": .string("connector"), "id": .string("local")]),
+                                    .object(["kind": .string("view"), "id": .string("panel")])]),
+                "capabilities": .array([.object([
+                    "connector": .string("local"), "operation": .string("list"), "adapter": .string("storage"),
+                    "resources": .array([]), "effects": .array([.string("read")]),
+                    "availability": .array([.string("view"), .string("agent")])
+                ])])
+            ])
+            let supported = try PackageContract.supports(minimum)
+            for peer in [CJ.null, HostCapability.capabilities(for: "0.8.2"), HostCapability.capabilities(for: "0.8.3")] {
+                let compatible = supported && (fixture == "legacy-unchanged" || peer["chatSummary"] == .int(1))
+                let verified = try? CatalogDeclarations.verify(entry, package: batch, advertised: peer)
+                #expect((verified != nil) == compatible, "\(fixture)")
+            }
+        }
+    }
 }
