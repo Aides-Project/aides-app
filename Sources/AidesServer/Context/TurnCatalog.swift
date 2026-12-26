@@ -355,6 +355,9 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
             let text = try gateway.citation(task, key: key, device: device, in: await service.store.snapshot())
             let latest = await service.store.snapshot()
             _ = try gateway.resolveCitation(task, key: key, device: device, in: latest)
+            if request.query[String.self, at: "display"] == "citation" {
+                return try json(latest.sourcePanel(task: task, key: key, device: device, text: text))
+            }
             return try json(ContextEvidence(text))
         } catch {
             throw Abort(.notFound, reason: "This source is no longer available.")
