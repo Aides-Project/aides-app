@@ -63,8 +63,9 @@ struct EcosystemPickerScope: Equatable {
             guard current(client) else { throw CancellationError() }
         }
         try check()
+        // Both local and paired clients require modern workspace account callbacks.
         let info = try await ComponentAccountAccess.discover(client:client,installation:account.text("installation"),
-            entry:product.rawValue,workspace:workspace,local:workspaceModel.isLocalMode,standard:false)
+            entry:product.rawValue,workspace:workspace,local:false,standard:false)
         try check()
         let choice = ComponentJSON.object(["id":.string(product.rawValue),"origin":.string(account.text("origin"))])
         guard let profile = info.profile(entry:product.rawValue,choice:choice,standard:false),
