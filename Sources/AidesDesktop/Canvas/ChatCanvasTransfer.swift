@@ -43,7 +43,14 @@ struct ChatCanvasTransfer: View {
             ChatCanvasImportButton(workspace: context.workspace, chat: context.chat)
         } label: {
             if pending != nil { ProgressView().controlSize(.small) }
-            else { Image(systemName: "square.and.arrow.up") }
+            else if let image = NSImage(systemSymbolName: "square.and.arrow.up",
+                                        accessibilityDescription: L10n.text("Export or import a canvas")) {
+                // The AppKit menu button can read the image description in
+                // preference to the label on the enclosing SwiftUI Menu.
+                Image(nsImage: image)
+            } else {
+                Text(L10n.text("Export or import a canvas"))
+            }
         }
         .menuStyle(.borderlessButton)
         .fixedSize()

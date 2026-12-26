@@ -49,6 +49,8 @@ struct ChatCanvasBlock: View {
         .sheet(isPresented: $expanded) {
             if let content, context.isCurrent {
                 ChatCanvasSurface(context: context.expanded, content: content, expanded: $expanded)
+                    .environment(\.locale, L10n.locale)
+                    .buttonStyle(.desktopFlat)
                     .padding(20)
                     .frame(minWidth: 420, idealWidth: 900, maxWidth: .infinity,
                            minHeight: 380, idealHeight: 660, maxHeight: .infinity)
@@ -115,6 +117,7 @@ private struct ChatCanvasSurface: View {
     @ViewState private var drawingVisible = false
     @ViewState private var sceneVisible = false
     @ViewState private var measuredHeight: CGFloat = 300
+    @ViewState private var compact = false
     private var player: ChatCanvasPlayer { content.player }
     private var document: CanvasDocument { player.document }
     private var work: CanvasWork { document.work }
@@ -163,7 +166,8 @@ private struct ChatCanvasSurface: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: context.isExpanded ? nil : measuredHeight)
+            .frame(height: context.isExpanded ? nil : min(measuredHeight, compact ? 300 : 420))
+            .onGeometryChange(for: Bool.self) { $0.size.width < 320 } action: { compact = $0 }
         }
         .desktopUIFont(.body)
         .accessibilityElement(children: .contain)
@@ -192,8 +196,8 @@ private struct ChatCanvasSurface: View {
     private var actions: some View {
         let revision = player.revision
         return CanvasActionLayout {
-            HStack(spacing: 8) { playback }
-            HStack(spacing: 8) { manage(revision) }
+            HStack(spacing: 8) { playback }.fixedSize()
+            HStack(spacing: 8) { manage(revision) }.fixedSize()
         }
         .controlSize(.small)
     }
@@ -215,7 +219,8 @@ private struct ChatCanvasSurface: View {
         } else {
             Button(player.phase == .failed ? L10n.text("Retry") : L10n.text("Interact"),
                    systemImage: "play", action: player.start)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.desktopFlatProminent)
+                .fixedSize()
                 .accessibilityIdentifier("canvas-start")
             Text(L10n.text("Preview")).desktopUIFont(.caption).foregroundStyle(.secondary)
         }
@@ -291,6 +296,7 @@ private struct ChatCanvasSurface: View {
             }
             .padding(24).frame(width: 960, alignment: .leading)
             .background(.background)
+            .environment(\.locale, L10n.locale)
             .environment(\.canvasLayoutSnapshot, true)
             .environment(\.desktopTypography, typography)
             .environment(\.colorScheme, scheme)
