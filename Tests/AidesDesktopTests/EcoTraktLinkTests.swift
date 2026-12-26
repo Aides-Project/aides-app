@@ -25,6 +25,21 @@ struct EcoTraktLinkTests {
             "&state=" + state + "&code_challenge_method=S256&code_challenge=" + String(repeating:"b",count:43)
     }
 
+    @Test func bilingualRecoveryMessages() {
+        let messages = [
+            "Trakt sign-in requires an approved app and a verified link to this Mac. Once available, update Aides on this Mac and the workspace host, then reload account options.",
+            "This Mac could not start secure Trakt sign-in. Update Aides and retry from the account settings on this Mac.",
+            "Trakt sign-in was cancelled. Choose Sign in to start again.",
+            "Aides could not verify the Trakt reply. Start a new sign-in on this Mac. Never copy or share the callback link.",
+            "View and manage your Trakt watchlist, ratings and viewing history",
+            "Aides uses Trakt but is not endorsed or certified by Trakt."
+        ]
+        for key in messages {
+            #expect(L10n.lookup(key,language:.english) == key)
+            #expect(L10n.lookup(key,language:.simplifiedChinese) != key)
+        }
+    }
+
     @Test func missingApprovalDisablesEvenAnApparentlyValidHost() {
         #expect(ReviewedAccountConsent(profile) == nil)
         #expect(throws:(any Error).self) { try OAuthLoopbackReceiver.Kind.service(profile,entry:"trakt") }

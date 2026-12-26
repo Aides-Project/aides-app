@@ -117,6 +117,8 @@ struct ServiceAccountForm: View {
 
     private func label(_ scope: String) -> String? {
         switch scope {
+        case "public" where profile?.fieldID == "trakt":
+            L10n.text("View and manage your Trakt watchlist, ratings and viewing history")
         case "read": L10n.text("Read service data")
         case "write": L10n.text("Make changes in this service")
         case "add": L10n.text("Add new items")

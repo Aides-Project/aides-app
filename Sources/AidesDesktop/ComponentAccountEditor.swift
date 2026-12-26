@@ -430,6 +430,10 @@ struct ComponentAccountEditor: View {
                     if reviewedService {
                         Text(verbatim:item.displayName("connector",entry)).desktopUIFont(.headline)
                     }
+                    if entry.fieldID == "trakt", item["manifest"]?.fieldID == "movies" {
+                        Text(L10n.text("Aides uses Trakt but is not endorsed or certified by Trakt."))
+                            .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    }
                     Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } header: {
@@ -625,6 +629,10 @@ struct ComponentAccountEditor: View {
     private var unavailableExplanation: String {
         let status = access?.availability
         if reviewedService {
+            if entry.fieldID == "trakt", item["manifest"]?.fieldID == "movies",
+               !TraktAppLink.isEnabled || status == "missingReview" {
+                return L10n.text("Trakt sign-in requires an approved app and a verified link to this Mac. Once available, update Aides on this Mac and the workspace host, then reload account options.")
+            }
             if status == "missingReview" { return ExternalServiceState.notApproved.message }
             if blockedEndpoint {
                 return L10n.text("This address belongs to a different service. Enter the approved instance address.")
