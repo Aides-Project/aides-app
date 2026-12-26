@@ -68,7 +68,7 @@ struct ServiceSourceGrant {
               routes.values.contains(where: { $0.scopes.isSubset(of:account.scopes) })
         else { throw ComponentAdapterError.denied }
         if source.bound {
-            if source.id == "mastodon" { try GroupMastodonOAuth.validate(account) }
+            if source.id == "mastodon" { try account.validateMastodonGrant() }
             _ = try ServiceEndpoint.selfHosted(account)
         } else if account.endpoint != nil || account.privateNetwork { throw ComponentAdapterError.denied }
         guard let operation, operation["execution"]?["capability"] != .string("account") else { return }
@@ -99,6 +99,13 @@ extension ServerState {
 }
 
 extension HostAccount {
+    /// Instance and scope diagnostics belong to the interactive browser flow.
+    /// Never reveal them while evaluating an untrusted or restored grant.
+    func validateMastodonGrant() throws {
+        do { try GroupMastodonOAuth.validate(self) }
+        catch is GroupMastodonOAuth.Failure { throw ComponentAdapterError.denied }
+    }
+
     /// Keep ordinary HTTP secrets and alias connectors away from reviewed
     /// native routes, including before the first signed snapshot is received.
     static func reservedService(entry: String, declaration: String, origin: String, endpoint: String? = nil) -> Bool {

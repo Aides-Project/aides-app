@@ -79,6 +79,14 @@ struct GroupX01PageTests {
     }
 
     @Test func failuresAreDistinctFromEmptyResults() throws {
+        let exhausted = ServiceResponse(status: 200, headers: ["x-ratelimit-remaining":"0","retry-after":"72"],
+                                        body: Data(page([]).utf8))
+        let exhaustedPage = try AniListPage.decode(exhausted, page: 1)
+        #expect(exhaustedPage.status == "empty" && exhaustedPage.retry == 72)
+        let reset = String(Int(Date.now.timeIntervalSince1970) + 180)
+        let limited = ServiceResponse(status: 429, headers: ["x-ratelimit-reset":reset,"retry-after":"5"], body: Data())
+        let wait = try #require(try AniListPage.decode(limited, page: 1).retry)
+        #expect((170...180).contains(wait))
         for code in [429,503] {
             let server = ServiceResponse(status: code, headers: ["retry-after":"83"], body: Data())
             let limited = try AniListPage.decode(server, page: 1)

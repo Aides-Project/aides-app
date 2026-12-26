@@ -30,7 +30,7 @@ struct SentryScope: Sendable {
     private let mapping: [String]
 
     static func validID(_ text: String) -> Bool {
-        text.wholeMatch(of: /[1-9][0-9]{0,18}/) != nil && Int(text) != nil
+        text.wholeMatch(of: /[1-9][0-9]{0,19}/) != nil
     }
 
     /// Omit unrecognized releases rather than reflecting arbitrary event tags.

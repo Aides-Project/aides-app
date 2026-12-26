@@ -15,10 +15,10 @@ struct ComponentServiceLinks {
           action: ComponentJSON, result: ComponentJSON, approval: ComponentJSON?) {
         guard !workspace.isPreview, let session = ChatSession(workspace),
               let key = approval?.stringValue, UUID(uuidString: key) != nil,
-              action.fieldID == action.text("operation"),
               let op = client.nativeHostOperation(action, page: binding),
               let connector = client.bindings.first(where: { $0["id"] == binding["connector"] }),
-              let links = ServiceLinks(operation: op, result: result, resources: connector.strings("resources"))
+              let links = ServiceLinks(operation: op, result: result, resources: connector.strings("resources")),
+              action.fieldID == action.text("operation") || (links.source == .group && !ServiceLinks.privateOutput(op))
         else { return nil }
         self.links = links
         self.approval = key
@@ -96,14 +96,15 @@ struct ServiceLinkButton: View {
         case .zoom: L10n.text("Open Zoom meeting…")
         case .canva: L10n.text("Open in Canva…")
         case .googleOffice: L10n.text("Open selected Google file…")
-        case .group: L10n.text("Open original…") + " " + target.domain
+        case .group:
+            context.links.group?.resource == nil ? target.url.absoluteString : L10n.text("Open original…") + " " + target.domain
         case .sec, .worldBank, .books: target.url.absoluteString
         }
     }
 
     private var notice: String {
         switch context.links.source {
-        case .group:
+        case .group where context.links.group?.resource != nil:
             L10n.text("Check the destination and your browser account. Your browser may use a different account from Aides.")
         case .toggl:
             L10n.text("This opens the timer for the account signed in to Toggl in your browser. Check that account before making changes.")
