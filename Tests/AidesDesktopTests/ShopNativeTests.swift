@@ -152,3 +152,98 @@ extension GroupShopNativeTests {
         }
     }
 }
+
+extension GroupShopNativeTests {
+    @MainActor final class Host {
+        let area = UUID(), workspace = UUID()
+        let shop = "test-1.myshopify.com"
+        var account = UUID().uuidString
+        var orders = true, active = true
+        var calls = [String]()
+        let keys = ShopNativeAccess.inputs.keys.sorted()
+
+        var binding: J {
+            .object(["id":.string("view"),"kind":.string("view"),"entry":.string("shopify"),"enabled":.bool(true),
+                     "installation":.string("app"),"area":.string(area.uuidString),"connector":.string("link"),
+                     "version":.number(1),"connectorVersion":.number(1)])
+        }
+
+        var catalog: J {
+            let ops = keys.map { name in
+                J.object(["id":.string(name),"connection":.string("shopify"),"resources":.array([.string("shop")]),
+                          "availability":.array([.string("view")]),
+                          "execution":.object(["adapter":.string("host"),"version":.number(1),"action":.string("read"),
+                                               "capability":.string("service"),"profile":.object(["id":.string("shopify")])])])
+            }
+            let uses = Dictionary(uniqueKeysWithValues:keys.map { ($0,J.array([.string("display")])) })
+            let definition = J.object(["operations":.array(ops),"purposeUses":.object(uses)])
+            let package = J.object(["id":.string("app"),"generation":.string("one"),
+                                    "manifest":.object(["id":.string("shopify")]),"connectors":.object(["shopify":definition])])
+            let grant = J.object(["id":.string("link"),"kind":.string("connector"),"entry":.string("shopify"),
+                                 "enabled":.bool(true),"installation":.string("app"),"area":.string(area.uuidString),
+                                 "version":.number(1),"resources":.array([.string(shop)]),"connection":.string(account),
+                                 "operations":.array(keys.map(J.string))])
+            let permitted = keys.filter { orders || $0 != "orders" }
+            let user = J.object(["id":.string(account),"entry":.string("shopify"),"installation":.string("app"),
+                                "method":.string("oauth"),"origin":.string("https://shopify.invalid"),
+                                "name":.string("Same display name"),"declaration":.string("shopify"),
+                                "serviceOperations":.array(permitted.map(J.string))])
+            return .object(["workspaceID":.string(workspace.uuidString),"revision":.number(1),
+                "installations":.array([package]),"bindings":.array([binding,grant]),"connections":.array([user]),
+                "accountAccess":.object([account:.object(["status":.string(active ? "active":"disconnected")])])])
+        }
+
+        lazy var client = ComponentClient(area:area) { [unowned self] fields in
+            if fields["action"] == .string("catalog") { return self.catalog }
+            self.calls.append(fields["action"]?.stringValue ?? "")
+            throw ServerError.invalidResponse
+        }
+
+        func page(automatic: Bool = false, location: String = "") throws -> ComponentPage {
+            let actions = keys.map { key in
+                let refs = Dictionary(uniqueKeysWithValues:(ShopNativeAccess.inputs[key] ?? []).map { ($0,J.string("$state." + $0)) })
+                return J.object(["id":.string(key),"operation":.string(key),"input":.object(refs)])
+            }
+            let nodes = keys.map { J.object(["type":.string("result"),"action":.string($0),"itemsKey":.string("items"),
+                                            "fields":.array([.string("id")])]) }
+            let fields = J.object(["resource":.string(""),"page":.string("1"),"product":.string(""),"item":.string(""),
+                                  "location":.string(location),"threshold":.string("5"),"days":.string("60")])
+            var body = J.object(["presentationVersion":.number(4),"title":.string("Shopify"),"actions":.array(actions),
+                                 "layout":.array(nodes),"state":fields])
+            if automatic {
+                body = body.updating("dataSources",.array([.object(["id":.string("list"),"operation":.string("products")])]))
+            }
+            return try ComponentPage(body,tables:["en":.object(["view.shopify":.string("Shopify")])])
+        }
+    }
+
+    @Test func liveAccessDropsOldResultsWithoutAutomaticReads() async throws {
+        let host = Host()
+        await host.client.refresh(force:true)
+        let page = try host.page()
+        let lease = try #require(ComponentServiceDraft(host.client,binding:host.binding,page:page))
+        let access = try #require(ShopNativeAccess(host.client,binding:host.binding,page:page))
+        #expect(access.allowed == Set(host.keys) && access.shop == host.shop)
+        #expect(lease.current(host.client,binding:host.binding,page:page,online:true))
+        #expect(!lease.current(host.client,binding:host.binding,page:page,online:false))
+        #expect(!lease.current(host.client,binding:host.binding,page:page,online:true,now:.now.addingTimeInterval(86401)))
+        let preset = try host.page(location:"42")
+        let automatic = try host.page(automatic:true)
+        #expect(!ShopNativeAccess.accepts(preset) && !ShopNativeAccess.accepts(automatic))
+        host.orders = false
+        await host.client.refresh(force:true)
+        let stock = try #require(ShopNativeAccess(host.client,binding:host.binding,page:page))
+        #expect(stock.allowed == access.allowed.subtracting(["orders"]))
+        #expect(!lease.current(host.client,binding:host.binding,page:page,online:true))
+        let refreshed = try #require(ComponentServiceDraft(host.client,binding:host.binding,page:page))
+        host.account = UUID().uuidString
+        await host.client.refresh(force:true)
+        #expect(!refreshed.current(host.client,binding:host.binding,page:page,online:true))
+        let switched = try #require(ShopNativeAccess(host.client,binding:host.binding,page:page))
+        #expect(switched.accountLabel != stock.accountLabel)
+        host.active = false
+        await host.client.refresh(force:true)
+        #expect(ShopNativeAccess(host.client,binding:host.binding,page:page) == nil)
+        #expect(host.calls.isEmpty)
+    }
+}

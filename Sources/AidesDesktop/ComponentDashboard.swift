@@ -517,6 +517,11 @@ struct ComponentPanel: View {
     }
 
     private var isWidget: Bool { binding.text("kind") == "widget" }
+    private var isShopView: Bool {
+        !isWidget && (binding.text("entry") == "shopify" || client.bindings.contains {
+            $0["id"] == binding["connector"] && $0.text("entry") == "shopify"
+        })
+    }
     private var isMetric: Bool { isWidget && client.usesCellMetric(binding) }
     private var isArtWidget: Bool { client.isArtWidget(binding) }
     private var canRead: Bool {
@@ -677,6 +682,7 @@ struct ComponentPanel: View {
                 }
                 let shown = displayData
                 if confluenceView { confluencePanel(page) }
+                if isShopView { shopPanel(page) }
                 if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil {
                     larkPanel(page)
                 }
@@ -926,7 +932,7 @@ struct ComponentPanel: View {
                 confluenceBook = ConfluenceNotebook()
                 discardPage()
             }
-            if nextcloudStorage != nil || (!isWidget && LarkNativeAccess.origins[binding.text("entry")] != nil) { discardPage() }
+            if isShopView || nextcloudStorage != nil || (!isWidget && LarkNativeAccess.origins[binding.text("entry")] != nil) { discardPage() }
             clearReceived(revoke:true)
             filePreview = nil
             fileCopy = nil
@@ -1340,7 +1346,7 @@ struct ComponentPanel: View {
             guard page == nil, form.fields == .object([:]), form.edited.isEmpty,
                   form.actionID == nil, form.result == nil, waiting == nil, !uncertain else { return }
         }
-        if confluenceView { form.clearSubmission(); serviceLinks = nil }
+        if confluenceView || isShopView { form.clearSubmission(); serviceLinks = nil }
         ProjectRowSelection.reset(&form,binding:binding)
         if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil { form.clearSubmission() }
         if binding.text("entry") == "carddav" {
@@ -1366,6 +1372,9 @@ struct ComponentPanel: View {
             let loaded = try ComponentPage(result["page"] ?? .null, assets: result["assets"]?.objectValue ?? [:],
                                            tables: item?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
             try Task.checkCancellation()
+            if isShopView, !ShopNativeAccess.accepts(loaded) {
+                throw ComponentPage.Invalid.unsupported
+            }
             guard inbox == nil || InboxAccount.accepts(loaded) else { throw ComponentPage.Invalid.unsupported }
             if confluenceView, !loaded.sources.isEmpty || loaded.editor != nil || !loaded.rendersResult {
                 throw ComponentPage.Invalid.unsupported
@@ -1883,6 +1892,32 @@ struct ComponentPanel: View {
         }
     }
 
+    @ViewBuilder private func shopPanel(_ page: ComponentPage) -> some View {
+        let chinese = page.copy.languages.first == "zh-Hans"
+        if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+           let access = ShopNativeAccess(client,binding:binding,page:page) {
+            let previous = form
+            let selection = ShopNativeSelection(previous,shop:access.shop)
+            ShopNativePanel(access:access,selection:selection,fields:previous.fields,chinese:chinese) { read in
+                guard !uncertain, !busy, waiting == nil, online, access.allowed.contains(read.name),
+                      read.input.text("resource") == access.shop, let action = page.action(read.name),
+                      let prepared = read.prepare(action) else { return }
+                launch {
+                    guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                          access == ShopNativeAccess(client,binding:binding,page:page),
+                          previous.actionID == form.actionID, previous.fields == form.fields,
+                          previous.submittedRow == form.submittedRow, previous.result == form.result else { return }
+                    await apply { try await invoke(prepared.action,row:prepared.row,readOnly:false) }
+                }
+            }
+            .disabled(busy || waiting != nil || work != nil || uncertain)
+        } else if !busy {
+            Text(chinese ? "请在领域设置中重新连接店铺并启用读取权限，然后重新加载。"
+                         : "Reconnect the shop and enable reads in Area Settings, then reload.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
     @ViewBuilder private func larkPanel(_ page: ComponentPage) -> some View {
         if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
            let access = LarkNativeAccess(client,binding:binding,page:page,fields:form.fields),
@@ -1934,6 +1969,7 @@ struct ComponentPanel: View {
               client.cloudflareOperations(binding)?.contains(action.text("operation")) != false,
               client.vercelOperations(binding)?.contains(action.text("operation")) != false,
               (inbox ?? standaloneWriter)?.operations.contains(action.text("operation")) != false else { return }
+        guard !isShopView else { return }
         if let operation = client.nativeHostOperation(action,page:binding),
            let profile = operation["execution"]?["profile"]?.fieldID,
            ProjectNativeAction.reserved(profile:profile,operation:operation.fieldID) { return }
@@ -2161,6 +2197,15 @@ struct ComponentPanel: View {
                             message = unconfirmedMessage
                             uncertain = true
                         }
+                        return
+                    }
+                    // Local, paired and approved reads all arrive here. A
+                    // receipt cannot revive a selection from an older grant.
+                    if isShopView {
+                        guard let page, let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                              let access = ShopNativeAccess(client,binding:binding,page:page),
+                              let selection = ShopNativeSelection(form,shop:access.shop),
+                              access.allowed.contains(selection.read.name) else { discardPage(); return }
                         return
                     }
                     if binding.text("entry") == "met", let page, let action,

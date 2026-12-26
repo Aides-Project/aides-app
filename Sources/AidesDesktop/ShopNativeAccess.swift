@@ -51,13 +51,23 @@ struct ShopNativeAccess: Equatable {
         return true
     }
 
+    static func accepts(_ page: ComponentPage) -> Bool {
+        guard page.editor == nil, page.sources.isEmpty, let state = page.content["state"],
+              state["resource"] == .string(""), state["location"] == .string(""),
+              state["threshold"] == .string("5"), state["page"] == .string("1") else { return false }
+        return page.content.items("actions").allSatisfy { action in
+            guard let keys = inputs[action.fieldID] else { return false }
+            return ProjectNativeAction.matches(action,keys:keys)
+        }
+    }
+
     @MainActor
     init?(_ client: ComponentClient, binding: ComponentJSON, page: ComponentPage) {
-        guard page.editor == nil, page.sources.isEmpty,
+        guard Self.accepts(page),
               let connector = client.bindings.first(where: { $0["id"] == binding["connector"] }),
               let resource = connector.strings("resources").first, Self.validShop(resource),
               let account = client.connections.first(where: { $0["id"] == connector["connection"] }),
-              client.accountStatus(account.fieldID) == .active,
+              client.catalog?["accountAccess"]?[account.fieldID] != nil, client.accountStatus(account.fieldID) == .active,
               let item = client.installations.first(where: { $0["id"] == binding["installation"] }),
               item["manifest"]?.fieldID == "shopify",
               let declared = item["connectors"]?["shopify"] else { return nil }
