@@ -670,6 +670,9 @@ struct ComponentPanel: View {
                         .disabled(!online || busy || waiting != nil || uncertain)
                 }
                 let shown = displayData
+                if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil {
+                    larkPanel(page)
+                }
                 if !isWidget, online, let serviceDraft,
                    serviceDraft.current(client,binding:binding,page:page,online:online),
                    ProjectRowSelection.lists[binding.text("entry")] != nil {
@@ -910,7 +913,7 @@ struct ComponentPanel: View {
             }
         }
         .onDisappear {
-            if nextcloudStorage != nil { discardPage() }
+            if nextcloudStorage != nil || (!isWidget && LarkNativeAccess.origins[binding.text("entry")] != nil) { discardPage() }
             clearReceived(revoke:true)
             filePreview = nil
             fileCopy = nil
@@ -1243,6 +1246,10 @@ struct ComponentPanel: View {
         metSelection?.edited(from: previous, to: fields)
         if fields != previous, appleWrite?.blockedAction != nil { appleWrite = nil }
         let stagedResult = form.result
+        if fields != previous, !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil {
+            form.clearSubmission()
+            serviceLinks = nil
+        }
         fields = ProjectRowSelection.edit(fields,previous:previous,binding:binding)
         form.fields = fields
         if nextcloudStage != nil {
@@ -1300,6 +1307,7 @@ struct ComponentPanel: View {
                   form.actionID == nil, form.result == nil, waiting == nil, !uncertain else { return }
         }
         ProjectRowSelection.reset(&form,binding:binding)
+        if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil { form.clearSubmission() }
         if isMetric { clearMetric() }
         if nextcloudStorage != nil, nextcloudStage != nil { clearReceipt() }
         if isArtWidget || client.mailWidget(binding) != nil { data = [:] }
@@ -1748,6 +1756,35 @@ struct ComponentPanel: View {
         appleWrite = AppleWriteReceipt(form,operation:operation,confirmed:true)
     }
 
+    @ViewBuilder private func larkPanel(_ page: ComponentPage) -> some View {
+        if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+           let access = LarkNativeAccess(client,binding:binding,page:page,fields:form.fields),
+           let selection = LarkSelection(form,source:access.source), access.allowed.contains(selection.operation) {
+            let previous = form
+            LarkNativePanel(access:access,selection:selection,chinese:page.copy.languages.first == "zh-Hans") { request in
+                performLarkAction(request,from:previous,lease:lease,access:access)
+            }
+            .id(selection.input.text("_selection") + selection.result.text("asOf"))
+            .disabled(busy || waiting != nil || work != nil || uncertain)
+        }
+    }
+
+    private func performLarkAction(_ request: LarkRequest, from previous: ComponentActionForm,
+                                   lease: ComponentServiceDraft, access: LarkNativeAccess) {
+        guard !uncertain, !busy, waiting == nil, online, let page,
+              access.allowed.contains(request.operation), request.input.text("resource") == access.resource,
+              let action = page.action(request.operation), let prepared = request.prepare(action,fields:previous.fields)
+        else { return }
+        launch {
+            guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                  access == LarkNativeAccess(client,binding:binding,page:page,fields:form.fields),
+                  previous.actionID == form.actionID, previous.fields == form.fields,
+                  previous.submittedRow == form.submittedRow, previous.result == form.result,
+                  let old = form.actionID, access.allowed.contains(old) else { return }
+            await apply { try await invoke(prepared.action,row:prepared.row,readOnly:false) }
+        }
+    }
+
     /// Native project controls supply a typed selection. Pin the displayed
     /// result through launch and reuse the standard approval and pickup path.
     private func performProjectAction(_ id: String, row: ComponentJSON, from previous: ComponentActionForm) {
@@ -1773,6 +1810,16 @@ struct ComponentPanel: View {
         if let operation = client.nativeHostOperation(action,page:binding),
            let profile = operation["execution"]?["profile"]?.fieldID,
            ProjectNativeAction.reserved(profile:profile,operation:operation.fieldID) { return }
+        // Only folder search accepts declarative input. Even a renamed
+        // action may not supply a row, document version or Base digest.
+        if let profile = client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID,
+           LarkNativeAccess.origins[profile] != nil {
+            guard let page, id == "search", action.text("operation") == id, row == .null,
+                  profile == binding.text("entry"), let lease = serviceDraft,
+                  lease.current(client,binding:binding,page:page,online:online),
+                  LarkNativeAccess(client,binding:binding,page:page,fields:form.fields)?.allowed.contains(id) == true
+            else { message = L10n.text("Permission denied."); return }
+        }
         guard ProjectRowSelection.permits(id,binding:binding,form:&form) else { return }
         let fields = form.fields, epoch = client.epoch
         launch {
@@ -1969,6 +2016,16 @@ struct ComponentPanel: View {
                         metSelection = MetSelection.approved(previous: metSelection, workspace: workspace, client: client,
                             binding: binding, page: page, form: form, approval: approval)
                         if metSelection != nil { return }
+                    }
+                    if let action, let profile = client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID,
+                       LarkNativeAccess.origins[profile] != nil {
+                        guard let page, let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                              let access = LarkNativeAccess(client,binding:binding,page:page,fields:form.fields),
+                              access.source == profile, access.allowed.contains(action.fieldID),
+                              LarkSelection(form,source:profile) != nil else { discardPage(); return }
+                        // Explicit navigation replaces the previous response. A write
+                        // leaves only its receipt, never a reusable approval or draft.
+                        return
                     }
                     comparisonApproval = form.actionID == "compare" ? approval : nil
                     if ProjectRowSelection.preservesResult(form,binding:binding,client:client,page:page) { return }

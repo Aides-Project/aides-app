@@ -111,6 +111,14 @@ struct LarkSelection {
         }
     }
 
+    var appliedFilter: String {
+        switch operation {
+        case "blocks": input.text("block")
+        case "records": input.text("query")
+        default: ""
+        }
+    }
+
     func filter(_ value: String) -> LarkRequest? {
         switch operation {
         case "blocks" where value.isEmpty || Self.validID(value):

@@ -11,7 +11,15 @@ struct LarkNativePanel: View {
     let perform: (LarkRequest) -> Void
 
     @ViewState private var selected = ""
-    @ViewState private var filter = ""
+    @ViewState private var proposedFilter: String?
+    private var filter: String { proposedFilter ?? selection.appliedFilter }
+    private var filterBinding: Binding<String> {
+        Binding(get:{ filter },set:{ value in
+            selected = ""
+            proposedFilter = value
+        })
+    }
+    private var filterChanged: Bool { filter != selection.appliedFilter }
     @ViewState private var composing = false
     @ViewState private var creating = false
 
@@ -32,7 +40,12 @@ struct LarkNativePanel: View {
                     LarkWriteEditor(selection:selection,row:row,creating:creating,chinese:chinese,
                                     perform:perform,cancel:{ composing = false })
                 } else {
-                    pagination
+                    if filterChanged {
+                        Text(label("Apply your filter or restore the original value before editing.",
+                                   "请先应用筛选条件或恢复原值，再进行编辑。")).foregroundStyle(.secondary)
+                    } else {
+                        pagination
+                    }
                     if selection.operation == "blocks" { document }
                     else if selection.operation == "records" { records }
                     else if !selection.rows.isEmpty { navigate }
@@ -128,12 +141,13 @@ struct LarkNativePanel: View {
 
     @ViewBuilder private var document: some View {
         if !selection.input.text("block").isEmpty { Text(verbatim:selection.input.text("block")) }
-        TextField(label("Block ID","文档块 ID"),text:$filter).textFieldStyle(.roundedBorder)
+        TextField(label("Block ID","文档块 ID"),text:filterBinding).textFieldStyle(.roundedBorder)
         if let focus = selection.filter(filter) {
             send(focus,filter.isEmpty ? label("Read from the start","从头阅读") : label("Locate block","定位文档块"))
         }
         if access.allowed.contains("append") {
             Button(label("Append a paragraph…","追加段落…")) { composing = true }
+                .disabled(filterChanged)
         } else {
             Text(label("Read-only document","文档只读")).foregroundStyle(.secondary)
         }
@@ -145,11 +159,11 @@ struct LarkNativePanel: View {
             if !selection.input.text("query").isEmpty {
                 Text(verbatim:label("Filter · ","筛选 · ") + selection.input.text("query"))
             }
-            TextField(label("Filter by title or cell","按标题或单元格筛选"),text:$filter).textFieldStyle(.roundedBorder)
+            TextField(label("Filter by title or cell","按标题或单元格筛选"),text:filterBinding).textFieldStyle(.roundedBorder)
             if let search = selection.filter(filter) {
                 send(search,filter.isEmpty ? label("Clear filter and reload","清除筛选并刷新") : label("Apply filter","应用筛选"))
             }
-            if column.editable {
+            if column.editable && !filterChanged {
                 if access.allowed.contains("create") {
                     Button(label("New record…","新增记录…")) { selected = ""; creating = true; composing = true }
                 }
@@ -163,7 +177,7 @@ struct LarkNativePanel: View {
                 } else {
                     Text(label("No editable records on this page.","本页无可修改记录。")).foregroundStyle(.secondary)
                 }
-            } else {
+            } else if !column.editable {
                 Text(label("Read-only field","字段只读")).foregroundStyle(.secondary)
             }
         } else {
