@@ -12,18 +12,28 @@ private final class LeaseTransport: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
+    // Foundation creates the protocol on its queue. Hand it off exactly
+    // once. Only the main actor handles the request and replies thereafter.
+    private struct Delivery: Sendable {
+        let transport: LeaseTransport
+        @MainActor func run() { transport.deliver() }
+    }
+
     override func startLoading() {
-        Task { @MainActor in
-            do {
-                guard let host = request.url?.host, host.hasSuffix(".example.invalid"),
-                      let id = UUID(uuidString: String(host.prefix(36))), let peer = Self.peers[id],
-                      request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic" else {
-                    throw ServerError.invalidAddress
-                }
-                try peer.receive(self)
-            } catch {
-                client?.urlProtocol(self, didFailWithError: error)
+        let delivery = Delivery(transport: self)
+        Task { @MainActor in delivery.run() }
+    }
+
+    @MainActor private func deliver() {
+        do {
+            guard let host = request.url?.host, host.hasSuffix(".example.invalid"),
+                  let id = UUID(uuidString: String(host.prefix(36))), let peer = Self.peers[id],
+                  request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic" else {
+                throw ServerError.invalidAddress
             }
+            try peer.receive(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
         }
     }
 
