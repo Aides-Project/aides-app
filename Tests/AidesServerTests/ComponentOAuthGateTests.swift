@@ -77,6 +77,7 @@ struct ComponentOAuthGateTests {
         }
         for (id,resource) in [("linearagent","https://mcp.linear.app/mcp/readonly"),
                               ("airtableagent","https://mcp.airtable.com/mcp"),
+                              ("canva","https://api.canva.com/connect/v1/mcp"),
                               ("zoomagent","https://mcp.zoom.us/mcp/meeting/streamable"),
                               ("readwiseagent","https://mcp2.readwise.io/mcp")] {
             #expect(try registration(id,resource).resource == resource)
