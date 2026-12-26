@@ -43,6 +43,17 @@ enum KnowledgeFavorites {
     /// narrowly reviewed local operation rechecks that detail's entire live
     /// display grant and independently intersects the storage policy.
     static func grant(_ operation: CJ, binding: ComponentBinding, state: ServerState) throws -> DataPurposeGrant {
+        let access = try authorization(operation, binding: binding, state: state)
+        return operation["id"] == .string("save") ? access : access.restricted(to: [.display])
+    }
+
+    static func canRetain(_ read: CJ, binding: ComponentBinding, state: ServerState) throws -> Bool {
+        let grant = try authorization(read, binding: binding, state: state)
+        return grant.permits(.storage, current: grant.sources)
+    }
+
+    private static func authorization(_ operation: CJ, binding: ComponentBinding,
+                                      state: ServerState) throws -> DataPurposeGrant {
         let denied = ComponentAdapterError.denied
         guard let package = state.installed?[binding.component],
               let name = detail(binding.entry, package: package),
@@ -146,8 +157,7 @@ extension ServerState {
                Self.datasetIDs(components.settings[owner]) == [id],
                let operations = installed?[binding.component]?.definition(binding)?["operations"]?.list,
                let read = operations.first(where: { $0["id"] == .string("saved") }),
-               let grant = try? KnowledgeFavorites.grant(read, binding: binding, state: self),
-               grant.permits(.storage, current: grant.sources) { continue }
+               (try? KnowledgeFavorites.canRetain(read, binding: binding, state: self)) == true { continue }
             set.records = [:]
             set.favoriteBinding = nil
             if set.revision < Int.max { set.revision += 1 }

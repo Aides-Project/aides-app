@@ -441,11 +441,9 @@ struct ComponentInvocation: Sendable {
             if effects.isSubset(of:["read"]) {
                 let current = await store.snapshot()
                 _ = try resolve(current,name:name,child:child)
-                if KnowledgeFavorites.handles(op, binding: binding, state: current) {
-                    let grant = try KnowledgeFavorites.grant(op, binding: binding, state: current)
-                    if !grant.permits(.storage, current: grant.sources) {
-                        return .object(["items": .array([]), "revision": .int(0), "total": .int(0), "partial": .bool(false)])
-                    }
+                if KnowledgeFavorites.handles(op, binding: binding, state: current),
+                   try !KnowledgeFavorites.canRetain(op, binding: binding, state: current) {
+                    return .object(["items": .array([]), "revision": .int(0), "total": .int(0), "partial": .bool(false)])
                 }
                 let access = try current.storageAccess(binding,execution:execution)
                 return try access.dataset.query(execution,input:input,projection:access.projection)
@@ -1009,6 +1007,10 @@ extension AidesService {
         }
         let sealed = try SelectionSourceGrant.seal(p,in:state)
         let result = try await invoke(sealed,from:.page(page),binding:binding,device:device,in:state,delivery:delivery)
+        // Bookmark reads cannot mint a generic model reference, even if a
+        // replacement package adds reference fields to its native layout.
+        if let package = state.installed?[binding.component],
+           KnowledgeFavorites.detail(binding.entry, package: package) != nil { return result }
         return try RecordEvidence.shared.issue(result,payload:p,device:device,page:page,connector:binding,state:state)
     }
 }

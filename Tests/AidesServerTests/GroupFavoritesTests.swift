@@ -145,6 +145,10 @@ struct GroupFavoritesTests {
         #expect(projected["data"]?["items"] == .array([.object(fields)]))
         #expect(projected["recordOffers"] == nil)
         let savedState = await service.store.snapshot()
+        let package = try #require(savedState.installed?[binding.component])
+        let read = try #require(package.definition(binding)?["operations"]?.list.first(where: { $0["id"] == .string("saved") }))
+        let grant = try DataPurposePolicy.grant(for: read,binding:binding,state:savedState)
+        #expect(grant?.allowed == [.display])
         #expect(savedState.context.knowledgeFavorites.isEmpty)
         #expect(savedState.components.datasets[dataset]?.favoriteBinding == binding.id)
         await #expect(throws: ComponentAdapterError.denied) { try await invoke("save",input,device:owner.id) }
