@@ -76,10 +76,13 @@ struct DeviceControls: View {
             .accessibilityIdentifier("device-access-target")
             .disabled(editing || files.changingAccess)
         }
+        if let selected {
+            DeviceRegistrationStatus(workspace: workspace, device: selected)
+        }
         if let profile = files.board.profiles.first(where: { $0.id == selected }) {
             DevicePermissions(workspace:workspace, profile:profile)
             if selected == workspace.deviceID { localAlias }
-        } else {
+        } else if selected != workspace.deviceID {
             Text(L10n.text("Reconnect the selected Mac to register its capabilities."))
                 .desktopUIFont(.caption).foregroundStyle(.secondary)
         }
@@ -103,6 +106,55 @@ struct DeviceControls: View {
         } else {
             Button(L10n.text("Device alias")) { alias = files.alias; editing = true }
         }
+    }
+}
+
+private struct DeviceRegistrationStatus: View {
+    let workspace: Workspace
+    let device: UUID
+
+    var body: some View {
+        let files = workspace.files
+        let registration = files.registration
+        let profile = files.board.profiles.first { $0.id == device }
+        let active = device == workspace.deviceID
+        let host = files.board.host
+        let failed = registration.issue == .poll || registration.issue == .incompatible
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: [
+                L10n.text("Paired"),
+                profile == nil ? nil : L10n.text("Registered"),
+                profile.map { $0.online && !failed ? L10n.text("Online") : L10n.text("Offline") },
+                profile?.verifiedHost == true ? L10n.text("Local proof verified") : nil
+            ].compactMap { $0 }.joined(separator: " · "))
+            .accessibilityIdentifier("device-registration-status")
+            if let host {
+                Text(verbatim: L10n.text("Workspace host") + " · " + workspace.deviceLabel(host, includeHost: false))
+            } else {
+                Text(L10n.text("Workspace host pending verification"))
+            }
+            if failed || active {
+                switch registration.issue {
+                case .poll:
+                    Text(L10n.text("Device status is unavailable. Check this Mac’s connection."))
+                case .incompatible:
+                    Text(L10n.text("Device registration is unavailable. Check the workspace server version."))
+                case .registration:
+                    Text(L10n.text("This Mac could not register its capabilities."))
+                case .proof:
+                    Text(L10n.text("Open the installed Aides app on the workspace host and retry verification."))
+                case nil:
+                    EmptyView()
+                }
+                if registration.issue != nil || (active && profile?.online != true) {
+                    Button(L10n.text("Retry")) { registration.retry() }
+                        .disabled(registration.checking)
+                        .accessibilityIdentifier("device-registration-retry")
+                }
+            }
+        }
+        .desktopUIFont(.callout)
+        .foregroundStyle(.secondary)
     }
 }
 

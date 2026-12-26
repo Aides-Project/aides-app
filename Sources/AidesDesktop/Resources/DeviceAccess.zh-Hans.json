@@ -1,4 +1,12 @@
 {
+  "Paired": "已配对",
+  "Registered": "已登记",
+  "Local proof verified": "本机证明已验证",
+  "Workspace host pending verification": "工作区主机待验证",
+  "Device status is unavailable. Check this Mac’s connection.": "无法获取设备状态，请检查这台 Mac 的连接。",
+  "Device registration is unavailable. Check the workspace server version.": "设备登记服务不可用，请检查工作区服务器版本。",
+  "This Mac could not register its capabilities.": "这台 Mac 未能登记设备能力。",
+  "Open the installed Aides app on the workspace host and retry verification.": "请在工作区主机上打开已安装的 Aides，再重试验证。",
   "Manage device access": "管理设备权限",
   "Reconnect the selected Mac to register its capabilities.": "请让所选 Mac 重新连接，以登记设备能力。",
   "Update the workspace server to manage other devices.": "请更新工作区服务器，以管理其他设备。",

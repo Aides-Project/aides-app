@@ -11,6 +11,7 @@ final class DeviceSession {
     }
 
     var board = DeviceBoard()
+    private(set) var registration = DeviceRegistration()
     var targets: [UUID:UUID] = [:]
     var warning: String?
     private(set) var folder: DeviceFolder?
@@ -46,6 +47,8 @@ final class DeviceSession {
         apple = nil
         worker?.cancel()
         worker = nil
+        registration.stop()
+        registration = DeviceRegistration()
         epoch = UUID()
         waitingForHostProof = false
         workspace = nil
@@ -79,56 +82,50 @@ final class DeviceSession {
         systemGrant = UserDefaults.standard.string(forKey:systemKey).flatMap(UUID.init(uuidString:))
         waitingForHostProof = workspace.isLocalMode
         let generation = epoch
+        let registration = self.registration
         worker = Task { [weak self] in
             var first = true
-            var last = Date.distantPast
             while !Task.isCancelled, let self, let workspace = self.workspace, generation == self.epoch {
                 if workspace.isConnectionBusy {
                     try? await Task.sleep(for:.milliseconds(80))
                     continue
                 }
-                do {
-                    let poll = try await self.call(.init(.poll,workspace:id))
-                    if let probe = poll.systemProbe {
-                        try await self.answer(probe)
-                    }
+                let poll = await registration.refresh(device: device, local: workspace.isLocalMode) {
+                    let reply = try await self.call(.init(.poll, workspace: id))
                     if first {
-                        if let p = self.board.profiles.first(where:{ $0.id == device }) {
-                            self.alias = p.alias
-                            self.enabled = p.enabled
-                            if let grant = p.grant { self.restore(grant) }
+                        if let profile = self.ownProfile {
+                            self.alias = profile.alias
+                            self.enabled = profile.enabled
+                            if let grant = profile.grant { self.restore(grant) }
                         }
                         first = false
                     }
-                    if Date.now.timeIntervalSince(last) >= 15 {
-                        let needsProof = workspace.isLocalMode && self.board.host != device &&
-                            !self.board.profiles.contains { $0.id == device && $0.verifiedHost == true }
-                        if needsProof {
-                            // Missing local helper or stale proof must not disable the paired session.
-                            do { try await self.register(prove:true) }
-                            catch {
-                                guard generation == self.epoch, !Task.isCancelled else { return }
-                                try await self.register()
+                    return reply
+                } register: { prove in
+                    try await self.register(prove: prove)
+                    return self.board
+                }
+                guard generation == self.epoch, !Task.isCancelled else { return }
+                self.waitingForHostProof = false
+                if let poll {
+                    do {
+                        if let probe = poll.systemProbe { try await self.answer(probe) }
+                        guard generation == self.epoch, !Task.isCancelled else { return }
+                        if self.enabled, !self.changingAccess {
+                            if self.folder != nil {
+                                try await self.executeNext()
+                            } else if let own = self.ownProfile, own.access?.managed == true, own.grant != nil {
+                                // The original bookmark could not be reopened on this Mac.
+                                try await self.edit(.clearFolder, profile:own)
+                                self.warning = "Select this folder again."
                             }
-                        } else {
-                            try await self.register()
                         }
-                        guard generation == self.epoch else { return }
-                        self.waitingForHostProof = false
-                        last = .now
+                    } catch is CancellationError { }
+                    catch {
+                        if generation == self.epoch { self.warning = "Device unavailable. Check access and reconnect." }
                     }
-                    if self.enabled, !self.changingAccess {
-                        if self.folder != nil {
-                            try await self.executeNext()
-                        } else if let own = self.ownProfile, own.access?.managed == true, own.grant != nil {
-                            // The original bookmark could not be reopened on this Mac.
-                            try await self.edit(.clearFolder, profile:own)
-                            self.warning = "Select this folder again."
-                        }
-                    }
-                } catch ServerError.response(404,_) { break }
-                catch { if self.epoch == generation && self.enabled { self.warning = "Device unavailable. Check access and reconnect." } }
-                try? await Task.sleep(for:.seconds(4))
+                }
+                await registration.waitForNextPoll()
             }
         }
         fileRootsStarted = true
@@ -228,8 +225,17 @@ final class DeviceSession {
     private func register(prove:Bool = false) async throws {
         var request = DeviceCall(.register,workspace:workspaceID)
         let expected = epoch
-        if prove { request.localProof = try await LocalService.run("desktop-proof",arguments:[workspaceID.uuidString,device.uuidString]) }
-        guard expected == epoch else { throw CancellationError() }
+        if prove {
+            guard let workspace, workspace.isLocalMode, try workspace.authenticated().endpoint.isLoopback else {
+                throw ServerError.invalidAddress
+            }
+            let proof = try await LocalService.run("desktop-proof",arguments:[workspaceID.uuidString,device.uuidString])
+            guard proof.utf8.count == 64, proof.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { throw ServerError.invalidResponse }
+            request.localProof = proof
+            request.conditionalHostProof = true
+        }
+        guard expected == epoch, !Task.isCancelled else { throw CancellationError() }
         request.accessVersion = 1
         let managed = ownProfile?.access?.managed == true
         request.profile = DeviceProfile(device,alias:alias,enabled:enabled,
