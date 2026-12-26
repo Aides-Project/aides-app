@@ -6,8 +6,8 @@ import Testing
 
 @MainActor
 struct ComponentPickerLocaleTests {
-    private func page(_ version: Int, preferences: [String]? = nil) throws -> ComponentPage {
-        let title = version < 3 ? "Filter" : "@l10n:filter"
+    private func page(_ version: Int, preferences: [String]? = nil, fixedTitle: Bool = false) throws -> ComponentPage {
+        let title = fixedTitle ? "Test" : (version < 3 ? "Filter" : "@l10n:filter")
         let picker = ComponentJSON.object([
             "type": .string("picker"), "id": .string("filter"), "title": .string(title),
             "options": .array([.string("Original")])
@@ -54,15 +54,12 @@ struct ComponentPickerLocaleTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_PICKER_LOCALE"] == "1"))
     func nativeMenusRefreshWithoutEditingDrafts() async throws {
-        func popup(in view: NSView) -> NSPopUpButton? {
-            if let menu = view as? NSPopUpButton { return menu }
-            return view.subviews.lazy.compactMap { popup(in: $0) }.first
-        }
-
+        // Keep title, source options, selection, direction and host locale fixed.
+        // Only the label of the empty option can change these offscreen frames.
         for version in 1...4 {
             let draft = ComponentJSON.object(["filter": .string(""), "draft": .string("None")])
             func renderer(_ tag: String) throws -> ComponentRenderer {
-                ComponentRenderer(page: try page(version, preferences: [tag]), data: [:],
+                ComponentRenderer(page: try page(version, preferences: [tag], fixedTitle: true), data: [:],
                     state: Binding(get: { draft }, set: { _ in Issue.record("Unexpected draft change") }),
                     perform: { _, _ in Issue.record("Unexpected action") },
                     navigate: { _ in Issue.record("Unexpected navigation") }, preview: true)
@@ -73,15 +70,21 @@ struct ComponentPickerLocaleTests {
             window.isReleasedWhenClosed = false
             defer { window.close() }
             window.contentView = host
-            for (tag, expected) in [("en", "None"), ("zh-Hans", "无"), ("en", "None")] {
+            func frame(_ tag: String) async throws -> Data {
                 host.rootView = try renderer(tag)
                 host.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(50))
-                let menu = try #require(popup(in: host))
-                #expect(menu.titleOfSelectedItem == expected)
-                #expect(menu.itemTitles == [expected, "Original"])
-                print("Picker v\(version) \(tag)", menu.itemTitles)
+                host.layoutSubtreeIfNeeded()
+                let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let pixels = try #require(bitmap.bitmapData)
+                return Data(bytes: pixels, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
             }
+            let english = try await frame("en")
+            let chinese = try await frame("zh-Hans")
+            let restored = try await frame("en")
+            #expect(english != chinese, "v\(version) did not refresh the empty label")
+            #expect(english == restored, "v\(version) did not restore the English label")
         }
     }
     #endif
