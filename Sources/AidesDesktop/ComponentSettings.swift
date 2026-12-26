@@ -70,14 +70,10 @@ struct ComponentSettings: View {
         .formStyle(.grouped)
         .componentArtwork(client: client)
         .disabled(client.busy)
-        .task(id: workspace.state.revision) {
-            guard workspace.isConnected, workspace.connectionError == nil else { client.invalidate(); return }
-            if !client.busy { await client.refresh() }
-        }
-        .onChange(of: workspace.isConnected && workspace.connectionError == nil) {
-            client.invalidate()
+        .componentRefresh(workspace, client: client)
+        .onChange(of: ChatSession(workspace)) {
             confirmation = nil
-            if workspace.isConnected && workspace.connectionError == nil { Task { await client.refresh() } }
+            error = nil
         }
         .onChange(of: client.members.map(\.fieldID)) {
             if client.revision != nil, !selected.isEmpty, !client.members.contains(where: { $0.fieldID == selected }) {

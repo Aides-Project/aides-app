@@ -59,18 +59,14 @@ struct AreaComponentsSection: View {
                 showing = false
             }
         }
-        .task(id: workspace.state.revision) {
-            guard !client.busy, workspace.isConnected, workspace.connectionError == nil else { return }
-            await client.refresh()
-        }
-        .onChange(of: workspace.isConnected && workspace.connectionError == nil, initial: true) { _, connected in
-            if !connected {
-                client.invalidate()
+        .componentRefresh(workspace, client: client)
+        .onChange(of: ChatSession(workspace), initial: true) { old, current in
+            if current == nil {
                 failure = L10n.text("Reconnect in Settings → Server to manage components.")
                 showing = false
-            } else if failure != nil {
+            } else if old != current {
                 failure = nil
-                Task { await client.refresh(force: true) }
+                showing = false
             }
         }
         .onDisappear { client.invalidate() }

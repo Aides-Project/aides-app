@@ -46,10 +46,7 @@ struct AreaSubscription: ViewModifier {
                 lease?.invalidate()
                 lease = scope.map { AreaSession($0, workspace: workspace) }
             }
-            .task(id: RefreshKey(scope: active?.scope, revision: workspace.state.revision)) {
-                guard let active, !workspace.isPreview else { return }
-                await active.client.refresh()
-            }
+            .componentRefresh(workspace, client: active?.client, blocked: workspace.isPreview)
             .onChange(of: active?.client.revision) {
                 guard let active, active.client.revision != nil else { return }
                 let ids = Set(active.client.displayPages("view").map(\.fieldID))
@@ -74,7 +71,6 @@ struct AreaSubscription: ViewModifier {
             .onDisappear { lease?.invalidate() }
     }
 
-    private struct RefreshKey: Equatable { let scope: AreaScope?; let revision: Int }
     private struct ActivityKey: Equatable { let epoch: UUID?; let stamp: UUID?; let reading: Bool; let visible: Bool }
 }
 
