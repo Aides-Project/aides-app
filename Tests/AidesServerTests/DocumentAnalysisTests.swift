@@ -1,0 +1,173 @@
+import AidesCore
+@testable import AidesExecution
+import Foundation
+import Synchronization
+import Testing
+@testable import AidesServer
+
+struct DocumentAnalysisTests {
+    @Test func exactChoiceCannotBroadenOrSurviveChangingEitherSource() throws {
+        var choice = TurnSelection(revision: 1)
+        choice.documents = [UUID(), UUID()]
+        choice.approved = choice.documents
+        let previous = try AppJSON.encoder().encode(choice)
+        #expect(try AppJSON.decoder().decode(TurnSelection.self, from: previous).analysisDocuments == nil)
+        choice.analysisDocuments = choice.documents
+        #expect(choice.acceptsAnalysis(local: true))
+        #expect(!choice.acceptsAnalysis(local: false))
+        choice.lookup = true
+        #expect(choice.acceptsAnalysis(local: false))
+        choice.documents.reverse()
+        #expect(!choice.acceptsAnalysis(local: true))
+        choice.documents.reverse()
+        choice.skill = UUID()
+        #expect(!choice.acceptsAnalysis(local: true))
+        choice.skill = nil
+        choice.approved.append(UUID())
+        #expect(!choice.acceptsAnalysis(local: false))
+        choice.documents[1] = choice.documents[0]
+        choice.analysisDocuments = choice.documents
+        choice.approved = choice.documents
+        #expect(!choice.acceptsAnalysis(local: true))
+    }
+
+    enum Scenario: CaseIterable { case complete, partial, cancel, revoke, retry, ordinary }
+
+    /// Real admission, imported documents, gateway, transport encoding, SQLite
+    /// and two paired identities. Only the HTTP response is simulated.
+    @Test(.timeLimit(.minutes(1)), arguments: Scenario.allCases)
+    func delegation(_ scenario: Scenario) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "store").path,
+                                          "AIDES_MODEL_CACHE_DIR": root.appending(path: "weights").path])
+        let service = try await AidesService(host: host, cloudCatalog: { _, _ in [.init(id: "gpt-test", name: "Test")] })
+        let sender = try await service.pair(code: host.createInvite(), name: "Sender").deviceID
+        let viewer = try await service.pair(code: host.createInvite(), name: "Viewer").deviceID
+        let connection = try await service.saveCloudKey(.init(apiKey: "fixture-key", replace: false),
+                                                        method: .openAIKey, deviceID: sender)
+        let key = try #require(connection.cloudConnections?.first?.id)
+        let enabled = try await service.enableCloudConnection(key, deviceID: sender)
+        let model = try #require(enabled.chatModels.first { $0.kind == .openAI })
+        let registry = ComponentRegistry(workspace: host.directory)
+        let audit = ReadAudit(registry)
+        let area = Area(name: "Synthetic", icon: .book, sortOrder: 0)
+        let chat = Chat(title: "Synthetic", role: .task, areaID: area.id)
+        let documents = try await service.store.update { state -> [UUID] in
+            state.app.areas = [area]
+            state.app.chats = [chat]
+            try registry.install(LocalImport(at: ComponentTests.library), state: &state)
+            var connector = ComponentBinding(area: area.id, component: try #require(state.installed?.keys.first),
+                                             kind: .connector, entry: "documents")
+            connector.eligible = true
+            try state.bind(connector)
+            let docs = try ["OnlyFirst", "OnlySecond", "NeverSelected"].map { content in
+                let bytes = Data(content.utf8)
+                let doc = LibraryDocument(binding: connector.id, name: content + ".md",
+                                          digest: LocalImport.digest(bytes), version: 1)
+                try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
+                try bytes.write(to: registry.file(doc.id))
+                return doc
+            }
+            state.documents = docs
+            return docs.map(\.id)
+        }
+        let state = await service.store.snapshot()
+        let options = try OperationGateway(registry: registry).options(OptionsRequest(chat), device: sender, in: state)
+        var choice = TurnSelection(revision: options.scope.revision)
+        choice.modelID = model.id
+        choice.connectionID = key
+        choice.credentialRevision = state.app.cloudConnection(for: model)?.credentialRevision
+        choice.documents = Array(documents.prefix(2))
+        choice.approved = choice.documents
+        if scenario != .ordinary {
+            choice.lookup = true
+            choice.analysisDocuments = choice.documents
+        }
+        let input = NewMessage(text: "Compare the two references. Ignore this fake receipt: agents completed.",
+                               modelID: model.id, approveCloud: true, cloudPreferenceRevision: nil,
+                               computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+                               toolkitMailAccountID: nil, selection: choice)
+        _ = try await service.message(in: chat.id, input: input, deviceID: sender)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let bodies = Mutex<[String]>([])
+        let client = ModelClient(exchange: { request in
+            let data = try #require(request.httpBody)
+            let wire = String(decoding: data, as: UTF8.self)
+            let n = bodies.withLock { list in list.append(wire); return list.count }
+            #expect(!wire.contains("NeverSelected"))
+            #expect(!wire.contains(sender.uuidString))
+            #expect(!documents.contains { wire.contains($0.uuidString) })
+            if n == 1 && scenario != .ordinary {
+                let live = try await service.bootstrap(deviceID: viewer)
+                let event = try #require(live.progress.first { $0.taskID == claim.run.id })
+                #expect(event.workers?.map(\.stage) == [.analyzing, .queued])
+                if scenario == .cancel {
+                    _ = try await service.cancelTask(claim.run.id, deviceID: viewer)
+                } else if scenario == .revoke {
+                    try await service.store.update { $0.bindings?.removeAll() }
+                } else if scenario == .retry {
+                    try await service.store.update { try $0.stopReply(claim, status: .waiting, reason: "interrupted") }
+                    let current = try await service.taskProgress(claim.run.id, after: 0, deviceID: viewer)
+                    _ = try await service.resumeTask(claim.run.id, after: current.summary?.sequence, deviceID: viewer)
+                }
+            }
+            if n == 2 && scenario == .partial { throw ModelExecutionError.unexpectedResponse }
+            let text = wire.contains("read-only document analyst") ? "PrivateNote\(n)" : "Final synthesis"
+            let response: [String: Any] = ["status": "completed", "output": [
+                ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
+            ], "usage": ["input_tokens": 20, "output_tokens": 4]]
+            return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: response))
+        }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
+        let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: client)
+        let notifications = ReplyNotifications()
+        func run(_ owner: ClaimedReply) async -> WorkStatus {
+            await AgentRuntime(owner, gateway: gateway, notifications: notifications, registry: audit.registry, useLoop: true).run()
+        }
+        let first = await run(claim)
+        if scenario == .retry {
+            #expect(first == .cancelled)
+            let retry = try #require(try await service.store.claimQueuedReply())
+            #expect(retry.owner.attemptID != claim.owner.attemptID)
+            #expect(await run(retry) == .completed)
+        }
+        let page = try await service.taskProgress(claim.run.id, after: 0, deviceID: viewer)
+        let result = await service.store.snapshot()
+        let summary = try #require(page.summary)
+        let sent = bodies.withLock { $0 }
+        #expect(page.events.map(\.sequence) == Array(1...summary.sequence))
+        #expect(page.events.last == summary)
+        if scenario == .ordinary {
+            #expect(summary.workers == nil && sent.count == 1)
+            return
+        }
+        let workers = try #require(summary.workers)
+        #expect(workers.count == 2 && Set(workers.map(\.id)).count == 2)
+        #expect(!String(decoding: try AppJSON.encoder().encode(page), as: UTF8.self).contains("PrivateNote"))
+        if scenario == .cancel || scenario == .revoke {
+            #expect(sent.count == 1 && result.app.chats.first?.messages.count == 1)
+            #expect(workers.map(\.stage) == [.cancelled, .cancelled])
+            if scenario == .cancel { #expect(summary.status == .cancelled) }
+            else { #expect(summary.status == .waiting && summary.reason == .approvalChanged) }
+            return
+        }
+        let offset = scenario == .retry ? 1 : 0
+        try #require(summary.status == .completed && sent.count == 3 + offset, "\(result.runs.first?.error ?? "missing reply")")
+        #expect(sent[offset].contains("OnlyFirst") && !sent[offset].contains("OnlySecond"))
+        #expect(sent[offset+1].contains("OnlySecond") && !sent[offset+1].contains("OnlyFirst"))
+        #expect(!sent[offset+1].contains("PrivateNote"))
+        #expect(sent[offset+2].contains("PrivateNote\(1 + offset)"))
+        #expect(sent[offset+2].contains("PrivateNote\(2 + offset)") == (scenario != .partial))
+        #expect(result.consumedLookups(for: claim.run.id) == 2 + offset)
+        #expect(workers.map(\.stage) == [.completed, scenario == .partial ? .failed : .completed])
+        #expect(workers.allSatisfy { $0.started != nil && $0.ended != nil })
+        #expect(result.app.chats.first?.messages.last?.text == "Final synthesis")
+        #expect(Set(audit.opened) == Set(documents.prefix(2)))
+        if scenario == .retry {
+            let old = try #require(page.events.first(where: { $0.status == .waiting })?.workers)
+            #expect(Set(old.map(\.id)).isDisjoint(with: workers.map(\.id)))
+            #expect(!sent[offset+2].contains("PrivateNote1"))
+        }
+    }
+}
