@@ -34,6 +34,11 @@ struct OAuthIdentityNamespace: Equatable, Sendable {
             let pair = subject.components(separatedBy:":")
             guard pair.count == 2, UUID(uuidString:pair[0])?.uuidString.lowercased() == pair[0],
                   pair[1].wholeMatch(of:/[A-Za-z0-9-]{1,128}/) != nil else { return nil }
+        case "hubspot":
+            guard subject.wholeMatch(of:/[1-9][0-9]{0,18}:[1-9][0-9]{0,18}/) != nil else { return nil }
+        case "mastodon":
+            guard subject != "oauth", ComponentServiceSource.source("mastodon")?.validSubject(subject) == true
+            else { return nil }
         case "google-health":
             guard subject.wholeMatch(of:/[A-Za-z0-9_-]{1,255}:[A-Za-z0-9_-]{1,255}/) != nil else { return nil }
         case "google":
@@ -59,6 +64,10 @@ extension OAuthProvider {
     /// Profile epochs include the issuer, OAuth client, identity lookup and
     /// permissions. In particular, a pairwise sub never crosses client IDs.
     var identityNamespace: OAuthIdentityNamespace? {
+        if isMastodon { return .init(provider:"Mastodon",domain:"mastodon") }
+        if id == "hubspot", mcp?.resource == "https://mcp.hubspot.com" {
+            return .init(provider:"HubSpot",domain:"hubspot")
+        }
         if let standard {
             guard let epoch = profileEpoch,
                   ["sub","subject","id","userid","accountid","uuid"].contains(

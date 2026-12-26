@@ -255,6 +255,7 @@ struct OAuthProvider: Sendable {
     }
 
     func accepts(_ secret: HostAccountSecret, for account: HostAccount) -> Bool {
+        if isMastodon { return GroupMastodonOAuth.accepts(self,secret:secret,account:account) }
         guard let stored = secret.oauth,
               let actual = try? registration(stored.client,account:account,preserving:stored), actual == stored
         else { return false }
@@ -290,6 +291,9 @@ struct OAuthProvider: Sendable {
                check: @escaping @Sendable () async throws -> Void = {}) async throws -> (URL, OAuthRegistration) {
         try await check()
         try callback.requireProvider(self)
+        if isMastodon {
+            return try await GroupMastodonOAuth.begin(self,account:account,callback:callback,transport:transport,check:check)
+        }
         guard github == nil, (service == nil && mcp == nil && ecosystem == nil) || account.subject == "oauth" else { throw ComponentAdapterError.denied }
         let remote = try permissions(account)
         let value: String
@@ -373,6 +377,10 @@ struct OAuthProvider: Sendable {
     func exchange(_ grant: Grant, account: HostAccount, registration: OAuthRegistration,
                   transport: ServiceTransport, beforeRefreshWrite: (@Sendable () async throws -> Void)?,
                   check: @escaping @Sendable () async throws -> Void) async throws -> HostAccountSecret {
+        if isMastodon {
+            return try await GroupMastodonOAuth.exchange(self,grant:grant,account:account,registration:registration,
+                                                         transport:transport,check:check)
+        }
         guard try self.registration(registration.client,account:account,preserving:registration) == registration else {
             throw ComponentAdapterError.denied
         }
@@ -512,6 +520,9 @@ struct OAuthProvider: Sendable {
 
     func withdraw(_ secret: HostAccountSecret, for account: HostAccount,
                   transport: ServiceTransport) async -> String {
+        if isMastodon {
+            return await GroupMastodonOAuth.withdraw(self,secret:secret,account:account,transport:transport)
+        }
         // A login can fail before the verified subject replaces the placeholder.
         // The exact original registration still pins this cleanup destination.
         guard let registration = secret.oauth,

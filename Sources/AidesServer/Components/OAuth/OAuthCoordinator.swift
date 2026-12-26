@@ -169,6 +169,7 @@ actor OAuthCoordinator {
 
     private func presentation(_ provider: OAuthProvider) -> [String:CJ] {
         var row: [String:CJ] = ["id":.string(provider.id),"callbackPath":.string(provider.callbackPath)]
+        if provider.isMastodon { GroupMastodonOAuth.present(&row) }
         if provider.id == "trakt" { row["appLink"] = .bool(true) }
         if let github = provider.github {
             row["callbackPath"] = nil
@@ -270,6 +271,12 @@ actor OAuthCoordinator {
                 } else {
                     availability = "missingReview"
                 }
+            } else if entry == "mastodon" {
+                if identitiesFor?.origins == [.string(GroupMastodonOAuth.origin)],
+                   GroupMastodonOAuth.trusts(package,installation:id) {
+                    available.append(try GroupMastodonOAuth.profile())
+                    availability = "available"
+                } else { availability = "untrustedComponent" }
             } else if entry == "cloudflare" {
                 if !CloudflareOAuth.trusted(package, installation:id) {
                     availability = "untrustedComponent"
@@ -294,7 +301,7 @@ actor OAuthCoordinator {
                 }
             } else if let standard = OAuthProvider.standardProfile(installation:id,entry:entry,in:state) {
                 available.append(standard)
-            } else if EcosystemOAuthReview.requiresReview(entry) || entry == "homeassistant" {
+            } else if EcosystemOAuthReview.requiresReview(entry) || ComponentOAuthService.mcpOrigins[entry] != nil {
                 availability = "missingReview"
             }
         }
@@ -432,6 +439,11 @@ actor OAuthCoordinator {
         guard let provider = profile(for:account,in:state), (provider.id == "trakt") == appLink,
               let package = state.installed?[account.installation.uuidString], let generation = package.generation
         else { throw ComponentAdapterError.denied }
+        if provider.isMastodon {
+            guard account.subject == "oauth", p["port"] != nil, account.endpoint != nil,
+                  !account.privateNetwork else { throw ComponentAdapterError.denied }
+            try provider.requireCurrent(for:account,in:state)
+        }
         if provider.ecosystem != nil {
             guard account.subject == "oauth", p["port"] != nil else { throw ComponentAdapterError.denied }
             try provider.requireCurrent(for:account,in:state)
@@ -445,7 +457,7 @@ actor OAuthCoordinator {
             let assist = provider.mcp != nil && account.entry == "homeassistant"
             let shop = provider.ecosystem?.family == .relay && account.entry == "shopify" &&
                 provider.ecosystem?.endpoint == account.endpoint && !account.privateNetwork
-            guard assist || shop else { throw ComponentAdapterError.denied }
+            guard assist || shop || provider.isMastodon else { throw ComponentAdapterError.denied }
         }
         if let purpose = GoogleDrivePurpose(rawValue:account.entry) {
             guard p["drivePurpose"] == .string(purpose.rawValue), p["port"] != nil,
@@ -560,6 +572,7 @@ actor OAuthCoordinator {
             var result = presentation(provider)
             result["flow"] = .id(id)
             result["authorization"] = .string(url.absoluteString)
+            if provider.isMastodon { GroupMastodonOAuth.present(&result,selected:account.scopes) }
             if let review = provider.ecosystem {
                 result["externalScopes"] = .array(try review.requested(account.scopes).sorted().map(CJ.string))
             }
@@ -567,6 +580,9 @@ actor OAuthCoordinator {
                 result["externalScopes"] = .array(Set(account.scopes.compactMap { scopes[$0] }).sorted().map(CJ.string))
             }
             return .object(result)
+        } catch let failure as GroupMastodonOAuth.Failure {
+            callback.close()
+            return .object(["mastodonError":.string(failure.rawValue)])
         } catch {
             callback.close()
             throw ComponentAdapterError.unavailable

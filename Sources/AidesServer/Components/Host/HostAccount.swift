@@ -144,6 +144,9 @@ struct HostAccount: Codable, Equatable, Sendable {
                 guard let mcp = OAuthCoordinator.current.profile(origin:origin,declaration:entry)?.mcp,
                       mcp.matches(self), mcp.trusts(package,installation:installation)
                 else { throw ComponentAdapterError.denied }
+            } else if entry == "mastodon" {
+                try GroupMastodonOAuth.validate(self)
+                guard GroupMastodonOAuth.trusts(package,installation:installation) else { throw ComponentAdapterError.denied }
             } else if entry == "shopify" {
                 guard !privateNetwork, let endpoint,
                       OAuthCoordinator.current.profile(origin:origin,declaration:entry)?.ecosystem?.endpoint == endpoint

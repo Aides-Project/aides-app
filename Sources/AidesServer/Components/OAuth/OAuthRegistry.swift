@@ -67,6 +67,7 @@ extension OAuthProvider {
 
     func requireCurrent(for account: HostAccount, in state: ServerState) throws {
         try account.validateOwner(in:state)
+        if isMastodon { try GroupMastodonOAuth.requireCurrent(self,account:account,in:state) }
         if let review = ecosystem { try review.requireCurrent(self,account:account,in:state) }
         if let mcp { try mcp.requireCurrent(self,account:account,in:state) }
         if id == "cloudflare" || ComponentOAuthService(rawValue:id) != nil {
@@ -91,6 +92,7 @@ extension OAuthProvider {
 extension OAuthCoordinator {
     func profile(for account: HostAccount, in state: ServerState) -> OAuthProvider? {
         guard account.method == "oauth", account.workspace == state.workspaceID else { return nil }
+        if account.entry == "mastodon" { return try? GroupMastodonOAuth.profile(account) }
         let builtin = profile(origin:account.origin,declaration:account.declaration)
         guard OAuthProvider.requiresStandard(entry:account.entry,declaration:account.declaration,
                                              origin:account.origin,in:state) else { return builtin }
