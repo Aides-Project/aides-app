@@ -44,13 +44,24 @@ struct ServiceTransport: Sendable {
         return try await result.futureResult.get()
     }
 
+    /// A Discord resume URL may select a gateway within the same approved
+    /// service. Only the specialized adapter controls its WebSocket upgrade,
+    /// frame and heartbeat deadlines after the normal TLS deadline.
+    static func requireDiscordGateway(_ endpoint: ServiceEndpoint) throws {
+        guard endpoint.scheme == "https", endpoint.port == 443, !endpoint.privateNetwork,
+              endpoint.host.wholeMatch(of: /gateway(?:-[a-z0-9-]{1,48})?\.discord\.gg/) != nil,
+              ["", "/"].contains(try endpoint.url().path(percentEncoded: true))
+        else { throw ServiceTransportError.endpoint }
+    }
+
     /// No system HTTP stack, proxy, automatic redirects, implicit retries or second lookup.
     func connect<Input: Sendable, Output: Sendable, Value: Sendable>(
-        _ endpoint: ServiceEndpoint, timeout: Int,
+        _ endpoint: ServiceEndpoint, timeout: Int, discordGateway: Bool = false,
         configure: @escaping @Sendable (ChannelPipeline.SynchronousOperations) throws -> Void,
         perform: @escaping @Sendable (NIOAsyncChannelInboundStream<Input>, NIOAsyncChannelOutboundWriter<Output>) async throws -> Value
     ) async throws -> Value {
         guard (1...120).contains(timeout) else { throw ServiceTransportError.limit }
+        if discordGateway { try Self.requireDiscordGateway(endpoint) }
         let deadline = NIODeadline.now() + .seconds(Int64(timeout))
         let address = try await resolve(endpoint, deadline: deadline)
         try Task.checkCancellation()
@@ -75,14 +86,20 @@ struct ServiceTransport: Sendable {
         let channel = stream.channel
         let timer = channel.eventLoop.scheduleTask(deadline: deadline) { channel.close(promise: nil) }
         defer { timer.cancel() }
+        var establishedGateway = false
         do {
             return try await withTaskCancellationHandler {
                 try await stream.executeThenClose { input, output in
                     do { try await ready.get() } catch { throw ServiceTransportError.connection }
                     try Task.checkCancellation()
+                    guard deadline > .now() else { throw ServiceTransportError.timeout }
+                    if discordGateway {
+                        timer.cancel()
+                        establishedGateway = true
+                    }
                     let value = try await perform(input, output)
                     try Task.checkCancellation()
-                    guard deadline > .now() else { throw ServiceTransportError.timeout }
+                    guard discordGateway || deadline > .now() else { throw ServiceTransportError.timeout }
                     return value
                 }
             } onCancel: {
@@ -90,7 +107,7 @@ struct ServiceTransport: Sendable {
             }
         } catch {
             try Task.checkCancellation()
-            if deadline <= .now() { throw ServiceTransportError.timeout }
+            if !establishedGateway, deadline <= .now() { throw ServiceTransportError.timeout }
             throw error
         }
     }
