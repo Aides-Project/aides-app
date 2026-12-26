@@ -50,6 +50,68 @@ struct GroupX03bDatesTests {
         #expect(try document.occurrences(in:GoogleInterval("2027-04-05","2027-04-12")).isEmpty)
     }
 
+    @Test func dayDurationsFollowEachRecurrenceButClockUnitsAndDTENDAreExact() throws {
+        for (start, end, month, nominal, elapsed) in [
+            ("20270306","20270307","03","2027-03-14T09:00:00-07:00","2027-03-14T10:00:00-07:00"),
+            ("20271030","20271031","11","2027-11-07T09:00:00-08:00","2027-11-07T08:00:00-08:00")
+        ] {
+            for (property, result) in [("DURATION:P1D",nominal),("DURATION:PT24H",elapsed),
+                                       ("DTEND;TZID=America/Los_Angeles:\(end)T090000",elapsed)] {
+                let doc = try CalDocument(Self.calendar("""
+                DTSTART;TZID=America/Los_Angeles:\(start)T090000
+                \(property)
+                RRULE:FREQ=WEEKLY;COUNT=2
+                """))
+                let window = try GoogleInterval("2027-\(month)-01","2027-\(month)-19")
+                #expect(try doc.occurrences(in:window).last?.end == result)
+            }
+        }
+    }
+
+    @Test func longerLocalDaysOverlappingTheWindowAndClockSuffixes() throws {
+        let window = try GoogleInterval("2027-11-07T16:30:00Z","2027-11-07T17:00:00Z")
+        for rule in ["RRULE:FREQ=WEEKLY","RDATE;TZID=America/Los_Angeles:20271106T090000"] {
+            let doc = try CalDocument(Self.calendar("""
+            DTSTART;TZID=America/Los_Angeles:20271030T090000
+            DURATION:P1D
+            \(rule)
+            """))
+            let events = try doc.occurrences(in:window)
+            #expect(events.map(\.end) == ["2027-11-07T09:00:00-08:00"])
+        }
+        let doc = try CalDocument(Self.calendar("""
+        DTSTART;TZID=America/Los_Angeles:20271106T013000
+        DURATION:P1DT1H
+        """))
+        let events = try doc.occurrences(in:GoogleInterval("2027-11-06","2027-11-08"))
+        #expect(events.first?.end == "2027-11-07T01:30:00-08:00")
+    }
+
+    @Test func repeatedHourStartsAtFirstInstantAndMayEndAtSecond() throws {
+        let window = try GoogleInterval("2027-11-07","2027-11-08")
+        for start in ["20271107","20271031"] {
+            let doc = try CalDocument(Self.calendar("""
+            DTSTART;TZID=America/Los_Angeles:\(start)T013000
+            DURATION:PT1H
+            RRULE:FREQ=WEEKLY;COUNT=2
+            """))
+            let events = try doc.occurrences(in:window)
+            #expect(events.map(\.start) == ["2027-11-07T01:30:00-07:00"])
+            #expect(events.map(\.end) == ["2027-11-07T01:30:00-08:00"])
+        }
+        let missing = try CalStamp(CalLine("DTSTART;TZID=America/Los_Angeles:20270314T023000"))
+        #expect(missing.display(missing.date) == "2027-03-14T03:30:00-07:00")
+    }
+
+    @Test func calendarWeeksRetainTheLocalHour() throws {
+        let doc = try CalDocument(Self.calendar("""
+        DTSTART;TZID=America/Los_Angeles:20270307T090000
+        DURATION:P1W
+        """))
+        let events = try doc.occurrences(in:GoogleInterval("2027-03-07","2027-03-15"))
+        #expect(events.first?.end == "2027-03-14T09:00:00-07:00")
+    }
+
     @Test func exclusiveDatesAndMissingEnd() throws {
         let text = Self.calendar("DTSTART;VALUE=DATE:20270313\nDTEND;VALUE=DATE:20270315")
         let document = try CalDocument(text)

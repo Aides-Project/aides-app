@@ -118,6 +118,8 @@ struct CalDAVService: Sendable {
     }
 
     func write(_ operation: String, input: CJ, request: UUID, now: Date = .now) async throws -> CJ {
+        guard ["create","move","cancel","reply"].contains(operation),
+              scopes.contains("cal.read"), scopes.contains("cal." + operation) else { throw ComponentAdapterError.denied }
         let own = try await collection()
         let target: String, proposed: CalDocument, expected: String?
         if operation == "create" {
