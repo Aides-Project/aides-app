@@ -130,3 +130,85 @@ struct EcoE08WriteTests {
         try await gate.check(user:43)
     }
 }
+
+/// Independent in-memory Track server for two approved segments. The client
+/// must derive both start timestamps itself and never send PATCH to pause.
+private actor TrackSegments {
+    var row: [String:CJ]?
+    var next = 200
+    private var verbs = [String]()
+
+    func reply(_ command: ServiceCommand, path: [String]) throws -> ServiceResponse {
+        switch command {
+        case .get where path == ["me","time_entries","current"]:
+            verbs.append("current")
+            if row?["duration"]?.intValue != -1 { return ServiceResponse(status:200, headers:[:], body:Data("null".utf8)) }
+        case .get where path == ["me","time_entries",String(next)]:
+            verbs.append("readback")
+        case .post(let body) where path == ["workspaces","7","time_entries"]:
+            verbs.append("start")
+            #expect(body["workspace_id"] == .int(7) && body["project_id"] == .null)
+            #expect(body["duration"] == .int(-1) && body["created_with"] == .string("Aides"))
+            #expect(body["stop"] == nil && body["tags"] == .array([.string("focus")]))
+            #expect(row?["duration"] != .int(-1))
+            next += 1
+            row = body.objectValue
+            row?["id"] = .int(next)
+            row?["user_id"] = .int(42)
+            row?["stop"] = .null
+            row?["at"] = .string("2026-01-01T09:00:00Z")
+        case .patch(let data) where path == ["workspaces","7","time_entries",String(next),"stop"]:
+            verbs.append("stop")
+            #expect(data == .object([:]))
+            let start = try #require(row?["start"]?.stringValue)
+            row?["duration"] = .int(0)
+            row?["stop"] = .string(start)
+            row?["at"] = .string("2026-01-01T09:00:01Z")
+        default:
+            Issue.record("Unexpected request")
+            throw ComponentAdapterError.invalid
+        }
+        guard let row else { throw ComponentAdapterError.invalid }
+        return ServiceResponse(status:200, headers:[:], body:try JSONEncoder().encode(row))
+    }
+
+    func validate() {
+        #expect(verbs == ["current","current","start","readback","current","current","stop","readback",
+                          "current","current","start","readback"])
+    }
+}
+
+extension EcoE08WriteTests {
+    @Test func unassignedTimerStopsAtZeroThenRestartsAsANewSegment() async throws {
+        let remote = TrackSegments()
+        let api = try TogglTrack(scope:TogglScope(subject:"42",selector:"7-0")) { command, path, _ in
+            try await remote.reply(command, path:path)
+        }
+        let fields: CJ = .object(["title":.string("Draft"),"tags":.string("focus")])
+        let first = try await prepare(api, mode:"start", input:fields)
+        let active = try await api.change("start", input:first, name:"Studio", authority:"a", preview:false)
+        #expect(active["id"] == .string("201"))
+        let pause = try await prepare(api, mode:"stop", input:.object(["entry":.string("201")]))
+        let closed = try await api.change("stop", input:pause, name:"Studio", authority:"a", preview:false)
+        #expect(closed["seconds"] == .int(0) && closed["stop"] == active["start"])
+        let second = try await prepare(api, mode:"start", input:fields)
+        let resumed = try await api.change("start", input:second, name:"Studio", authority:"a", preview:false)
+        #expect(resumed["id"] == .string("202"))
+        await remote.validate()
+    }
+
+    @Test func rotationAndChangedDraftInvalidateReviewWithoutMutation() async throws {
+        for changedBinding in [false,true] {
+            let tape = TrackTape([.init(current,"null"),.init(current,"null")])
+            let api = try tape.client()
+            let draft = try await prepare(api, mode:"start", input:.object(["title":.string("Private")]))
+            var edited = draft.objectValue ?? [:]
+            if !changedBinding { edited["title"] = .string("Another") }
+            let request = CJ.object(edited)
+            await #expect(throws: ComponentAdapterError.conflict) {
+                try await api.change("start", input:request, name:"Studio", authority:changedBinding ? "b" : "a", preview:false)
+            }
+            await tape.done()
+        }
+    }
+}
