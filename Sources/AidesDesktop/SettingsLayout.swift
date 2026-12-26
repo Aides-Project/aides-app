@@ -139,11 +139,16 @@ private struct SettingsSeparator: View {
 
 /// Keep a single instance of each control across resizes, including focused
 /// text fields and controls with open popovers.
-private struct SettingsPairLayout: Layout {
+struct SettingsPairLayout: Layout {
+    /// Long descriptions can wrap in a bounded label column before the
+    /// control group needs to move below it.
+    var labelWidthLimit: CGFloat? = nil
+
     private func frames(_ width: CGFloat?, _ views: Subviews) -> [CGRect] {
+        guard views.count == 2 else { return stackedFrames(width, views) }
         let title = views[0].sizeThatFits(.unspecified)
         let value = views[1].sizeThatFits(.unspecified)
-        let required = title.width + 16 + value.width
+        let required = min(title.width, labelWidthLimit ?? title.width) + 16 + value.width
         let available = width.flatMap { $0.isFinite ? $0 : nil } ?? required
         if available >= required {
             let label = views[0].sizeThatFits(ProposedViewSize(width: available - value.width - 16, height: nil))
@@ -153,12 +158,17 @@ private struct SettingsPairLayout: Layout {
                 CGRect(origin: CGPoint(x: available - value.width, y: (height - value.height) / 2), size: value)
             ]
         }
-        let proposal = ProposedViewSize(width: available, height: nil)
-        let label = views[0].sizeThatFits(proposal)
-        return [
-            CGRect(origin: .zero, size: label),
-            CGRect(origin: CGPoint(x: 0, y: label.height + 6), size: views[1].sizeThatFits(proposal))
-        ]
+        return stackedFrames(available, views)
+    }
+
+    private func stackedFrames(_ width: CGFloat?, _ views: Subviews) -> [CGRect] {
+        let proposal = ProposedViewSize(width: width, height: nil)
+        var top: CGFloat = 0
+        return views.map { view in
+            let size = view.sizeThatFits(proposal)
+            defer { top += size.height + 6 }
+            return CGRect(origin: CGPoint(x: 0, y: top), size: size)
+        }
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
