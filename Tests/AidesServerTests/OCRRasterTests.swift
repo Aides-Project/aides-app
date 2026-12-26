@@ -47,6 +47,52 @@ struct OCRRasterTests {
         return try await job.run([bytes], directory: ocrBin, check: {})
     }
 
+    @Test func fillsRotatedOffsetCropAtExactPixelSize() async throws {
+        // The page is black only inside the crop. A white upper-left quarter
+        // distinguishes clockwise from counterclockwise and upside-down pages.
+        func scan(_ width: Int, _ height: Int, rotation: Int, marked: Bool) throws -> Data {
+            let bytes = NSMutableData()
+            let sink = try #require(CGDataConsumer(data: bytes))
+            var media = CGRect(x: 0, y: 0, width: width + 40, height: height + 50)
+            let crop = CGRect(x: 11, y: 23, width: width, height: height)
+            let pdf = try #require(CGContext(consumer: sink, mediaBox: &media, nil))
+            pdf.beginPDFPage(nil)
+            pdf.setFillColor(gray: 0, alpha: 1)
+            pdf.fill(crop)
+            if marked {
+                pdf.setFillColor(gray: 1, alpha: 1)
+                pdf.fill(CGRect(x: crop.minX, y: crop.midY, width: crop.width / 2, height: crop.height / 2))
+            }
+            pdf.endPDFPage()
+            pdf.closePDF()
+            let document = try #require(PDFDocument(data: bytes as Data))
+            let page = try #require(document.page(at: 0))
+            page.setBounds(crop, for: .cropBox)
+            page.rotation = rotation
+            return try #require(document.dataRepresentation())
+        }
+
+        for (w, h, width, height) in [(800, 320, 2048, 819), (120, 170, 360, 510), (2200, 1100, 2048, 1024)] {
+            let result = try await raster(scan(w, h, rotation: 0, marked: false), page: 1)
+            #expect(result.result == .object(["page": .int(1), "width": .int(width), "height": .int(height)]))
+            #expect(result.bytes == Data(repeating: 0, count: width * height))
+        }
+        for angle in [0, 90, 180, 270] {
+            let (width, height) = angle.isMultiple(of: 180) ? (360, 510) : (510, 360)
+            let result = try await raster(scan(120, 170, rotation: angle, marked: true), page: 1)
+            #expect(result.result == .object(["page": .int(1), "width": .int(width), "height": .int(height)]))
+            var expected = Data(repeating: 0, count: width * height)
+            let left = angle == 0 || angle == 270 ? 0 : width / 2
+            let top = angle < 180 ? 0 : height / 2
+            let white = Data(repeating: 255, count: width / 2)
+            for row in top..<(top + height / 2) {
+                let start = row * width + left
+                expected.replaceSubrange(start..<(start + white.count), with: white)
+            }
+            #expect(result.bytes == expected, "rotation \(angle)")
+        }
+    }
+
     @Test func acceptsOnlySelectedImagePageInsideSandbox() async throws {
         #expect(throws: ComponentAdapterError.unavailable) {
             try FormatInvocation(profile: "ocr-raster", action: "render", input: .object([:]))
