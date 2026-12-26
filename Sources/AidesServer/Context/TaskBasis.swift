@@ -167,7 +167,7 @@ extension ContextRequest {
            selection?.analysisDocuments == nil, selection?.canvasSummary == nil, selection?.canvasRevision == nil,
            local || selection?.lookup == true || selection?.workspaceSources != nil ||
             (try? AreaHandoffIntent.parse(message.text, areas: state.app.areas)) != nil {
-            basis?.workspaceRead = try WorkspaceReadBasis(in: state)
+            basis?.workspaceRead = try WorkspaceReadBasis(in: state, scope: scope)
         }
         for source in selection?.workspaceSources ?? [] {
             try state.validateWorkspaceSource(source, for: self)

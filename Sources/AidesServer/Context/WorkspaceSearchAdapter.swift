@@ -43,6 +43,7 @@ struct WorkspaceReadAccess: Sendable {
     let area: UUID?
     let kind: WorkspaceSourceKind?
     let frozen: [String: String]?
+    var handoff = false
 
     func includes(_ kind: WorkspaceSourceKind, area: UUID?) -> Bool {
         (self.kind == nil || self.kind == kind) && (self.area == nil || self.area == area)
@@ -52,7 +53,8 @@ struct WorkspaceReadAccess: Sendable {
 enum WorkspaceAdapters {
     static let all: [any WorkspaceSearchAdapter] = [
         MemoryWorkspaceAdapter(),
-        RecordWorkspaceAdapter()
+        RecordWorkspaceAdapter(),
+        DocumentWorkspaceAdapter()
     ]
 
     static func adapter(for source: WorkspaceSource) throws -> any WorkspaceSearchAdapter {
@@ -67,17 +69,35 @@ enum WorkspaceAdapters {
 /// older turn. Freeze only identifiers and commitments, never response bodies.
 struct WorkspaceReadBasis: Codable, Sendable {
     private let grants: [String: [String: String]]
+    private var searchable: Bool?
+    var hasSearchTargets: Bool { searchable == true }
 
     private static func name(_ adapter: any WorkspaceSearchAdapter) -> String {
         adapter.kinds.map(\.rawValue).sorted().joined(separator: "/")
     }
 
-    init(in state: ServerState) throws {
+    init(in state: ServerState, scope: ResolvedScope? = nil) throws {
         var entries: [String: [String: String]] = [:]
         for adapter in WorkspaceAdapters.all {
             entries[Self.name(adapter)] = try adapter.freeze(in: state)
         }
         grants = entries
+        // A capability hint only. Never expose a new planner tool merely
+        // because a cutoff or the current conversation was recorded.
+        let business = entries.values.contains { items in
+            items.keys.contains { key in
+                key != "cutoff" && !key.hasPrefix("chat/") && !key.hasPrefix("note/") && !key.hasPrefix("run/")
+            }
+        }
+        let otherNotes = state.context.notes.values.contains { note in
+            scope?.path.contains(note.scope) != true && note.availableForRead(through: state.app.revision)
+        }
+        let otherChats = state.runs.contains { run in
+            run.chatID != scope?.chatID && run.status == .completed &&
+            state.context.traces[run.id]?.restricted == false &&
+            state.app.chats.contains { $0.id == run.chatID && $0.archivedAt == nil }
+        }
+        searchable = business || otherNotes || otherChats
     }
 
     func frozen(for adapter: any WorkspaceSearchAdapter) -> [String: String]? {

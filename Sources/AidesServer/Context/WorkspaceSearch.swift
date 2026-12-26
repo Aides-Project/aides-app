@@ -66,7 +66,7 @@ private struct WorkspaceReader {
         guard request == nil || frozen != nil else { throw OperationGateway.Denied() }
         return WorkspaceReadAccess(state: state, gateway: gateway, host: host, store: store,
                                    scope: scope, device: device, request: request, local: local,
-                                   area: area, kind: kind, frozen: frozen)
+                                   area: area, kind: kind, frozen: frozen, handoff: handoff != nil)
     }
 
     func recheck(_ caller: WorkspaceCaller, gateway: OperationGateway, in state: ServerState) throws {
