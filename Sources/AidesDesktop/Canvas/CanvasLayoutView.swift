@@ -61,7 +61,7 @@ struct CanvasLayoutView: View {
 
 @MainActor private func scalarLabel(_ value: ComponentJSON?) -> String {
     switch value {
-    case .number(let number): return number.formatted(.number.precision(.significantDigits(1...12)))
+    case .number(let number): return number.formatted(.number.locale(L10n.locale).precision(.significantDigits(1...12)))
     case .string(let text):
         // Bound repeated outputs even if the script points every label at
         // the same long value. Text is literal and never re-parsed.
@@ -226,6 +226,7 @@ private struct CanvasNativeControl: View {
             }
         } label: { title }
         .labelsHidden()
+        .accessibilityLabel(title)
     }
 }
 
@@ -266,11 +267,14 @@ private struct CanvasNumberEntry: View {
                     draft = String(decoding: $0.utf8.prefix(65), as: UTF8.self)
                 })) { Text(verbatim: control.label) }
                     .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                    .accessibilityLabel(Text(verbatim: control.label))
+                    .accessibilityHint(L10n.text("Press Return to apply this value."))
                     .onSubmit(commit)
                 if draft != nil {
                     Button(action: commit) {
                         Label(layoutLabel("Apply", "应用"), systemImage: "checkmark")
                     }.labelStyle(.iconOnly).disabled(parsed == nil)
+                        .help(L10n.text("Press Return to apply this value."))
                 }
             }
             if draft != nil, parsed == nil {

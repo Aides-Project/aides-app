@@ -176,6 +176,7 @@ struct ChatDataTable: View {
                 Text(label("No matching rows", "没有匹配的行")).foregroundStyle(.secondary)
             }
         }
+        .accessibilityHint(L10n.text("Select rows with the arrow keys. Press Command-C to copy the selection."))
         .onKeyPress("c", phases: .down) { key in
             guard key.modifiers == .command, !busy, !selected.isEmpty else { return .ignored }
             copy(chosen)
@@ -224,6 +225,7 @@ struct ChatDataTable: View {
         }
         .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .disabled(busy)
+        .help(selected.isEmpty ? label("Table actions", "表格操作") : L10n.text("Copy selected rows (⌘C) and other actions"))
         .popover(isPresented: $detailOpen) { details }
     }
 

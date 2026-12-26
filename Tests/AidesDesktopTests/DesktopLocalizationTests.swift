@@ -28,6 +28,9 @@ struct DesktopLocalizationTests {
 
     @Test func richChatActionLabelsAndRecoveryMessagesUseTheInterfaceLanguage() {
         for (key, value) in [
+            "Press Return to apply this value.": "按回车键应用此值。",
+            "Select rows with the arrow keys. Press Command-C to copy the selection.": "用方向键选择行，按 Command-C 复制所选内容。",
+            "The canvas changed. Use the latest version or save a copy.": "画布已更改。请使用最新版本或保存副本。",
             "Rotate camera left": "向左旋转镜头",
             "Show all results": "显示全部结果",
             "Expand canvas": "展开画布",

@@ -243,13 +243,13 @@ private struct ChatCardSummary: View {
     var body: some View {
         VStack(alignment:.leading,spacing:9) {
             let title = labels["title"]?.stringValue.map { labels.componentCopy.resolve($0) } ?? card.component
-            Text(verbatim:title).desktopUIFont(.headline,weight:.medium)
+            Text(verbatim:title).desktopUIFont(.headline,weight:.medium).accessibilityAddTraits(.isHeader)
             Text(verbatim:card.component + " · " + card.source + " · " +
                  card.createdAt.formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale)))
                 .desktopUIFont(.caption).foregroundStyle(.secondary)
             if card.partial { Text(L10n.text("Some results are incomplete.")).foregroundStyle(DesktopWarning()) }
             if let expires = card.expires {
-                Text(L10n.text("Visible on this device until \(expires.formatted(date:.omitted,time:.standard))"))
+                Text(L10n.text("Visible on this device until \(expires.formatted(.dateTime.hour().minute().second().locale(L10n.locale)))"))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
             }
             if card.rows.isEmpty {
@@ -289,6 +289,8 @@ private struct ChatCardSummary: View {
                 Label(fields.first(where: { $0.key == sort })?.label ?? L10n.text("Sort"),
                       systemImage:descending ? "arrow.down" : "arrow.up")
             }.fixedSize().desktopUIFont(.caption)
+                .accessibilityValue(sort == nil ? L10n.text("Original order") :
+                    (descending ? L10n.text("Sorted descending") : L10n.text("Sorted ascending")))
         }
         if card.layout == "chart" {
             bars(fields, indices:indices)
@@ -347,6 +349,7 @@ private struct ChatCardSummary: View {
                 Button { complete(index) } label: {
                     Label(L10n.text("Mark complete…"),systemImage:"circle")
                 }.buttonStyle(.borderless).disabled(!canAct)
+                    .accessibilityHint(L10n.text("Review this change before confirming."))
                     .accessibilityIdentifier("chat-component-complete-\(index)")
             } else if card.action != nil, row["items.status"] == .string("done") {
                 Label(L10n.text("Completed"),systemImage:"checkmark.circle").foregroundStyle(.secondary)

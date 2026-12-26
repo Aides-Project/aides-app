@@ -134,6 +134,7 @@ struct CanvasDrawingView: View {
             return .handled
         }
         .help(hint)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: chinese ? "二维绘图" : "2D drawing"))
         .accessibilityValue(Text(verbatim: renderer.labels.joined(separator: ", ")))
         .accessibilityHint(Text(verbatim: hint))
@@ -148,12 +149,14 @@ struct CanvasDrawingView: View {
                             controller.playing ? (chinese ? "暂停动画" : "Pause animation")
                             : (chinese ? "播放动画" : "Play animation"), controller.toggle)
                 }
+                let seconds = (duration * controller.viewport.fraction).formatted(.number.locale(locale).precision(.fractionLength(1)))
+                let elapsed = seconds + (chinese ? " 秒" : " s")
                 Slider(value: Binding(get: { controller.viewport.fraction }, set: controller.seek), in: 0...1)
                     .frame(minWidth: 60, idealWidth: 124)
                     .accessibilityLabel(Text(verbatim: chinese ? "动画时间轴" : "Animation timeline"))
+                    .accessibilityValue(Text(verbatim: seconds + (chinese ? " 秒" : " seconds")))
                     .accessibilityIdentifier("canvas-drawing-timeline")
-                let seconds = (duration * controller.viewport.fraction).formatted(.number.precision(.fractionLength(1)))
-                Text(verbatim: seconds + (chinese ? " 秒" : " s")).monospacedDigit().fixedSize()
+                Text(verbatim: elapsed).monospacedDigit().fixedSize().accessibilityHidden(true)
             }
         }
     }
@@ -163,7 +166,7 @@ struct CanvasDrawingView: View {
         return HStack(spacing: 6) {
             control("minus.magnifyingglass", chinese ? "缩小" : "Zoom out") { controller.move(zoom: level / 1.25) }
                 .disabled(level <= 1)
-            Text(verbatim: Double(level).formatted(.percent.precision(.fractionLength(0)))).monospacedDigit()
+            Text(verbatim: Double(level).formatted(.percent.locale(locale).precision(.fractionLength(0)))).monospacedDigit()
             control("plus.magnifyingglass", chinese ? "放大" : "Zoom in") { controller.move(zoom: level * 1.25) }
                 .disabled(level >= 6)
             control("arrow.counterclockwise", chinese ? "重置时间和缩放" : "Reset time and zoom", controller.reset)

@@ -110,12 +110,13 @@ struct ChatComponentHost: ViewModifier {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(receipt.label).desktopUIFont(.body, weight:.medium)
-                            let time = receipt.time?.formatted(date:.abbreviated,time:.standard)
+                            let time = receipt.time?.formatted(.dateTime.year().month().day().hour().minute().second().locale(L10n.locale))
                             Text(verbatim: [time, receipt.id.uuidString].compactMap { $0 }.joined(separator:" · "))
                                 .desktopUIFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                         Button(L10n.text("Close"),systemImage:"xmark") { self.receipt = nil }
                             .buttonStyle(.borderless).labelStyle(.iconOnly)
+                            .help(L10n.text("Close receipt"))
                     }
                     .padding(12).background(.regularMaterial,in:.rect(cornerRadius:12))
                     .padding(.horizontal).padding(.top,52)
