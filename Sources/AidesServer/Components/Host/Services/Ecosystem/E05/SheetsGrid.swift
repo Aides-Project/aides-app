@@ -110,7 +110,7 @@ struct SheetsGrid {
         var result = info
         result["version"] = proof.map(CJ.string)
         result["verified"] = .bool(verified)
-        result["items"] = .array(try cells.enumerated().map { index, cell in
+        result["cells"] = .array(try cells.enumerated().map { index, cell in
             let (kind,raw) = try Self.scalar(cell["userEnteredValue"])
             let (_,effective) = try Self.scalar(cell["effectiveValue"])
             let number = cell["effectiveFormat"]?["numberFormat"] ?? cell["userEnteredFormat"]?["numberFormat"]

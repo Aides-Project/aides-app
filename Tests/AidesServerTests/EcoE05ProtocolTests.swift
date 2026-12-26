@@ -88,8 +88,8 @@ struct EcoE05ProtocolTests {
         #expect(await recorder.writes == 0)
         let verified = try await run("formula",version,mock:recorder)
         #expect(verified["verified"] == .bool(true))
-        #expect(verified["items"]?.list.last?["formula"] == .string("=SUM(B3:B4)"))
-        #expect(verified["items"]?.list.last?["calculated"] == .string("46024.25"))
+        #expect(verified["cells"]?.list.last?["formula"] == .string("=SUM(B3:B4)"))
+        #expect(verified["cells"]?.list.last?["calculated"] == .string("46024.25"))
         await #expect(throws:ComponentAdapterError.conflict) { try await run("formula",version,mock:recorder) }
         #expect(await recorder.writes == 1)
         let lost = Recorder(disconnect:true)

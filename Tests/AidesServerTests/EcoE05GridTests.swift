@@ -32,7 +32,7 @@ struct EcoE05GridTests {
         for root in [Self.root(title:"Renamed"),Self.root(id:9),Self.root(height:4)] {
             #expect(throws: ComponentAdapterError.conflict) { try grid(root) }
         }
-        let cells = try grid().result()["items"]?.list ?? []
+        let cells = try grid().result()["cells"]?.list ?? []
         #expect(cells.first?["raw"] == .string("1.25"))
         #expect(cells.first?["display"] == .string("1,25"))
         #expect(cells[1]["raw"] == .string("46023"))
