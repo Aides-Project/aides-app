@@ -17,6 +17,7 @@ enum EcoN16: ServiceAdapter {
         route("catalog", ["term", "pinned"]),
         route("economies", ["term", "pinned"]),
         route("compare", ["economies", "indicators", "start", "end", "source", "includeAggregates"]),
+        route("trend", ["economies", "indicators", "start", "end", "source", "includeAggregates"], ["agent"]),
         route("favorite", ["economy", "indicator"], ["widget"])
     ]
 
@@ -68,10 +69,27 @@ struct WorldBankAPI: Sendable {
         case "economies":
             let countries = try await directory()
             return try choices(input, countries.map { ($0.code, $0.label) }, compact: true)
-        case "compare":
+        case "compare", "trend":
             let selection = try WDISelection(input, currentYear: year)
+            if operation == "trend" {
+                // The native Chat card uses one categorical axis and one
+                // numeric field. Keep dates as labels and units homogeneous.
+                guard selection.economies.count == 1, selection.indicators.count == 1,
+                      selection.years.count <= 40 else { throw ComponentAdapterError.invalid }
+            }
             let series = try await load(selection)
-            return try WDISeries.comparison(series, selection: selection, retrieved: .now)
+            let comparison = try WDISeries.comparison(series, selection: selection, retrieved: .now)
+            if operation == "compare" { return comparison }
+            guard var trend = comparison.objectValue, let single = series.first else {
+                throw ComponentAdapterError.failed
+            }
+            trend["items"] = .array(selection.years.map { year in
+                var point: [String: CJ] = ["period": .string("\(year) · \(single.economy.code)"),
+                                           "unit": .string(single.indicator.unit)]
+                if let value = single.values[year] { point["value"] = .number(value) }
+                return .object(point)
+            })
+            return .object(trend)
         case "favorite":
             guard let code = input["economy"]?.stringValue, let measure = input["indicator"]?.stringValue
             else { throw ComponentAdapterError.invalid }

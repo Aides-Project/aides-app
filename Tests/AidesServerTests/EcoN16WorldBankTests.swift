@@ -116,6 +116,22 @@ struct EcoN16WorldBankTests {
         }
     }
 
+    @Test func chatTrendOnlyPlotsTheOriginalValueAndItsYear() async throws {
+        let trend = try await WDITape([country, metadata, page1, page2]).service.execute("trend", input)
+        let rows = try #require(trend["items"]?.arrayValue)
+        #expect(rows.first?["period"] == .string("2023 · AUS"))
+        #expect(rows.last?["value"] == .number(61467.8236561172))
+        #expect(rows.first?["unit"] == .string("2015 USD/person"))
+        #expect(rows.first?["year"] == nil)
+        #expect(trend["url"] == .string("https://data.worldbank.org/indicator/NY.GDP.PCAP.KD?locations=AU"))
+        let tape = WDITape([])
+        var mixed = try #require(input.objectValue)
+        mixed["indicators"] = .array([.string("NY.GDP.PCAP.KD"), .string("NY.GDP.MKTP.CD")])
+        await #expect(throws: ComponentAdapterError.invalid) {
+            try await tape.service.execute("trend", .object(mixed))
+        }
+    }
+
     @Test func stopsAtFirstError() async throws {
         for (status, failure): (Int, ComponentAdapterError) in [
             (401, .denied), (403, .denied), (429, .limit), (503, .limit), (500, .unavailable)
