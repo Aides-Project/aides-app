@@ -17,7 +17,7 @@ keyUsage = critical, keyCertSign, cRLSign
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
-subjectAltName = DNS:gmailmcp.googleapis.com,DNS:drivemcp.googleapis.com,DNS:oauth2.googleapis.com,DNS:openidconnect.googleapis.com
+subjectAltName = DNS:gmailmcp.googleapis.com,DNS:drivemcp.googleapis.com,DNS:oauth2.googleapis.com,DNS:openidconnect.googleapis.com,DNS:calendarmcp.googleapis.com,DNS:tasksmcp.googleapis.com,DNS:docsmcp.googleapis.com,DNS:sheetsmcp.googleapis.com,DNS:slidesmcp.googleapis.com
 """)
 
 
@@ -102,16 +102,23 @@ class Peer(http.server.BaseHTTPRequestHandler):
         method, params = request["method"], request["params"]
         name = params.get("name")
         meta = params["_meta"]
-        assert self.path == "/mcp/v1"
+        self_tools = {
+            "calendarmcp.googleapis.com": {"get_event": "eventId"},
+            "tasksmcp.googleapis.com": {"get_task": "taskId", "complete_task": "taskId"},
+            "docsmcp.googleapis.com": {"read_doc": "documentId"},
+            "sheetsmcp.googleapis.com": {"get_spreadsheet": "spreadsheetId"},
+            "slidesmcp.googleapis.com": {"read_presentation": "presentationId"},
+        }.get(self.headers["Host"])
+        assert self.path == ("/mcp/v1self" if self_tools else "/mcp/v1")
         drive = self.headers["Host"] == "drivemcp.googleapis.com"
-        assert drive or self.headers["Host"] == "gmailmcp.googleapis.com"
+        assert self_tools or drive or self.headers["Host"] == "gmailmcp.googleapis.com"
         assert self.headers["Authorization"] == "Bearer synthetic-mcp-access"
         assert self.headers["Content-Type"] == "application/json"
         assert self.headers["Accept"] == "application/json, text/event-stream"
         assert self.headers["MCP-Protocol-Version"] == meta["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
         assert self.headers["Mcp-Method"] == method and self.headers.get("Mcp-Name") == name
         assert not self.headers.get("Cookie") and not self.headers.get("Mcp-Session-Id")
-        assert meta["io.modelcontextprotocol/clientCapabilities"] == {"elicitation": {"form": {}}}
+        assert meta["io.modelcontextprotocol/clientCapabilities"] == ({} if self_tools else {"elicitation": {"form": {}}})
         assert meta["io.modelcontextprotocol/clientInfo"]["name"] == "Aides"
         with open("hits", "a") as hits:
             hits.write(method + (" resume" if "requestState" in params else "") + "\n")
@@ -124,6 +131,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
                      "reply", "forward", "send_message", "not_allowed"]
             if drive:
                 names = ["search_files", "get_file_metadata", "read_file_content", "trash_file"]
+            if self_tools:
+                names = list(self_tools) + ["unreviewed"]
             tools = [{"name": key, "inputSchema": {"type": "object"}} for key in names]
             if mode == "drift":
                 for tool in tools:
@@ -138,6 +147,28 @@ class Peer(http.server.BaseHTTPRequestHandler):
             result = {"tools": tools}
             if mode == "cursor":
                 result["nextCursor"] = "unreviewed"
+        elif self_tools:
+            assert method == "tools/call" and name in self_tools
+            assert set(params) == {"_meta", "name", "arguments"}
+            assert params["arguments"] == {self_tools[name]: "selected"}
+            if mode == "lost":
+                return
+            if mode == "rate":
+                self.send_response(429)
+                self.send_header("Retry-After", "17")
+                self.end_headers()
+                return
+            if mode == "revoked":
+                pathlib.Path("revoked").touch()
+            payload = {"id": "synthetic-mcp-access" if mode == "credential" else "selected"}
+            result = {"resultType": "complete", "structuredContent": payload,
+                      "content": [{"type": "text", "text": "Never forward this text"}]}
+            if mode == "challenge":
+                result = {"resultType": "input_required", "inputRequests": {}, "requestState": "never-resume"}
+            if mode == "blocked":
+                result = {"resultType": "complete", "isError": True,
+                          "_meta": {"google.com/error": {"details": [{"domain": "mcp.googleapis.com",
+                                                                      "reason": "AdminPolicyBlock"}]}}}
         else:
             assert method == "tools/call"
             if drive:

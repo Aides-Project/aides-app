@@ -17,7 +17,8 @@ struct RemoteMCPClient: Sendable {
               retryReads: Bool = true) async throws -> CJ {
         guard url.scheme == "https", url.user == nil, url.password == nil, url.fragment == nil,
               let host = url.host?.lowercased(), !host.hasSuffix("."), !host.isEmpty,
-              !GoogleDriveContract.reserves(url.absoluteString), !["gmailmcp.googleapis.com","gmail.googleapis.com"].contains(host),
+              !GoogleDriveContract.reserves(url.absoluteString), host != "gmail.googleapis.com",
+              !WorkspaceMCPClient.excludesGenericTransport(host:host),
               tool.wholeMatch(of: /[a-zA-Z0-9_\-.]{1,128}/) != nil,
               schemaDigest.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw ComponentAdapterError.denied }
         try Self.inFlight.withLock {

@@ -70,7 +70,7 @@ extension ServiceTransport {
         guard (0...Self.maximum).contains(limit), (body?.count ?? 0) <= Self.maximum else {
             throw ServiceTransportError.limit
         }
-        guard ["drivemcp.googleapis.com", "gmailmcp.googleapis.com"].contains(endpoint.host) == (drivePermit != nil)
+        guard WorkspaceMCPClient.reserves(host:endpoint.host) == (drivePermit != nil)
         else { throw ServiceTransportError.request }
         let checked = try endpoint.validate(url.absoluteString)
         let path = checked.path(percentEncoded: true)
@@ -149,12 +149,15 @@ extension ServiceTransport {
         }
         // Workspace MCP is never a generic HTTP resource. Limit both the exact
         // endpoint and mirrored headers, even for callers outside the adapter.
-        let drive = endpoint.host == "drivemcp.googleapis.com"
-        if drive || endpoint.host == "gmailmcp.googleapis.com" {
-            let tools: Set<String> = drive
-                ? ["search_files", "get_file_metadata", "read_file_content"]
-                : GmailAgentReview.tools
-            guard url.absoluteString == "https://" + endpoint.host + "/mcp/v1",
+        if WorkspaceMCPClient.reserves(host:endpoint.host) {
+            let product = WorkspaceMCPProduct.allCases.first { $0.host == endpoint.host }
+            let tools: Set<String>
+            if let product { tools = Set(product.tools.keys) }
+            else if endpoint.host == "drivemcp.googleapis.com" {
+                tools = ["search_files", "get_file_metadata", "read_file_content"]
+            } else { tools = GmailAgentReview.tools }
+            let urlPin = product?.url ?? "https://" + endpoint.host + "/mcp/v1"
+            guard url.absoluteString == urlPin,
                   method == "POST", !endpoint.privateNetwork,
                   headers["MCP-Protocol-Version"] == "2026-07-28",
                   let rpc = headers["Mcp-Method"], ["server/discover","tools/list","tools/call"].contains(rpc),

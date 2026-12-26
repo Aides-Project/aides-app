@@ -8,9 +8,26 @@ struct WorkspaceMCPClient: Sendable {
     /// A generic service transport call cannot impersonate this protocol.
     struct DrivePermit: Sendable { fileprivate init() {} }
 
-    private enum Provider: String, Sendable {
-        case gmail = "https://gmailmcp.googleapis.com"
-        case drive = "https://drivemcp.googleapis.com"
+    private enum Provider: Sendable, Equatable {
+        case gmail, drive, selfMode(WorkspaceMCPProduct)
+
+        var origin: String {
+            switch self {
+            case .gmail: "https://gmailmcp.googleapis.com"
+            case .drive: "https://drivemcp.googleapis.com"
+            case .selfMode(let product): product.origin
+            }
+        }
+
+        var url: String {
+            if case .selfMode(let product) = self { return product.url }
+            return origin + "/mcp/v1"
+        }
+
+        var supportsForms: Bool {
+            if case .selfMode = self { return false }
+            return true
+        }
     }
     private let provider: Provider
     private let endpoint: ServiceEndpoint
@@ -22,7 +39,7 @@ struct WorkspaceMCPClient: Sendable {
         guard let configuration else { throw ComponentAdapterError.unavailable }
         let route = session.route, request = session.request
         let account = try session.principal()
-        guard case .specialized = route.endpoint, route.profile == "gmailagent", route.origin == Provider.gmail.rawValue,
+        guard case .specialized = route.endpoint, route.profile == "gmailagent", route.origin == Provider.gmail.origin,
               request.profile == route.profile, request.operation["id"] == .string(route.operation),
               request.caller == "agent", request.action == route.action, request.capability == "service",
               request.selector == nil, request.binding.entry == route.profile, account.entry == route.profile,
@@ -30,7 +47,7 @@ struct WorkspaceMCPClient: Sendable {
               configuration.lease != nil, configuration.quota != nil,
               Set(configuration.pins.keys) == GmailAgentReview.tools,
               route.scopes.contains("mail.agent"), route.scopes.isSubset(of:account.scopes),
-              account.origin == Provider.gmail.rawValue, account.method == "oauth", account.declaration == route.profile,
+              account.origin == Provider.gmail.origin, account.method == "oauth", account.declaration == route.profile,
               !account.expired, !account.privateNetwork, account.endpoint == nil else {
             throw ComponentAdapterError.denied
         }
@@ -44,7 +61,7 @@ struct WorkspaceMCPClient: Sendable {
         let account = try session.principal()
         let route = session.route, request = session.request
         guard case .specialized = route.endpoint, route.profile == "googledriveagent",
-              route.origin == Provider.drive.rawValue, request.profile == route.profile,
+              route.origin == Provider.drive.origin, request.profile == route.profile,
               request.operation["id"] == .string(route.operation), request.caller == "agent",
               request.action == "read", route.action == "read", request.capability == "service",
               request.localModel == true, request.selector == nil,
@@ -66,12 +83,34 @@ struct WorkspaceMCPClient: Sendable {
     static func driveFixture(_ session: ServiceSession, configuration: GmailMCPConfiguration) async throws -> Self {
         try await Self(session, configuration:configuration, provider:.drive) { "synthetic-mcp-access" }
     }
+    static func workspaceFixture(_ session: ServiceSession, product: WorkspaceMCPProduct,
+                                 configuration: GmailMCPConfiguration, tool: String,
+                                 arguments: [String:CJ]) async throws -> CJ {
+        try await workspace(session,product:product,configuration:configuration,access:"synthetic-mcp-access",
+                            tool:tool,arguments:arguments)
+    }
     #endif
+
+    fileprivate static func workspace(_ session: ServiceSession, product: WorkspaceMCPProduct,
+                                      configuration: GmailMCPConfiguration, access: String,
+                                      tool: String, arguments: [String:CJ]) async throws -> CJ {
+        let rule = try product.authorize(tool:tool,on:session.route)
+        guard configuration.lease != nil, configuration.quota != nil, configuration.pins[tool] != nil,
+              Set(configuration.pins.keys).isSubset(of:product.tools.keys),
+              arguments.keys.allSatisfy({ !$0.hasPrefix("_") && !["requestState","inputResponses"].contains($0) })
+        else { throw ComponentAdapterError.denied }
+        let client = try await Self(session,configuration:configuration,provider:.selfMode(product)) { access }
+        return try await client.invoke(name:tool,arguments:.object(arguments),mutating:rule.action != "read",
+            requiresPrompt:false,revalidate:nil,project:{ content in
+                guard content.objectValue != nil else { throw ComponentAdapterError.invalid }
+                return content
+            })
+    }
 
     private init(_ session: ServiceSession, configuration: GmailMCPConfiguration,
                  provider: Provider = .gmail, credential: @escaping @Sendable () async throws -> String) async throws {
         self.provider = provider
-        self.endpoint = try ServiceEndpoint(official:provider.rawValue + "/mcp/v1")
+        self.endpoint = try ServiceEndpoint(official:provider.url)
         self.configuration = configuration
         self.session = session
         self.credential = credential
@@ -176,6 +215,8 @@ struct WorkspaceMCPClient: Sendable {
             var result = try await rpc("tools/call", original)
             let prompted = result["resultType"] == .string("input_required")
             if prompted {
+                // Self mode has no elicitation contract. No resume or endpoint upgrade.
+                guard provider.supportsForms else { throw ComponentAdapterError.denied }
                 guard result["structuredContent"] == nil, result["content"] == nil,
                       result["isError"] == nil, result["_meta"]?["google.com/error"] == nil
                 else { throw ComponentAdapterError.invalid }
@@ -254,7 +295,8 @@ struct WorkspaceMCPClient: Sendable {
         params["_meta"] = .object([
             "io.modelcontextprotocol/protocolVersion":.string(Self.version),
             "io.modelcontextprotocol/clientInfo":.object(["name":.string("Aides"),"version":.string("1")]),
-            "io.modelcontextprotocol/clientCapabilities":.object(["elicitation":.object(["form":.object([:])])])
+            "io.modelcontextprotocol/clientCapabilities":provider.supportsForms
+                ? .object(["elicitation":.object(["form":.object([:])])]) : .object([:])
         ])
         let body = try JSONEncoder.sortedComponent(.object(["jsonrpc":.string("2.0"), "id":.string(id),
                                                            "method":.string(method), "params":.object(params)]))
@@ -277,5 +319,60 @@ struct WorkspaceMCPClient: Sendable {
         if response.status == 429 { await configuration.quota?.throttle(response.retryAfter) }
         try await check()
         return try GmailMCPResponse.result(response,id:id,access:access,state:fields["requestState"]?.stringValue)
+    }
+}
+
+extension ServiceSession {
+    /// Service adapters construct the arguments and validate the selected
+    /// resource and projected response. No URL or token crosses this API.
+    func workspaceMCP(tool: String, arguments: [String:CJ]) async throws -> CJ {
+        guard let product = WorkspaceMCPProduct.allCases.first(where:{ $0.agent == route.profile })
+        else { throw ComponentAdapterError.denied }
+        _ = try product.authorize(tool:tool,on:route)
+        let account = try principal()
+        guard request.profile == product.agent, request.operation["id"] == .string(route.operation),
+              request.operation["connection"] == .string(product.agent),
+              request.caller == "agent", request.localModel == true, request.capability == "service",
+              request.binding.entry == product.agent, request.action == route.action,
+              let selected = request.selector, !selected.isEmpty,
+              request.settings["resources"]?.strings.contains(where:{ $0.utf8.elementsEqual(selected.utf8) }) == true,
+              let purpose = request.purposeGrant, purpose.allowed == route.uses,
+              account.entry == product.agent, account.declaration == product.agent, account.origin == product.origin,
+              account.method == "oauth", !account.expired, account.endpoint == nil, !account.privateNetwork,
+              route.scopes.isSubset(of:account.scopes), let host = request.host
+        else { throw ComponentAdapterError.denied }
+        try ContentUse.authorize(request,account:account)
+        let (review,provider) = try WorkspaceMCPReview.resolve(product,tool:tool)
+        let check: @Sendable () async throws -> Void = {
+            try await self.check()
+            try review.validate(provider,tool:tool)
+            let state = await request.store.snapshot()
+            guard let live = try DataPurposePolicy.grant(for:request.operation,binding:request.binding,
+                                                         state:state,resource:selected),
+                  live.sources == purpose.sources, live.expiresAt > .now,
+                  live.allowed.isSuperset(of:purpose.allowed),
+                  purpose.permits(.localModel,current:live.sources),
+                  let current = await OAuthCoordinator.current.profile(for:account,in:state),
+                  current.sameAuthorization(as:provider) else { throw ComponentAdapterError.denied }
+            try provider.requireCurrent(for:account,in:state)
+        }
+        try await check()
+        let access = try await request.accountSecret(account,requiring:route.scopes,workspace:WorkspaceMCPClient.DrivePermit())
+        let vault = HostAccountVault(host:host)
+        let version = try vault.read(account).version
+        let configuration = GmailMCPConfiguration(pins:review.pins,reviewedAt:review.firstObtained,
+            ask:{ _ in throw ComponentAdapterError.denied },quota:review.quota,lease:{
+                try await check()
+                let secret = try vault.read(account)
+                guard !secret.expired, secret.refreshPending != true, secret.version == version,
+                      secret.access == access, provider.accepts(secret,for:account)
+                else { throw ComponentAdapterError.denied }
+            })
+        do {
+            return try await WorkspaceMCPClient.workspace(self,product:product,configuration:configuration,
+                access:access,tool:tool,arguments:arguments)
+        } catch is GmailMCPError {
+            throw ComponentAdapterError.unavailable
+        }
     }
 }

@@ -48,7 +48,11 @@ extension HostRequest {
     /// Only a trusted service adapter can request the already selected grant.
     /// Callers must separately enforce the profile, destination and provider's
     /// resource identity, and re-check the lease at each network boundary.
-    func accountSecret(_ principal: HostAccount, requiring scopes: Set<String>) async throws -> String {
+    func accountSecret(_ principal: HostAccount, requiring scopes: Set<String>,
+                       workspace: WorkspaceMCPClient.DrivePermit? = nil) async throws -> String {
+        guard WorkspaceMCPProduct.permitsCredential(entry:principal.entry,profile:profile,
+            caller:caller,capability:capability,localModel:localModel,specialized:workspace != nil)
+        else { throw ComponentAdapterError.denied }
         guard ["service","sync"].contains(capability), let host, !scopes.isEmpty,
               scopes.isSubset(of:principal.scopes), try await account() == principal
         else { throw ComponentAdapterError.denied }
