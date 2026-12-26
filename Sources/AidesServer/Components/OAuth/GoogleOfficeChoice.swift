@@ -42,6 +42,7 @@ extension ServerState {
     /// A raw file ID, a different device, or a stale selection is insufficient.
     mutating func requireOfficeChoice(_ fields: [String:CJ], binding: ComponentBinding,
                                       product: GoogleOfficeFile, device: UUID) throws {
+        try WorkspaceOffice.verifyOutput(.object(fields),binding:binding,target:devices?.host)
         if let key = try officeChoiceKey(fields,binding:binding,product:product,device:device,committing:true) {
             context.driveChoices[key] = nil
         }
@@ -54,7 +55,7 @@ extension ServerState {
               let operations = fields["operations"]?.strings, !operations.isEmpty,
               fields["operations"] == .array(operations.map(CJ.string)),
               fields["directoryID"] == nil, fields["slots"] == nil, fields["dataset"] == nil,
-              fields["fileGrants"] == nil, fields["apple"] == nil
+              fields["fileGrants"] == nil || !product.agent && committing, fields["apple"] == nil
         else { throw ComponentAdapterError.denied }
         try requireActiveConnection(id)
         let account = try HostAccount.decode(row)
@@ -74,12 +75,21 @@ extension ServerState {
         guard let resource = fields["resources"]?.strings.first,
               fields["resources"] == .array([.string(resource)]), GoogleOfficeFile.valid(resource)
         else { throw ComponentAdapterError.denied }
+        var requested = Set(operations)
+        if !requested.isDisjoint(with:["list","export"]) {
+            guard !product.agent, requested.isSuperset(of:["list","export"]),
+                  let ops = installed?[binding.component]?.definition(binding)?["operations"]?.list,
+                  ops.contains(where:WorkspaceOffice.isOutputList),
+                  ops.contains(where:{ WorkspaceOffice.isExport($0,binding:binding) })
+            else { throw ComponentAdapterError.denied }
+            requested.remove("list")
+        }
         let key = try GoogleDriveChoiceLease.key(in:self,account:account,device:device,area:binding.area,id:resource)
         guard let revision = contextRevision, revision < Int.max,
               let lease = context.driveChoices[key], lease.expires > .now,
               lease.connection == id, let editable = lease.officeEditable,
               lease.officeRevision == (committing ? revision : revision + 1),
-              account.officeOperations(in:self,editable:editable).isSuperset(of:operations)
+              account.officeOperations(in:self,editable:editable).isSuperset(of:requested)
         else { throw ComponentAdapterError.denied }
         return key
     }

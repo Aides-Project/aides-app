@@ -92,6 +92,16 @@ extension ComponentInvocation {
         var pins = [workspace.uuidString, generation.uuidString, package.manifest.version, package.digest ?? "",
                     state.devices?.host?.uuidString ?? "", device.uuidString, source.name, areaEpoch?.uuidString ?? "",
                     try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(binding), try state.agentGrant(binding,settings)]
+        if let product = GoogleOfficeFile(rawValue:binding.entry), execution["capability"] == .string("file") {
+            guard !product.agent, case .page(let page) = source, page.kind == .view,
+                  WorkspaceOffice.isOutputList(op), let selector,
+                  let export = definition["operations"]?.list.first(where:{ WorkspaceOffice.isExport($0,binding:binding) }),
+                  let grant = try purposeGrant(export,in:state,selector:selector),
+                  grant.allowed.isSuperset(of:[.display,.storage])
+            else { throw ComponentAdapterError.denied }
+            try WorkspaceOffice.verifyOutput(settings,binding:binding,target:state.devices?.host)
+            pins += grant.sources.sorted()
+        }
         if binding.entry == "dropbox", execution["capability"] == .string("file") {
             guard case .page(let page) = source, page.kind == .view, !binding.eligible,
                   let selector, settings["resources"] == .array([.string(selector)]),
