@@ -35,6 +35,7 @@ struct WorkspaceView: View {
     @ViewState private var showsChatSidebar = true
     @ViewState private var chatSidebarWidthScale: CGFloat = 1
     @ViewState private var showsChatSearch = false
+    @ViewState private var chatJump: ChatMessageJump?
     @ViewState private var localModels = LocalModelLibrary()
 
     private var canCreate: Bool { workspace.isConnected && !workspace.isConnectionBusy && !workspace.isWorking }
@@ -341,6 +342,15 @@ struct WorkspaceView: View {
                       presentation.receivesCommands else { return }
                 openAccounts(id, destination: .account(account))
             }
+            .environment(\.chatMessageNavigation, ChatMessageNavigation { link in
+                guard lease == routeLease, ChatSession(workspace) != nil,
+                      !showsSettings, !showsComponents, creationSheet == nil, areaEditor == nil,
+                      let destination = ChatMessageNavigation.resolve(link, in: workspace.state) else { return }
+                showsChatSearch = false
+                navigate(to: destination)
+                selectChat(link.chat)
+                chatJump = ChatMessageJump(link: link)
+            })
             .environment(\.componentSetupNavigation, ComponentSetupNavigation { area, page in
                 guard lease == routeLease else { return }
                 requestSetupPage(area, page)
@@ -415,6 +425,7 @@ struct WorkspaceView: View {
             presentedError = nil
             areaEditor = nil
             showsChatSearch = false
+            chatJump = nil
             localModels.reset()
         }
     }
@@ -937,7 +948,7 @@ struct WorkspaceView: View {
                 case .local: setupDeparture = .model(.catalog)
                 }
             },
-            documentRequest: $documentRequest
+            documentRequest: $documentRequest, chatJump: $chatJump
         )
         .id(chat.id)
         .environment(\.selectionContext, chatSelection(chat,destination:destination))

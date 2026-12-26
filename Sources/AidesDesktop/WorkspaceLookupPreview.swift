@@ -113,6 +113,7 @@ struct WorkspaceLookupActions: View {
     let current: () -> Bool
     let close: () -> Void
     let openChat: (UUID) -> Void
+    @Environment(\.chatMessageNavigation) private var messageNavigation
     @ViewState private var requesting = false
     @ViewState private var destination: UUID?
 
@@ -141,7 +142,11 @@ struct WorkspaceLookupActions: View {
                WorkspaceLocation.searchDestination(chat: owner, in: workspace.state) != nil {
                 Button(L10n.text("Open source chat")) {
                     guard current(), WorkspaceLookup.owns(source, in: workspace.state) else { return }
-                    openChat(owner)
+                    if source.kind == .message, let messageNavigation {
+                        messageNavigation.open(.init(chat: owner, message: source.id))
+                    } else {
+                        openChat(owner)
+                    }
                 }
             }
             if !composing {

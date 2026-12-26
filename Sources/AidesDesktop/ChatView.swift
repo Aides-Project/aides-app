@@ -9,6 +9,7 @@ struct ChatView: View {
     let composition: Composition?
     var manageModels: (ChatModelSetup) -> Void = { _ in }
     var documentRequest: Binding<ChatDocumentRequest?> = .constant(nil)
+    var chatJump: Binding<ChatMessageJump?> = .constant(nil)
 
     @ViewState private var modelDialog: ChatSession?
     @ViewState private var nextSetup: ChatModelSetup?
@@ -192,21 +193,21 @@ struct ChatView: View {
                                 let streaming = hasPreview && message.id == preview?.id
                                 ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming)
                                     .contextMenu {
-                                        if !streaming && message.role != .system && message.privateReplyExpiry == nil {
+                                        if !streaming && message.role != .system && message.privateReplyExpiry == nil && message.handoff == nil {
                                             Button(L10n.text("Remember…")) { remember = message }
                                             if selectedModel?.kind.isLocal == true && chat.archivedAt == nil {
                                                 Button(L10n.text("Reference one message")) { reference = message; showContext = true }
                                             }
                                         }
                                     }
-                                if let task = replies.byOrigin[message.id] {
+                                if let task = replies.byOrigin[message.id], message.handoff?.showsTask ?? true {
                                     ReplyProgressView(workspace: workspace, task: task, origin: message.id,
                                                       streaming: preview?.id == task.id, archived: chat.archivedAt != nil,
                                                       canReview: selectedModel != nil, review: { showContext = true })
                                         // The final message already owns the task UUID as a scroll target.
                                         .id(ReplyProgressView.Identity(taskID: task.id))
                                 }
-                                if message.role == .assistant && !streaming {
+                                if message.role == .assistant && !streaming && message.handoff == nil {
                                     HStack(alignment: .top, spacing: 6) {
                                         ChatCopyButton(value: ChatReplyCopy.text(for: message), label: L10n.text("Copy reply"))
                                         if ChatPresentationMode.enabled {
@@ -237,7 +238,7 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity)
             }
             .modifier(ChatTimelineScrolling(
-                scroll: scroll, turns: turns, preview: hasPreview ? preview : nil,
+                scroll: scroll, chat: chat.id, jump: chatJump, turns: turns, preview: hasPreview ? preview : nil,
                 lastMessageID: chat.messages.last?.id, tail: ChatReplyTail(messages.last), headerHeight: headerHeight
             ))
         }
@@ -615,6 +616,8 @@ private struct ChatReplyTail: Equatable {
 /// view. They must not rebuild the transcript, turn index or reply rows.
 private struct ChatTimelineScrolling: ViewModifier {
     let scroll: ScrollViewProxy
+    let chat: UUID
+    @Binding var jump: ChatMessageJump?
     let turns: ChatTimelineTurns
     let preview: ReplyPreview?
     let lastMessageID: UUID?
@@ -655,6 +658,14 @@ private struct ChatTimelineScrolling: ViewModifier {
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .scrollPosition($scrollPosition)
+            .task(id: jump?.id) {
+                guard let pending = jump, pending.link.chat == chat else { return }
+                followsLatestReply = false
+                await Task.yield()
+                guard !Task.isCancelled, jump?.id == pending.id else { return }
+                scrollPosition.scrollTo(id: pending.link.message, anchor: .center)
+                jump = nil
+            }
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 max(0, geometry.contentSize.height - geometry.containerSize.height
                     + geometry.contentInsets.top + geometry.contentInsets.bottom)
@@ -745,7 +756,9 @@ private struct ChatMessageView: View {
 
     var body: some View {
         Group {
-            if message.isUser {
+            if let handoff = message.handoff, !isPreview {
+                ChatHandoffRow(workspace: workspace, chat: chat, messageID: message.id, notice: handoff)
+            } else if message.isUser {
                 let rows = ChatAttachmentRows(message: message, streaming: isPreview)
                 HStack(alignment: .top, spacing: 0) {
                     Spacer(minLength: 38)
