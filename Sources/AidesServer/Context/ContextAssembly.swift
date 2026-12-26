@@ -115,6 +115,7 @@ extension TurnSession {
         if !lookup {
             plan.verifiedIDs = verifiedIDs
             plan.unresolved = missingCount
+            plan.selectPresentation(for: model)
         }
         return plan
     }

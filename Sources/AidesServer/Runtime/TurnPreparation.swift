@@ -19,6 +19,9 @@ struct TurnPreparation: Sendable {
         guard let pin = state.context.requests[claim.run.id] else {
             var direct = ContextPlan(purpose: .reply, input: base, trace: .init())
             direct.trace.calls = 1
+            if state.context.mail[claim.run.id] == nil {
+                direct.selectPresentation(for: model)
+            }
             return direct
         }
         let latestState: @Sendable () async -> ServerState = { [store = gateway.store] in await store.snapshot() }

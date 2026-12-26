@@ -66,6 +66,22 @@ struct ContextPlan: Sendable {
     private(set) var dependencies: PlanDependencies
     var verifiedIDs = Set<UUID>()
     var unresolved = 0
+    private(set) var presentationOffer: PresentationOffer?
+    private var plainInput: ModelContext?
+
+    /// This is the same already approved, fitted context on every transport.
+    /// Guidance is strictly optional, and never exposed to the lookup loop.
+    mutating func selectPresentation(for model: ModelProfile) {
+        guard plainInput == nil, ProcessInfo.processInfo.environment["AIDES_DISABLE_PRESENTATION"] != "1",
+              let choice = PresentationSelection.select(self, model: model),
+              let enriched = try? input.appendingInstructions(choice.guidance),
+              ContextBudget(model: model, purpose: purpose).accommodates(enriched),
+              let bytes = try? enriched.inputBytes() else { return }
+        plainInput = input
+        input = enriched
+        presentationOffer = choice.offer
+        trace.estimatedBytes = bytes
+    }
 
     /// Recompute from the actual fitted input, including every MLX template retry.
     var coverage: (verified: Int, missing: Int) {
@@ -85,6 +101,15 @@ struct ContextPlan: Sendable {
     /// A template overflow permits removing optional content, never replacing
     /// approved input or attaching new evidence after review.
     mutating func trimOptional() throws -> Bool {
+        // Drop the optional format before any source, including the nonce
+        // and all source hints tied to this particular fitted context.
+        if let plainInput {
+            input = plainInput
+            self.plainInput = nil
+            presentationOffer = nil
+            trace.estimatedBytes = try input.inputBytes()
+            return true
+        }
         guard let smaller = input.discardingOldestOptionalContent(),
               purpose != .reply || dependencies.keepsReference(in: smaller) else { return false }
         try dependencies.fit(smaller, trace: &trace)
