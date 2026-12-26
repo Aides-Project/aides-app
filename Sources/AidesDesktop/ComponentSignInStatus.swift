@@ -17,6 +17,8 @@ extension ComponentAccountAccess.Failure {
             L10n.text("This authorization expired or changed. Reload the account and try again.")
         case Self.invalidService, OAuthLoopbackReceiver.Failure.invalidRequest:
             L10n.text("The sign-in service could not be verified. Reload the component before signing in.")
+        case OAuthLoopbackReceiver.Failure.airtablePortUnavailable:
+            L10n.text("Airtable sign-in requires local port 43827. If another sign-in is in progress, finish or cancel it and try again.")
         case OAuthLoopbackReceiver.Failure.unavailable:
             L10n.text("Aides could not receive a browser response on this Mac. Try signing in again.")
         case Self.browser:
