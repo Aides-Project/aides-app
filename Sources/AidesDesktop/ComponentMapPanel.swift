@@ -71,6 +71,7 @@ struct ComponentMapPanel: View {
 struct ComponentMapForm: View {
     let workspace: Workspace
     @Bindable var session: ComponentMapSession
+    @FocusState private var searching: Bool
     @ViewState private var latitude = ""
     @ViewState private var longitude = ""
     private var draft: MapDraft { session.draft }
@@ -101,8 +102,13 @@ struct ComponentMapForm: View {
             if let message = session.message { Text(message).desktopUIFont(.callout) }
             if session.busy { ProgressView().controlSize(.small) }
             if !session.operations.isDisjoint(with:["search","geocode"]) {
-                TextField(label("query","Find a place or address"),text:$session.draft.query)
-                    .desktopInput(.search).accessibilityIdentifier("map-query")
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
+                    TextField(label("query", "Find a place or address"), text: $session.draft.query)
+                        .focused($searching).accessibilityIdentifier("map-query")
+                    DesktopClearSearch(text: $session.draft.query) { searching = true }
+                        .accessibilityIdentifier("map-query-clear")
+                }.desktopInput(.search)
                 ViewThatFits(in:.horizontal) {
                     HStack { searchActions }.fixedSize(horizontal:true,vertical:false)
                     VStack(alignment:.leading) { searchActions }
