@@ -91,11 +91,12 @@ struct DiscordAPI: Sendable {
 
     func requireIdentifyBudget() async throws {
         let data = try await read("gateway/bot")
-        guard data["url"] == .string("wss://gateway.discord.gg"),
+        guard data["url"] == .string("wss://gateway.discord.gg/") || data["url"] == .string("wss://gateway.discord.gg"),
               data["shards"] == .int(1), let limit = data["session_start_limit"],
               let remaining = limit["remaining"]?.intValue, remaining >= 0
         else { throw BotPumpFailure.paused }
-        if remaining == 0 {
+        // Exhausting the daily identify limit invalidates the bot token.
+        if remaining <= 1 {
             guard let ms = limit["reset_after"]?.intValue, (1...604_800_000).contains(ms) else {
                 throw BotPumpFailure.paused
             }

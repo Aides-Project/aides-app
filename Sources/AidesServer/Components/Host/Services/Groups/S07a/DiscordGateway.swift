@@ -90,7 +90,9 @@ actor DiscordGateway {
         }
         switch op {
         case 11: waiting = false
-        case 1: try await heartbeat(socket)
+        case 1:
+            nextBeat = .now + interval
+            try await heartbeat(socket)
         case 7: throw ServiceTransportError.connection
         case 9:
             if data != .bool(true) { try await closed(4009) }

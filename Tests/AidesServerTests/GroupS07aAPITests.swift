@@ -97,8 +97,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
             if path=="applications/@me":
                 return self.reply(dict(id="47",interactions_endpoint_url="set" if mode=="conflict" else None))
             if path=="gateway/bot":
-                return self.reply(dict(url="wss://gateway.discord.gg",shards=1,
-                    session_start_limit=dict(remaining=int(mode!="exhausted"),reset_after=6401)))
+                return self.reply(dict(url="wss://gateway.discord.gg/",shards=1,
+                    session_start_limit=dict(remaining=1 if mode=="exhausted" else 50,reset_after=6401)))
             if path=="guilds/19": return self.reply(dict(id="19",owner_id="41",roles=[dict(id="19",permissions="3072")]))
             if path=="guilds/19/members/47": return self.reply(dict(user=dict(id="47",bot=True),roles=[]))
             if path=="guilds/19/members/48": return self.reply(dict(user=dict(id="48"),roles=[]))

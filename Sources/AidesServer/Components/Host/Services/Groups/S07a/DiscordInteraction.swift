@@ -14,7 +14,7 @@ struct DiscordInteraction: Sendable {
               let ticket = payload["token"]?.stringValue,
               ticket.wholeMatch(of: /[a-zA-Z0-9._=-]{16,512}/) != nil,
               let channel = payload["channel"], let chat = channel["id"]?.stringValue, BotKey.validID(chat),
-              payload["channel_id"] == .string(chat),
+              payload["channel_id"].map({ $0 == .string(chat) }) ?? true,
               let owners = payload["authorizing_integration_owners"]?.objectValue,
               let data = payload["data"], data["type"] == .int(1),
               let commandID = data["id"]?.stringValue, BotKey.validID(commandID)
@@ -25,14 +25,15 @@ struct DiscordInteraction: Sendable {
         let sender: String, guild: String?
         switch payload["context"] {
         case .number(1): // DM with the app's own bot only.
-            guard channel["type"] == .int(1), payload["guild_id"] == nil,
+            guard channel["type"] == .int(1), payload["guild_id"] == nil, payload["guild"] == nil,
                   payload["member"] == nil, let user = Self.person(payload["user"]),
                   owners["1"] == .string(user) else { return nil }
             sender = user
             guild = nil
         case .number(0):
             guard channel["type"] == .int(0), let server = payload["guild_id"]?.stringValue,
-                  BotKey.validID(server), channel["guild_id"].map({ $0 == .string(server) }) ?? true,
+                  BotKey.validID(server), payload["guild"].map({ $0["id"] == .string(server) }) ?? true,
+                  channel["guild_id"].map({ $0 == .string(server) }) ?? true,
                   payload["user"] == nil, let user = Self.person(payload["member"]?["user"]),
                   owners["0"] == .string(server) || owners["1"] == .string(user) else { return nil }
             sender = user
