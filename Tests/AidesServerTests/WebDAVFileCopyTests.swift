@@ -12,12 +12,12 @@ extension WebDAVTests {
         let f = try await FileSaveFixture.make(root.appending(path:"copy"),grants:["list","read","transfer"])
         let area = f.page.area, service = f.service
         let registry = ComponentRegistry(workspace:service.host.directory)
-        let installation = try await service.store.update { state in
+        try await service.store.update { state in
             state.devices?.profiles[0].verifiedHost = true
-            try registry.install(archive,state:&state)
-            let installed = try #require(state.installed?.values.first { $0.storageKey != f.page.component }?.installation)
-            state.components.areaMembers = [area:[f.page.component,installed.uuidString]]
-            return installed
+        }
+        let installation = try await Self.install(archive, service: service, device: f.first)
+        try await service.store.update { state in
+            state.components.areaMembers = [area:[f.page.component,installation.uuidString]]
         }
         let state = await service.store.snapshot()
         let workspace = try #require(state.workspaceID)
@@ -37,7 +37,7 @@ extension WebDAVTests {
                 "operations":.array(operations.map(CJ.string))]),registry:registry)
             let binding = try #require(state.bindings?.last)
             let views = try #require(state.installed?[installation.uuidString]?.manifest.views)
-            for view in views {
+            for view in try Self.manualPages(views, source:binding, kind:"view", state:state, registry:registry) {
                 try state.saveBinding(.object(["installation":.id(installation),"area":.id(area),"kind":.string("view"),
                     "entry":.string(view.id),"connector":.id(binding.id)]),registry:registry)
             }
