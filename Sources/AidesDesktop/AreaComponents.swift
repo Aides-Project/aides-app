@@ -58,6 +58,7 @@ struct AreaComponentsSection: View {
                 wantsCatalog = true
                 showing = false
             }
+            .componentArtwork(client: client, workspace: workspace)
         }
         .task(id: workspace.state.revision) {
             guard !client.busy, workspace.isConnected, workspace.connectionError == nil else { return }
@@ -176,7 +177,6 @@ struct AreaComponentsManager: View {
                 .padding(.horizontal, 20).padding(.vertical, 14)
         }
         .frame(minWidth: 350, idealWidth: 920, maxWidth: .infinity, minHeight: 400, idealHeight: 600, maxHeight: .infinity)
-        .componentArtwork(client: client)
         .interactiveDismissDisabled(pending != nil)
         .alert(L10n.text("Remove from Area?"), isPresented: Binding(get: { removing != nil },
             set: { if !$0 { removing = nil } }), presenting: removing) { item in

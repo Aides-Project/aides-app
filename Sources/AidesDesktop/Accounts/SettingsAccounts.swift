@@ -91,7 +91,7 @@ struct AccountsPane: View {
             }
         }
         .formStyle(.grouped)
-        .componentArtwork(client: client)
+        .componentArtwork(client: client, workspace: workspace)
         .buttonStyle(.desktopFlat)
         .disabled(client.busy || loading)
         .task(id: refresh) { await load() }

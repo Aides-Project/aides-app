@@ -68,7 +68,7 @@ struct ComponentSettings: View {
             }
         }
         .formStyle(.grouped)
-        .componentArtwork(client: client)
+        .componentArtwork(client: client, workspace: workspace)
         .disabled(client.busy)
         .task(id: workspace.state.revision) {
             guard workspace.isConnected, workspace.connectionError == nil else { client.invalidate(); return }
