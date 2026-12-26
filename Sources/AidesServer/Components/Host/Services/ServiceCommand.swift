@@ -18,11 +18,21 @@ enum ServiceCommand: Sendable {
     case dropboxDownload(CJ), dropboxUpload(CJ, data: Data)
     case post(CJ), patch(CJ), put(Data), delete, mkcol
     case wordpressUpload(name: String, mime: String, data: Data, alt: String)
+    case immichUpload(data: Data), immichRemove(id: String)
     case move(to: [String]), copy(to: [String])
 
     func prepare(on endpoint: ServiceEndpoint, path: [String], action: String,
                  headers: [String: String], profile: String = "") throws -> ServicePlan {
         let denied = ComponentAdapterError.denied
+        if profile == "immich" {
+            guard endpoint.scheme == "https" else { throw denied }
+            switch self {
+            case .get, .query: break
+            case .immichUpload, .immichRemove, .post, .replace:
+                guard headers.isEmpty else { throw denied }
+            default: throw denied // In particular, never issue a generic DELETE for this profile.
+            }
+        }
         var allowed: Set<String> = ["accept", "if-match", "if-none-match", "if-modified-since",
                                     "prefer", "consistencylevel", "notion-version"]
         switch self {
@@ -105,7 +115,17 @@ enum ServiceCommand: Sendable {
             guard profile == "wordpress", action == "create", endpoint.scheme == "https",
                   path == ["wp-json", "wp", "v2", "media"], headers.isEmpty else { throw denied }
             return try WordPressMediaUpload.plan(name: name, mime: mime, data: data, alt: alt)
+        case .immichUpload(let data):
+            guard profile == "immich", action == "create", path == ["api", "assets"] else { throw denied }
+            return try ImmichWrite.upload(data)
+        case .immichRemove(let id):
+            guard profile == "immich", ImmichWrite.membership(path), ImmichWrite.validID(id) else { throw denied }
+            return try plan("DELETE", body: json(.object(["ids": .array([.string(id)])])), writes: ["update"])
         case .replace(let value):
+            if profile == "immich" {
+                guard ImmichWrite.membership(path), let id = value["ids"]?.list.first?.stringValue,
+                      ImmichWrite.validID(id), value == .object(["ids": .array([.string(id)])]) else { throw denied }
+            }
             guard ["toggl", "youtubepublic", "youtube", "immich", "zotero", "raindrop"].contains(profile)
             else { throw denied }
             return try plan("PUT", body: json(value), writes: ["update"])
@@ -170,6 +190,10 @@ enum ServiceCommand: Sendable {
             guard depth == 0 else { throw denied }
             return try plan("POST", body: json(.object(["query": .string(query), "variables": variables])), writes: writes)
         case .post(let value):
+            if profile == "immich" {
+                guard action == "create", path == ["api", "albums"], let name = value["albumName"]?.stringValue,
+                      !name.isEmpty, value == .object(["albumName": .string(name)]) else { throw denied }
+            }
             return try plan("POST", body: json(value), writes: ["create", "send", "update"])
         case .patch(let value):
             return try plan("PATCH", body: json(value), writes: ["update"])

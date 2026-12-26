@@ -116,4 +116,36 @@ struct EcoImmichWriteTests {
             #expect(throws: ComponentAdapterError.denied) { try plan(.immichUpload(data: bad), upload, "create") }
         }
     }
+
+    @Test func bindsMutationToViewScopeOperationAndSelectedAlbum() throws {
+        let destination = "f3f2993b-1ee6-4d4e-a48a-038cc614d92b"
+        let target = ["api", "albums", destination, "assets"]
+        let selector = [user, album, destination].joined(separator: "/")
+        let remove = ServiceCommand.immichRemove(id: asset)
+        let add = ServiceCommand.replace(.object(["ids": .array([.string(asset)])]))
+        let send = ServiceCommand.immichUpload(data: try jpeg())
+        func check(_ command: ServiceCommand, _ path: [String], _ operation: String, _ scope: String,
+                   caller: String = "view", endpoint: ServiceRoute.Endpoint = .bound, root: String? = nil) throws {
+            let route = ServiceRoute(profile: "immich", operation: operation, action: operation == "upload" ? "create" : "update",
+                                     origin: "https://immich.invalid", endpoint: endpoint, methods: ["token"],
+                                     scopes: ["albums.read", scope], callers: ["view"], inputs: ["resource"], uses: [.display])
+            try ImmichWrite.authorize(command, route: route, caller: caller, selector: root ?? selector, path: path)
+        }
+        try check(remove, membership, "remove", "albums.remove")
+        try check(add, target, "add", "albums.add")
+        try check(send, upload, "upload", "assets.upload")
+        for (command, path, operation, scope) in [(remove, membership, "remove", "albums.remove"),
+                                                  (add, target, "add", "albums.add"), (send, upload, "upload", "assets.upload")] {
+            #expect(throws: ComponentAdapterError.denied) { try check(command, path, operation, scope, caller: "agent") }
+            #expect(throws: ComponentAdapterError.denied) { try check(command, path, operation, "other") }
+            #expect(throws: ComponentAdapterError.denied) { try check(command, path, "browse", scope) }
+            #expect(throws: ComponentAdapterError.denied) { try check(command, path, operation, scope, root: album) }
+            #expect(throws: ComponentAdapterError.denied) {
+                try check(command, path, operation, scope, endpoint: .official("https://photos.test"))
+            }
+        }
+        #expect(throws: ComponentAdapterError.denied) { try check(remove, target, "remove", "albums.remove") }
+        #expect(throws: ComponentAdapterError.denied) { try check(add, membership, "add", "albums.add") }
+        #expect(throws: ComponentAdapterError.denied) { try check(add, target, "add", "albums.add", root: user + "/" + album) }
+    }
 }
