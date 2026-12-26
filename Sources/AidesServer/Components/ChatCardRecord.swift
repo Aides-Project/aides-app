@@ -40,6 +40,7 @@ struct ChatCardRecord: Codable, Sendable {
         let operation: ComponentContextRead
         let execution: CJ
         let settings: CJ
+        let documents: ChatCardDocuments?
         let stamp: String
 
         init(state: ServerState, request: ContextRequest, source: SourceLocation, operation name: String) throws {
@@ -84,7 +85,10 @@ struct ChatCardRecord: Codable, Sendable {
             self.operation = item
             self.execution = execution
             self.settings = settings
-            self.stamp = try state.actionStamp(request)
+            let documents = try ChatCardDocuments(execution: execution, binding: binding, state: state)
+            let action = try state.actionStamp(request)
+            self.documents = documents
+            self.stamp = try documents?.stamp(action) ?? action
         }
 
         // Earlier installations may not have passed the current declaration
@@ -185,8 +189,10 @@ struct ChatCardRecord: Codable, Sendable {
             try fileChecks.verify(in: state, request: request, binding: grant.binding)
         } else if fileChecks != nil { throw denied }
         self.fileChecks = fileChecks
+        try grant.documents?.validate(result)
         let projection = try ChatCardProjection(result, fields: match.summary.fields, schema: output,
-                                                collection: grant.collection, dictionary: dictionary, gitPin: gitPin)
+                                                collection: grant.collection, dictionary: dictionary, gitPin: gitPin,
+                                                documentSearch: grant.documents != nil)
         let execution = grant.execution
         let lease = state.context.mail[request.taskID]
         if ContentUse.privateTurn(execution) {

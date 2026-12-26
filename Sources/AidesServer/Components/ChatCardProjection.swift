@@ -30,12 +30,14 @@ struct ChatCardProjection {
 
     private let gitPin: GitChatPin?
     private let dictionary: Bool
+    private let documentSearch: Bool
     private var remaining = maxBytes
     private var groups = [String:Int]()
     private var visited = 0
 
     init(_ result: CJ, fields: [String], schema: CJ, collection: CJ? = nil, dictionary: Bool = false,
-         gitPin: GitChatPin? = nil) throws {
+         gitPin: GitChatPin? = nil, documentSearch: Bool = false) throws {
+        self.documentSearch = documentSearch
         self.gitPin = gitPin
         self.dictionary = dictionary
         guard (1...12).contains(fields.count), fields.count == Set(fields).count else {
@@ -114,8 +116,10 @@ struct ChatCardProjection {
         let limitBytes = dictionary && field == "definition" ? Self.maxBytes - 1024 : Self.maxScalarBytes
         if let text = value.stringValue, text.utf8.count > limitBytes {
             partial = true
-            // Typed values and versioned record snapshots must stay exact.
-            guard row == nil, schema["format"] == nil else { return }
+            // A document hit is display-only. Its copy identity does not
+            // turn a clipped excerpt into an editable record snapshot.
+            let excerpt = documentSearch && field == "items.text"
+            guard row == nil || excerpt, schema["format"] == nil else { return }
             var prefix = ""
             let limit = limitBytes - "…".utf8.count
             for character in text {
