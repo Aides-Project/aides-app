@@ -157,7 +157,7 @@ struct GitHubInspectionTests {
             let delivery = ComponentDelivery(transport:{ try await server.respond($0,checks:checks,comments:comments) },
                                              testRunnerURL:runner())
             let common: [String:CJ] = ["area":.id(area.id),"binding":.id(view.id),"version":.int(view.version),
-                                       "presentationVersion":.int(4)]
+                                       "hostCapabilities":HostCapability.advertisement,"presentationVersion":.int(4)]
             let input = CJ.object(["number":.int(8),"resource":repo,"sha":.string(String(repeating:"a",count:40))])
             let proposal = common.merging(["action":.string("invoke"),"requestID":.id(UUID()),
                 "operation":.string("inspect"),"source":.string("inspect"),"readOnly":.bool(false),"input":input]) { _,v in v }
