@@ -53,35 +53,43 @@ enum OutlookOAuth {
         return try OAuthProvider(id:service, origin:origin, declaration:service,
             authorize:login + "/common/oauth2/v2.0/authorize", token:login + "/common/oauth2/v2.0/token",
             client:.registered(id), scopes:permissions, parameters:["prompt":"select_account"],
-            requested:requested, granted:{ body, expected in
-                // OIDC and offline_access are evidenced by their own tokens.
-                guard (try? body.field("refresh_token")) != nil, (try? body.field("id_token")) != nil,
-                      let scopes = try? body.field("scope") else { throw ComponentAdapterError.denied }
-                var granted = Set<String>()
-                for scope in scopes.components(separatedBy:" ") {
-                    let qualified = scope.hasPrefix(origin + "/")
-                    let value = qualified ? String(scope.dropFirst(origin.count + 1)) : scope
-                    guard !qualified || (value != "openid" && value != "offline_access"),
-                          expected.contains(value), granted.insert(value).inserted
-                    else { throw ComponentAdapterError.denied }
-                }
-                return granted.union(["openid","offline_access"])
-            }, verify:{ proof in
-                let (tenant,object) = try await identity(proof,audience:id)
-                guard proof.subject == "oauth" || proof.subject.hasPrefix(tenant + ":") else { throw ComponentAdapterError.denied }
-                let endpoint = try ServiceEndpoint(official:origin + "/v1.0")
-                var headers = prefer
-                headers["Authorization"] = "Bearer " + proof.access
-                let response = try await proof.transport.send(endpoint,
-                    url:endpoint.url(segments:["me"], query:[.init(name:"$select",value:"id")]),
-                    method:"GET", headers:headers, limit:16384, beforeWrite:proof.check)
-                let graph = try identityJSON(response)
-                // Graph /me returns the stable object ID. If Entra also
-                // supplied oid, the two proofs must identify the same object.
-                guard let user = graph["id"]?.stringValue, user.wholeMatch(of:/[A-Za-z0-9-]{1,128}/) != nil,
-                      object == nil || object == .string(user) else { throw ComponentAdapterError.denied }
-                return tenant + ":" + user
+            requested:requested, granted:granted, verify:{ proof in
+                try await verifiedSubject(proof, audience:id)
             })
+    }
+
+    /// Shared by the separately registered Graph desktop clients. The caller
+    /// supplies its own exact external permissions and reviewed audience.
+    static func granted(_ body: CJ, expected: Set<String>) throws -> Set<String> {
+        // OIDC and offline_access are evidenced by their own tokens.
+        guard (try? body.field("refresh_token")) != nil, (try? body.field("id_token")) != nil,
+              let scopes = try? body.field("scope") else { throw ComponentAdapterError.denied }
+        var granted = Set<String>()
+        for scope in scopes.components(separatedBy:" ") {
+            let qualified = scope.hasPrefix(origin + "/")
+            let value = qualified ? String(scope.dropFirst(origin.count + 1)) : scope
+            guard !qualified || (value != "openid" && value != "offline_access"),
+                  expected.contains(value), granted.insert(value).inserted
+            else { throw ComponentAdapterError.denied }
+        }
+        return granted.union(["openid","offline_access"])
+    }
+
+    static func verifiedSubject(_ proof: OAuthProof, audience: String) async throws -> String {
+        let (tenant,object) = try await identity(proof,audience:audience)
+        guard proof.subject == "oauth" || proof.subject.hasPrefix(tenant + ":") else { throw ComponentAdapterError.denied }
+        let endpoint = try ServiceEndpoint(official:origin + "/v1.0")
+        var headers = prefer
+        headers["Authorization"] = "Bearer " + proof.access
+        let response = try await proof.transport.send(endpoint,
+            url:endpoint.url(segments:["me"], query:[.init(name:"$select",value:"id")]),
+            method:"GET", headers:headers, limit:16384, beforeWrite:proof.check)
+        let graph = try identityJSON(response)
+        // Graph /me returns the stable object ID. If Entra also
+        // supplied oid, the two proofs must identify the same object.
+        guard let user = graph["id"]?.stringValue, user.wholeMatch(of:/[A-Za-z0-9-]{1,128}/) != nil,
+              object == nil || object == .string(user) else { throw ComponentAdapterError.denied }
+        return tenant + ":" + user
     }
 
     static func json(_ reply: ServiceResponse, status: Int = 200) throws -> CJ {
