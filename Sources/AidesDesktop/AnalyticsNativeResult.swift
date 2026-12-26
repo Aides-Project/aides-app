@@ -2,6 +2,7 @@ import AidesCore
 import SwiftUI
 
 struct AnalyticsNativeResult: View {
+    @Environment(\.desktopPalette) private var palette
     let page: ComponentPage
     let receipt: AnalyticsNativeReceipt
     let turn: (Int) -> Void
@@ -101,7 +102,7 @@ struct AnalyticsNativeResult: View {
                 metric(text("CTR","点击率"),format(value[key+"CTR"],percent:true))
                 metric(text("Avg. position","平均排名"),format(value[key+"Position"]))
             }
-        }.padding(12).background(.primary.opacity(0.04),in:.rect(cornerRadius:10))
+        }.padding(12).background(palette.shade.color,in:.rect(cornerRadius:10))
     }
 
     @ViewBuilder private var change: some View {
@@ -134,6 +135,6 @@ struct AnalyticsNativeResult: View {
             }
         }
         .padding(12).frame(maxWidth:.infinity,alignment:.leading)
-        .background(.primary.opacity(0.035),in:.rect(cornerRadius:10))
+        .background(palette.shade.color,in:.rect(cornerRadius:10))
     }
 }

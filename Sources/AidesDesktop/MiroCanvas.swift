@@ -46,7 +46,7 @@ struct MiroCanvas: View {
             .frame(maxWidth:.infinity).frame(height:360)
             .background(palette.surface.color)
             .clipShape(.rect(cornerRadius:12))
-            .overlay { RoundedRectangle(cornerRadius:12).strokeBorder(.primary.opacity(0.14)) }
+            .overlay { RoundedRectangle(cornerRadius:12).strokeBorder(palette.edge.color) }
             .contentShape(.rect)
             .gesture(DragGesture(minimumDistance:0).updating($drag) { value,state,_ in state = value }
                 .onEnded(finish))
@@ -91,7 +91,7 @@ struct MiroCanvas: View {
             Label(label,systemImage:icon)
                 .desktopUIFont(.callout,weight:.medium)
                 .padding(.horizontal,8).padding(.vertical,5)
-                .foregroundStyle(selected ? palette.selection.foreground : Color.primary)
+                .foregroundStyle(selected ? palette.selection.foreground : palette.text.color)
                 .background(selected ? palette.selection.background : .clear,in:shape)
                 .overlay {
                     if selected {
@@ -159,7 +159,7 @@ struct MiroCanvas: View {
                 path.addLines([CGPoint(x:mid,y:a.y),CGPoint(x:mid,y:b.y),b])
             default: path.addLine(to:b)
             }
-            layer.stroke(path,with:.color(.secondary),lineWidth:1.5)
+            layer.stroke(path,with:.color(palette.secondary.color),lineWidth:1.5)
         }
 
         let layer = context
@@ -214,17 +214,19 @@ struct MiroCanvas: View {
         default: outline = Path(roundedRect:box,cornerRadius:min(5,w/10,h/10))
         }
         let color = item.row.text("color")
+        // These colors belong to the authored document, independent of desktop appearance.
         let rgb = UInt32(color.dropFirst(),radix:16) ?? (item.row.text("kind") == "sticky_note" ? 0xfff9b1 : 0xcedefc)
         let r = Double(rgb >> 16 & 255)/255, g = Double(rgb >> 8 & 255)/255, b = Double(rgb & 255)/255
         let fill = DesktopPalette.RGB(r,g,b)
-        context.fill(outline,with:.color(item.isFrame ? .primary.opacity(0.035) : fill.color))
+        // Frames can overlap. Keep underlying frame labels and selection outlines visible.
+        context.fill(outline,with:.color(item.isFrame ? palette.text.color.opacity(0.035) : fill.color))
         if selected {
             highlight(outline,in:context,width:3)
         } else {
-            context.stroke(outline,with:.color(.secondary),lineWidth:1)
+            context.stroke(outline,with:.color(palette.secondary.color),lineWidth:1)
         }
         guard w > 24, h > 16 else { return }
-        let ink: Color = item.isFrame ? .primary :
+        let ink: Color = item.isFrame ? palette.text.color :
             (fill.contrast(with:.init(0,0,0)) >= fill.contrast(with:.init(1,1,1)) ? .black : .white)
         let title = (item.row.flag("locked") ? "🔒 " : "") + (item.title.isEmpty ? "#"+item.id : item.title)
         if item.isFrame {
