@@ -11,6 +11,7 @@ struct ServiceResourceSelection {
     let origin: String?
     let operations: [ComponentJSON]
     let resourceOperations: Set<String>
+    private let searchConsoleSite: Bool
 
     init?(connector: ComponentJSON?, entry: String, installation: String) {
         guard let connector else { return nil }
@@ -33,6 +34,10 @@ struct ServiceResourceSelection {
                     (profile == "immich" && $0.fieldID == "album") ||
                     ((["wordpress","canva"].contains(profile) || GoogleOfficeFile(rawValue:profile)?.agent == false) && $0.fieldID == "service")))
         }.map(\.fieldID))
+        searchConsoleSite = ["searchconsole", "searchconsoleagent"].contains(entry) && profiles == [entry] &&
+            slots == ["site"] && connector.items("resources").count == 1 &&
+            operations.contains { $0.text("connection") == entry && $0.strings("resources") == ["site"] &&
+                $0["execution"]?["profile"]?.fieldID == entry }
         resourceOperations = Set(operations.filter { !slots.isDisjoint(with:$0.strings("resources")) }.map(\.fieldID))
     }
 
@@ -69,10 +74,27 @@ struct ServiceResourceSelection {
     var isAirtable: Bool { profile == "airtable" || profile == "airtableagent" }
 
     var fixed: String? {
+        if ["telegram", "discord"].contains(profile), profile == entry { return entry }
         if profile == "zoom" || profile == "zoomagent" { return "me" }
         if profile == "oauth.v2." + entry { return entry }
         if ["reader","readwise","readwiseagent"].contains(profile) { return "library" }
         return nil
+    }
+
+    /// Discovery is an explicit reduction of the selected actions. Do not
+    /// add a list operation that the user has already turned off.
+    func discoveryOnly(_ binding: ComponentJSON, account: ComponentJSON?) -> String? {
+        let list: String
+        switch profile {
+        case "ga4": list = "properties"
+        case "searchconsole": list = "sites"
+        default: return nil
+        }
+        let selected = Set(binding.strings("operations"))
+        guard entry == profile, let account, accepts(account), binding.text("connection") == account.fieldID,
+              binding.items("resources").isEmpty, selected.contains(list), permitted(account).contains(list),
+              !resourceOperations.contains(list), !resourceOperations.isDisjoint(with: selected) else { return nil }
+        return list
     }
 
     func switching(_ binding: ComponentJSON, to id: String) -> ComponentJSON {
@@ -95,15 +117,35 @@ struct ServiceResourceSelection {
         guard !isAirtable || resources.count == 1,
               resources.count == binding.items("resources").count, Set(resources).count == resources.count,
               resources.allSatisfy(validID) else { return false }
+        if let metrics = healthMetrics(selected) {
+            return !metrics.isEmpty && metrics == Set(resources)
+        }
         return !resources.isEmpty || resourceOperations.isDisjoint(with:selected)
     }
 
+    func healthMetrics(_ selected: Set<String>) -> Set<String>? {
+        let resources: [String:String]
+        switch profile {
+        case "googlehealth": resources = ["googlesleep":"sleep", "exercise":"activity", "weight":"weight"]
+        case "polar": resources = ["sleep":"sleep", "training":"training"]
+        default: return nil
+        }
+        return Set(selected.compactMap { resources[$0] })
+    }
+
     func validID(_ id: String) -> Bool {
-        guard (1...512).contains(id.utf8.count), id == id.trimmed, !id.contains("://"),
+        guard (1...512).contains(id.utf8.count), id == id.trimmed,
               !id.contains(where: \.isNewline), id.rangeOfCharacter(from:.controlCharacters) == nil
         else { return false }
+        if searchConsoleSite { return Self.validSite(id) }
+        guard !id.contains("://") else { return false }
         if let fixed { return id == fixed }
         switch profile {
+        case "searchconsole", "searchconsoleagent": return false
+        case "ga4", "ga4agent": return id.wholeMatch(of: #/[1-9][0-9]{0,18}/[1-9][0-9]{0,18}/#) != nil
+        case "asana": return id.wholeMatch(of: /asana\.[1-9][0-9]{0,23}\.[1-9][0-9]{0,23}/) != nil
+        case "googlehealth": return ["sleep", "activity", "weight"].contains(id)
+        case "polar": return ["sleep", "training"].contains(id)
         case "paperless","wordpress","immich": return ServiceUploadSelection.validID(id,entry:profile)
         case "zotero": return id.wholeMatch(of: #/(users|groups)/[1-9][0-9]*/#) != nil
         case "todoist": return id.wholeMatch(of: /[a-zA-Z0-9_-]{1,128}/) != nil
@@ -124,8 +166,31 @@ struct ServiceResourceSelection {
         }
     }
 
+    /// Search Console uses an exact site identifier. Never navigate to it or
+    /// normalize the scheme, port, path, case or trailing slash before saving.
+    private static func validSite(_ site: String) -> Bool {
+        if site.hasPrefix("sc-domain:") {
+            let host = String(site.dropFirst("sc-domain:".count))
+            return host.utf8.count <= 253 &&
+                host.wholeMatch(of: /[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+/) != nil
+        }
+        guard let parts = URLComponents(string: site, encodingInvalidCharacters: false),
+              ["https", "http"].contains(parts.scheme), parts.host?.isEmpty == false,
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              (1...65535).contains(parts.port ?? 443), !site.contains("\\") else { return false }
+        return true
+    }
+
     var help: String {
         switch profile {
+        case "ga4", "ga4agent":
+            ccText("Enter the account ID and GA4 property ID separated by a slash, such as 123/456. Use the property list to find them.",
+                   "请用斜杠分隔账户 ID 和 GA4 属性 ID，例如 123/456。可从属性列表中获取。")
+        case "searchconsole", "searchconsoleagent":
+            ccText("Copy the exact site identifier from Search Console, such as sc-domain:example.org or https://example.org/News/. Keep the original prefix and trailing slash.",
+                   "请照原样复制 Search Console 站点标识，例如 sc-domain:example.org 或 https://example.org/News/。保留原前缀和末尾斜杠。")
+        case "asana":
+            ccText("Enter the workspace and project IDs as asana.123.456.", "按 asana.123.456 格式输入工作区和项目 ID。")
         case "immich": L10n.text("Enter the Immich user ID and album ID separated by a slash. To add photos to a different album, append a slash and its ID. Use lowercase UUIDs. Changing IDs clears file access.")
         case "wordpress": L10n.text("Enter the numeric ID of the signed-in WordPress user. Changing the ID clears file access.")
         case "paperless": L10n.text("Enter one numeric tag ID from Paperless. Changing the tag clears file access for this connection.")
@@ -155,7 +220,28 @@ struct ServiceResourceEditor: View {
     }
 
     var body: some View {
-        if service.profile == "immich" {
+        if let metrics = service.healthMetrics(Set(value.strings("operations"))) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(ccText("Allow these health metrics in this Area", "允许在此领域显示以下健康指标"))
+                    .desktopUIFont(.callout, weight: .medium)
+                ForEach(metrics.union(selection).sorted(), id: \.self) { metric in
+                    Toggle(GroupSourceConsent.label(metric, entry: service.entry) ?? metric, isOn: Binding(
+                        get: { selection.contains(metric) },
+                        set: { enabled in
+                            var next = Set(selection)
+                            if enabled && metrics.contains(metric) { next.insert(metric) } else { next.remove(metric) }
+                            update(next.sorted())
+                        }))
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("health-resource-" + service.entry + "-" + metric)
+                }
+                if Set(selection) != metrics || metrics.isEmpty {
+                    Text(ccText("Choose health actions and allow only their matching metrics. Remove any metrics you no longer use.",
+                                "请选择健康操作并仅允许对应指标，取消不再使用的指标。"))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                }
+            }
+        } else if service.profile == "immich" {
             TextField("",text:Binding(get:{ selection.joined(separator:", ") },set:{ update([$0]) }),
                       axis:.vertical).lineLimit(2...5)
                 .desktopInput(.multiline,label:L10n.text("Immich user and album IDs"))
@@ -181,7 +267,7 @@ struct ServiceResourceEditor: View {
                 .fixedSize(horizontal:false,vertical:true)
         } else {
             TextField("",text:Binding(get:{ selection.joined(separator:"\n") },set:{
-                update($0.components(separatedBy:"\n"))
+                update($0.isEmpty ? [] : $0.components(separatedBy:"\n"))
             }),axis:.vertical).lineLimit(2...6).desktopInput(.multiline,label:L10n.text("Resource identifiers, one per line"))
             Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
