@@ -104,6 +104,40 @@ struct CanvasSessionTests {
         }
     }
 
+    @Test func stopWinsInEitherDeliveryOrderAndOnlyForItsOwnPeer() async throws {
+        try await withFixture { f in
+            let sessions = CanvasSessions(service: f.service) { CanvasFrame(state: $0.state) }
+            let stop = CanvasSessionStop(attemptID: f.input.attemptID)
+            await sessions.stop(stop, peer: f.peer)
+            await #expect(throws: ArtifactFileError.conflict) { try await sessions.start(f.input, peer: f.peer) }
+            let other = try await sessions.start(f.input, peer: f.other)
+            await sessions.stop(stop, peer: f.peer)
+            try await sessions.check(other.receipt.sessionID, peer: f.other)
+            await sessions.stop(stop, peer: f.other)
+            await #expect(throws: ArtifactFileError.conflict) { try await sessions.start(f.input, peer: f.other) }
+            let fresh = CanvasSessionStart(access: f.input.access, blockID: f.input.blockID, presentationRevision: 1)
+            _ = try await sessions.start(fresh, peer: f.peer)
+            await sessions.stop(.init(attemptID: fresh.attemptID), peer: f.peer)
+        }
+    }
+
+    @Test func cancellationWindowExpiresMonotonicallyAndBoundsOnePeersStopFlood() {
+        let peer = CanvasPeer(device: UUID(), credentialHash: "a")
+        let other = CanvasPeer(device: UUID(), credentialHash: "b")
+        let first = UUID(), second = UUID(), now = ContinuousClock.now
+        var stopped = CanvasCancellations()
+        stopped.record(first, peer: peer, now: now)
+        stopped.record(second, peer: peer, now: now + .seconds(1))
+        #expect(stopped.contains(first, peer: peer, now: now + .seconds(299)))
+        #expect(!stopped.contains(first, peer: peer, now: now + .seconds(300)))
+        #expect(stopped.contains(second, peer: peer, now: now + .seconds(300)))
+        let later = now + .seconds(301)
+        for _ in 0...256 { stopped.record(UUID(), peer: peer, now: later) }
+        #expect(stopped.contains(first, peer: peer, now: later))
+        #expect(!stopped.contains(first, peer: other, now: later))
+        #expect(!stopped.contains(first, peer: peer, now: later + .seconds(300)))
+    }
+
     @Test func stopCancelsBeforeFirstFrame() async throws {
         try await withFixture { f in
             let (started, signal) = AsyncStream<Void>.makeStream()

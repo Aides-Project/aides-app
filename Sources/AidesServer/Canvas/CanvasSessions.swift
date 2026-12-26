@@ -1,7 +1,7 @@
 import AidesCore
 import Foundation
 
-struct CanvasPeer: Equatable, Sendable {
+struct CanvasPeer: Hashable, Sendable {
     let device: UUID
     let credentialHash: String
 }
@@ -9,6 +9,44 @@ struct CanvasPeer: Equatable, Sendable {
 struct CanvasOutput: Sendable {
     let receipt: CanvasSessionReceipt
     let frame: CanvasFrame
+}
+
+/// Stop and start may arrive on independent HTTP streams. Keep only opaque
+/// request IDs for the retry window, never scripts, documents or input state.
+struct CanvasCancellations {
+    private struct Window {
+        var attempts: [UUID: ContinuousClock.Instant] = [:]
+        var latest: ContinuousClock.Instant
+        var saturated = false
+    }
+
+    private var windows: [CanvasPeer: Window] = [:]
+    private static let lifetime: Duration = .seconds(300)
+
+    mutating func record(_ id: UUID, peer: CanvasPeer, now: ContinuousClock.Instant = .now) {
+        windows = windows.filter { $0.value.latest > now }
+        let expiry = now + Self.lifetime
+        if windows[peer] == nil, windows.count >= 256,
+           let oldest = windows.min(by: { $0.value.latest < $1.value.latest })?.key {
+            windows[oldest] = nil
+        }
+        var window = windows[peer] ?? Window(latest: expiry)
+        window.latest = expiry
+        window.attempts = window.attempts.filter { $0.value > now }
+        // A stop flood must not evict an earlier stop, or consume a different
+        // device's capacity. Throttle this peer alone until the window expires.
+        if window.attempts.count >= 256 && window.attempts[id] == nil {
+            window.saturated = true
+            window.attempts.removeAll()
+        }
+        if !window.saturated { window.attempts[id] = expiry }
+        windows[peer] = window
+    }
+
+    func contains(_ id: UUID, peer: CanvasPeer, now: ContinuousClock.Instant = .now) -> Bool {
+        guard let window = windows[peer], window.latest > now else { return false }
+        return window.saturated || (window.attempts[id].map { $0 > now } ?? false)
+    }
 }
 
 /// One registry per workspace server. Never persist a running context or
@@ -20,6 +58,7 @@ actor CanvasSessions {
     private let runner: Runner
     private let idle: Duration
     private var sessions: [UUID: Session] = [:]
+    private var cancelled = CanvasCancellations()
 
     init(service: AidesService, idle: Duration = .seconds(300), runner: @escaping Runner = CanvasRunner.run) {
         self.service = service
@@ -74,6 +113,7 @@ actor CanvasSessions {
     }
 
     func stop(_ input: CanvasSessionStop, peer: CanvasPeer) {
+        cancelled.record(input.attemptID, peer: peer)
         guard let id = sessions.first(where: {
             $0.value.scope.peer == peer && $0.value.scope.start.attemptID == input.attemptID
         })?.key else { return }
@@ -130,7 +170,8 @@ actor CanvasSessions {
         let scope = Scope(peer: peer, start: start, record: record, expiresAt: state.artifactDeadline(record))
         try scope.check(state)
         // Reserve capacity before waiting on a possibly large read or runner.
-        guard !sessions.values.contains(where: { $0.scope.peer == peer && $0.scope.start.attemptID == start.attemptID })
+        guard !cancelled.contains(start.attemptID, peer: peer),
+              !sessions.values.contains(where: { $0.scope.peer == peer && $0.scope.start.attemptID == start.attemptID })
         else { throw ArtifactFileError.conflict }
         guard sessions.count < 8, sessions.values.lazy.filter({ $0.scope.peer.device == peer.device }).count < 2
         else { throw CanvasRunnerError.limit }
