@@ -17,6 +17,7 @@ struct ShopTileFocusTests {
         var operation = "low"
         var actions = [String]()
         var changed: (() async -> Void)?
+        var connector, component, cardLayout, tables: J?
         let focus = ShopTileFocus()
         let session = ServiceWidgetSession()
 
@@ -38,7 +39,8 @@ struct ShopTileFocusTests {
             let op = J.object(["id":.string("low"),"connection":.string("shopify"),"resources":.array([.string("shop")]),
                                "execution":profile,"availability":.array([.string("widget"),.string("view")]),
                                "effects":.array([.string("read"),.string("outbound")])])
-            let definition = J.object(["operations":.array([op]),"purposeUses":.object(["low":display])])
+            let definition = (connector ?? J.object(["operations":.array([op])]))
+                .updating("purposeUses",.object(["low":display]))
             let source = J.object(["id":.string("source"),"kind":.string("connector"),"entry":.string("shopify"),
                 "area":.string(area.uuidString),"installation":.string("one"),"version":.number(2),
                 "enabled":.bool(true),"operations":low,"resources":.array([.string(shop)]),
@@ -48,8 +50,8 @@ struct ShopTileFocusTests {
                                 "name":.string("Demo"),"serviceOperations":low])
             let entry = J.object(["id":.string("shopify"),"requires":.array([.string("connector:shopify")])])
             let manifest = J.object(["id":.string("shopify"),"widgets":.array([entry]),"views":.array([entry])])
-            let package = J.object(["id":.string("one"),"generation":.string("g"),"manifest":manifest,
-                                    "connectors":.object(["shopify":definition])])
+            let package = J.object(["id":.string("one"),"generation":.string("g"),"manifest":component ?? manifest,
+                                    "connectors":.object(["shopify":definition])]).updating("locales",tables)
             let card = widget.updating("widgetLayout",.object(["hidden":.bool(hidden)]))
             return .object(["revision":.number(1),"workspaceID":.string(workspace.uuidString),
                 "installations":.array([package]),"bindings":.array([source,card,view]),"connections":.array([row]),
@@ -79,7 +81,7 @@ struct ShopTileFocusTests {
             if fields["action"] == .string("catalog") { return self.catalog }
             self.actions.append(fields["action"]?.stringValue ?? "")
             guard fields["binding"] == self.widget["id"] else { throw ServerError.invalidResponse }
-            if fields["action"] == .string("page") { return .object(["page":self.layout(tile:true)]) }
+            if fields["action"] == .string("page") { return .object(["page":cardLayout ?? layout(tile:true)]) }
             guard fields["action"] == .string("invoke"), fields["readOnly"] == .bool(true),
                   fields["operation"] == .string("low"), fields["source"] == .string("low"),
                   fields["input"] == self.settings else { throw ServerError.invalidResponse }
@@ -175,5 +177,55 @@ struct ShopTileFocusTests {
         host.allowed = false
         await host.read()
         #expect(host.actions == ["page"])
+    }
+
+    @Test func changingTargetAndOfflineVisibilityPreventImplicitRequests() async throws {
+        let host = Host()
+        try #require(await host.stage())
+        host.focus.keepOnly(nil)
+        #expect(host.focus.take(host.view) == nil)
+        host.target = "different"
+        try #require(!(await host.stage()))
+        host.visible = false
+        await host.read()
+        host.visible = true
+        host.online = false
+        await host.read()
+        #expect(host.actions.isEmpty)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_SHOPIFY_WIDGET"] != nil))
+    func packageContract() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_SHOPIFY_WIDGET"])
+        func json(_ name: String) throws -> J {
+            try JSONDecoder().decode(J.self,from:Data(contentsOf:URL(filePath:path).appending(path:name + ".json")))
+        }
+        let tables = try ["en":json("locales/en"),"zh-Hans":json("locales/zh-Hans")]
+        let tile = try json("widgets/shopify")
+        let schema = try #require(tile["configuration"])
+        #expect(Set(schema.strings("required")) == ["resource","location","threshold"])
+        #expect(schema["properties"]?["threshold"]?["default"] == .number(5))
+        for code in ["en","zh-Hans"] {
+            let host = Host()
+            host.connector = try json("connector/shopify")
+            host.component = try json("component")
+            host.cardLayout = tile
+            host.tables = .object(tables)
+            host.client.componentPreferences = [code]
+            await host.read()
+            let snapshot = try #require(host.session.snapshot)
+            #expect(snapshot.data["low"] != nil && !snapshot.page.title.hasPrefix("@"))
+            let page = try ComponentPage(json("views/shopify"),tables:tables,preferences:[code])
+            var form = ComponentActionForm()
+            form.fields = try #require(page.content["state"])
+            try #require(await host.stage())
+            let route = try #require(host.focus.take(host.view))
+            try #require(route.prefill(&form,view:host.view,page:page,client:host.client,device:host.device,
+                                       connection:host.connection,online:true))
+            let low = try #require(ShopNativeRead.low(shop:form.fields.text("resource"),
+                location:form.fields.text("location"),threshold:form.fields.text("threshold")))
+            #expect(low.input == host.settings.updating("page",.number(1)))
+            #expect(host.actions == ["page","invoke"])
+        }
     }
 }
