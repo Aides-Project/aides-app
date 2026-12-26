@@ -465,7 +465,7 @@ struct VercelFixture {
             if official == true {
                 var package = try #require(state.installed?[id.uuidString])
                 package.github = ComponentOrigin(repository:"Aides-Project/comp-vercel",ownerID:368857922,
-                    repositoryID:1507977433,version:"1.0.0",digest:package.source)
+                    repositoryID:1507977433,version:package.manifest.version,digest:package.source)
                 package.digest = package.source
                 state.installed?[id.uuidString] = package
             }
