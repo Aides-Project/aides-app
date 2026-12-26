@@ -59,31 +59,47 @@ extension ServerState {
         // That page's empty state, labels and actions belong to another grant.
         let linked = (entry.requires ?? []).filter { $0.hasPrefix("connector:") } == ["connector:" + binding.entry]
         return Self.chatLabels(linked ? page : .null, definitions:definitions, operation:card.operation,
-                               fields:card.fields, connector:source.id, name:source.name, output:output)
+                               fields:card.fields, connector:source.id, name:source.name, output:output,
+                               manifest:package.manifest)
     }
 
     /// Send only the relevant static labels and formatting. Page state, input
     /// templates, actions and other operations' labels never join a card.
     static func chatLabels(_ page: CJ, definitions: [String:CJ], operation: String, fields: [String],
-                           connector: String? = nil, name: String? = nil, output: CJ = .null) -> CJ {
+                           connector: String? = nil, name: String? = nil, output: CJ = .null,
+                           manifest: ComponentManifest? = nil) -> CJ {
         let english = definitions["locales/en.json"]
         func fixed(_ key: String) -> CJ? {
             guard let text = english?[key]?.stringValue, !text.isEmpty, !text.contains("{") else { return nil }
             return .string(ComponentMessages.marker + key)
         }
-        func matchingIDs(_ key: String) -> Set<String> {
-            Set((page[key]?.list ?? []).filter { $0["operation"] == .string(operation) }
-                .compactMap { $0["id"]?.stringValue })
+        func matchingNodes(in definition: CJ) -> [CJ] {
+            func matchingIDs(_ key: String) -> Set<String> {
+                Set((definition[key]?.list ?? []).filter { $0["operation"] == .string(operation) }
+                    .compactMap { $0["id"]?.stringValue })
+            }
+            let sources = matchingIDs("dataSources"), actions = matchingIDs("actions")
+            guard !sources.isEmpty || !actions.isEmpty else { return [] }
+            var nodes = [CJ]()
+            func visit(_ node: CJ) {
+                if node["type"] == .string("result") {
+                    if let id = node["action"]?.stringValue, actions.contains(id) { nodes.append(node) }
+                } else if let id = node["source"]?.stringValue, sources.contains(id) { nodes.append(node) }
+                for child in node["children"]?.list ?? [] { visit(child) }
+            }
+            for node in definition["layout"]?.list ?? [] { visit(node) }
+            return nodes
         }
-        let sources = matchingIDs("dataSources"), actions = matchingIDs("actions")
-        var nodes = [CJ]()
-        func visit(_ node: CJ) {
-            if node["type"] == .string("result") {
-                if let id = node["action"]?.stringValue, actions.contains(id) { nodes.append(node) }
-            } else if let id = node["source"]?.stringValue, sources.contains(id) { nodes.append(node) }
-            for child in node["children"]?.list ?? [] { visit(child) }
+        let nodes = matchingNodes(in:page)
+        // Chat summaries need not be configured for automatic reads in their
+        // declaring view. A sibling widget may already describe the same output.
+        // Reuse only a unanimous date format, never its labels, state or input.
+        let peers = (manifest?.entries ?? []).flatMap { kind, entry -> [CJ] in
+            guard kind == .view || kind == .widget, let connector,
+                  (entry.requires ?? []).filter({ $0.hasPrefix("connector:") }) == ["connector:" + connector],
+                  let definition = definitions[entry.entry] else { return [] }
+            return matchingNodes(in:definition)
         }
-        for node in page["layout"]?.list ?? [] { visit(node) }
 
         var columns = [String:CJ](), choices = [String:CJ](), arrays = [String:CJ]()
         for path in fields {
@@ -99,11 +115,12 @@ extension ServerState {
             }
             let parent = parts.dropLast().joined(separator: ".")
             let candidates = nodes.filter { $0["columns"]?[leaf] != nil }
-            let exact = candidates.first { node in
+            func matchesPath(_ node: CJ) -> Bool {
                 if let key = node["itemsKey"]?.stringValue { return key == parent }
                 let collection = ["list","table","calendar","chart"].contains(node["type"]?.stringValue ?? "")
                 return parent == (collection ? "items" : "")
             }
+            let exact = candidates.first(where: matchesPath)
             // A date or amount can be reused in a repeated series. Never
             // borrow from a different named collection with the same leaf.
             let shared = candidates.filter { node in
@@ -111,7 +128,25 @@ extension ServerState {
             }
             let node = exact ?? (shared.count == 1 ? shared.first : nil)
             if let column = node?["columns"]?[leaf] { columns[path] = column }
-            else if let label = fixed("field." + leaf) { columns[path] = .object(["label":label]) }
+            else {
+                var spec = [String:CJ]()
+                spec["label"] = fixed("field." + leaf)
+                if shape["type"] == .string("string") {
+                    let formats = peers.filter(matchesPath).compactMap { $0["columns"]?[leaf] }
+                    if let first = formats.first, formats.allSatisfy({
+                        $0["format"] == first["format"] && $0["timeZone"] == first["timeZone"]
+                    }) {
+                        if first["format"] == .string("date") {
+                            spec["format"] = .string("date")
+                        } else if first["format"] == .string("dateTime"),
+                                  let zone = first["timeZone"]?.stringValue, ["local","UTC"].contains(zone) {
+                            spec["format"] = .string("dateTime")
+                            spec["timeZone"] = .string(zone)
+                        }
+                    }
+                }
+                if !spec.isEmpty { columns[path] = .object(spec) }
+            }
 
             var options = [String:CJ]()
             // Only literal schema enums (never service text) may select a
@@ -128,6 +163,8 @@ extension ServerState {
         }
         var metadata: [String:CJ] = ["columns":.object(columns), "choices":.object(choices), "arrays":.object(arrays)]
         metadata["title"] = connector.flatMap { fixed("connector." + $0 + ".name") } ?? name.map(CJ.string) ?? page["title"]
+        metadata["component"] = fixed("component.name")
+        metadata["operation"] = fixed("op." + operation)
         metadata["empty"] = page["emptyState"]
         // Credit is static page copy, not a URL to fetch. Do not expose
         // arbitrary instructions or conditional/hidden content in a reply.
