@@ -35,7 +35,7 @@ enum EcoN18: ServiceAdapter {
         let scope = try TaskBasis.fingerprint([account.id.uuidString,account.subject,account.generation.uuidString,
             account.workspace.uuidString,account.installation.uuidString,r.binding.area.uuidString,
             r.binding.id.uuidString,generation.uuidString,String(r.binding.version),value])
-        return try PaperlessAPI(tag:PaperlessAPI.decimal(value),scope:scope,input:r.input) { command,path,query,headers,limit in
+        return try PaperlessAPI(tag:PaperlessAPI.decimal(value),scope:scope,input:r.input,endpoint:session.endpoint()) { command,path,query,headers,limit in
             try await session.send(command,path:path,query:query,headers:headers,limit:limit,trailingSlash:true)
         }
     }

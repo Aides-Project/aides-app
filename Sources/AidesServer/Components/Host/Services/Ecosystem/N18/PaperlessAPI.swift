@@ -10,6 +10,7 @@ struct PaperlessAPI: Sendable {
     let tag: Int
     let scope: String
     let input: CJ
+    var endpoint: ServiceEndpoint? = nil
     let exchange: Exchange
     static let pageSize = 6
     static let docs = ["api","documents"]
@@ -147,6 +148,10 @@ struct PaperlessAPI: Sendable {
                                 "original":.string("/documents/\(id)/details")]
         if let party = raw["correspondent"], party != .null { row["correspondent"] = .int(try Self.id(party)) }
         if !agent {
+            if let endpoint {
+                let link = try endpoint.url(segments:["documents",String(id),"details"])
+                row["original"] = .string(link.absoluteString)
+            }
             let tokens = try versions(raw).map { try TaskBasis.fingerprint($0) }
             let tagList = ids.map(String.init).joined(separator:",")
             row["tags"] = .string(tagList)
