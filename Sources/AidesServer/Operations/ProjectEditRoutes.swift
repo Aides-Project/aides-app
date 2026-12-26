@@ -70,7 +70,9 @@ extension AidesService {
         let history = try await store.editProject(run, device: device, create: false) { gateway, state, _, records in
             // Losing a prior binding must not expose the earlier reviews, or
             // block the owner from reviewing a new plan for a fresh binding.
-            ProjectEditHistory(plans: records.compactMap { try? gateway.reviewEdits($0, device: device, state: state) })
+            ProjectEditHistory.verified(records.filter {
+                (try? gateway.reviewEdits($0, device: device, state: state)) != nil
+            })
         }
         return history ?? .init(plans: [])
     }

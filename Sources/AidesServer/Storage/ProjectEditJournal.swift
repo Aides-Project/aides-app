@@ -109,18 +109,23 @@ struct ProjectEditJournal {
               opened.st_size > 0, opened.st_size <= Self.maxBytes,
               let bytes = try handle.read(upToCount: Int(opened.st_size) + 1), bytes.count == opened.st_size,
               let record = try? JSONDecoder().decode(ProjectEditRecord.self, from: bytes),
-              record.workspace == workspace, Entry(record).name == entry.name else { throw Self.failure }
+              record.workspace == workspace, Self.validDeadline(record), Entry(record).name == entry.name else { throw Self.failure }
         return record
     }
 
+    private static func validDeadline(_ record: ProjectEditRecord) -> Bool {
+        (0...Date.distantFuture.timeIntervalSince1970).contains(record.plan.recoveryExpires.timeIntervalSince1970)
+    }
+
     func history(_ run: UUID) throws -> [ProjectEditRecord] {
-        let names = try entries().filter { $0.run == run }
+        let now = Date.now
+        let names = try entries().filter { $0.run == run && $0.expiry >= Int64(now.timeIntervalSince1970) }
         guard names.count <= 24 else { throw Self.failure }
         return try names.map(read).filter { $0.plan.recoveryExpires > .now }.sorted { $0.plan.expires < $1.plan.expires }
     }
 
     func save(_ record: ProjectEditRecord, inserting: Bool = false) throws {
-        guard record.workspace == workspace else { throw Self.failure }
+        guard record.workspace == workspace, Self.validDeadline(record) else { throw Self.failure }
         let name = Entry(record).name
         let bytes = try JSONEncoder().encode(record)
         guard bytes.count <= Self.maxBytes else { throw Self.failure }

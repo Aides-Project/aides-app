@@ -2,6 +2,7 @@ import AidesCore
 import AidesExecution
 import Foundation
 import Testing
+import Vapor
 @testable import AidesServer
 
 struct ProjectEditServiceTests {
@@ -177,5 +178,73 @@ extension ProjectEditServiceTests {
         #expect(!FileManager.default.fileExists(atPath: file.path))
         #expect(try FileManager.default.contentsOfDirectory(atPath: privateFolder.path) == [link.lastPathComponent])
         #expect(try Data(contentsOf: target) == Data("untouched".utf8))
+    }
+}
+
+extension ProjectEditServiceTests {
+    @Test func hostAndPeerUseNegotiatedRoutesAndRejectForgedDecisions() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let host = try await f.service.pair(code: f.service.host.createInvite(), name: "Review host")
+        let peer = try await f.service.pair(code: f.service.host.createInvite(), name: "Review client")
+        let state = await f.service.store.snapshot()
+        let prior = try #require(state.checkFolders?[f.project.id]?.binding.id)
+        let area = try #require(f.project.areaID)
+        let choice = ProjectFolderChoice(project: f.project.id, area: area, device: host.deviceID,
+                                         folder: f.folder, platform: .trustedMac, canReport: false, previous: prior)
+        let ticket = try choice.stage(in: f.service.host.directory)
+        let appState = try await f.service.setFolder(f.project.id, change: .init(ticket: ticket), device: host.deviceID)
+        let binding = try #require(appState.projects.first?.checkBinding?.id)
+        let run = try await completedTurn(f)
+        let item = ProjectEditInput(kind: .create, name: "peer.md", text: "paired")
+        let staged = try ProjectEditChoice(run: run, binding: binding, device: host.deviceID,
+            folder: f.folder, items: [item]).stage(in: f.service.host.directory)
+        let body = try JSONEncoder().encode(ProjectEditRequest(ticket: staged))
+        let app = try await Application.make(.testing)
+        do {
+            configureRoutes(app, service: f.service)
+            func call(_ token: String, _ suffix: String = "", _ payload: Data? = nil,
+                      negotiated: Bool = true) async throws -> Response {
+                var headers = HTTPHeaders()
+                headers.bearerAuthorization = .init(token: token)
+                if negotiated { headers.add(name: ChatPresentationProtocol.header, value: ChatPresentationProtocol.version) }
+                let uri = URI(string: "/api/v1/tasks/\(run.uuidString)/edits" + suffix)
+                let request = Request(application: app, method: payload == nil ? .GET : .POST, url: uri,
+                                      headers: headers, collectedBody: payload.map { ByteBuffer(bytes: $0) },
+                                      on: app.eventLoopGroup.next())
+                return try await app.responder.current.respond(to: request).get()
+            }
+            #expect(try await call(Host.token()).status == .unauthorized)
+            #expect(try await call(peer.token, negotiated: false).status == .forbidden)
+            #expect(try await call(peer.token, "", body).status == .conflict)
+            let result = try await call(host.token, "", body)
+            try #require(result.status == .ok)
+            #expect(result.headers.first(name: .cacheControl) == "no-store")
+            let plan = try AppJSON.decoder().decode(ProjectEditPlan.self, from: #require(result.body.data))
+            let history = try await call(peer.token)
+            let list = try AppJSON.decoder().decode(ProjectEditHistory.self, from: #require(history.body.data))
+            #expect(list.plans == [plan])
+            let approve = try JSONEncoder().encode(decision(plan, [item.id]))
+            let duplicate = Data("{\"selected\":[],".utf8) + approve.dropFirst()
+            #expect(try await call(peer.token, "/decision", duplicate).status == .badRequest)
+            let file = f.folder.appending(path: item.name)
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+            #expect(try await call(peer.token, "/decision", approve).status == .ok)
+            #expect(try Data(contentsOf: file) == Data("paired".utf8))
+            #expect(try await call(host.token, "/decision", approve).status == .conflict)
+            let inverse = try await call(peer.token, "/\(plan.id.uuidString)/undo", Data("{}".utf8))
+            try #require(inverse.status == .ok)
+            let undo = try AppJSON.decoder().decode(ProjectEditPlan.self, from: #require(inverse.body.data))
+            #expect(try Data(contentsOf: file) == Data("paired".utf8))
+            let confirm = try JSONEncoder().encode(decision(undo, [item.id]))
+            #expect(try await call(host.token, "/decision", confirm).status == .ok)
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+            _ = try await f.service.revoke(peer.deviceID, deviceID: host.deviceID)
+            #expect(try await call(peer.token).status == .unauthorized)
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+        try await app.asyncShutdown()
     }
 }
