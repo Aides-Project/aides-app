@@ -190,7 +190,7 @@ private struct HealthReviewSheet: View {
                 deadline = .now.addingTimeInterval(180)
                 ticket = UUID()
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.desktopFlatProminent)
             .accessibilityIdentifier("health-run-report")
             .disabled(!current || ticket != nil || selected.isEmpty || !(1...90).contains(filter.days))
             if ticket != nil { ProgressView().controlSize(.small) }

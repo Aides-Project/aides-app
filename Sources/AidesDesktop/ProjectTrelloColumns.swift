@@ -25,6 +25,7 @@ struct ProjectTrelloColumns: View {
     @ViewState private var selection: String?
     @ViewState private var drag: ProjectTrelloDrag?
     @ViewState private var target: String?
+    @Environment(\.desktopPalette) private var palette
     @Environment(\.isEnabled) private var enabled
     private func text(_ english: String, _ zh: String) -> String { chinese ? zh : english }
 
@@ -96,7 +97,13 @@ struct ProjectTrelloColumns: View {
         }
         .desktopUIFont(.callout).frame(maxWidth:.infinity,alignment:.leading).padding(10)
         .background(.background,in:.rect(cornerRadius:8))
-        .overlay { RoundedRectangle(cornerRadius:8).stroke(chosen ? Color.accentColor : .clear,lineWidth:2).allowsHitTesting(false) }
+        .overlay {
+            if chosen {
+                RoundedRectangle(cornerRadius:8)
+                    .strokeBorder(palette.focus,lineWidth:palette.increased ? 3 : 2)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     private func gap(_ list: ComponentJSON, after item: ComponentJSON?) -> some View {
@@ -115,7 +122,14 @@ struct ProjectTrelloColumns: View {
             .accessibilityLabel(list.text("title") + " · " + list.fieldID + " · " + title)
         }
         .padding(3)
-        .background(Color.accentColor.opacity(target == key ? 0.22 : 0),in:.rect(cornerRadius:6))
+        .background(target == key ? palette.selection.background : .clear,in:.rect(cornerRadius:6))
+        .overlay {
+            if target == key {
+                RoundedRectangle(cornerRadius:6)
+                    .strokeBorder(palette.focus,lineWidth:palette.increased ? 3 : 2)
+                    .allowsHitTesting(false)
+            }
+        }
         .contentShape(.rect)
         .dropDestination(for:String.self) { tokens,_ in
             guard let card = drag?.resolve(tokens) else { return false }

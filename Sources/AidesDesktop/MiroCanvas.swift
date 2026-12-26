@@ -10,6 +10,7 @@ struct MiroCanvas: View {
     @Binding var selection: Set<String>
     @Binding var viewport: MiroViewport
     @Environment(\.desktopTypography) private var typography
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var before = false
     @ViewState private var mode = "select"
     @ViewState private var size = CGSize.zero
@@ -43,7 +44,7 @@ struct MiroCanvas: View {
                 draw(context,size:size)
             }
             .frame(maxWidth:.infinity).frame(height:360)
-            .background(.primary.opacity(0.035))
+            .background(palette.surface.color)
             .clipShape(.rect(cornerRadius:12))
             .overlay { RoundedRectangle(cornerRadius:12).strokeBorder(.primary.opacity(0.14)) }
             .contentShape(.rect)
@@ -84,14 +85,24 @@ struct MiroCanvas: View {
     }
 
     private func tool(_ id: String, _ label: String, _ icon: String) -> some View {
-        Button { mode = id } label: {
+        let selected = mode == id
+        let shape = RoundedRectangle(cornerRadius:6)
+        return Button { mode = id } label: {
             Label(label,systemImage:icon)
                 .desktopUIFont(.callout,weight:.medium)
                 .padding(.horizontal,8).padding(.vertical,5)
-                .background(Color.accentColor.opacity(mode == id ? 0.18 : 0),in:.rect(cornerRadius:6))
+                .foregroundStyle(selected ? palette.selection.foreground : Color.primary)
+                .background(selected ? palette.selection.background : .clear,in:shape)
+                .overlay {
+                    if selected {
+                        shape.strokeBorder(palette.focus,lineWidth:palette.increased ? 2 : 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(mode == id ? .isSelected : [])
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("miro-"+id)
     }
 
@@ -159,15 +170,21 @@ struct MiroCanvas: View {
             let box = board.byID[row.fieldID]?.size ?? .init(width:200,height:200)
             let w = box.width*camera.zoom, h = box.height*camera.zoom
             let path = Path(CGRect(x:point.x-w/2,y:point.y-h/2,width:w,height:h))
-            layer.fill(path,with:.color(.accentColor.opacity(0.10)))
-            layer.stroke(path,with:.color(.accentColor.opacity(0.65)),style:StrokeStyle(lineWidth:1.5,dash:[5,3]))
+            highlight(path,in:layer,width:1.5,dash:[5,3])
         }
         for item in items where !item.isFrame { draw(item,context,camera,size,at:index[item.id]) }
         if mode == "select", let drag {
             let rect = CGRect(origin:drag.startLocation,size:drag.translation).standardized
-            layer.fill(Path(rect),with:.color(.accentColor.opacity(0.12)))
-            layer.stroke(Path(rect),with:.color(.accentColor),lineWidth:1)
+            highlight(Path(rect),in:layer,width:1.5)
         }
+    }
+
+    // The board can contain any author-supplied color, including the focus hue.
+    // Keep the edge legible without covering the contents of the marquee.
+    private func highlight(_ path: Path, in context: GraphicsContext, width: CGFloat, dash: [CGFloat] = []) {
+        let line = palette.increased ? width + 1 : width
+        context.stroke(path,with:.color(palette.surface.color),style:StrokeStyle(lineWidth:line + 3,dash:dash))
+        context.stroke(path,with:.color(palette.focus),style:StrokeStyle(lineWidth:line,dash:dash))
     }
 
     private func draw(_ item: MiroLayout.Item, _ original: GraphicsContext, _ camera: MiroViewport, _ size: CGSize, at location: CGPoint?) {
@@ -199,11 +216,16 @@ struct MiroCanvas: View {
         let color = item.row.text("color")
         let rgb = UInt32(color.dropFirst(),radix:16) ?? (item.row.text("kind") == "sticky_note" ? 0xfff9b1 : 0xcedefc)
         let r = Double(rgb >> 16 & 255)/255, g = Double(rgb >> 8 & 255)/255, b = Double(rgb & 255)/255
-        let fill = Color(red:r,green:g,blue:b)
-        context.fill(outline,with:.color(item.isFrame ? .primary.opacity(0.035) : fill))
-        context.stroke(outline,with:.color(selected ? .accentColor : .secondary.opacity(0.65)),lineWidth:selected ? 3:1)
+        let fill = DesktopPalette.RGB(r,g,b)
+        context.fill(outline,with:.color(item.isFrame ? .primary.opacity(0.035) : fill.color))
+        if selected {
+            highlight(outline,in:context,width:3)
+        } else {
+            context.stroke(outline,with:.color(.secondary),lineWidth:1)
+        }
         guard w > 24, h > 16 else { return }
-        let ink: Color = item.isFrame ? .primary : ((0.299*r+0.587*g+0.114*b) > 0.55 ? .black : .white)
+        let ink: Color = item.isFrame ? .primary :
+            (fill.contrast(with:.init(0,0,0)) >= fill.contrast(with:.init(1,1,1)) ? .black : .white)
         let title = (item.row.flag("locked") ? "🔒 " : "") + (item.title.isEmpty ? "#"+item.id : item.title)
         if item.isFrame {
             let label = "#"+item.id+" · "+item.title
