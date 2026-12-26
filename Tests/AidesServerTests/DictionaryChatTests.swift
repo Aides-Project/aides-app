@@ -162,6 +162,29 @@ struct DictionaryChatTests {
         #expect(throws: (any Error).self) { try completed.chatCard(task: task, id: id, device: f.peer) }
         #expect(!String(decoding: try completed.workspaceSnapshot(), as: UTF8.self).contains(marker))
         #expect(try completed.workspaceRows().values.allSatisfy { !String(decoding: $0, as: UTF8.self).contains(marker) })
+        for change in ["revoke", "unbind", "pause", "uninstall"] {
+            var stale = completed
+            switch change {
+            case "revoke": stale.components.settings[binding.id] = nil
+            case "unbind": stale.bindings?.removeAll { $0.id == binding.id }
+            case "pause": stale.components.pausedAreas = [area]
+            default: stale.installed?[binding.component] = nil
+            }
+            #expect(throws: (any Error).self) { try stale.chatCard(task: task, id: id, device: f.owner) }
+            stale.pruneChatCards()
+            #expect(stale.context.chatCards[task] == nil)
+        }
+        let followUp = NewMessage(text: "Explain the previous word independently", modelID: model.id,
+            approveCloud: cloud, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil)
+        _ = try await f.service.message(in: f.chat.id, input: followUp, deviceID: f.owner)
+        let later = try #require(try await store.claimQueuedReply())
+        let current = await latest()
+        let laterPin = try #require(current.context.requests[later.run.id])
+        let base = try ChatContextPreparation.prepare(work: later.run, model: model, snapshot: current)
+        var next = try await TurnSession(laterPin, latest: latest, work: later.run, model: model, registry: registry,
+            base: base, componentStore: store, componentHost: f.service.host)
+        #expect(try !next.plan(.reply, model: model).input.reviewableText().contains(marker))
         let reopened = try await AidesService(host: f.service.host)
         #expect(await reopened.store.snapshot().context.chatCards[task] == nil)
         completed.pruneChatCards(now: .distantFuture)
