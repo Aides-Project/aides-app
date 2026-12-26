@@ -34,16 +34,20 @@ struct DAVScope: Sendable {
             guard (1...2).contains(relative), !collection || relative == 1, !object || relative == 2 else {
                 throw ComponentAdapterError.denied
             }
-            if object, profile == "carddav" {
-                let book = path[home.count].lowercased()
-                guard !["system","system-addressbook","z-server-generated--system"].contains(book)
-                else { throw ComponentAdapterError.denied }
-            }
+        }
+    }
+
+    func checkWritable(_ path: [String]) throws {
+        try check(path,object:true)
+        if profile == "carddav" {
+            let book = path[home.count].lowercased()
+            guard !["system","system-addressbook","z-server-generated--system"].contains(book)
+            else { throw ComponentAdapterError.denied }
         }
     }
 
     func conditions(_ path: [String], action: String, etag: String?) throws -> [String:String] {
-        try check(path,object:true)
+        try checkWritable(path)
         if action == "create", etag == nil { return ["if-none-match":"*"] }
         guard action == "update" || (action == "delete" && profile == "caldav"),
               let etag, DAVRow.strong(etag) else { throw ComponentAdapterError.conflict }
