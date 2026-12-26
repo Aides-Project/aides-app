@@ -123,21 +123,38 @@ struct MiroAPI: Sendable {
     }
 
     func runRead() async throws -> CJ {
+        guard ["board","count"].contains(scope.operation) else { throw ComponentAdapterError.denied }
+        do {
+            return try await visibleBoard()
+        } catch let delay as MiroThrottle {
+            return result("rateLimited", fields: ["retryAfter":.int(delay.seconds)])
+        } catch let error as ServiceTransportError where [.timeout,.connection].contains(error) {
+            return result("offline")
+        }
+    }
+
+    private func visibleBoard() async throws -> CJ {
         let board = try await metadata()
         let page = try await page("items")
+        let links = try await scope.operation == "count" ? MiroPage() : self.page("connectors")
+        // A team transfer or a policy change during pagination invalidates
+        // the entire result, including the count in a previously visible frame.
+        let latest = try await metadata()
+        guard latest.revision == board.revision else { throw ComponentAdapterError.denied }
+        let changed = latest.modified != board.modified
         if scope.operation == "count" {
             let frame = try MiroScope.frame(scope.input["frame"])
             guard frame == "canvas" || page.rows.contains(where: { $0["type"] == .string("frame") && $0["id"] == .string(frame) })
             else { throw ComponentAdapterError.denied }
             let count = try page.rows.filter { try MiroItem.parent($0) == frame }.count
-            return result(page.partial ? "partial" : (count == 0 ? "empty" : "ok"),
+            return result(page.partial || changed ? "partial" : (count == 0 ? "empty" : "ok"),
                           fields: ["count":.int(count),"frame":.string(frame)])
         }
-        let snapshot = try await MiroSnapshot(scope, board: board, page: page, connectors: self.page("connectors"))
+        let snapshot = try MiroSnapshot(scope, board: board, page: page, connectors: links)
         var fields: [String:CJ] = ["team":.string(scope.team),"board":.string(scope.board),"name":.string(board.name),
                                    "link":.string(scope.link)]
-        if !snapshot.partial { fields["boardVersion"] = .string(snapshot.version) }
-        let status = snapshot.partial ? "partial" : (snapshot.rows.isEmpty ? "empty" : "ok")
+        if !snapshot.partial && !changed { fields["boardVersion"] = .string(snapshot.version) }
+        let status = snapshot.partial || changed ? "partial" : (snapshot.rows.isEmpty ? "empty" : "ok")
         return result(status, rows: snapshot.rows, fields: fields)
     }
 }

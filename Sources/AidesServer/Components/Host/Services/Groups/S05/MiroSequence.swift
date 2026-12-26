@@ -37,22 +37,33 @@ struct MiroPatch: Sendable, Equatable {
 struct MiroSequence: Sendable {
     private var next = 0
     private var pending: MiroPatch?
+    private var acknowledged = false
+    private var approved: CJ?
 
     mutating func begin(_ patch: MiroPatch, approved input: CJ) throws {
         let rows = try MiroMove.decode(input)
-        guard pending == nil, rows.indices.contains(next), rows[next] == patch.move,
+        guard pending == nil, approved == nil || approved == input, rows.indices.contains(next), rows[next] == patch.move,
               input["resource"] == .string(patch.resource), input["boardVersion"] == .string(patch.boardVersion)
         else { throw ComponentAdapterError.denied }
+        approved = input
         pending = patch
         next += 1
     }
 
+    mutating func acknowledge(_ patch: MiroPatch, id: CJ?) throws {
+        guard !acknowledged, pending == patch, id == .string(patch.move.id) else {
+            throw ComponentAdapterError.unknown
+        }
+        acknowledged = true
+    }
+
     mutating func confirm(_ patch: MiroPatch, readback: CJ) throws {
-        guard patch == pending, readback["id"] == .string(patch.move.id),
+        guard acknowledged, patch == pending, readback["id"] == .string(patch.move.id),
               readback["frame"] == .string(patch.move.frame), try MiroPoint(readback) == patch.move.to,
               readback["version"] != .string(patch.move.version),
               (try? MiroScope.version(readback["version"])) != nil
         else { throw ComponentAdapterError.unknown }
         pending = nil
+        acknowledged = false
     }
 }

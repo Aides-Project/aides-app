@@ -185,7 +185,12 @@ struct ServiceSession: Sendable {
         let plan = try ServiceCommand.patch(patch.body).prepare(on: endpoint, path: patch.path,
             action: route.action, headers: [:], profile: "miro")
         try miroSequence.withLock { try $0.begin(patch, approved: request.input) }
-        return try await deliver(plan, url: endpoint.url(segments: patch.path), limit: 128 << 10, miro: patch)
+        let response = try await deliver(plan, url: endpoint.url(segments: patch.path), limit: 128 << 10, miro: patch)
+        if response.status == 200 {
+            let receipt = try GroupS05.decode(response, wire: .move(patch))
+            try miroSequence.withLock { try $0.acknowledge(patch, id: receipt["id"]) }
+        }
+        return response
     }
 
     func confirmMiroPosition(_ patch: MiroPatch, readback: CJ) throws {

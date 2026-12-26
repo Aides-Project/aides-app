@@ -30,9 +30,14 @@ struct GroupS05SequenceTests {
         #expect(throws: ComponentAdapterError.unknown) { try meter.confirm(one, readback: projected("1")) }
         #expect(throws: ComponentAdapterError.denied) { try meter.begin(two, approved: scope.input) }
         #expect(throws: ComponentAdapterError.denied) { try meter.begin(one, approved: scope.input) }
+        #expect(throws: ComponentAdapterError.unknown) { try meter.confirm(one, readback: projected("1", moved: true)) }
+        #expect(throws: ComponentAdapterError.unknown) { try meter.acknowledge(one, id: .string("2")) }
+        try meter.acknowledge(one, id: .string("1"))
+        #expect(throws: ComponentAdapterError.unknown) { try meter.acknowledge(one, id: .string("1")) }
         try meter.confirm(one, readback: projected("1", moved: true))
         #expect(throws: ComponentAdapterError.denied) { try meter.begin(one, approved: scope.input) }
         try meter.begin(two, approved: scope.input)
+        try meter.acknowledge(two, id: .string("2"))
         try meter.confirm(two, readback: projected("2", moved: true))
         #expect(throws: ComponentAdapterError.denied) { try meter.begin(two, approved: scope.input) }
     }
