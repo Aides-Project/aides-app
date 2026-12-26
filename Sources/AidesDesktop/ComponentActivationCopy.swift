@@ -42,6 +42,12 @@ enum ComponentActivationCopy {
         return ComponentImpact.labels(effects.sorted()).joined(separator: " · ")
     }
 
+    static func unavailable(_ row: ComponentJSON, item: ComponentJSON) -> String {
+        let names = row.items("options").filter { $0.flag("selected") && !$0.flag("available") }
+            .map { item.componentCopy.resolve($0.fieldName) }
+        return names.isEmpty ? "" : ccText("Unavailable actions", "不可用操作") + " · " + names.joined(separator: ", ")
+    }
+
     static func status(_ row: ComponentJSON) -> String {
         if row.flag("shouldDisable") { return ccText("Turn off", "将关闭") }
         if row.text("status") != "ready" { return reason(row.text("reason")) }
@@ -51,11 +57,12 @@ enum ComponentActivationCopy {
     }
 
     @MainActor static func confirmation(_ rows: [ComponentJSON], item: ComponentJSON,
-                                        workspace: Workspace, client: ComponentClient) -> String {
+                                        workspace: Workspace, client: ComponentClient, source: ComponentJSON) -> String {
         let area = workspace.state.areas.first { $0.id == client.area }?.name ?? ""
-        var lines = [area + " · " + item.componentName, effects(rows)]
+        var lines = [area + " · " + item.componentName, client.bindingSource(source, workspace: workspace), effects(rows)]
         for row in rows where !row.flag("unchanged") {
             lines.append(title(row, item: item) + " · " + status(row))
+            lines.append(unavailable(row, item: item))
             for resource in row.items("resources") {
                 lines.append((resource.flag("create") ? ccText("New", "新建") : ccText("Use", "使用")) + " · " + resource.fieldName)
             }

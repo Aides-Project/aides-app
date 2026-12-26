@@ -136,7 +136,7 @@ final class ComponentActivationSource: Identifiable {
                 guard nonce == serial, let row = rows.first(where: { $0.activationKey == selected.activationKey }),
                       row.text("status") == "ready", Set(row.strings("operations")) == Set(selected.strings("operations"))
                 else { throw ComponentActivationError.selection }
-                let summary = ComponentActivationCopy.confirmation(rows, item: item, workspace: workspace, client: client)
+                let summary = ComponentActivationCopy.confirmation(rows, item: item, workspace: workspace, client: client, source: selected)
                 return ComponentConfirmation(title: ccText("Enable selected access?", "启用所选权限？"),
                     summary: summary, button: ccText("Enable", "启用")) { [self] in
                     guard nonce == serial, current(client), target.valid(in: workspace) else { throw ComponentActivationError.changed }

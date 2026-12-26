@@ -280,6 +280,12 @@ extension ComponentActivationClientTests {
                 let skill = row.updating("kind", .string("skill"))
                 #expect(skill.activationKey != row.activationKey)
                 #expect(ComponentActivationCopy.title(row, item: item) != ComponentActivationCopy.title(skill, item: item))
+                let restricted = row.updating("options", .array([
+                    entry.updating("selected", .bool(true)).updating("available", .bool(false)),
+                    entry.updating("selected", .bool(true)).updating("available", .bool(true)).updating("name", .string("Read"))
+                ]))
+                let unavailable = ComponentActivationCopy.unavailable(restricted, item: item)
+                #expect(unavailable.hasSuffix(" · Agenda") && !unavailable.contains("Read"))
                 let reason = ComponentActivationCopy.reason("directory")
                 #expect(reason.contains(language == .english ? "working folder" : "工作目录"))
             }

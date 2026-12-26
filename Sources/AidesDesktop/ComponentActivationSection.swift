@@ -245,6 +245,10 @@ struct ComponentActivationSection: View {
                 Text(verbatim: ccText("Pending connection", "待连接") + " · " + ComponentActivationCopy.reason(row.text("reason")))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
             }
+            let unavailable = ComponentActivationCopy.unavailable(row, item: item)
+            if !unavailable.isEmpty {
+                Text(verbatim: unavailable).desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
             if !row.strings("limited").isEmpty {
                 Text(verbatim: ccText("Unavailable actions", "不可用操作") + " · " + row.strings("limited").joined(separator: ", "))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
