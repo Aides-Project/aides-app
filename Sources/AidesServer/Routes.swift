@@ -20,6 +20,7 @@ private struct PairingFailureMiddleware: AsyncMiddleware {
 }
 
 func configureRoutes(_ app: Application, service: AidesService) {
+    configurePrivateHTTP(app)
     let v1 = app.grouped("api", "v1")
     v1.get("health") { _ in try json(HealthResult()) }
     v1.post("pair") { request in
