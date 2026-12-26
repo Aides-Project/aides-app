@@ -1,0 +1,141 @@
+import AidesCore
+import Foundation
+import SwiftUI
+
+/// The authenticated catalog supplies the operation ceiling. Retain local and
+/// anonymous operations when the optional service account is disconnected.
+struct ServiceResourceSelection {
+    let entry: String
+    let installation: String
+    let profile: String
+    let origin: String?
+    let operations: [ComponentJSON]
+    let resourceOperations: Set<String>
+
+    init?(connector: ComponentJSON?, entry: String, installation: String) {
+        guard let connector else { return nil }
+        let operations = connector.items("operations")
+        let profiles = Set(operations.compactMap { op -> String? in
+            guard let execution = op["execution"], execution.text("adapter") == "host",
+                  let profile = execution["profile"]?["id"]?.stringValue,
+                  HostCapability.isEcosystemProfile(profile) else { return nil }
+            return profile
+        })
+        guard let profile = profiles.sorted().first else { return nil }
+        self.entry = entry
+        self.installation = installation
+        self.profile = profiles.count == 1 ? profile : entry
+        self.origin = connector.items("connections").first { $0.fieldID == entry }?.text("origin")
+        self.operations = operations
+        let slots = Set(connector.items("resources").filter { $0.text("type") == "resource" }.map(\.fieldID))
+        resourceOperations = Set(operations.filter { !slots.isDisjoint(with:$0.strings("resources")) }.map(\.fieldID))
+    }
+
+    func accepts(_ account: ComponentJSON) -> Bool {
+        guard let origin, account.text("installation") == installation,
+              account.text("entry") == entry, account.text("declaration") == entry,
+              account.text("origin") == origin, UUID(uuidString:account.fieldID) != nil,
+              account.text("method") == (ComponentServiceSource.source(entry)?.method ?? "oauth"),
+              account["serviceOperations"]?.arrayValue != nil else { return false }
+        return !account.strings("serviceOperations").isEmpty
+    }
+
+    func permitted(_ account: ComponentJSON?) -> Set<String> {
+        let approved: Set<String>
+        if let account, accepts(account) { approved = Set(account.strings("serviceOperations")) }
+        else { approved = [] }
+        return Set(operations.filter { op in
+            op["connection"] == nil || (op.text("connection") == entry && approved.contains(op.fieldID))
+        }.map(\.fieldID))
+    }
+
+    var fixed: String? {
+        if profile == "oauth.v2." + entry { return entry }
+        if ["reader","readwise","readwiseagent"].contains(profile) { return "library" }
+        return nil
+    }
+
+    func switching(_ binding: ComponentJSON, to id: String) -> ComponentJSON {
+        guard id != binding.text("connection") else { return binding }
+        let keep = permitted(nil).intersection(binding.strings("operations"))
+        return binding.updating("connection",id.isEmpty ? nil : .string(id))
+            .updating("resources",.array([])).updating("operations",.array(keep.sorted().map(ComponentJSON.string)))
+            .updating("eligible",.bool(false))
+    }
+
+    func valid(_ binding: ComponentJSON, account: ComponentJSON?) -> Bool {
+        let selected = Set(binding.strings("operations"))
+        guard !selected.isEmpty, selected.isSubset(of:permitted(account)),
+              binding.text("connection") == (account?.fieldID ?? ""),
+              binding.text("entry") == entry, binding.text("installation") == installation,
+              account.map(accepts) ?? true else { return false }
+        let resources = binding.strings("resources")
+        guard resources.count == binding.items("resources").count, Set(resources).count == resources.count,
+              resources.allSatisfy(validID) else { return false }
+        return !resources.isEmpty || resourceOperations.isDisjoint(with:selected)
+    }
+
+    func validID(_ id: String) -> Bool {
+        guard (1...512).contains(id.utf8.count), id == id.trimmed, !id.contains("://"),
+              !id.contains(where: \.isNewline), id.rangeOfCharacter(from:.controlCharacters) == nil
+        else { return false }
+        if let fixed { return id == fixed }
+        switch profile {
+        case "zotero": return id.wholeMatch(of: #/(users|groups)/[1-9][0-9]*/#) != nil
+        case "todoist": return id.wholeMatch(of: /[a-zA-Z0-9_-]{1,128}/) != nil
+        case "linear":
+            let parts = id.components(separatedBy:"/")
+            return parts.count == 2 && parts.allSatisfy { UUID(uuidString:$0) != nil }
+        case "linearagent": return UUID(uuidString:id) != nil
+        case "sec": return id.wholeMatch(of: /[0-9]{1,10}/) != nil
+        case "homehistory": return id.wholeMatch(of: /sensor\.[a-z0-9_]{1,80}/) != nil
+        default: return true
+        }
+    }
+
+    var help: String {
+        switch profile {
+        case "zotero": L10n.text("Enter a library ID such as users/123 or groups/456.")
+        case "todoist": L10n.text("Enter the ID of each Todoist project you want to use, including destinations for moves.")
+        case "linear": L10n.text("Pair each organization ID with its team ID, separated by a slash.")
+        case "linearagent": L10n.text("Enter team IDs for this separate agent connection.")
+        case "homeassistant": L10n.text("Enter one room per line, for example Study|light.desk=Desk|sensor.study=Temperature. Use exact entity IDs and names.")
+        case "sec": L10n.text("For the latest filings widget, enter the company’s numeric CIK from SEC EDGAR.")
+        case "homehistory": L10n.text("Enter sensor IDs such as sensor.study_temperature.")
+        default: L10n.text("Copy the resource IDs from the service. Keep their original case and leave out links and credentials.")
+        }
+    }
+}
+
+struct ServiceResourceEditor: View {
+    let service: ServiceResourceSelection
+    let hint: String?
+    @Binding var value: ComponentJSON
+
+    private var selection: [String] { value.strings("resources") }
+    private func update(_ ids: [String]) {
+        value = value.updating("resources",.array(ids.map(ComponentJSON.string))).updating("eligible",.bool(false))
+    }
+
+    var body: some View {
+        if let fixed = service.fixed {
+            Toggle(isOn:Binding(get:{ selection == [fixed] },set:{ update($0 ? [fixed] : []) })) {
+                Text(fixed == "library" ? L10n.text("Use this account’s library") : L10n.text("Use this service with the selected account"))
+                Text(verbatim:fixed).desktopUIFont(.caption).foregroundStyle(.secondary)
+            }.toggleStyle(.switch)
+        } else {
+            TextField("",text:Binding(get:{ selection.joined(separator:"\n") },set:{
+                update($0.components(separatedBy:"\n"))
+            }),axis:.vertical).lineLimit(2...6).desktopInput(.multiline,label:L10n.text("Resource identifiers, one per line"))
+            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+        }
+        if !selection.allSatisfy(service.validID) || Set(selection).count != selection.count {
+            Text(L10n.text("Check for empty or repeated IDs, extra spaces and invalid formats."))
+                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+        } else if selection.isEmpty && !service.resourceOperations.isDisjoint(with:value.strings("operations")) {
+            Text(L10n.text("Choose a resource for the selected actions."))
+                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+        }
+    }
+}
