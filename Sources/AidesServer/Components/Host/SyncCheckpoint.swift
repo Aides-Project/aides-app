@@ -144,6 +144,11 @@ struct SyncCheckpoint: Codable, Sendable {
         self.draft = nil
     }
 
+    static func sameSelector(_ lhs: String?, _ rhs: String?) -> Bool {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        return lhs.utf8.elementsEqual(rhs.utf8)
+    }
+
     static func validID(_ id: String) -> Bool {
         (1...512).contains(id.utf8.count) && !id.contains(where: { $0.isNewline || $0 == "\0" })
     }

@@ -11,6 +11,22 @@ extension AutomationRule {
         return HostCapability.isSync(op["execution"]) && HostContract.permits(op, "automation")
     }
 
+    /// Called in the same StateStore transaction that claims an event. A
+    /// second dispatcher may run for a different connection, not for another
+    /// binding of this one. Waiting does not consume a slot or retry budget.
+    func syncInFlight(in state: ServerState) -> Bool {
+        guard isSync(in: state) else { return false }
+        let connection = state.components.settings[binding]?["connection"]?.uuid
+        return state.components.rules.contains { key, raw in
+            guard key != id, raw["current"]?.uuid != nil, raw["network"] == .bool(true),
+                  let other = raw["binding"]?.uuid else { return false }
+            if let connection {
+                return state.components.settings[other]?["connection"]?.uuid == connection
+            }
+            return other == binding
+        }
+    }
+
     func syncThrottle(in state: ServerState) -> Int? {
         guard let limits = state.components.syncThrottle,
               let connection = state.components.settings[binding]?["connection"]?.uuid,
@@ -61,11 +77,16 @@ struct SyncLease: Sendable {
     let lastRefresh: Int
     let lock: String
     let result: CJ
+    // More than one update can have the same second and projected count.
+    // Pin committed rows, not the draft, so pagination can continue in parallel.
+    let committedDigest: String
 
     func check(in state: ServerState) throws {
         guard let raw = state.components.rules[rule], let source = try? state.automation(raw),
               source.version == version, source.lock == lock, source.lastRefresh == lastRefresh,
-              source.id == rule, state.components.sync?[rule] != nil,
+              source.id == rule, let saved = try? state.components.checkpoint(rule),
+              saved.lock == lock, let committed = saved.committed,
+              (try? TaskBasis.fingerprint(committed)) == committedDigest,
               source.visibleResult(in: state, to: reader) == result else { throw ComponentAdapterError.denied }
     }
 }

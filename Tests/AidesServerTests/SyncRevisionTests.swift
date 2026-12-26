@@ -55,6 +55,13 @@ struct SyncRevisionTests {
         #expect(sync.committed?.revisions == nil)
     }
 
+    @Test func selectorsAreOpaqueEvenWhenUnicodeEquivalent() {
+        #expect(SyncCheckpoint.sameSelector(nil, nil))
+        #expect(SyncCheckpoint.sameSelector("exact", "exact"))
+        #expect(!SyncCheckpoint.sameSelector("", nil))
+        #expect(!SyncCheckpoint.sameSelector("é", "e\u{301}"))
+    }
+
     @Test func opaqueVersionComparisonPreservesDraftAndRequiresExplicitResolution() throws {
         let draft = SyncDraft(id:"entry", baseVersion:"é", content:.string("local"))
         let remote = CJ.object(["id":.string("entry"), "title":.string("server")])
