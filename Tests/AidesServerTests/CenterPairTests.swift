@@ -1,6 +1,7 @@
 #if DEBUG
 import AidesCore
 import Foundation
+import Synchronization
 import Testing
 import Vapor
 @testable import AidesServer
@@ -29,15 +30,9 @@ struct CenterPairTests {
         let feed = URL(fileURLWithPath:try #require(env["AIDES_CENTER_FEED"]))
         let bytes = try Data(contentsOf:signed)
         let catalog = try OfficialCatalog(bytes,keys:OfficialCatalog.trustedKeys)
-        let store = CenterStore(fetch:{ url,limit in
-            guard url.host == "aides.dev", url.query == nil, url.path.hasPrefix("/component-center/v1/") else {
-                throw URLError(.badURL)
-            }
-            let data = try Data(contentsOf:feed.appending(path:url.path))
-            guard data.count <= limit else { throw URLError(.dataLengthExceedsMaximum) }
-            let type = url.path.hasSuffix(".png") ? "image/png" : "application/json"
-            return ServiceResponse(status:200,headers:["content-type":type],body:data)
-        })
+        let site = CenterReplay(root:feed)
+        let clock = Mutex(Date())
+        let store = CenterStore(now:{ clock.withLock { $0 } },fetch:{ try await site.get($0,limit:$1) })
         let f = try await ComponentUpdateTests.Fixture(center:store)
         defer { f.dispose() }
         try await f.service.store.auxiliary { _,tx in try catalog.accept(bytes,in:tx) }
@@ -67,9 +62,73 @@ struct CenterPairTests {
             let data = try #require(Data(base64Encoded:icon["content"]?.text ?? ""))
             #expect(LocalImport.digest(data) == imageHash.text)
             _ = try await send(second,"center",en.merging(["url":.string("https://example.invalid")]) { _,new in new },status:400)
-            let revoked = try await first.send("devices/" + id.uuidString,method:"DELETE")
-            try #require(revoked["status"] == .int(200))
+            // Old clients can keep reading PNGs. Modern peers share the same
+            // verified bytes across languages, after each index was authorized.
+            let manifest = en.merging(["kind":.string("artworkIndex")]) { _,new in new }
+            let other = zh.merging(["kind":.string("artworkIndex")]) { _,new in new }
+            guard FileManager.default.fileExists(atPath:feed.appending(path:"component-artwork/v1/index.json").path) else {
+                _ = try await send(first,"center",manifest,status:400)
+                #expect(try await send(first,"center",image)["cached"] == .bool(true))
+                let revoked = try await first.send("devices/" + id.uuidString,method:"DELETE")
+                try #require(revoked["status"] == .int(200))
+                _ = try await send(second,"center",zh,status:401)
+                return
+            }
+            let mapping = try await send(first,"center",manifest)
+            let peer = try await send(second,"center",other)
+            try #require(mapping["catalogRevision"] == a["catalogRevision"] && peer["workspaceID"] == a["workspaceID"])
+            let files = try CenterArtworkIndex(try #require(mapping["content"]))
+            let queries = try [1,2].map { scale -> [String:CJ] in
+                let name = "illustration"
+                let picture = try #require(entry["assets"]?[name]?.list.first { $0["scale"] == .int(scale) })
+                let hash = try picture.field("sha256")
+                let mapped = try #require(files.file(png:hash,kind:name,scale:scale))
+                return ["workspaceID":.id(workspace),"locale":.string("en"),"kind":.string("artworkAsset"),
+                        "component":.string("weather"),"asset":.string(name),"scale":.int(scale),
+                        "png":.string(hash),"sha256":try #require(mapped["sha256"])]
+            }
+            let modern = queries[0]
+            let chineseAsset = modern.merging(["locale":.string("zh")]) { _,new in new }
+            let before = await site.images
+            async let one = send(first,"center",modern)
+            async let two = send(second,"center",chineseAsset)
+            let (left,right) = try await (one,two)
+            let buffer = try #require(Data(base64Encoded:left["content"]?.text ?? ""))
+            #expect(LocalImport.digest(buffer) == modern["sha256"]?.text)
+            #expect(left["content"] == right["content"])
+            #expect(try await send(first,"center",modern)["cached"] == .bool(true))
+            #expect(await site.images == before + 1)
+            for key in ["workspaceID","png","sha256","url"] {
+                var invalid = modern
+                invalid[key] = key == "workspaceID" ? .id(UUID()) : .string("wrong")
+                _ = try await send(second,"center",invalid,status:400)
+            }
+
+            // Revoke a device while an uncached WebP is being fetched. The
+            // late response must not reach its socket, even on a retry.
+            await site.interceptNextWebP {
+                let revoked = try await first.send("devices/" + id.uuidString,method:"DELETE")
+                try #require(revoked["status"] == .int(200))
+            }
+            _ = try await send(second,"center",queries[1],status:400)
             _ = try await send(second,"center",zh,status:401)
+            _ = try await send(second,"center",modern,status:401)
+            #expect(try await send(first,"center",modern)["cached"] == .bool(true))
+
+            // Disable only the derived representation, without changing the
+            // signed catalog or the original art. A cached WebP cannot override it.
+            await site.disableWebP()
+            clock.withLock { $0.addTimeInterval(301) }
+            _ = try await send(first,"center",en)
+            let restored = try await send(first,"center",manifest)
+            #expect(restored["content"]?["entries"] == .array([]))
+            _ = try await send(first,"center",modern,status:400)
+            var fallback = modern
+            fallback["kind"] = .string("asset")
+            fallback["sha256"] = fallback.removeValue(forKey:"png")
+            let png = try await send(first,"center",fallback)
+            let bytes = try #require(Data(base64Encoded:png["content"]?.text ?? ""))
+            #expect(LocalImport.digest(bytes) == modern["png"]?.text)
             #expect(try await send(first,"center",image)["cached"] == .bool(true))
             #expect(try await send(first,"catalog")["installations"] == .array([]))
             print("Center HTTP: signed revision \(catalog.stamp.revision), \(rows.count) EN/ZH, 3 samples, \(data.count)-byte icon, revoked 401")
@@ -128,7 +187,7 @@ struct CenterPairTests {
             let index = try await send(first,"index",["hostCapabilities":HostCapability.advertisement])
             let entry = try #require(index["entries"]?.list.first)
             let workspace = try #require(index["workspaceID"])
-            try #require(index["centerVersion"] == .int(1))
+            try #require(index["centerVersion"] == .int(1) && index["artworkVersion"] == .int(1))
             var choice: [String:CJ] = ["delivery":.string("registry"),"catalogEntry":entry,
                                        "hostCapabilities":HostCapability.advertisement]
             for key in ["workspaceID","deviceID","catalogRevision","registryVersion","revision"] { choice[key] = index[key] }
