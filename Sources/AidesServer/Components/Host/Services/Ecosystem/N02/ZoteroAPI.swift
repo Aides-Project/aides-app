@@ -178,7 +178,7 @@ struct ZoteroAPI: Sendable {
         let field = try value("doi")
         let doi = ZoteroLibrary.doi(field)
         guard field.isEmpty || doi != nil else { throw ComponentAdapterError.invalid }
-        let data = try await lookup(doi:doi,collection:value("collection"),text:value("query"),tag:value("tag"),
+        let data = try await lookup(doi:doi,collection:value("collection"),text:value("search"),tag:value("tag"),
                                     start:offset(),widget:widget)
         let items = try data.rows.map { row -> CJ in
             let metadata = try library.metadata(row)
