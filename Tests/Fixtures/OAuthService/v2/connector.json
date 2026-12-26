@@ -1,0 +1,141 @@
+{
+  "connections": [
+    {
+      "id": "demo",
+      "origin": "https://api.example.com"
+    }
+  ],
+  "resources": [
+    {
+      "id": "service",
+      "type": "resource"
+    }
+  ],
+  "operations": [
+    {
+      "id": "items",
+      "name": "Read demo items",
+      "connection": "demo",
+      "resources": [
+        "service"
+      ],
+      "effects": [
+        "read",
+        "outbound"
+      ],
+      "availability": [
+        "view",
+        "widget"
+      ],
+      "execution": {
+        "adapter": "host",
+        "version": 1,
+        "capability": "service",
+        "action": "read",
+        "profile": {
+          "id": "oauth.v2.demo"
+        }
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "rename",
+      "name": "Rename item",
+      "connection": "demo",
+      "resources": [
+        "service"
+      ],
+      "effects": [
+        "update",
+        "outbound"
+      ],
+      "availability": [
+        "view"
+      ],
+      "execution": {
+        "adapter": "host",
+        "version": 1,
+        "capability": "service",
+        "action": "update",
+        "profile": {
+          "id": "oauth.v2.demo"
+        }
+      },
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
