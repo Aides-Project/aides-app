@@ -1,5 +1,5 @@
 import AidesCore
-import AppKit
+import Foundation
 
 @MainActor
 final class AppleContactsAdapter: AppleServiceAdapter {
@@ -7,7 +7,7 @@ final class AppleContactsAdapter: AppleServiceAdapter {
     private let store: any ContactsStore
     private var worker: ContactsWorker
     private let choose: (@MainActor ([String]) async throws -> Int)?
-    private var sheet: NSWindow?
+    private let picker = SourceListPanel()
 
     init(store: any ContactsStore = SystemContactsStore(),
          choose: (@MainActor ([String]) async throws -> Int)? = nil) {
@@ -25,7 +25,7 @@ final class AppleContactsAdapter: AppleServiceAdapter {
 
     func disconnect() {
         worker = ContactsWorker(store)
-        closePicker()
+        picker.cancel()
     }
 
     func selectSource(_ request: AppleSourceRequest) async throws -> AppleSourceSelection {
@@ -79,42 +79,11 @@ final class AppleContactsAdapter: AppleServiceAdapter {
         }
     }
 
-    private func closePicker() {
-        if let sheet { sheet.sheetParent?.endSheet(sheet, returnCode: .cancel) }
-    }
 
     private func pick(_ labels: [String], expires: Date) async throws -> Int {
-        guard let window = NSApp.mainWindow ?? NSApp.keyWindow, window.isVisible else { throw AppleFailure.headless }
-        guard sheet == nil, window.attachedSheet == nil else { throw AppleFailure.busy }
-        let alert = NSAlert()
-        alert.messageText = L10n.lookup("Choose a Contacts account")
-        alert.informativeText = L10n.lookup("Only records in this account will be accessible. Linked contacts stay separate.")
-        let menu = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 28), pullsDown: false)
-        menu.setAccessibilityLabel(alert.messageText)
-        menu.addItem(withTitle: L10n.lookup("Choose a Contacts account"))
-        menu.addItems(withTitles: labels)
-        menu.item(at: 0)?.isEnabled = false
-        menu.autoenablesItems = false
-        alert.accessoryView = menu
-        alert.addButton(withTitle: L10n.lookup("Choose"))
-        alert.addButton(withTitle: L10n.lookup("Cancel"))
-        let active = alert.window
-        sheet = active
-        let timer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(max(0, expires.timeIntervalSinceNow)))
-            if !Task.isCancelled, self?.sheet === active { self?.closePicker() }
-        }
-        defer {
-            timer.cancel()
-            sheet = nil
-        }
-        let response = await withTaskCancellationHandler {
-            await alert.beginSheetModal(for: window)
-        } onCancel: { [weak self] in
-            Task { @MainActor in if self?.sheet === active { self?.closePicker() } }
-        }
-        guard expires > .now else { throw AppleFailure.timeout }
-        guard response == .alertFirstButtonReturn, menu.indexOfSelectedItem > 0 else { throw AppleFailure.cancelled }
-        return menu.indexOfSelectedItem - 1
+        let list = SourceList(title: L10n.lookup("Choose a Contacts account"),
+            explanation: L10n.lookup("Only records in this account will be accessible. Linked contacts stay separate."),
+            options: labels)
+        return try await picker.present(list, expires: expires)
     }
 }

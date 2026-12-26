@@ -240,6 +240,7 @@ final class AppleFileRoots {
 @MainActor
 enum AppleFilePicker {
     static func choose(_ request: AppleSourceRequest) async throws -> AppleFileChoice {
+        try await request.check()
         let actions = ["browse": "Browse this folder", "details": "File details", "read": "Read file contents",
                        "download": "Download selected files", "create": "Save new copies",
                        "reveal": "Show in Finder", "open": "Open selected files",
@@ -270,7 +271,12 @@ enum AppleFilePicker {
         } onCancel: {
             Task { @MainActor in panel.cancel(nil) }
         }
-        guard answer == .OK, let url = panel.url else { throw AppleFailure.cancelled }
+        do { try await request.check() }
+        catch {
+            if answer == .OK { panel.url?.stopAccessingSecurityScopedResource() }
+            throw error
+        }
+        guard answer == .OK, panel.urls.count == 1, let url = panel.url, url.isFileURL else { throw AppleFailure.cancelled }
         return AppleFileChoice(url: url, syncFolder: kind.indexOfSelectedItem == 1)
     }
 }

@@ -30,12 +30,12 @@ private struct SelectedPhoto: Transferable {
 }
 
 private struct OnePhotoPicker: View {
-    @State private var choice: PhotosPickerItem?
-    @State private var presented = false
+    @ViewState private var choice: PhotosPickerItem?
+    @ViewState private var presented = false
     let select: (PhotosPickerItem?) -> Void
 
     var body: some View {
-        Button { presented = true } label: {
+        Button { choice = nil; presented = true } label: {
             Label(L10n.lookup("Select one photo"), systemImage: "photo")
         }
         .photosPicker(isPresented: $presented, selection: $choice, matching: .images,
@@ -46,7 +46,11 @@ private struct OnePhotoPicker: View {
             if !visible {
                 Task { @MainActor in
                     await Task.yield()
-                    if !presented { select(choice) }
+                    if !presented {
+                        let selected = choice
+                        choice = nil
+                        select(selected)
+                    }
                 }
             }
         }
@@ -55,10 +59,12 @@ private struct OnePhotoPicker: View {
 
 @MainActor
 final class SystemPhotosChooser: PhotosChooser {
+    private let albums = SourceListPanel()
     private weak var active: NSWindow?
     private var transfer: Progress?
 
     func cancel() {
+        albums.cancel()
         transfer?.cancel()
         if let panel = active as? NSOpenPanel { panel.cancel(nil) }
         else if let alert = active { alert.sheetParent?.endSheet(alert, returnCode: .cancel) }
@@ -93,26 +99,11 @@ final class SystemPhotosChooser: PhotosChooser {
     }
 
     func album(_ choices: [PhotosAlbum], destination: Bool, expires: Date) async throws -> PhotosAlbum {
-        guard !choices.isEmpty else { throw AppleFailure.unavailable }
-        let alert = NSAlert()
-        alert.messageText = L10n.lookup(destination ? "Choose the receiving album" : "Choose the source album")
-        alert.informativeText = L10n.lookup("Only regular albums are supported. Changes may sync through iCloud.")
-        let menu = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 28), pullsDown: false)
-        menu.autoenablesItems = false
-        menu.setAccessibilityLabel(alert.messageText)
-        menu.addItem(withTitle: alert.messageText)
-        menu.item(at: 0)?.isEnabled = false
-        for (index, album) in choices.enumerated() {
-            menu.addItem(withTitle: "\(index + 1) · \(album.title)")
-        }
-        alert.accessoryView = menu
-        alert.addButton(withTitle: L10n.lookup("Choose"))
-        let response = try await present(alert, expires: expires)
-        let index = menu.indexOfSelectedItem - 1
-        guard response == .alertFirstButtonReturn, choices.indices.contains(index) else { throw AppleFailure.cancelled }
-        let selected = choices[index]
-        guard choices.filter({ $0.title == selected.title }).count == 1 else { throw AppleFailure.conflict }
-        return selected
+        let list = SourceList(title: L10n.lookup(destination ? "Choose the receiving album" : "Choose the source album"),
+            explanation: L10n.lookup("Only regular albums are supported. Changes may sync through iCloud."),
+            options: choices.map(\.title))
+        let index = try await albums.present(list, expires: expires)
+        return choices[index]
     }
 
     func vision(expires: Date) async throws -> Bool {
@@ -124,11 +115,13 @@ final class SystemPhotosChooser: PhotosChooser {
         toggle.sizeToFit()
         let title = L10n.lookup("Allow Apple Vision classification")
         toggle.setAccessibilityLabel(title)
-        let row = NSStackView(views: [NSTextField(labelWithString: title), toggle])
+        let description = NSTextField(wrappingLabelWithString: title)
+        description.preferredMaxLayoutWidth = 260
+        let row = NSStackView(views: [description, toggle])
         row.orientation = .horizontal
         row.setFrameSize(row.fittingSize)
         alert.accessoryView = row
-        alert.addButton(withTitle: L10n.lookup("Choose"))
+        alert.addButton(withTitle: L10n.lookup("Choose")).keyEquivalent = ""
         guard try await present(alert, expires: expires) == .alertFirstButtonReturn else { throw AppleFailure.cancelled }
         return toggle.state == .on
     }
@@ -141,13 +134,14 @@ final class SystemPhotosChooser: PhotosChooser {
         panel.canCreateDirectories = false
         panel.treatsFilePackagesAsDirectories = false
         panel.allowsMultipleSelection = false
+        panel.allowsOtherFileTypes = false
         if !folder { panel.allowedContentTypes = [.jpeg, .png, .heic, .tiff] }
         panel.message = L10n.lookup(folder ? "Choose a folder for new JPEG copies. Synced folders may upload copies." :
                                     "Choose one downloaded image. Only a JPEG rendition will be retained temporarily.")
         let result: NSApplication.ModalResponse
         do { result = try await wait(panel, expires: expires) { await panel.begin() } }
         catch { panel.url?.stopAccessingSecurityScopedResource(); throw error }
-        guard result == .OK, let url = panel.url else { throw AppleFailure.cancelled }
+        guard result == .OK, panel.urls.count == 1, let url = panel.url, url.isFileURL else { throw AppleFailure.cancelled }
         return url
     }
 
@@ -157,7 +151,7 @@ final class SystemPhotosChooser: PhotosChooser {
         alert.informativeText = L10n.lookup("The system may download the selected photo from iCloud. Location metadata will be removed.")
         var choice: PhotosPickerItem?
         let container = NSHostingView(rootView: OnePhotoPicker { [weak alert] item in
-            guard let window = alert?.window else { return }
+            guard let window = alert?.window, window.sheetParent != nil else { return }
             choice = item
             window.sheetParent?.endSheet(window, returnCode: item == nil ? .cancel : .OK)
         })

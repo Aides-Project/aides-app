@@ -94,7 +94,7 @@ final class AppleWeatherPicker: NSObject, NSWindowDelegate {
                 }
                 let panel = NSPanel(contentViewController: NSHostingController(rootView: view))
                 self.panel = panel
-                panel.styleMask = [.titled, .closable]
+                panel.styleMask = [.titled, .closable, .resizable]
                 panel.isReleasedWhenClosed = false
                 panel.title = L10n.text("Apple Weather location")
                 panel.delegate = self
@@ -129,7 +129,6 @@ final class AppleWeatherPicker: NSObject, NSWindowDelegate {
 
 private struct WeatherLocationForm: View {
     let finish: (AppleWeatherPlace?) -> Void
-    @AppStorage(DesktopTypography.uiKey) private var uiSize = DesktopTypography.defaultUISize
     @ViewState private var latitude = ""
     @ViewState private var longitude = ""
     @ViewState private var zone = ""
@@ -138,21 +137,31 @@ private struct WeatherLocationForm: View {
         String($0.prefix(while: { $0 != "/" }))
     }
 
-    private var place: AppleWeatherPlace? {
+    private var coordinates: (Double, Double)? {
         guard let lat = Double(latitude.trimmingCharacters(in: .whitespaces)),
-              let lon = Double(longitude.trimmingCharacters(in: .whitespaces)) else { return nil }
+              let lon = Double(longitude.trimmingCharacters(in: .whitespaces)),
+              (-90...90).contains(lat), (-180...180).contains(lon) else { return nil }
+        return (lat, lon)
+    }
+
+    private var place: AppleWeatherPlace? {
+        guard let (lat, lon) = coordinates else { return nil }
         return AppleWeatherPlace(latitude: lat, longitude: lon, zone: zone, fahrenheit: fahrenheit)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        SourceForm(height: 440) {
             Text(L10n.text("Forecasts send only this location to Apple Weather. Choose the time zone at this location."))
                 .fixedSize(horizontal: false, vertical: true)
-            HStack {
+            VStack(alignment: .leading, spacing: 10) {
                 TextField("−90 … 90", text: $latitude)
                     .desktopInput(label: L10n.text("Weather latitude"))
                 TextField("−180 … 180", text: $longitude)
                     .desktopInput(label: L10n.text("Weather longitude"))
+            }
+            if !latitude.isEmpty && !longitude.isEmpty && coordinates == nil {
+                Text(L10n.text("Enter latitude from −90 to 90 and longitude from −180 to 180."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
             SettingsField(L10n.text("Forecast time zone")) {
                 Menu(zone.isEmpty ? L10n.text("Choose a time zone") : zone) {
@@ -166,24 +175,21 @@ private struct WeatherLocationForm: View {
                 }
                 .desktopSelectionControl()
             }
+            if !zone.isEmpty {
+                Text(verbatim: zone).fixedSize(horizontal: false, vertical: true)
+                    .desktopUIFont(.callout).textSelection(.enabled)
+            }
             Picker(L10n.text("Temperature unit"), selection: $fahrenheit) {
                 Text("°C").tag(false)
                 Text("°F").tag(true)
             }
             .pickerStyle(.segmented)
             .desktopSelectionControl()
-            HStack {
-                Spacer()
-                Button(L10n.text("Cancel")) { finish(nil) }.keyboardShortcut(.cancelAction)
-                Button(L10n.text("Use this location")) { if let place { finish(place) } }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(place == nil)
-            }
+        } actions: {
+            Button(L10n.text("Cancel")) { finish(nil) }.keyboardShortcut(.cancelAction)
+            Button(L10n.text("Use this location")) { if let place { finish(place) } }
+                .keyboardShortcut(.defaultAction)
+                .disabled(place == nil)
         }
-        .padding(20)
-        .frame(width: 480)
-        .desktopUIFont(.body)
-        .environment(\.desktopTypography, DesktopTypography(ui: uiSize))
-        .desktopColors()
     }
 }

@@ -67,6 +67,7 @@ enum IWorkFiles {
         panel.treatsFilePackagesAsDirectories = false
         panel.resolvesAliases = false
         panel.allowsMultipleSelection = false
+        panel.allowsOtherFileTypes = false
         if !types.isEmpty { panel.allowedContentTypes = types }
         panel.title = request.invocation.component
         panel.message = L10n.lookup(title)
@@ -89,7 +90,7 @@ enum IWorkFiles {
             throw error
         }
         if helper.skipped { return nil }
-        guard result == .OK, let url = panel.url else { throw AppleFailure.cancelled }
+        guard result == .OK, panel.urls.count == 1, let url = panel.url, url.isFileURL else { throw AppleFailure.cancelled }
         return url
     }
 

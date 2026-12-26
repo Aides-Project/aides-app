@@ -55,7 +55,7 @@ final class ShortcutPanel: NSObject, ShortcutPicker, NSWindowDelegate {
                 else { self?.finish(id, .failure(AppleFailure.cancelled)) }
             })
             let panel = NSPanel(contentViewController: NSHostingController(rootView: content))
-            panel.styleMask = [.titled, .closable]
+            panel.styleMask = [.titled, .closable, .resizable]
             panel.isReleasedWhenClosed = false
             panel.hidesOnDeactivate = false
             panel.title = L10n.lookup("Choose a shortcut")
@@ -72,7 +72,9 @@ final class ShortcutPanel: NSObject, ShortcutPicker, NSWindowDelegate {
     func file(for choice: ShortcutChoice, expires: Date, check: @escaping ShortcutCheck) async throws -> ComponentFilePin {
         let reply = try await wait(expires) { id in
             let panel = NSOpenPanel()
-            panel.allowedContentTypes = [.plainText]
+            panel.allowedContentTypes = [UTType(filenameExtension: "txt") ?? .plainText]
+            panel.allowsOtherFileTypes = false
+            panel.canCreateDirectories = false
             panel.canChooseDirectories = false
             panel.allowsMultipleSelection = false
             panel.resolvesAliases = false
@@ -82,11 +84,12 @@ final class ShortcutPanel: NSObject, ShortcutPicker, NSWindowDelegate {
             NSApp.activate()
             panel.begin { [weak self] response in
                 guard let self, self.active == id else { return }
-                guard response == .OK, let selected = panel.url else {
+                guard response == .OK, panel.urls.count == 1, let selected = panel.url, selected.isFileURL else {
                     self.finish(id, .failure(AppleFailure.cancelled))
                     return
                 }
                 do {
+                    guard expires > .now else { throw AppleFailure.timeout }
                     let selection = try ShortcutFileCopy.capture(selected)
                     self.pendingView = Task {
                         do {
@@ -153,14 +156,13 @@ struct ShortcutSelection: View {
     @ViewState private var input: ShortcutInput = .none
     @ViewState private var output: ShortcutOutput = .none
     @ViewState private var purpose = ""
-    @AppStorage(DesktopTypography.uiKey) private var size = DesktopTypography.defaultUISize
 
     private var item: ShortcutIdentity? {
         catalog.items.indices.contains(selection) ? catalog.items[selection] : nil
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        SourceForm(height: 520) {
             Picker(L10n.lookup("Shortcuts") + " " + catalog.version, selection: $selection) {
                 Text(verbatim: L10n.lookup("Choose a shortcut…")).tag(-1)
                 ForEach(catalog.items.indices, id: \.self) { index in
@@ -172,6 +174,10 @@ struct ShortcutSelection: View {
                 input = .none
                 output = .none
                 purpose = ""
+            }
+            if let item {
+                Text(verbatim: item.name).desktopUIFont(.body, weight: .medium)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Button(L10n.lookup("View in Shortcuts")) {
                 if let item { inspect(item) }
@@ -194,24 +200,16 @@ struct ShortcutSelection: View {
                 Text(verbatim: L10n.lookup("Connecting does not run the shortcut. Its steps can change and may send data externally or modify files. Review the steps before each run."))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
-                Spacer()
-                Button(L10n.lookup("Cancel")) { finish(nil) }.keyboardShortcut(.cancelAction)
-                Button(L10n.lookup("Use this shortcut")) {
-                    if let item {
-                        finish(ShortcutChoice(item: item, scope: .init(input: input, output: output,
-                                                                      purpose: purpose, actions: actions)))
-                    }
+        } actions: {
+            Button(L10n.lookup("Cancel")) { finish(nil) }.keyboardShortcut(.cancelAction)
+            Button(L10n.lookup("Use this shortcut")) {
+                if let item {
+                    finish(ShortcutChoice(item: item, scope: .init(input: input, output: output,
+                                                                  purpose: purpose, actions: actions)))
                 }
-                .keyboardShortcut(.defaultAction)
-                .disabled(item == nil || !ShortcutIdentity.safeLabel(purpose, limit: 64))
             }
+            .keyboardShortcut(.defaultAction)
+            .disabled(item == nil || !ShortcutIdentity.safeLabel(purpose, limit: 64))
         }
-        .desktopUIFont(.body)
-        .padding(20)
-        .frame(width: 480)
-        .fixedSize(horizontal: false, vertical: true)
-        .environment(\.desktopTypography, DesktopTypography(ui: size))
-        .desktopColors()
     }
 }

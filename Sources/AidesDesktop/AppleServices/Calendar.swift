@@ -1,5 +1,4 @@
 import AidesCore
-import AppKit
 import Foundation
 
 @MainActor
@@ -89,104 +88,18 @@ final class AppleCalendarAdapter: AppleServiceAdapter {
     }
 }
 
-/// A paired Mac may not have a key window. Present an independent native panel
-/// and suspend only this request, never AppKit's event loop.
+
 @MainActor
-private final class CalendarPanel: NSObject, CalendarSourcePicker, NSWindowDelegate {
-    private var panel: NSPanel?
-    private var menu: NSPopUpButton?
-    private var reply: CheckedContinuation<Int, any Error>?
-    private var timeout: Task<Void, Never>?
-    private var requestID: UUID?
+private final class CalendarPanel: CalendarSourcePicker {
+    private let picker = SourceListPanel()
 
     func choose(_ options: [String], writeOnly: Bool, expires: Date) async throws -> Int {
-        guard reply == nil, !options.isEmpty else { throw AppleFailure.busy }
-        guard expires > .now else { throw AppleFailure.timeout }
-        let id = UUID()
-        return try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            return try await withCheckedThrowingContinuation { continuation in
-                reply = continuation
-                requestID = id
-                present(options, writeOnly: writeOnly)
-                timeout = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(max(0, expires.timeIntervalSinceNow)))
-                    guard !Task.isCancelled, self?.requestID == id else { return }
-                    self?.finish(.failure(AppleFailure.timeout))
-                }
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                if self?.requestID == id { self?.cancel() }
-            }
-        }
-    }
-
-    private func present(_ options: [String], writeOnly: Bool) {
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 446, height: 164),
-                            styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        panel.title = L10n.lookup("Choose a calendar")
-        panel.isReleasedWhenClosed = false
-        panel.delegate = self
-        let message = NSTextField(wrappingLabelWithString: writeOnly
+        let list = SourceList(title: L10n.lookup("Choose a calendar"), explanation: writeOnly
             ? L10n.lookup("macOS chooses the calendar. Aides can add events but cannot read them back.")
-            : L10n.lookup("Only this account and calendar will be available for the selected actions."))
-        let menu = NSPopUpButton()
-        menu.setAccessibilityLabel(panel.title)
-        for label in options {
-            // addItems(withTitles:) coalesces duplicate titles.
-            menu.menu?.addItem(NSMenuItem(title: label, action: nil, keyEquivalent: ""))
-        }
-        menu.selectItem(at: 0)
-        menu.isEnabled = !writeOnly
-        let cancel = NSButton(title: L10n.lookup("Cancel"), target: self, action: #selector(dismiss))
-        cancel.keyEquivalent = "\u{1b}"
-        let confirm = NSButton(title: L10n.lookup("Use this calendar"), target: self, action: #selector(accept))
-        confirm.keyEquivalent = "\r"
-        let buttons = NSStackView(views: [cancel, confirm])
-        buttons.orientation = .horizontal
-        let layout = NSStackView(views: [message, menu, buttons])
-        layout.orientation = .vertical
-        layout.alignment = .trailing
-        layout.spacing = 14
-        layout.translatesAutoresizingMaskIntoConstraints = false
-        let content = NSView()
-        panel.contentView = content
-        content.addSubview(layout)
-        menu.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        message.preferredMaxLayoutWidth = 406
-        NSLayoutConstraint.activate([
-            layout.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
-            layout.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
-            layout.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
-            menu.widthAnchor.constraint(equalTo: layout.widthAnchor),
-            message.widthAnchor.constraint(equalTo: layout.widthAnchor)
-        ])
-        self.menu = menu
-        self.panel = panel
-        panel.center()
-        NSApp.activate()
-        panel.makeKeyAndOrderFront(nil)
+            : L10n.lookup("Only this account and calendar will be available for the selected actions."),
+            options: options, confirm: L10n.lookup("Use this calendar"), locked: writeOnly)
+        return try await picker.present(list, expires: expires)
     }
 
-    @objc private func accept() {
-        guard let menu, menu.indexOfSelectedItem >= 0 else { return }
-        finish(.success(menu.indexOfSelectedItem))
-    }
-    @objc private func dismiss() { cancel() }
-    func windowWillClose(_ notification: Notification) { cancel() }
-    func cancel() { finish(.failure(AppleFailure.cancelled)) }
-
-    private func finish(_ result: Result<Int, any Error>) {
-        guard let reply else { return }
-        self.reply = nil
-        requestID = nil
-        timeout?.cancel()
-        timeout = nil
-        panel?.delegate = nil
-        panel?.orderOut(nil)
-        panel = nil
-        menu = nil
-        reply.resume(with: result)
-    }
+    func cancel() { picker.cancel() }
 }
