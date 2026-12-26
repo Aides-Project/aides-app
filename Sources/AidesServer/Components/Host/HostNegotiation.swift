@@ -26,6 +26,9 @@ extension InstalledComponent {
                 if HostCapability.isEcosystemProfile(profile) {
                     required[HostCapability.ecosystemServices] = .int(HostCapability.ecosystemVersion)
                 }
+                if HostCapability.isGroupProfile(profile) {
+                    required[HostCapability.serviceGroups] = .int(HostCapability.version)
+                }
                 // An older View short-circuits the empty query on the first
                 // page and has no way to consume a continuation. Keep legacy
                 // OneDrive versions readable with the original service ABI.
