@@ -144,6 +144,7 @@ struct ChatProjectEditProposal: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .preference(key: SettingsDraftKey.self, value: !files.isEmpty)
         .onDisappear {
             workspace.discardResource(creation)
             for file in files { workspace.discardResource(file.resource) }

@@ -7,6 +7,7 @@ struct ChatProjectEditReview: View {
     let undoable: Bool
     let decide: (ProjectEditDecision) -> Void
     let reverse: () -> Void
+    var context: ProjectEditContext? = nil
     @ViewState private var selection = ProjectEditSelection()
     @ViewState private var confirming: ProjectEditDecision?
     @ViewState private var expanded: ProjectEditItem?
@@ -24,40 +25,44 @@ struct ChatProjectEditReview: View {
     }
 
     var body: some View {
+        let ready = diffs.count == plan.items.filter { $0.status != .unavailable }.count
         VStack(alignment: .leading, spacing: 10) {
-            Text(L10n.text("Execution device · \(device)")).fontWeight(.medium)
-            if let original = plan.undoOf {
-                Text(L10n.text("Undo of \(original.uuidString.prefix(8)). Only verified changes are considered."))
-            }
-            if reviewing {
-                Text(L10n.text("Decide by \(formatted(plan.expires)). Unchecked files will be rejected."))
-            }
-            Text(L10n.text("Recovery ends \(formatted(plan.recoveryExpires))."))
-                .foregroundStyle(.secondary)
-            if diffs.count == plan.items.filter({ $0.status != .unavailable }).count {
-                Text(total).desktopUIFont(.headline)
-                if diffs.values.contains(where: \.replacedRange) {
-                    Text(L10n.text("Large changes count the entire range between matching ends as replaced."))
-                }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    context
+                    Text(L10n.text("Execution device · \(device)")).fontWeight(.medium)
+                    if let original = plan.undoOf {
+                        Text(L10n.text("Undo of \(original.uuidString.prefix(8)). Only verified changes are considered."))
+                    }
+                    if reviewing {
+                        Text(L10n.text("Decide by \(formatted(plan.expires)). Unchecked files will be rejected."))
+                    }
+                    Text(L10n.text("Recovery ends \(formatted(plan.recoveryExpires))."))
+                        .foregroundStyle(.secondary)
+                    if ready {
+                        Text(total).desktopUIFont(.headline)
+                        if diffs.values.contains(where: \.replacedRange) {
+                            Text(L10n.text("Large changes count the entire range between matching ends as replaced."))
+                        }
                         ForEach(plan.items) { item in
                             Divider()
                             row(item)
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(2)
+                    } else { ProgressView().frame(maxWidth: .infinity) }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(2)
+            }
+            if ready, reviewing {
+                Divider()
+                ViewThatFits(in: .horizontal) {
+                    HStack { selectionActions; Spacer(); reviewButton }
+                    VStack(alignment: .trailing, spacing: 6) {
+                        HStack { selectionActions }
+                        reviewButton
+                    }.frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                if reviewing {
-                    ViewThatFits(in: .horizontal) {
-                        HStack { actions }
-                        VStack(alignment: .leading) { actions }
-                    }
-                } else if undoable {
-                    Button(L10n.text("Review undo…"), action: reverse)
-                        .accessibilityIdentifier("project-edits-undo")
-                }
-            } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if ready, undoable {
+                Button(L10n.text("Review undo…"), action: reverse)
+                    .accessibilityIdentifier("project-edits-undo")
             }
         }
         .task(id: plan.id) {
@@ -75,14 +80,14 @@ struct ChatProjectEditReview: View {
             if let diff = diffs[item.id] {
                 ProjectEditDifference(item: item, diff: diff)
                     .background(Color(nsColor: .windowBackgroundColor))
-                    .presentationSizing(.fitted)
+                    .managementSheetSize()
             }
         }
         .sheet(isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })) {
             if let confirming {
                 confirmation(confirming)
                     .background(Color(nsColor: .windowBackgroundColor))
-                    .presentationSizing(.fitted)
+                    .reviewSheetSize(width: 600, height: 500)
             }
         }
     }
@@ -91,10 +96,12 @@ struct ChatProjectEditReview: View {
         date.formatted(.dateTime.month().day().hour().minute().second().locale(L10n.locale))
     }
 
-    @ViewBuilder private var actions: some View {
+    @ViewBuilder private var selectionActions: some View {
         Button(L10n.text("Select all")) { selection.all(in: plan, accepted: true) }
         Button(L10n.text("Clear selection")) { selection.all(in: plan, accepted: false) }
-        Spacer(minLength: 4)
+    }
+
+    private var reviewButton: some View {
         Button(selection.ids.isEmpty ? L10n.text("Reject all…") : L10n.text("Review selected · \(selection.ids.count)…")) {
             confirming = selection.decision(for: plan, at: .now)
         }.accessibilityIdentifier("project-edits-review-selection")
@@ -142,13 +149,17 @@ struct ChatProjectEditReview: View {
 
     private func confirmation(_ bound: ProjectEditDecision) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.text("Confirm file decisions")).desktopUIFont(.headline)
-            Text(L10n.text("Execution device · \(device)"))
-            if !bound.selected.isEmpty {
-                Text(L10n.text("Files are applied one at a time. A failure can leave earlier changes in place. Deletions go to protected recovery."))
-            }
+            DesktopSectionHeader(L10n.text("Confirm file decisions"))
+            Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let scope = context?.scope { Text(verbatim: scope).foregroundStyle(.secondary) }
+                    Text(L10n.text("Execution device · \(device)"))
+                    if !bound.selected.isEmpty {
+                        Text(L10n.text("Files are applied one at a time. A failure can leave earlier changes in place. Deletions go to protected recovery."))
+                            .foregroundStyle(DesktopWarning())
+                    }
+                    Divider()
                     ForEach(pending) { item in
                         let accepted = bound.selected.contains(item.id)
                         Label((accepted ? L10n.text("Apply") : L10n.text("Reject")) + " · " + item.operation,
@@ -156,9 +167,10 @@ struct ChatProjectEditReview: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack {
-                Button(L10n.text("Cancel")) { confirming = nil }.keyboardShortcut(.cancelAction)
-                Spacer()
+            Divider()
+            SettingsActions(alignment: .trailing) {
+                Button(L10n.text("Cancel"), role: .cancel) { confirming = nil }.keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("project-edits-cancel-confirmation")
                 Button(role: .destructive) {
                     guard confirming == bound, selection.decision(for: plan, at: .now) == bound else { return }
                     confirming = nil
@@ -169,7 +181,7 @@ struct ChatProjectEditReview: View {
                 }
                 .accessibilityIdentifier("project-edits-confirm")
             }
-        }.desktopUIFont(.body).padding(20).frame(width: 460, height: 380).privacySensitive()
+        }.desktopUIFont(.body).padding(16).privacySensitive()
     }
 }
 
@@ -245,55 +257,61 @@ private struct ProjectEditDifference: View {
         let range = min(page * size, count)..<min((page + 1) * size, count)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(item.operation).desktopUIFont(.headline)
+                DesktopSectionHeader(L10n.text("Read-only"))
                 Spacer()
-                Button(L10n.text("Copy full diff")) {
-                    let text = diff.copyText(from: item.before == nil ? nil : item.name,
-                                             to: item.after == nil ? nil : item.destination ?? item.name)
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                }
                 Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("project-edits-close-diff")
             }
-            DisclosureGroup(L10n.text("Content digests · SHA-256")) {
-                Text(verbatim: (item.beforeDigest ?? "—") + " → " + (item.afterDigest ?? "—"))
-                    .desktopCodeFont().textSelection(.enabled)
-            }
-            HStack {
-                Toggle(L10n.text("Show all lines"), isOn: $complete).toggleStyle(.checkbox)
-                    .onChange(of: complete) { page = 0 }
-                Spacer()
-                if count > size {
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(verbatim: item.operation).desktopUIFont(.headline)
+                    DisclosureGroup(L10n.text("Content digests · SHA-256")) {
+                        Text(verbatim: (item.beforeDigest ?? "—") + " → " + (item.afterDigest ?? "—"))
+                            .desktopCodeFont().textSelection(.enabled)
+                    }
+                    SettingsActions {
+                        Toggle(L10n.text("Show all lines"), isOn: $complete).toggleStyle(.checkbox)
+                            .onChange(of: complete) { page = 0 }
+                        Button(L10n.text("Copy full diff")) {
+                            let text = diff.copyText(from: item.before == nil ? nil : item.name,
+                                                     to: item.after == nil ? nil : item.destination ?? item.name)
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                        }
+                    }
+                    Text(L10n.text("Old · New · Change · Text · Line ending")).foregroundStyle(.secondary)
+                    ScrollView(.horizontal) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            if diff.rows.isEmpty {
+                                Text(L10n.text("Empty file"))
+                            } else if count == 0 {
+                                Text(L10n.text("Identical contents."))
+                            }
+                            ForEach(range, id: \.self) { i in
+                                let index = complete ? i : context[i]
+                                if !complete {
+                                    let gap = index - (i == 0 ? 0 : context[i - 1] + 1)
+                                    if gap > 0 { folded(gap) }
+                                }
+                                ProjectEditLine(line: diff.rows[index])
+                                if !complete && i + 1 == count && index + 1 < diff.rows.count {
+                                    folded(diff.rows.count - index - 1)
+                                }
+                            }
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.id(page * 2 + (complete ? 1 : 0))
+            if count > size {
+                HStack {
                     Button(L10n.text("Previous")) { page -= 1 }.disabled(page == 0)
                     Text(verbatim: "\(page + 1) / \((count + size - 1) / size)")
                     Button(L10n.text("Next")) { page += 1 }.disabled(range.upperBound == count)
                 }
             }
-            Text(L10n.text("Old · New · Change · Text · Line ending")).foregroundStyle(.secondary)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1) {
-                    if diff.rows.isEmpty {
-                        Text(L10n.text("Empty file"))
-                    } else if count == 0 {
-                        Text(L10n.text("Identical contents."))
-                    }
-                    ForEach(range, id: \.self) { i in
-                        let index = complete ? i : context[i]
-                        if !complete {
-                            let gap = index - (i == 0 ? 0 : context[i - 1] + 1)
-                            if gap > 0 { folded(gap) }
-                        }
-                        ProjectEditLine(line: diff.rows[index])
-                        if !complete && i + 1 == count && index + 1 < diff.rows.count {
-                            folded(diff.rows.count - index - 1)
-                        }
-                    }
-                }
-            }.id(page * 2 + (complete ? 1 : 0))
         }
-        .privacySensitive().desktopUIFont(.body).padding(20)
-        .frame(minWidth: 440, idealWidth: 870, maxWidth: 1400, minHeight: 350, idealHeight: 610, maxHeight: 1000)
+        .privacySensitive().desktopUIFont(.body).padding(16)
         .onAppear { context = diff.contextIndices() }
     }
 

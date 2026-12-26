@@ -68,7 +68,7 @@ struct ChatProjectEditButton: View {
                           $0.isChatReply && $0.status == .completed && $0.inputMessageID != nil })
             .sheet(item: $opened) { scope in
                 ChatProjectEditSheet(workspace: workspace, scope: scope)
-                    .presentationSizing(.fitted)
+                    .managementSheetSize()
             }
         }
     }
@@ -87,6 +87,25 @@ private struct ChatProjectEditSheet: View {
     @ViewState private var loaded = false
     @ViewState private var active = true
     @ViewState private var generation = 0
+    @ViewState private var dirty = false
+    @ViewState private var blocked = false
+    @ViewState private var pending: Departure?
+
+    private enum Departure: Equatable {
+        case close, select(UUID?)
+    }
+
+    private func leave(_ destination: Departure, discarding: Bool = false) {
+        guard current, !busy, !blocked else { return }
+        if dirty && !discarding { pending = destination; return }
+        pending = nil
+        switch destination {
+        case .close: dismiss()
+        case .select(let id):
+            guard id == nil || plans.contains(where: { $0.id == id && $0.live(at: .now) }) else { return }
+            selected = id
+        }
+    }
 
     private var current: Bool {
         active && scope == EditScope(workspace, chat: scope.chat, reply: scope.run)
@@ -100,45 +119,26 @@ private struct ChatProjectEditSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let context = ProjectEditContext(
+            scope: workspace.state.projects.first { $0.id == scope.project }.map { $0.name + " · " + workspace.workspaceHostLabel },
+            warning: warning, chains: chains)
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(L10n.text("Project file changes")).desktopUIFont(.title3, weight: .semibold)
+                DesktopSectionHeader(L10n.text("Project file changes"))
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
-                Button(L10n.text("Refresh")) { submit(.refresh) }
-                    .disabled(busy).keyboardShortcut("r", modifiers: .command)
-                Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button { submit(.refresh) } label: {
+                    Label(L10n.text("Refresh"), systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                }
+                .disabled(busy).keyboardShortcut("r", modifiers: .command)
+                .help(L10n.text("Refresh")).accessibilityIdentifier("project-edits-reload")
+                Button(L10n.text("Close")) { leave(.close) }.keyboardShortcut(.cancelAction)
+                    .disabled(busy || blocked)
             }
-            if let project = workspace.state.projects.first(where: { $0.id == scope.project }) {
-                Text(verbatim: project.name + " · " + workspace.workspaceHostLabel)
-                    .foregroundStyle(.secondary)
-            }
-            if let warning {
-                Text(warning).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
-            }
+            Divider()
             if current && loaded {
                 if !plans.isEmpty {
-                    if !chains.isEmpty {
-                        DisclosureGroup(L10n.text("Verified file histories · \(chains.count)")) {
-                            ScrollView {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(L10n.text("Only verified consecutive changes are combined. Unproven links appear separately."))
-                                        .foregroundStyle(.secondary)
-                                    ForEach(chains) { chain in
-                                        Text(verbatim: ProjectLineDiff.visible(chain.name) +
-                                             "   +\(chain.additions)  −\(chain.deletions)")
-                                            .desktopCodeFont()
-                                        Text(verbatim: chain.steps.map { String($0.planID.uuidString.prefix(8)) }
-                                                .joined(separator: " → ")).desktopUIFont(.caption)
-                                    }
-                                    if chains.contains(where: \.replacedRange) {
-                                        Text(L10n.text("Large changes count the entire range between matching ends as replaced."))
-                                    }
-                                }.frame(maxWidth: .infinity, alignment: .leading)
-                            }.frame(maxHeight: 135)
-                        }
-                    }
-                    Picker(L10n.text("Review"), selection: $selected) {
+                    Picker(L10n.text("Review"), selection: Binding(get: { selected }, set: { leave(.select($0)) })) {
                         Text(L10n.text("New proposal")).tag(nil as UUID?)
                         ForEach(plans.reversed()) { plan in
                             Text(plan.reviewTitle).tag(Optional(plan.id))
@@ -148,23 +148,26 @@ private struct ChatProjectEditSheet: View {
                 if let plan = plans.first(where: { $0.id == selected }) {
                     ChatProjectEditReview(plan: plan, device: workspace.deviceLabel(plan.device),
                         undoable: canUndo(plan), decide: { submit(.decision($0)) },
-                        reverse: { submit(.reverse(plan.id)) })
+                        reverse: { submit(.reverse(plan.id)) }, context: context)
                         .id(generation.description + plan.id.uuidString)
                         .disabled(busy)
                 } else {
                     ScrollView {
-                        ChatProjectEditProposal(workspace: workspace, project: scope.project, area: scope.area,
-                            run: scope.run, binding: scope.binding, device: scope.device,
-                            drafts: drafts, preview: { submit(.prepare($0)) })
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(2)
+                        VStack(alignment: .leading, spacing: 12) {
+                            context
+                            ChatProjectEditProposal(workspace: workspace, project: scope.project, area: scope.area,
+                                run: scope.run, binding: scope.binding, device: scope.device,
+                                drafts: drafts, preview: { submit(.prepare($0)) })
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(2)
                     }.disabled(busy)
                 }
             } else {
-                Spacer()
+                ScrollView { context }
             }
         }
-        .privacySensitive().desktopUIFont(.body).padding(20)
-        .frame(minWidth: 440, idealWidth: 740, maxWidth: 1200, minHeight: 350, idealHeight: 580, maxHeight: 960)
+        .privacySensitive().desktopUIFont(.body).buttonStyle(.desktopFlat).padding(16)
+        .preference(key: SettingsBusyKey.self, value: busy)
+        .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $pending) { leave($0, discarding: true) }
         .onAppear { submit(.refresh) }
         .onChange(of: current, initial: true) { _, live in
             if !live { clear(); dismiss() }
@@ -183,8 +186,7 @@ private struct ChatProjectEditSheet: View {
                     if history.plans != plans { await apply(history, selecting: selected, prior: prior) }
                 } catch {
                     guard current, !busy, prior == generation, !Task.isCancelled else { continue }
-                    clear()
-                    warning = L10n.text("Could not verify project receipts. Refresh before taking further action.")
+                    invalidateReceipts()
                 }
             }
         }
@@ -211,6 +213,15 @@ private struct ChatProjectEditSheet: View {
         }.map(\.id))
         return plan.undoOf == nil && plan.sequence == 2 &&
             plan.items.contains { $0.status == .verified && !consumed.contains($0.id) }
+    }
+
+    private func invalidateReceipts() {
+        // A transient read failure must remove sensitive receipts, but must
+        // not unmount the unsent proposal editor while its scope is valid.
+        let editing = current && loaded && selected == nil && dirty
+        clear()
+        loaded = editing
+        warning = L10n.text("Could not verify project receipts. Refresh before taking further action.")
     }
 
     private func clear() {
@@ -289,8 +300,7 @@ private struct ChatProjectEditSheet: View {
             guard current else { return }
             await apply(history, selecting: target)
         } catch {
-            clear()
-            warning = L10n.text("Could not verify project receipts. Refresh before taking further action.")
+            invalidateReceipts()
         }
     }
 
@@ -309,6 +319,35 @@ private struct ChatProjectEditSheet: View {
         }
         loaded = true
         if prior == nil || previous != plans.first(where: { $0.id == selected }) { generation += 1 }
+    }
+}
+
+struct ProjectEditContext: View {
+    let scope: String?
+    let warning: String?
+    let chains: [ProjectEditChain]
+
+    var body: some View {
+        if let scope { Text(verbatim: scope).foregroundStyle(.secondary) }
+        if let warning { Text(warning).foregroundStyle(DesktopWarning()) }
+        if !chains.isEmpty {
+            DisclosureGroup(L10n.text("Verified file histories · \(chains.count)")) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L10n.text("Only verified consecutive changes are combined. Unproven links appear separately."))
+                        .foregroundStyle(.secondary)
+                    ForEach(chains) { chain in
+                        Text(verbatim: ProjectLineDiff.visible(chain.name) +
+                             "   +\(chain.additions)  −\(chain.deletions)")
+                            .desktopCodeFont()
+                        Text(verbatim: chain.steps.map { String($0.planID.uuidString.prefix(8)) }
+                                .joined(separator: " → ")).desktopUIFont(.caption)
+                    }
+                    if chains.contains(where: \.replacedRange) {
+                        Text(L10n.text("Large changes count the entire range between matching ends as replaced."))
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 }
 
