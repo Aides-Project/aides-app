@@ -31,8 +31,9 @@ struct OAuthTableRequest: Sendable {
             return text
         }
         let address = try endpoint.url(segments:segments).absoluteString
-        guard ![profile.authorizationURL,profile.tokenURL,profile.revocationURL,
-                profile.origin + profile.identityPath].contains(address) else { throw ComponentAdapterError.denied }
+        guard address != profile.revocationURL,
+              ![profile.authorizationURL,profile.tokenURL,profile.origin + profile.identityPath].contains(address)
+        else { throw ComponentAdapterError.denied }
 
         var query = [URLQueryItem]()
         var data = [String:CJ]()

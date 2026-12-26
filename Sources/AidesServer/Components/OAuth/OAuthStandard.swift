@@ -26,6 +26,9 @@ struct OAuthStandardService: Sendable {
             switch profile.id {
             case "dropbox": return try await EcoN09.identity(proof)
             case "linear": return try await EcoN07.identity(proof)
+            case "zoom":
+                guard proof.response["api_url"] == nil || proof.response["api_url"] == .string(profile.origin)
+                else { throw ComponentAdapterError.denied }
             default: break
             }
         }
@@ -33,6 +36,7 @@ struct OAuthStandardService: Sendable {
         let response = try await proof.transport.send(endpoint,url:endpoint.url(),method:"GET",
             headers:["Authorization":"Bearer " + proof.access,"Accept":"application/json"],
             limit:65_536,timeout:15,beforeWrite:proof.check)
+        if profile.native { try await proof.check() }
         guard response.status == 200 else {
             if [401,403].contains(response.status) { throw ComponentAdapterError.denied }
             throw ComponentAdapterError.unavailable
@@ -45,6 +49,21 @@ struct OAuthStandardService: Sendable {
               let subject = fields[index].value.stringValue,
               (try? HostAccount.validate(subject,limit:512)) != nil
         else { throw ComponentAdapterError.denied }
+        if profile.native {
+            switch profile.id {
+            case "airtable":
+                guard subject.wholeMatch(of:/usr[A-Za-z0-9]{14}/) != nil,
+                      let scopes = body["scopes"]?.arrayValue, scopes.count == proof.requested.count,
+                      Set(scopes.compactMap(\.stringValue)) == proof.requested
+                else { throw ComponentAdapterError.denied }
+            case "zoom":
+                guard body["status"] == .string("active"), let tenant = body["account_id"]?.stringValue,
+                      tenant.wholeMatch(of:/[A-Za-z0-9_-]{1,128}/) != nil,
+                      subject.wholeMatch(of:/[A-Za-z0-9_-]{1,128}/) != nil else { throw ComponentAdapterError.denied }
+                return tenant + ":" + subject
+            default: break
+            }
+        }
         return subject
     }
 

@@ -5,7 +5,11 @@ extension OAuthServiceProfile {
     /// Reject an unexpected issuer as well as mismatched state. The issuer
     /// itself remains pinned in the signed identity and registration digest.
     var callbackIssuer: String? {
-        native && ["linear","dropbox","todoist"].contains(id) ? nil : issuer
+        native && ["linear","dropbox","todoist","airtable","zoom"].contains(id) ? nil : issuer
+    }
+
+    var fixedCallbackPort: Int? {
+        native && id == "airtable" ? 43827 : nil
     }
 
     /// Narrow exceptions for signed native clients. The signature alone cannot
@@ -16,6 +20,24 @@ extension OAuthServiceProfile {
         let allowed: [String:String]
         let denied = ComponentAdapterError.denied
         switch id {
+        case "airtable":
+            guard component == id, issuer == "https://airtable.com", origin == "https://api.airtable.com",
+                  authorizationURL == issuer + "/oauth2/v1/authorize", tokenURL == issuer + "/oauth2/v1/token",
+                  revocationURL == nil, apiRoot == "/v0", identityPath == "/v0/meta/whoami",
+                  identityField == "id", refreshPolicy == .rotate,
+                  actions.allSatisfy({ $0.scopes.contains("schema") }) else { throw denied }
+            allowed = ["schema":"schema.bases:read","read":"data.records:read","write":"data.records:write"]
+        case "zoom":
+            guard component == id, issuer == "https://zoom.us", origin == "https://api.zoom.us",
+                  authorizationURL == issuer + "/oauth/authorize", tokenURL == issuer + "/oauth/token",
+                  revocationURL == issuer + "/oauth/revoke", apiRoot == "/v2",
+                  identityPath == "/v2/users/me", identityField == "id", refreshPolicy == .rotate,
+                  actions.allSatisfy({ $0.scopes.contains("identity") && $0.uses == ["display"] }) else { throw denied }
+            allowed = ["identity":"user:read:user","list":"meeting:read:list_meetings",
+                       "read":"meeting:read:meeting","create":"meeting:write:meeting",
+                       "update":"meeting:update:meeting","cancel":"meeting:delete:meeting",
+                       "summary":"meeting:read:summary","recordings":"cloud_recording:read:list_recording_files",
+                       "transcript":"cloud_recording:read:meeting_transcript"]
         case "linear":
             guard component == id, issuer == "https://linear.app", origin == "https://api.linear.app",
                   authorizationURL == issuer + "/oauth/authorize", tokenURL == origin + "/oauth/token",
