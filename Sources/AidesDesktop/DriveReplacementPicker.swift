@@ -21,7 +21,7 @@ struct DriveReplacementPicker: View {
         VStack(alignment:.leading,spacing:6) {
             if targets.isEmpty {
                 Text(L10n.text("No files on this page can be replaced."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             } else {
                 DesktopPicker(L10n.text("Select a file to replace…"), selection: selectedTarget,
                               options: targets.map { DesktopOption<Target?>($0, $0.name, detail: $0.id + " · " + $0.version) },
@@ -32,7 +32,7 @@ struct DriveReplacementPicker: View {
                     Text(verbatim:item.id + " · " + item.version)
                         .desktopUIFont(.caption).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                     Text(L10n.text("Review the local file with this exact name before replacing it."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 } else if !state.text("replaceid").isEmpty {
                     Text(L10n.text("The destination changed. Select the current file again."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopWarning())

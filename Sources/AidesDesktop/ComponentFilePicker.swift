@@ -102,7 +102,7 @@ struct ComponentFilePicker: View {
 
     @ViewBuilder private var metricPicker: some View {
         Text(L10n.text("Share one numeric cell with this widget. If the file changes, choose it again and save the widget again."))
-            .desktopUIFont(.caption).foregroundStyle(.secondary)
+            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         if local {
             Button(L10n.text("Choose XLSX workbook…")) { choose("source", folder: false) }
         }
@@ -120,7 +120,7 @@ struct ComponentFilePicker: View {
             }
             if !cell.isValid {
                 Text(L10n.text("Enter the exact worksheet name and one uppercase cell address."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             if !local {
                 remoteButton(L10n.text("Choose XLSX workbook…"),role:"source",folder:false,actions:["metric"],metric:cell)
@@ -160,7 +160,7 @@ struct ComponentFilePicker: View {
         selection("source")
         if logs {
             Text(L10n.text("Log access is read-only. A folder also allows listing its files. Select a single file for the widget."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if choices.roles.contains("source") {
                 Text(choices.actions.sorted().map(ResourceNotice.action).joined(separator: " · "))
                     .desktopUIFont(.caption)
@@ -169,7 +169,7 @@ struct ComponentFilePicker: View {
             let actions = attachmentOperations == nil && storageRoles == nil ? ["list","read","transfer","update","move","delete"] : ["list","read"]
             if !local {
                 Text(L10n.text("Choose access before selecting a new source."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             ForEach(actions, id: \.self) { action in
                 Toggle(ResourceNotice.action(action), isOn: Binding(get: { choices.actions.contains(action) }, set: {

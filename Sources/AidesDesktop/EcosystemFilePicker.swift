@@ -158,21 +158,21 @@ struct EcosystemFilePicker: View {
                 .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
             if scope?.product.agent == true {
                 Text(L10n.text("This grant is for the separate Agent project. Approved Agent actions use Google Workspace MCP."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             if let selected = draft.value.strings("resources").first {
                 Text(verbatim:selected).textSelection(.enabled).desktopUIFont(.callout)
                 if let pick = draft.ecosystemFile, pick.scope == scope, pick.id == selected {
                     Text(pick.editable ? L10n.text("Google allows edits to this file.") :
                         L10n.text("This file is read-only. Select a read operation or choose another file."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 } else {
                     Text(L10n.text("Choose the file again to verify access before saving."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 }
             } else if scope?.product.agent == false && account.strings("serviceOperations").contains("create") {
                 Text(L10n.text("To create new files only, leave the file empty and select only Create."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             SettingsActions {
                 if request != nil {

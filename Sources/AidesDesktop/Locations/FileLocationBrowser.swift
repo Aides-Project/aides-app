@@ -52,7 +52,7 @@ struct FileLocationBrowser: View {
                 if model.editing == .mkdir { editName }
                 else { toolbar }
                 if location.provider == .googledrive {
-                    Text(L10n.text("Only authorized files are shown.")).desktopUIFont(.caption).foregroundStyle(.secondary)
+                    Text(L10n.text("Only authorized files are shown.")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
                 if directory.partial {
                     Label(L10n.text("Some results are incomplete."),systemImage:"exclamationmark.triangle")
@@ -108,7 +108,7 @@ struct FileLocationBrowser: View {
     private var toolbar: some View {
         HStack(spacing:6) {
             HStack {
-                Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(systemName:"magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                 TextField(L10n.text("Search this folder"),text:$model.search)
                     .focused($searching)
                     .onSubmit { model.browse() }
@@ -135,7 +135,7 @@ struct FileLocationBrowser: View {
         return ScrollView {
             LazyVStack(alignment:.leading,spacing:3) {
                 if !model.busy && items.isEmpty && !directory.partial {
-                    Text(emptyMessage).foregroundStyle(.secondary).padding(.vertical,10)
+                    Text(emptyMessage).foregroundStyle(DesktopSecondary()).padding(.vertical,10)
                 }
                 ForEach(items) { item in
                     let isFolder = item.kind == "folder"
@@ -200,7 +200,7 @@ struct FileLocationBrowser: View {
         VStack(alignment:.leading,spacing:12) {
             Text(verbatim:item.name).desktopUIFont(.title3,weight:.semibold)
                 .textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-            Text(verbatim:LocationText.metadata(item)).foregroundStyle(.secondary)
+            Text(verbatim:LocationText.metadata(item)).foregroundStyle(DesktopSecondary())
             if let issue = LocationText.issue(item) { Text(issue).desktopUIFont(.callout) }
             if model.editing == .rename {
                 editName
@@ -252,12 +252,12 @@ struct FileLocationBrowser: View {
                     }
                     if location.provider == .googledrive && item.size == nil && item.kind == "file" {
                         Text(L10n.text("Check export options for authorized documents in the Google Drive view."))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                 }
                 if item.actions.isDisjoint(with:[.preview,.open,.grapher,.download]) && item.kind != "folder" {
                     Text(L10n.text("Preview is unavailable for this file or access level."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
             }
         }.padding(2)

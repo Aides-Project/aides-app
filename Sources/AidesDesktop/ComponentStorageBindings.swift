@@ -211,13 +211,13 @@ struct ComponentStorageResources: View {
                         if draft.revertResourceEdit(to: old), previous.remote.isEmpty { files = previous }
                     })
                     Text(L10n.text("Use one case-sensitive ID pair. The drive root is excluded. Changing folders clears previous permissions."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     if !profile.acceptsResources(draft.value.strings("resources")) {
                         Text(L10n.text("Enter the drive ID and folder item ID separated by a single slash."))
                             .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                     }
                     Text(L10n.text("For another folder, add a separate binding. Check the account and both IDs before granting access."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     if profile.fileRoles(account).contains("source") {
                         Text(L10n.text("Uploads create new files only. A name conflict stops the upload."))
                             .desktopUIFont(.callout)
@@ -229,6 +229,6 @@ struct ComponentStorageResources: View {
             }
         }
         Text(L10n.text("Changing accounts clears operation, file and cloud approval choices for this binding."))
-            .desktopUIFont(.caption).foregroundStyle(.secondary)
+            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
     }
 }

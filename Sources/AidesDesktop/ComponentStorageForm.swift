@@ -66,7 +66,7 @@ struct ComponentStorageForm: View {
             if profile == .webdav {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L10n.text("Use a revocable app password restricted to this folder. Test the connection to verify access to the root."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
                     DesktopEditableField(L10n.text("App-specific password"), text: $secret, secure: true)
                         .disabled(reservedEndpoint || (replacing == nil && !profile.accepts(draft)))
                     if !secret.isEmpty && !ManualConnectionPolicy.validSecret(secret, declaration:"webdav", subject:draft.subject.trimmed) {
@@ -114,13 +114,13 @@ struct ComponentStorageForm: View {
         }
         if verifiesIdentity {
             Text(L10n.text("Aides will verify your Microsoft account after sign-in."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         } else if oauthScopes.contains(profile.required) {
             VStack(alignment: .leading, spacing: 6) {
                 DesktopEditableField(L10n.text("Microsoft tenant ID and user ID"), text: $draft.subject,
                                      placeholder: "tenant-uuid:user-id")
                 Text(L10n.text("Enter the lowercase tenant UUID, a colon and the Graph user ID. Sign in with that same account."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
         }
     }

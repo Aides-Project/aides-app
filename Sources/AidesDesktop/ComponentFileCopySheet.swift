@@ -24,7 +24,7 @@ struct ComponentFileCopySheet: View {
                         SettingsDetail(L10n.text("Source"), value: source)
                         Text(verbatim:item.name).desktopUIFont(.headline)
                         Text(verbatim:"\(item.size) B · SHA-256\n" + item.digest)
-                            .desktopCodeFont().textSelection(.enabled).foregroundStyle(.secondary)
+                            .desktopCodeFont().textSelection(.enabled).foregroundStyle(DesktopSecondary())
                         Divider()
                         SettingsDetail(L10n.text("Destination"), value: receiver)
                         if let destination {
@@ -37,7 +37,7 @@ struct ComponentFileCopySheet: View {
                             Button(L10n.text("Choose destination folder…")) { choose() }
                                 .disabled(panel != nil)
                             Text(L10n.text("The original stays on the host. Existing files cannot be replaced."))
-                                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         }
                         if saving {
                             ProgressView(value:progress).accessibilityLabel(L10n.text("Receiving file"))

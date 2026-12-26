@@ -20,7 +20,7 @@ struct FileCopyButton: View {
             }
         } else if source.status == .available, source.actions.contains(.read), item.kind == "file",
                   (item.size ?? 0) > FileCopyPlan.maximumBytes {
-            Text(L10n.text("Copies support files up to 192 KiB.")).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(L10n.text("Copies support files up to 192 KiB.")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
     }
 }
@@ -107,7 +107,7 @@ private struct FileCopySheet: View {
                             Button(L10n.text("Retry")) { refresh = UUID() }
                         }
                     } else if let reply, let id = reply.id {
-                        Text(verbatim:String(id.uuidString.prefix(8))).desktopUIFont(.caption).foregroundStyle(.secondary)
+                        Text(verbatim:String(id.uuidString.prefix(8))).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                         if let review = reply.review { FileCopySummary(workspace:workspace,review:review) }
                         else { Text(FileCopyMessage.text(reply.status)) }
                         if reply.status.running {
@@ -205,7 +205,7 @@ private struct FileCopySheet: View {
                     VStack(alignment:.leading) {
                         Text(verbatim:workspace.copyLabel(location,saving:true))
                         Text(L10n.text("OneDrive uploads require a nonempty file.")).desktopUIFont(.caption)
-                    }.foregroundStyle(.secondary)
+                    }.foregroundStyle(DesktopSecondary())
                 }
             }
         }
@@ -373,7 +373,7 @@ struct FileCopySummary: View {
             Text(verbatim:workspace.copyLabel(review.target,saving:true))
             Text(verbatim:review.destination + " › " + review.name)
             Text(L10n.text("The workspace host will transfer this file once. The original stays in place. A name conflict stops the copy."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
     }
 }

@@ -94,7 +94,7 @@ struct NextcloudResourcePicker: View {
             if files {
                 Text(ccText("Changing the root clears local file access. To save a copy, choose an output folder and allow file listing, download, save and storage.",
                             "更换根目录会清除本地文件授权。如需另存副本，请选择输出文件夹，并允许列出文件、下载、保存和存储。"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 Text(verbatim: parent).desktopUIFont(.body).textSelection(.enabled)
             }
             SettingsActions {
@@ -123,7 +123,7 @@ struct NextcloudResourcePicker: View {
             if let page {
                 if page.isEmpty {
                     Text(files ? ccText("No subfolders", "没有子文件夹") :
-                            ccText("No readable collections", "没有可读取的集合")).foregroundStyle(.secondary)
+                            ccText("No readable collections", "没有可读取的集合")).foregroundStyle(DesktopSecondary())
                 }
                 LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(page) { choice in

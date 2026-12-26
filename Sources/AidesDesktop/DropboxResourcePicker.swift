@@ -61,7 +61,7 @@ struct DropboxResourcePicker: View {
                     .foregroundStyle(DesktopWarning())
             } else {
                 Text(L10n.text("Choose a private top-level folder in the space authorized for Aides. Files and shared folders are omitted."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 if let id = draft.value.strings("resources").first?.split(separator:"/").last {
                     Label { Text(verbatim:[selectedName,String(id)].compactMap { $0 }.joined(separator:" · ")) }
                     icon: { Image(systemName:"folder") }
@@ -74,7 +74,7 @@ struct DropboxResourcePicker: View {
                 } else if let candidate {
                     Text(verbatim:candidate.name).desktopUIFont(.headline)
                     Text(L10n.text("Changing folders clears previous operations and file permissions."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     SettingsActions {
                         Button(L10n.text("Cancel")) { self.candidate = nil }
                         Button(L10n.text("Use this folder")) { request = .select(candidate) }
@@ -110,9 +110,9 @@ struct DropboxResourcePicker: View {
                         .foregroundStyle(DesktopWarning())
                 }
                 Text(L10n.text("New uploads stop on conflict. Replacing a file requires its current version and approval."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 Text(L10n.text("Files can copy between authorized locations. Copies to or from the workspace host require separate output or source access."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
         }
         .privacySensitive()

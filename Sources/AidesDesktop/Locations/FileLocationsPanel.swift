@@ -39,7 +39,7 @@ struct FileLocationsPanel<Organizer: View>: View {
                     })
                 }.id(session).id(binding.fieldID)
             } else {
-                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             }
         }
         .desktopUIFont(.body)
@@ -83,7 +83,7 @@ struct LocationsContent: View {
                                     Image(systemName:"folder").desktopUIFont(.largeTitle)
                                     Text(L10n.text("Select a location to browse its authorized files."))
                                         .multilineTextAlignment(.center)
-                                }.foregroundStyle(.secondary).frame(maxWidth:.infinity,maxHeight:.infinity)
+                                }.foregroundStyle(DesktopSecondary()).frame(maxWidth:.infinity,maxHeight:.infinity)
                             }
                         }
                         .disabled(model.locked)
@@ -152,12 +152,12 @@ struct LocationsContent: View {
             LazyVStack(alignment:.leading,spacing:6) {
                 Text(L10n.text("Locations")).desktopUIFont(.headline)
                 if model.locations.isEmpty && !model.busy {
-                    if model.notice == nil { Text(FileLocationStatus.empty.locationNotice).foregroundStyle(.secondary) }
+                    if model.notice == nil { Text(FileLocationStatus.empty.locationNotice).foregroundStyle(DesktopSecondary()) }
                     Button(L10n.text("Area Settings"),action:configure).buttonStyle(.desktopFlat)
                 }
                 ForEach(LocationSection.sections(model.locations,workspace:workspace)) { group in
                     Label(group.title,systemImage:group.symbol).desktopUIFont(.sidebarGroup,weight:.semibold)
-                        .foregroundStyle(.secondary).padding(.top,8)
+                        .foregroundStyle(DesktopSecondary()).padding(.top,8)
                     ForEach(group.rows) { location in
                         LocationButton(selected:model.location?.id == location.id,icon:"folder",name:location.root,
                                        caption:location.explanation) { model.open(location) }

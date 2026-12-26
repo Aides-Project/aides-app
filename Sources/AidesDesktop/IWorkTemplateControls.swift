@@ -25,7 +25,7 @@ struct IWorkTemplateRows: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: title).desktopUIFont(.headline)
                 if list.rows.isEmpty {
-                    Text(verbatim: copy?.message("ui.no_results") ?? "No results").foregroundStyle(.secondary)
+                    Text(verbatim: copy?.message("ui.no_results") ?? "No results").foregroundStyle(DesktopSecondary())
                 }
                 ForEach(list.rows) { row in
                     let active = row == controls.choice.selected
@@ -43,7 +43,7 @@ struct IWorkTemplateRows: View {
                 }
                 if let next = list.next {
                     Text(verbatim: (copy?.message("ui.template_next") ?? "Next offset") + " · \(next)")
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
             }
         }
@@ -57,7 +57,7 @@ struct IWorkTemplateField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: title).desktopUIFont(.callout, weight: .medium).foregroundStyle(.secondary)
+            Text(verbatim: title).desktopUIFont(.callout, weight: .medium).foregroundStyle(DesktopSecondary())
             if controls.choice.source == controls.source, let row = controls.choice.selected {
                 Label { Text(verbatim: row.title).fixedSize(horizontal: false, vertical: true) }
                     icon: { Image(systemName: "checkmark.circle") }
