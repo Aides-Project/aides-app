@@ -449,6 +449,7 @@ struct ComponentBindingEditor: View {
             guard let selectedAccount, oauthMail.matches(selectedAccount) else { return [] }
             return InboxAccount.authorized(Set(operations.map(\.fieldID)),scopes:selectedAccount.strings("scopes"))
         }
+        if storage == .dropbox, !ComponentStorageProfile.dropbox.acceptsResources(draft.value.strings("resources")) { return [] }
         if storage == .googledrive {
             guard let choice = checkedDriveItem else { return [] }
             let available = ComponentStorageProfile.googledrive.permitted(operations,account:selectedAccount)
@@ -759,7 +760,8 @@ struct ComponentBindingEditor: View {
                             .desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
                 } else if let storage {
-                    ComponentStorageResources(profile:storage,account:selectedAccount,draft:$draft,files:$fileChoices)
+                    ComponentStorageResources(profile:storage,account:selectedAccount,draft:$draft,files:$fileChoices,
+                                              client:client,revision:revision)
                 }
                 if mail != nil || oauthMail != nil || gmail {
                     if let mail { Text(mail.title).desktopUIFont(.headline) }
@@ -1203,6 +1205,7 @@ extension ComponentClient {
         let folder = account.flatMap { account -> String? in
             guard let profile = ComponentStorageProfile.account(account), profile != .webdav else { return nil }
             if profile == .onedrive { return row.strings("resources").joined(separator:", ") }
+            if profile == .dropbox { return row.strings("resources").first?.split(separator:"/").last.map(String.init) }
             return row.strings("resources").first
         }
         return [accountName, folder, names.isEmpty ? nil : names, row["directoryName"]?.stringValue]
