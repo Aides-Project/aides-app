@@ -31,6 +31,8 @@ import Testing
         let size = NSSize(width: width, height: height)
         let scheme: ColorScheme = dark ? .dark : .light
         let root = Timeline(workspace: workspace, id: chat.id, files: draftAttachments)
+            .buttonStyle(.desktopFlat)
+            .menuStyle(.borderlessButton)
             .frame(width: width, height: height)
             .background(DesktopSurface.chat(in: scheme))
             .environment(\.selectionContext, selection)
@@ -86,6 +88,12 @@ import Testing
 
     /// Restrict accessibility navigation to the hosting view of this test.
     func press(_ identifier: String) async throws {
+        try await waitForElement {
+            $0.accessibilityIdentifier?() == identifier && $0.accessibilityPerformPress?() == true
+        }
+    }
+
+    func waitForElement(matching condition: (AnyObject) -> Bool) async throws {
         let app = AXUIElementCreateApplication(getpid())
         var windows: CFTypeRef?
         if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
@@ -98,9 +106,7 @@ import Testing
             var seen = Set<ObjectIdentifier>()
             while let item = pending.popLast(), seen.count < 1_000 {
                 guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
-                if item.accessibilityIdentifier?() == identifier, item.accessibilityPerformPress?() == true {
-                    return true
-                }
+                if condition(item) { return true }
                 pending += (item.accessibilityChildren?() ?? []).map { $0 as AnyObject }
             }
             return false

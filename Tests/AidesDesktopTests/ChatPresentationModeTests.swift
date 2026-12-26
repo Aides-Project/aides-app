@@ -50,8 +50,10 @@ struct ChatPresentationModeTests {
         workspace.state.chats = [chat]
         let fixture = ChatTimelineFixture(workspace: workspace, chat: chat)
         defer { fixture.window.close() }
-        try await fixture.settle { !fixture.find(SelectionTextView.self).isEmpty }
-        try await fixture.settle()
+        try await fixture.waitForElement {
+            $0.accessibilityIdentifier?() == "chat-durable-text"
+                && ($0.accessibilityValue?() as String?) == "Readable summary"
+        }
         #expect(fixture.find(NSTableView.self).isEmpty)
         if let path = ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_EVIDENCE"] {
             try fixture.capture(to: URL(fileURLWithPath: path).appending(path: "rollback-text.png"))
