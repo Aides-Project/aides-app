@@ -39,7 +39,7 @@ struct TranslationSpec: Sendable {
                       ComponentContentText.safe(word,multiline:false), !word.trimmingCharacters(in:.whitespaces).isEmpty,
                       !word.contains("://"), !word.contains("⟦"), !word.contains("⟧")
                 else { throw ComponentAdapterError.invalid }
-                _ = try ContentUse.screen(word)
+                _ = try ContentUse.screen(word, local: true)
             }
         }
         self.source = source
@@ -149,7 +149,7 @@ struct TranslationUnit: Sendable {
               source.filter({ $0 == "`" }).count.isMultiple(of:2) else {
             throw ComponentAdapterError.invalid
         }
-        _ = try ContentUse.screen(source)
+        _ = try ContentUse.screen(source, local: true)
         self.id = id
         self.index = index
         self.source = source
@@ -169,7 +169,7 @@ struct TranslationUnit: Sendable {
 
     func restore(_ candidate: String) -> String? {
         guard candidate.utf8.count <= 32 << 10, ComponentContentText.safe(candidate,multiline:false),
-              !candidate.trimmingCharacters(in:.whitespaces).isEmpty, (try? ContentUse.screen(candidate)) != nil
+              !candidate.trimmingCharacters(in:.whitespaces).isEmpty, (try? ContentUse.screen(candidate, local: true)) != nil
         else { return nil }
         var parts = candidate.split(separator:"⟦",omittingEmptySubsequences:false)[...]
         guard parts.count == tokens.count+1, let head = parts.popFirst() else { return nil }
@@ -185,7 +185,7 @@ struct TranslationUnit: Sendable {
             guard part.hasPrefix(prefix), clean(Substring(tail.trimmingCharacters(in:.whitespaces))) else { return nil }
             restored += tokens[i] + tail
         }
-        guard (try? ContentUse.screen(restored)) != nil else { return nil }
+        guard (try? ContentUse.screen(restored, local: true)) != nil else { return nil }
         return restored
     }
 }

@@ -115,12 +115,12 @@ enum ContentUse {
         }
     }
 
-    static func screen(_ text: String) throws -> String {
+    static func screen(_ text: String, local: Bool = false) throws -> String {
         guard text.utf8.count <= 512 << 10 else { throw ComponentAdapterError.limit }
         let normalized = text.precomposedStringWithCompatibilityMapping
         let secret = #"(?i)(?:\b(?:bearer|basic)\s+\S+|(?:password|passwd|passcode|authorization|cookie|token|api[_ -]?key|secret|signature|sig|验证码|密码)\s*["']?\s*[:=：]|\b(?:otp|verification code|验证码)\s+(?:is\s+)?\d|(?:https?|imaps?)://[^\s/]+@|/Users/|/private/)"#
         guard normalized.range(of: secret, options: .regularExpression) == nil,
-              (try? CloudBoundary.validate(normalized)) != nil else { throw ComponentAdapterError.denied }
+              (try? CloudBoundary.validate(normalized, local: local)) != nil else { throw ComponentAdapterError.denied }
         return text
     }
 

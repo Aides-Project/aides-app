@@ -39,6 +39,20 @@ import Testing
         }
     }
 
+    @Test func screensDecodedLookupQueriesAndTranslationBeforeMasking() throws {
+        let secret = #"{"requests":[{"op":"search_memory","query":"pass\u0077ord=fixture"}]}"#
+        #expect(throws: StorageError.self) { try Lookup.parse(secret) }
+        let spec = try TranslationSpec(.object([
+            "source": .string("en"), "target": .string("de"), "model": .id(UUID()), "destination": .string("cloud"),
+            "selection": .array([.string("t0")]), "tone": .string("neutral"), "maxOutputTokens": .int(128),
+            "text": .string("Passport number: A1234567")
+        ]))
+        #expect(throws: StorageError.self) { try TranslationPlan(spec, result: .null, local: false) }
+        let local = try TranslationPlan(spec, result: .null, local: true)
+        try CloudBoundary.validate(local.context, local: true)
+        #expect(throws: StorageError.self) { try CloudBoundary.validate(local.context, local: false) }
+    }
+
     @Test func excludesRestrictedReferencesFromOtherwiseApprovedMessage() throws {
         let raw = "诊断为合成疾病"
         let base = ModelContext(applicationInstructions: "Answer", currentMessage: .init(role: .user, text: raw))

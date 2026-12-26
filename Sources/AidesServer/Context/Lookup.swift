@@ -56,6 +56,15 @@ struct Lookup: Codable, Sendable {
             guard Set(read.keys) == keys, !keys.contains("handle") || item.handle != nil,
                   !keys.contains("query") || !(item.query ?? "").isEmpty,
                   (item.query ?? "").utf8.count <= 256, (item.handle ?? "").count <= 16 else { throw invalid }
+            // Inspect decoded fields, including JSON escapes, before a lookup
+            // can affect an external search or become a checkpoint dependency.
+            if let query = item.query { try CloudBoundary.validate(query, local: true) }
+            if let filter = item.filter,
+               CloudBoundary.classify(filter.equals ?? "", field: filter.field) == .credential { throw invalid }
+            if let input = item.input {
+                try CloudBoundary.validate(String(decoding: try JSONEncoder.sortedComponent(input), as: UTF8.self),
+                                           local: true)
+            }
             return item
         }
     }
