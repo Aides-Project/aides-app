@@ -229,10 +229,18 @@ extension OperationGateway {
         }
     }
 
+    func workspacePassages(_ doc: LibraryDocument, reader: UUID, in state: ServerState) throws -> [Passage] {
+        let (bound, _) = try policy.indexTarget(doc, in: state, reader: reader, permission: "read")
+        return try ComponentRead(.document(bound), registry: registry, until: .now + .seconds(12)).passages(doc)
+    }
+
     func citation(_ task: UUID, key: String, device: UUID, in state: ServerState) throws -> String {
         let subject = try policy.page(device, in: state)
         return try observed("page_citation", scope: subject, target: task, key: key) {
             switch try resolveCitation(task, key: key, device: device, in: state) {
+            case .workspace:
+                // The route must recheck asynchronous source and device access.
+                throw Denied()
             case let .text(text):
                 return text
             case let .document(doc, location):

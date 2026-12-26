@@ -143,7 +143,8 @@ extension ContextRequest {
         }
         var reference: TaskBasis.Reference?
         if let id = selection?.reference {
-            guard local, let source = state.app.chats.first(where: { $0.messages.contains { $0.id == id } }),
+            guard local, MemoryWorkspaceAdapter.canReference(id, in: state),
+                  let source = state.app.chats.first(where: { $0.messages.contains { $0.id == id } }),
                   let text = source.messages.first(where: { $0.id == id && $0.role != .system }),
                   state.context.traces[id]?.restricted != true else { throw StorageError("Reference unavailable.") }
             reference = .init(scope: try state.resolve(source), digest: try TaskBasis.fingerprint(text))

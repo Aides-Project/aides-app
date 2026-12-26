@@ -70,6 +70,17 @@ public struct WorkspaceSearchRequest: Codable, Sendable {
         self.cursor = cursor
         self.limit = limit
     }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(workspace: try fields.decode(UUID.self, forKey: .workspace),
+                  draft: try fields.decode(OptionsRequest.self, forKey: .draft),
+                  query: try fields.decode(String.self, forKey: .query),
+                  area: try fields.decodeIfPresent(UUID.self, forKey: .area),
+                  kind: try fields.decodeIfPresent(WorkspaceSourceKind.self, forKey: .kind),
+                  cursor: try fields.decodeIfPresent(String.self, forKey: .cursor),
+                  limit: try fields.decodeIfPresent(Int.self, forKey: .limit) ?? 20)
+    }
 }
 
 public struct WorkspacePreviewRequest: Codable, Sendable {

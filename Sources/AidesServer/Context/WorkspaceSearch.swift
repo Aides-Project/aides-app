@@ -1,0 +1,244 @@
+import AidesCore
+import Foundation
+import Vapor
+
+/// Resolve both kinds of principal before entering any adapter. Persisted
+/// conversations always win over draft metadata, including project ownership.
+private struct WorkspaceReader {
+    let subject: OperationScope
+    let scope: ResolvedScope
+    let device: UUID
+    let request: ContextRequest?
+    let persisted: Bool
+
+    var local: Bool { request?.basis?.target.provider.isLocal ?? true }
+
+    init(_ caller: WorkspaceCaller, policy: Policy, in state: ServerState) throws {
+        switch caller {
+        case let .page(device, draft):
+            var subject = try policy.page(device, in: state)
+            let stored = state.app.chats.first { $0.id == draft.id }
+            let chat = stored ?? Chat(title: "", role: .task, projectID: draft.project, areaID: draft.area, id: draft.id)
+            let scope = try state.resolve(chat)
+            guard chat.archivedAt == nil, try Self.matches(draft, scope: scope, in: state) else {
+                throw Abort(.conflict, reason: "Conversation changed. Search again.")
+            }
+            subject.area = scope.areaID
+            subject.project = scope.projectID
+            subject.chat = scope.chatID
+            self.subject = subject
+            self.scope = scope
+            self.device = device
+            request = nil
+            persisted = stored != nil
+        case let .run(request):
+            subject = try policy.scope(for: request, in: state)
+            guard request.basis?.workspaceRead != nil,
+                  let pin = state.context.requests[request.taskID] else { throw OperationGateway.Denied() }
+            // Use the server copy, never an attempted replacement of a field
+            // not needed by the ordinary operation policy.
+            self.request = pin
+            scope = pin.scope
+            device = pin.deviceID
+            persisted = true
+        }
+    }
+
+    static func matches(_ draft: OptionsRequest, scope: ResolvedScope, in state: ServerState) throws -> Bool {
+        let area = try state.chatArea(draft.area, projectID: draft.project)
+        return draft.id == scope.chatID && draft.project == scope.projectID && area == scope.areaID
+    }
+
+    func check(_ source: WorkspaceSource, in state: ServerState) throws {
+        if let request {
+            try state.validateWorkspaceSource(source, for: request)
+        } else {
+            try state.validateWorkspaceSource(source)
+        }
+    }
+
+    func access(_ adapter: any WorkspaceSearchAdapter, in state: ServerState, gateway: OperationGateway,
+                host: Host?, store: StateStore<ServerState>?, area: UUID?,
+                kind: WorkspaceSourceKind?) throws -> WorkspaceReadAccess {
+        let frozen = request?.basis?.workspaceRead?.frozen(for: adapter)
+        guard request == nil || frozen != nil else { throw OperationGateway.Denied() }
+        return WorkspaceReadAccess(state: state, gateway: gateway, host: host, store: store,
+                                   scope: scope, device: device, request: request, local: local,
+                                   area: area, kind: kind, frozen: frozen)
+    }
+
+    func recheck(_ caller: WorkspaceCaller, gateway: OperationGateway, in state: ServerState) throws {
+        let current = try Self(caller, policy: gateway.policy, in: state)
+        guard current.subject == subject, current.persisted == persisted, current.scope.path == scope.path else {
+            throw Abort(.conflict, reason: "Conversation changed. Search again.")
+        }
+    }
+}
+
+extension OperationGateway {
+    func searchWorkspace(_ search: WorkspaceSearchRequest, caller: WorkspaceCaller, in state: ServerState,
+                         host: Host? = nil, store: StateStore<ServerState>? = nil) async throws -> WorkspaceSearchPage {
+        let reader = try WorkspaceReader(caller, policy: policy, in: state)
+        let query = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard search.workspace == reader.subject.workspace,
+              try WorkspaceReader.matches(search.draft, scope: reader.scope, in: state),
+              reader.local || reader.request?.selection?.lookup == true else { throw Abort(.forbidden) }
+        guard !query.isEmpty, search.query.utf8.count <= 512, (1...40).contains(search.limit),
+              (search.cursor?.utf8.count ?? 0) <= 96 else { throw Abort(.badRequest) }
+        if let area = search.area { try state.requireArea(area) }
+        let level = CloudBoundary.classify(query)
+        guard level != .credential, reader.local || level == .ordinary else {
+            throw Abort(.forbidden, reason: "The query contains restricted material.")
+        }
+        var results = WorkspaceCandidates()
+        for adapter in WorkspaceAdapters.all {
+            if let kind = search.kind, !adapter.kinds.contains(kind) { continue }
+            try Task.checkCancellation()
+            let current = await store?.snapshot() ?? state
+            try reader.recheck(caller, gateway: self, in: current)
+            if let area = search.area { try current.requireArea(area) }
+            let access = try reader.access(adapter, in: current, gateway: self, host: host, store: store,
+                                           area: search.area, kind: search.kind)
+            do {
+                // A local query may itself be private. It cannot be forwarded
+                // to a third party as a search string.
+                if adapter.kinds.contains(.external), level != .ordinary {
+                    results.issues.append(.init(kind: .external, reason: .unauthorized, area: search.area))
+                    continue
+                }
+                let batch = try await adapter.search(query, access: access)
+                results.hits += batch.hits.filter {
+                    adapter.kinds.contains($0.source.kind) && access.includes($0.source.kind, area: $0.source.area)
+                }
+                results.issues += batch.issues.filter {
+                    adapter.kinds.contains($0.kind) && access.includes($0.kind, area: $0.area ?? search.area)
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                // Never pass adapter diagnostics (which may contain service
+                // responses, paths or user input) to the client or the model.
+                for kind in adapter.kinds where search.kind == nil || search.kind == kind {
+                    results.issues.append(.init(kind: kind, reason: .unavailable, area: search.area))
+                }
+            }
+        }
+        let latest = await store?.snapshot() ?? state
+        try reader.recheck(caller, gateway: self, in: latest)
+        if let area = search.area { try latest.requireArea(area) }
+        return try observed("search_workspace", scope: reader.subject, key: search.kind?.rawValue ?? "all") {
+            try WorkspaceResults.page(results, for: search, reader: reader, in: latest)
+        }
+    }
+
+    func readWorkspace(_ source: WorkspaceSource, caller: WorkspaceCaller, in state: ServerState,
+                       host: Host? = nil, store: StateStore<ServerState>? = nil) async throws -> String {
+        let reader = try WorkspaceReader(caller, policy: policy, in: state)
+        let current = await store?.snapshot() ?? state
+        try reader.recheck(caller, gateway: self, in: current)
+        try reader.check(source, in: current)
+        let adapter = try WorkspaceAdapters.adapter(for: source)
+        let access = try reader.access(adapter, in: current, gateway: self, host: host, store: store,
+                                       area: source.area, kind: source.kind)
+        let text = try await adapter.read(source, access: access)
+        let latest = await store?.snapshot() ?? state
+        return try observed("read_workspace", scope: reader.subject, target: source.id, key: String(source.version)) {
+            try reader.recheck(caller, gateway: self, in: latest)
+            try reader.check(source, in: latest)
+            guard text.utf8.count <= 1_048_576 else { throw StorageError("Narrow the search to a shorter passage.") }
+            try CloudBoundary.validate(text, local: reader.local)
+            return text
+        }
+    }
+}
+
+private enum WorkspaceResults {
+    private struct Ranked {
+        let priority: Int
+        let score: Int
+        let hit: WorkspaceSearchHit
+
+        static func ordered(_ a: Self, _ b: Self) -> Bool {
+            if a.priority != b.priority { return a.priority > b.priority }
+            if a.score != b.score { return a.score > b.score }
+            if a.hit.title != b.hit.title { return a.hit.title < b.hit.title }
+            return a.hit.source.signature < b.hit.source.signature
+        }
+    }
+
+    private static func priority(_ source: WorkspaceSource, in scope: ResolvedScope) -> Int {
+        if source.chat == scope.chatID { return 3 }
+        if let project = scope.projectID, source.project == project { return 2 }
+        return source.area == scope.areaID ? 1 : 0
+    }
+
+    private static func prefix(_ text: String, bytes: Int) -> String {
+        guard text.utf8.count > bytes else { return text }
+        var result = ""
+        for character in text {
+            guard result.utf8.count + character.utf8.count <= bytes else { break }
+            result.append(character)
+        }
+        return result
+    }
+
+    static func page(_ results: WorkspaceCandidates, for search: WorkspaceSearchRequest,
+                     reader: WorkspaceReader, in state: ServerState) throws -> WorkspaceSearchPage {
+        let auth = try WorkspaceSourceAuth(state)
+        var visible = [WorkspaceSource: Ranked]()
+        for candidate in results.hits {
+            try Task.checkCancellation()
+            let source = candidate.source
+            guard source.signature.isEmpty, reader.local || !source.localOnly,
+                  (try? state.validateWorkspaceOwner(source)) != nil else { continue }
+            let adapter = try WorkspaceAdapters.adapter(for: source)
+            guard (try? adapter.validate(source, in: state)) != nil else { continue }
+            if let request = reader.request {
+                guard let frozen = request.basis?.workspaceRead?.frozen(for: adapter),
+                      adapter.allows(source, frozen: frozen, in: state) else { continue }
+            }
+            let level = max(CloudBoundary.classify(candidate.title), CloudBoundary.classify(candidate.excerpt))
+            guard level != .credential, level == .ordinary || (reader.local && source.localOnly) else { continue }
+            let hit = WorkspaceSearchHit(source: try auth.issue(source), title: prefix(candidate.title, bytes: 256),
+                                         excerpt: prefix(candidate.excerpt, bytes: 1024))
+            let rank = Ranked(priority: priority(source, in: reader.scope), score: candidate.score, hit: hit)
+            if let prior = visible[source], !Ranked.ordered(rank, prior) { continue }
+            visible[source] = rank
+        }
+
+        // Authorization, field projection and content checks precede *all*
+        // ordering, pagination and counts. A changed result set invalidates a
+        // cursor instead of skipping or revealing rows after revocation.
+        let ordered = visible.values.sorted(by: Ranked.ordered)
+        var first = 0
+        var next: String?
+        if search.cursor != nil || ordered.count > search.limit {
+            let identity = [search.workspace.uuidString, reader.device.uuidString, reader.scope.chatID.uuidString,
+                            reader.subject.run?.uuidString ?? "", reader.subject.attempt?.uuidString ?? "",
+                            search.area?.uuidString ?? "", search.kind?.rawValue ?? "", search.query, String(search.limit)]
+            let digest = try TaskBasis.fingerprint(identity + ordered.map { $0.hit.source.signature })
+            if let cursor = search.cursor {
+                guard let part = cursor.split(separator: ".").first, let offset = Int(part),
+                      offset > 0, offset < ordered.count, cursor == auth.cursor(offset: offset, digest: digest)
+                else { throw Abort(.conflict, reason: "Search results changed. Search again.") }
+                first = offset
+            }
+            let end = first + search.limit
+            if end < ordered.count { next = auth.cursor(offset: end, digest: digest) }
+        }
+        var seen = Set<WorkspaceSearchIssue>()
+        let issues = results.issues.filter { seen.insert($0).inserted }
+        return WorkspaceSearchPage(hits: ordered.dropFirst(first).prefix(search.limit).map(\.hit),
+                                   nextCursor: next, issues: Array(issues.prefix(40)), total: ordered.count)
+    }
+}
+
+/// Reject client-supplied principal, run, or delegation fields rather than
+/// silently ignoring them. Invalid workspace previews cannot fall back to the
+/// unversioned legacy draft shape.
+@discardableResult
+func checkWorkspaceFields(_ request: Request, allowed: Set<String>) throws -> Set<String> {
+    guard let bytes = request.body.data, bytes.readableBytes <= 32_768,
+          let object = try? JSONSerialization.jsonObject(with: Data(bytes.readableBytesView)) as? [String: Any],
+          Set(object.keys).isSubset(of: allowed) else { throw Abort(.badRequest) }
+    return Set(object.keys)
+}

@@ -237,10 +237,22 @@ extension ServerState {
                   components.settings[binding.id]?["connection"]?.uuid.map(accountState) ?? .active == .active
             else { throw Abort(.conflict, reason: "Context changed. Review this selection again.") }
         }
+        if let sources = selection.workspaceSources {
+            guard (1...8).contains(sources.count), Set(sources).count == sources.count,
+                  selection.analysisDocuments == nil, selection.canvasSummary == nil,
+                  selection.canvasRevision == nil, selection.record == nil,
+                  sources.allSatisfy({ model.kind.isLocal || !$0.localOnly }) else {
+                throw Abort(.forbidden, reason: "Review the selected workspace sources and model.")
+            }
+            for source in sources {
+                do { try validateWorkspaceSource(source) }
+                catch { throw Abort(.conflict, reason: "Workspace source changed. Search again.") }
+            }
+        }
         if let id = selection.reference {
-            guard model.kind.isLocal, app.chats.contains(where: { source in
-                source.archivedAt == nil && source.messages.contains { $0.id == id && $0.role != .system && context.traces[id]?.restricted != true }
-            }) else { throw Abort(.forbidden, reason: "Message references require a local model.") }
+            guard model.kind.isLocal, MemoryWorkspaceAdapter.canReference(id, in: self) else {
+                throw Abort(.forbidden, reason: "Choose an available message and a local model.")
+            }
         }
     }
 }
@@ -248,6 +260,7 @@ extension ServerState {
 /// Resolve exactly the source attached to a persisted citation. Revocation of
 /// one citation must not authorize another, or invalidate unrelated evidence.
 enum CitationTarget {
+    case workspace(WorkspaceSource, OptionsRequest)
     case text(String)
     case document(TurnCatalog.Resource, SourceLocation)
     case method(TurnCatalog.Skill, String?, Bool)
@@ -265,6 +278,12 @@ extension ServerState {
               pin.accepts(try resolve(chat)) else { throw invalid }
         try requirePairedDevice(pin.deviceID)
         let location = source.location
+        if let locator = location.workspaceSource {
+            guard source.kind == .reference, location == locator.location,
+                  context.traces[task]?.sources.filter({ $0.id == key }).count == 1 else { throw invalid }
+            try validateWorkspaceSource(locator, for: pin)
+            return .workspace(locator, OptionsRequest(chat))
+        }
         let local = provider.isLocal
         var filter = TurnCatalog.Filter([])
         switch source.kind {
@@ -318,6 +337,15 @@ extension ServerState {
 
 func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
     let gateway = OperationGateway(registry: ComponentRegistry(workspace: service.host.directory))
+    api.post("context", "search") { request in
+        let device = try await service.authenticatedDevice(request)
+        try checkWorkspaceFields(request, allowed: ["workspace", "draft", "query", "area", "kind", "cursor", "limit"])
+        let search = try decode(WorkspaceSearchRequest.self, request)
+        let page = try await gateway.searchWorkspace(search, caller: .page(device: device, draft: search.draft),
+            in: await service.store.snapshot(), host: service.host, store: service.store)
+        _ = try await service.authenticatedDevice(request)
+        return try json(page)
+    }
     api.post("context", "options") { request in
         let device = try await service.authenticatedDevice(request)
         let draft = try decode(OptionsRequest.self, request)
@@ -326,12 +354,29 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         let issues = state.unavailableAccountTools(in: catalog.scope)
         return try json(ContextOptions(revision: catalog.scope.revision, items: catalog.options(),
                                        unavailableAccounts: issues.isEmpty ? nil : issues,
-                                       supportsDocumentAnalysis: true))
+                                       supportsDocumentAnalysis: true,
+                                       supportsWorkspaceSearch: state.workspaceSourceKey?.count == 32))
     }
     api.post("context", "preview", ":id", ":revision") { request in
         let device = try await service.authenticatedDevice(request)
-        let draft = try decode(OptionsRequest.self, request)
         let key = try id(request)
+        let fields = try checkWorkspaceFields(request, allowed: ["id", "area", "project", "source", "draft"])
+        if fields.contains("source") || fields.contains("draft") {
+            guard fields == ["source", "draft"] else { throw Abort(.badRequest) }
+            let input = try decode(WorkspacePreviewRequest.self, request)
+            guard key == input.source.id, request.parameters.get("revision") == String(input.source.version)
+            else { throw Abort(.conflict, reason: "Workspace source changed. Search again.") }
+            do {
+                let text = try await gateway.readWorkspace(input.source, caller: .page(device: device, draft: input.draft),
+                    in: await service.store.snapshot(), host: service.host, store: service.store)
+                _ = try await service.authenticatedDevice(request)
+                return try json(ContextEvidence(text))
+            } catch {
+                _ = try await service.authenticatedDevice(request)
+                throw Abort(.conflict, reason: "This source is no longer available. Search again.")
+            }
+        }
+        let draft = try decode(OptionsRequest.self, request)
         let state = await service.store.snapshot()
         let text = try gateway.preview(draft, target: key, revision: request.parameters.get("revision"),
                                        device: device, in: state)
@@ -352,9 +397,20 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         let task = try id(request)
         guard let key = request.parameters.get("key") else { throw Abort(.notFound) }
         do {
-            let text = try gateway.citation(task, key: key, device: device, in: await service.store.snapshot())
+            let state = await service.store.snapshot()
+            let text: String
+            if let ref = state.context.traces[task]?.sources.first(where: { $0.id == key })?.location.workspaceSource {
+                guard case let .workspace(source, draft) = try gateway.resolveCitation(task, key: key, device: device, in: state),
+                      ref == source else { throw Abort(.notFound) }
+                text = try await gateway.readWorkspace(source, caller: .page(device: device, draft: draft),
+                    in: state, host: service.host, store: service.store)
+            } else {
+                text = try gateway.citation(task, key: key, device: device, in: state)
+            }
             let latest = await service.store.snapshot()
             _ = try gateway.resolveCitation(task, key: key, device: device, in: latest)
+            guard state.context.traces[task]?.sources.first(where: { $0.id == key })?.location ==
+                  latest.context.traces[task]?.sources.first(where: { $0.id == key })?.location else { throw Abort(.notFound) }
             if request.query[String.self, at: "display"] == "citation" {
                 return try json(latest.sourcePanel(task: task, key: key, device: device, text: text))
             }

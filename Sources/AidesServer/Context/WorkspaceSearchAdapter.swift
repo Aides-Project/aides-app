@@ -48,7 +48,10 @@ struct WorkspaceReadAccess: Sendable {
 }
 
 enum WorkspaceAdapters {
-    static let all: [any WorkspaceSearchAdapter] = []
+    static let all: [any WorkspaceSearchAdapter] = [
+        MemoryWorkspaceAdapter(),
+        RecordWorkspaceAdapter()
+    ]
 
     static func adapter(for source: WorkspaceSource) throws -> any WorkspaceSearchAdapter {
         guard let adapter = all.first(where: { $0.kinds.contains(source.kind) }) else {
