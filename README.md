@@ -23,6 +23,39 @@ model are separate decisions. Report transfers support Markdown up to
 64 KiB. Organizing moves matching files only within the selected folder
 and skips existing destinations. Check uncertain results before retrying.
 
+## Try rich chat in this checkout
+
+Use a disposable workspace and a configured chat model. These examples describe
+the source revision. Check the installed client and server before trying them
+on another Mac.
+
+- Ask “Plot a line chart of 3, 8 and 5 minutes in order.” Inspect the values
+  and units before exporting. Try a table, an equation or a Mermaid flowchart
+  in a separate turn. These requests work without installing a component.
+  A model can also return plain text.
+- In **Skills and references**, select exactly two full test documents.
+  Where available, **Analyze with two agents** makes two additional model
+  requests in sequence. Each uses the question and one document. The
+  final reply uses both documents and analyses. For a cloud model,
+  review and allow the additional requests first.
+- In a project bound to a trusted Mac, start a message with `Suggest file changes:`
+  and describe the complete files in order. Choose **Suggest file changes**
+  under the completed reply. Select the files on the workspace host and
+  preview the diff. A paired device can review the proposal. Check the
+  individual selections and the receipt before attempting another change.
+- Ask “Build an interactive calculator with a slider for the number of
+  tickets at $5 each.” Choose **Interact** to start, then **Expand canvas**.
+  Open the version button to save a copy, request a change or restore an
+  earlier example as a new version. For a private CSV summary, review its
+  use separately under **Skills and references**. The earlier snapshot stays
+  private when making a new canvas.
+
+Chat can also show a result from an authorized component. A card can open
+a View or offer a reviewed action when the current bindings allow it.
+Reopening a message does not rerun the operation. A temporary result can
+expire or disappear on a different device. See the [rich chat guide](scripts/macos/rich-chat.md)
+for compatibility, test fixtures, helper checks and recovery.
+
 ## Try a component
 
 The following steps describe this source revision. In version 0.7.3, the official catalog is in **Settings → Components**.
@@ -48,17 +81,27 @@ See the [Writing template](https://github.com/Aides-Project/template-comp-repo) 
 
 ## Build and test
 
-The app builds from this checkout alone. The server launches a separate, sandboxed QuickJS helper for script operations. Keep it beside the server in a debug installation. The paired desktop renders declarative pages natively.
+Use Swift 6.2 or later on macOS 15 or later. Run the model-free tests in a
+separate checkout since changing dependency flags can change `Package.resolved`.
+Build all five SwiftPM products. The server uses separate QuickJS helpers
+for component scripts and interactive canvases. Live canvas execution needs
+a [signed app or context preview](scripts/macos/rich-chat.md#signed-preview).
+On Apple silicon, build the Office helper for document tests as well.
 
 ```sh
 export AIDES_ENABLE_MLX=0 AIDES_ENABLE_SPARKLE=0
 swift build --product AidesDesktop
 swift build --product AidesServer
 swift build --product AidesComponentRunner
-swift test
+swift build --product AidesFormatRunner
+swift build --product AidesCanvasRunner
+if [ "$(uname -m)" = arm64 ]; then
+    bash scripts/macos/build-office.sh "$(swift build --show-bin-path)"
+fi
+swift test --no-parallel
 ```
 
-Set `AIDES_TERMINAL_ZIP` and `AIDES_GITHUB_ZIP` to absolute paths to include the two archive-specific tests. They use temporary folders and simulated service responses. For a paired context preview, run `scripts/test-context.py` with the signed debug server and `--preview`. Set `AIDES_PREVIEW_DIR` to the printed folder, then run `AIDES_CONTEXT_PREVIEW=1 AIDES_PREVIEW_WORKSPACE=1 scripts/macos/preview.sh`. Keep that folder private.
+Set `AIDES_TERMINAL_ZIP` and `AIDES_GITHUB_ZIP` to absolute paths to include the two archive-specific tests. They use temporary folders and simulated service responses.
 
 The regular suite uses temporary databases and shared [legacy](Tests/Fixtures/Registry/vectors.json) and [channel](Tests/Fixtures/Registry/channels.json) signature vectors from the MIT-licensed [component project](https://github.com/Aides-Project/components/tree/main/conformance/registry). The v2 catalog can include existing packages. Packages using the host adapter require at least Aides 0.8.0 and matching host capabilities on the client and server.
 
@@ -71,6 +114,11 @@ AIDES_STAGED_CATALOGS=/path/to/mirror swift test --filter stagedOfficialLifecycl
 
 After v2 is live, set `AIDES_VERIFY_REGISTRY=production` for an HTTPS readback of the public catalog and all listed archives with the built-in trust root. The verification test requires a nonempty catalog.
 
-Before upgrading, back up the entire stopped workspace, including the database and its files. Test rollback on a separate copy. The new storage format quarantines prototype components. Reconnect retained documents explicitly with a compatible package.
+Before upgrading, stop the server and back up the entire workspace,
+including the database and its files. This revision writes workspace
+schema 5. Older clients can still receive text, but older servers cannot
+open the upgraded database. Test rollback on a separate copy of the
+pre-upgrade backup. Reconnect retained documents from quarantined prototype
+components explicitly with a compatible package.
 
 See [macOS packaging](scripts/macos/README.md), [workspace compatibility tests](Tests/Fixtures/RunsV1/README.md) and the [optional offline Linux helper](Helpers/LinuxVM/README.md).

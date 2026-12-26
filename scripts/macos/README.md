@@ -27,6 +27,12 @@ workspace upgrade with external networking denied.
 
 ## Canvas packaging checks
 
+Follow the [rich chat guide](rich-chat.md) to prepare a signed preview,
+check the document helpers and diagnose a text-only reply. For a full
+development DMG, start a fresh shell with MLX enabled after model-free
+tests. The build needs the Metal Toolchain and access to the pinned
+Office build dependencies.
+
 The workspace host uses `Contents/Helpers/AidesCanvasRunner`, a separate
 SwiftPM product that links only the vendored QuickJS target. The component
 runner has a different protocol and cannot substitute for it. The QuickJS
