@@ -622,7 +622,7 @@ struct ComponentPanel: View {
                                   openDay:dayAction,
                                   clearReceipt:clearReceipt, scroll:scroll, git:gitPage(page,data:data), github:githubPulls(page),
                                   completedAppleWrite:completedAppleWrite, templates:templateControls, mailReplyMenu:mailReplyMenu,
-                                  driveActions:driveActions, storage:storage, driveLabels:client.driveWidgetLabels(binding),
+                                  driveActions:driveActions, serviceDocuments:client.serviceDocuments(binding), storage:storage, driveLabels:client.driveWidgetLabels(binding),
                                   webDAVOperations:client.webDAVOperations(binding),
                                   cloudflareOperations:client.cloudflareOperations(binding),
                                   vercelOperations:client.vercelOperations(binding),
@@ -674,7 +674,8 @@ struct ComponentPanel: View {
         .sheet(item:$filePreview) { item in
             ComponentFilePreviewSheet(item:item, host:workspace.deviceLabel(workspace.files.board.host),
                 active:item.epoch == client.epoch && filePreview?.id == item.id &&
-                    client.bindings.contains(binding) && !client.pagePresentation(binding).needsReview && online,
+                    client.bindings.contains(binding) && !client.pagePresentation(binding).needsReview && online &&
+                    client.serviceDocuments(binding)?.allowed.contains("preview") != false,
                 server:try? workspace.authenticated())
                 .managementSheetSize()
         }
@@ -703,6 +704,9 @@ struct ComponentPanel: View {
             templateChoice.invalidate(before.field, form: &form)
             waiting = nil
         }
+        .onChange(of:client.serviceDocuments(binding)) { previous, current in
+            if previous != nil && previous != current { clearDriveAccess() }
+        }
         .onChange(of:driveListing) { previous, current in
             if page != nil && previous != nil && current != previous { clearDriveAccess() }
         }
@@ -718,7 +722,7 @@ struct ComponentPanel: View {
         .onChange(of:workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition) {
             clearReceived(revoke:true)
             fileCopy = nil
-            if !online && driveListing != nil { clearDriveAccess() }
+            if !online && (driveListing != nil || client.serviceDocuments(binding) != nil) { clearDriveAccess() }
         }
         .onChange(of:ChatSession(workspace)) {
             clearLocationPicks()
@@ -1308,6 +1312,7 @@ struct ComponentPanel: View {
             if error is CancellationError { return }
             if isRSS { rss = nil; contentPreview = nil }
             if driveListing != nil { data = [:]; offers = [:]; clearReceipt() }
+            if client.serviceDocuments(binding) != nil { clearDriveAccess() }
             if inbox != nil {
                 data = [:]
                 form.result = nil
@@ -1376,7 +1381,9 @@ struct ComponentPanel: View {
         }
         var input: ComponentJSON
         let driveActions = client.driveActions(binding)
+        let documents = client.serviceDocuments(binding)
         if readOnly {
+            guard documents?.permitsSource(action) != false else { throw ComponentPage.Invalid.unsupported }
             guard driveActions?.permitsSource(action) != false else { throw ComponentPage.Invalid.unsupported }
             input = try readInput ?? ComponentPage.parameters(action,state:form.fields,row:row)
         } else if isRSS {
@@ -1385,6 +1392,9 @@ struct ComponentPanel: View {
             // Keep the standard pending approval and H4 flow. Never evaluate
             // external text or record values as declarative input expressions.
             _ = try form.begin(action.updating("input",nil),row:row,data:[:])
+        } else if let documents, let page {
+            guard online else { throw CancellationError() }
+            input = try documents.request(action,row:row,data:values,page:page,form:&form)
         } else if let driveActions, let page {
             input = try driveActions.request(action,row:row,data:values,page:page,form:&form)
         } else {
@@ -1433,6 +1443,12 @@ struct ComponentPanel: View {
             "input": input, "source": .string(action.fieldID),
             "requestID": .string(UUID().uuidString), "readOnly": .bool(readOnly)
         ])
+        if let documents {
+            guard online, client.serviceDocuments(binding) == documents else { throw CancellationError() }
+            if response["data"]?["preview"] != nil && !client.isDrivePreview(action,page:binding) {
+                throw ServerError.invalidResponse
+            }
+        }
         guard transfer, response.text("status") == "ok", let fileAction, let value = response["data"] else {
             return response
         }
@@ -1520,12 +1536,20 @@ struct ComponentPanel: View {
         let submitted = form.fields
         let epoch = client.epoch
         let originalTemplates = templateSource
+        let documents = client.serviceDocuments(binding)
         message = nil
         do {
             let response = try await operation()
             try Task.checkCancellation()
             busy = false
             if let originalTemplates, originalTemplates != templateSource { return }
+            if let documents {
+                guard online, documents == client.serviceDocuments(binding),
+                      let id = form.actionID, let action = page?.action(id),
+                      documents.allowed.contains(action.text("operation")),
+                      response["data"]?["preview"] == nil || client.isDrivePreview(action,page:binding)
+                else { clearDriveAccess(); return }
+            }
             form.result = nil
             let route = inbox == nil ? nil : form.actionID.flatMap(InboxAttachmentAction.init(rawValue:))
             if route != nil {
@@ -1565,7 +1589,7 @@ struct ComponentPanel: View {
                         message = L10n.text("File preview unavailable. Reload and try again.")
                         return
                     }
-                    form.result = output
+                    if documents == nil { form.result = output }
                     return
                 }
                 if var output = response["data"], output["contentPreview"] != nil {
@@ -1609,6 +1633,9 @@ struct ComponentPanel: View {
                 if action?.text("operation") == "draft", form.result?.text("status") == "verified",
                    ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true,
                    client.mailOperation("draft",action:"create",view:binding) != nil { return }
+                // The task reference belongs to this row. Listing again issues
+                // fresh file handles and would hide the pending import receipt.
+                if documents != nil, action?.text("operation") == "upload" { return }
                 if let action, client.storageRead(action,page:binding) { return }
                 // A detail read cannot change the list. Re-reading it here could
                 // collapse the selected row and discard a successful sibling read.
