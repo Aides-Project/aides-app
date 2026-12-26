@@ -1,0 +1,122 @@
+#if DEBUG
+@testable import AidesCore
+@testable import AidesServer
+import Foundation
+import Testing
+
+struct GroupRelayOAuthTests {
+    typealias Relay = GroupOAuthRelay
+
+    private func row(_ product: ReviewedRelay.Product, testing: Bool = true,
+                     client: String? = nil, map: [String:String]? = nil,
+                     expires: Date = .now.addingTimeInterval(600),
+                     missing: ReviewedRelay.Check? = nil) -> ReviewedRelay {
+        let scope: String = switch product {
+        case .asana: "users:read"
+        case .jira: "read:jira-work"
+        case .confluence: "read:confluence-content.all"
+        case .feishu, .lark: "docx:document:readonly"
+        case .polar: "sleep:read"
+        case .miro: "boards:read"
+        case .shopify: "read_products"
+        }
+        let id = product.rawValue
+        var checks = Set(ReviewedRelay.Check.allCases)
+        if let missing { checks.remove(missing) }
+        return ReviewedRelay(product:product,clientID:client ?? "test-"+id,
+            endpoint:product == .shopify ? "https://demo.myshopify.com" : nil,
+            scopeMap:map ?? [product == .polar ? "sleep" : "read":scope],
+            repositoryID:818,expires:expires,testing:testing,gateway:"https://relay.example",
+            revision:2,checks:checks)
+    }
+
+    @Test func reviewAndIssuerIsolation() throws {
+        let test = row(.jira), prod = row(.jira,testing:false)
+        #expect(ReviewedRelay.validated(production:[prod],fixtures:[test],testing:false).isEmpty)
+        #expect(ReviewedRelay.validated(production:[test],fixtures:[],testing:false).isEmpty)
+        #expect(ReviewedRelay.validated(production:[],fixtures:[test,test],testing:true).isEmpty)
+        #expect(ReviewedRelay.validated(production:[],fixtures:[test],testing:true) == [test])
+        for rejected in [row(.lark,missing:.regionalAccess),row(.asana,missing:.distribution),
+                         row(.polar,map:["sleep":"profile:read"]),row(.jira,expires:.distantPast),
+                         row(.shopify,map:["orders":"read_orders"]),row(.shopify,map:["orders":"read_all_orders"])] {
+            #expect(throws:ComponentAdapterError.denied) { try Relay.profile(rejected) }
+        }
+        var reviewed = row(.shopify,map:["orders":"read_orders"])
+        reviewed.protectedOrdersReviewed = true
+        #expect(try Relay.profile(reviewed).scopes == ["orders"])
+        let jira = try Relay.profile(test), confluence = try Relay.profile(row(.confluence))
+        #expect(jira.origin == confluence.origin)
+        #expect(!jira.sameAuthorization(as:confluence))
+        #expect(jira.identityNamespace != confluence.identityNamespace)
+    }
+
+    @Test func eachProductUsesBoundPKCEAndSingleIssuer() async throws {
+        let transport = ServiceTransport(loopbackTestAnchor:Data(),port:0)
+        for product in ReviewedRelay.Product.allCases {
+            let config = row(product), provider = try Relay.profile(config)
+            let callback = try OAuthCallback(provider:provider,port:53210,expiry:.now + .seconds(30))
+            defer { callback.close() }
+            var properties: [String:CJ] = ["id":.id(UUID()),"generation":.id(UUID()),"workspace":.id(UUID()),
+                "owner":.id(UUID()),"installation":.id(UUID()),"entry":.string(provider.id),
+                "declaration":.string(provider.id),"origin":.string(provider.origin),"name":.string("Test"),
+                "subject":.string("oauth"),"method":.string("oauth"),"privateNetwork":.bool(false),
+                "permissions":.array(provider.scopes.sorted().map(CJ.string))]
+            properties["endpoint"] = config.endpoint.map(CJ.string)
+            let account = try HostAccount.decode(.object(properties))
+            let (login,_) = try await provider.begin(account,callback:callback,transport:transport)
+            let items = try #require(URLComponents(url:login,resolvingAgainstBaseURL:false)?.queryItems)
+            let args = Dictionary(uniqueKeysWithValues:items.map { ($0.name,$0.value ?? "") })
+            #expect(login.absoluteString.hasPrefix(config.issuer + "/authorize?"))
+            #expect(args["client_id"] == config.clientID)
+            #expect(args["code_challenge_method"] == "S256")
+            #expect(args["code_challenge"] == OAuthProvider.challenge(callback.verifier))
+            #expect(args["client_secret"] == nil)
+            #expect(args["redirect_uri"] == "http://127.0.0.1:53210/oauth/" + provider.id)
+            #expect(Set(args["scope"]?.components(separatedBy:" ") ?? []) == config.requiredScopes.union(config.scopeMap.values))
+            let target = provider.callbackPath + "?state=" + callback.state + "&code=fixture&iss="
+            #expect(throws:ComponentAdapterError.denied) { try callback.consume(target + "https://other.example") }
+            #expect(try callback.consume(target + config.issuer) == .code("fixture"))
+            #expect(throws:ComponentAdapterError.denied) { try callback.consume(target + config.issuer) }
+        }
+    }
+
+    @Test func tokenAudienceScopesAndGrantChain() throws {
+        let config = row(.polar)
+        let reply: [String:CJ] = ["access_token":.string("fixture"),"token_type":.string("Bearer"),
+            "refresh_token":.string(String(repeating:"a",count:43)),"expires_in":.int(60),
+            "iss":.string(config.issuer),"aud":.string(config.clientID),
+            "scope":.string("sleep:read"),"sub":.string("polar-" + String(repeating:"p",count:43))]
+        try Relay.validate(.object(reply),requested:["sleep:read"],row:config)
+        #expect(try Relay.subject(config,document:.object(reply)) == reply["sub"]?.stringValue)
+        for (key,value) in ["iss":"https://bad.example","aud":"another","scope":"sleep:read training_sessions:read",
+                            "refresh_token":"bad","client_secret":"bad","access_token":"bad value"] {
+            var input = reply
+            input[key] = .string(value)
+            #expect(throws:ComponentAdapterError.denied) {
+                try Relay.validate(.object(input),requested:["sleep:read"],row:config)
+            }
+        }
+        #expect(throws:ComponentAdapterError.denied) {
+            try Relay.subject(config,document:.object(["jti":.string("token-id")]))
+        }
+    }
+
+    @Test func tenantAndSiteProof() throws {
+        let data: CJ = .object(["code":.int(0),"data":.object(["tenant_key":.string("tenant"),"open_id":.string("ou_user")])])
+        #expect(try Relay.subject(row(.feishu),document:data) == "tenant:ou_user")
+        #expect(try Relay.subject(row(.jira),document:.object(["account_id":.string("123:abc")])) == "123:abc")
+        #expect(try Relay.subject(row(.asana),document:.object(["data":.object(["gid":.string("123")])])) == "123")
+        #expect(try Relay.subject(row(.miro),document:.object(["sub":.string("123:456")])) == "123:456")
+        let binding = "demo.myshopify.com:123"
+        #expect(try Relay.subject(row(.shopify),document:.object(["sub":.string(binding)])) == binding)
+        for invalid in ["another.myshopify.com:123","demo.myshopify.com:0","demo.myshopify.com.evil:123"] {
+            #expect(throws:ComponentAdapterError.denied) {
+                try Relay.subject(row(.shopify),document:.object(["sub":.string(invalid)]))
+            }
+        }
+        #expect(throws:ComponentAdapterError.denied) {
+            try Relay.subject(row(.lark),document:.object(["code":.int(0),"data":.object(["open_id":.string("ou_user")])]))
+        }
+    }
+}
+#endif
