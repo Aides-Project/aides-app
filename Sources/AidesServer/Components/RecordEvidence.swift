@@ -24,6 +24,7 @@ final class RecordEvidence: @unchecked Sendable {
         let rowID: String
         let version: Int?
         let projected: CJ
+        let cloudEligible: Bool
         let label: String
         let text: String
         let expires: Date
@@ -44,7 +45,7 @@ final class RecordEvidence: @unchecked Sendable {
                   active.generation == connector.generation, active.version == connector.version,
                   let config = state.components.settings[active.id], config["operations"]?.strings.contains(operation) == true,
                   try TaskBasis.fingerprint(config) == settings,
-                  local || (active.eligible && request.selection?.approveRecord == true) else { throw error }
+                  local || (cloudEligible && active.eligible && request.selection?.approveRecord == true) else { throw error }
             if let key = config["connection"]?.uuid {
                 guard let account = state.components.connections[key], account["installation"]?.text == active.component,
                       account["entry"]?.text == active.entry, try TaskBasis.fingerprint(account) == accountStamp else { throw error }
@@ -78,7 +79,8 @@ final class RecordEvidence: @unchecked Sendable {
                 }
                 let row = try state.grantedRecord(active, slot:execution["slot"]?.stringValue,
                                                   collection:collection,id:rowID,version:version)
-                guard projected.objectValue?.allSatisfy({ row[$0.key] == $0.value }) == true else { throw error }
+                guard local || AgentProjection.allowsCloud(row),
+                      projected.objectValue?.allSatisfy({ row[$0.key] == $0.value }) == true else { throw error }
             }
             return true
         }
@@ -152,6 +154,10 @@ final class RecordEvidence: @unchecked Sendable {
                 let values = (row.objectValue ?? [:]).filter { keys.contains($0.key) }
                 guard !values.isEmpty, values.values.allSatisfy({ $0.objectValue == nil && $0.arrayValue == nil }) else { continue }
                 let projection = CJ.object(values)
+                guard try AgentProjection.localResult(projection) == projection,
+                      CloudBoundary.classify(id) != .credential else { continue }
+                let eligible = cloud && AgentProjection.allowsCloud(row) &&
+                    (try? AgentProjection.publicResult(projection)) == projection
                 let token = UUID()
                 let label = package.manifest.name + " · " + operation + " · " + stamp
                 let text = String(decoding:try encoder.encode(projection),as:UTF8.self)
@@ -159,11 +165,11 @@ final class RecordEvidence: @unchecked Sendable {
                 remaining -= text.utf8.count
                 issued.append(Entry(token:token,workspace:workspace,device:device,page:page,connector:connector,
                     generation:package.generation,epoch:state.components.areaEpochs?[page.area],settings:configHash,accountStamp:accountStamp,
-                    operation:operation,execution:execution,rowID:id,version:row["version"]?.intValue,projected:projection,
+                    operation:operation,execution:execution,rowID:id,version:row["version"]?.intValue,projected:projection,cloudEligible:eligible,
                     label:label,text:text,expires:now.addingTimeInterval(600)))
                 let identity = try row["version"]?.intValue.map { "v" + String($0) } ?? String(TaskBasis.fingerprint(projection).prefix(12))
                 offers.append(.object(["details":.string([bindingLabel,id,identity].joined(separator:" · ")),"index":.int(index),"token":.id(token),"fields":.array(keys.map(CJ.string)),
-                    "preview":.string(text),"label":.string(label),"eligible":.bool(cloud && (!apple || (try? AgentProjection.publicResult(projection)) == projection))]))
+                    "preview":.string(text),"label":.string(label),"eligible":.bool(eligible)]))
             }
         }
         lock.withLock {

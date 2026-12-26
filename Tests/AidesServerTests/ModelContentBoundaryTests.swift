@@ -39,6 +39,16 @@ import Testing
         }
     }
 
+    @Test func projectsNestedRecordsBeforeCapturingAnExcerpt() throws {
+        let visible = CJ.object(["name": .string("Anna")])
+        let restricted = CJ.object(["private": .bool(true), "value": .string("local")])
+        let values = CJ.array([.object(["token": .string("synthetic"), "name": .string("Anna")]), restricted])
+        #expect(try AgentProjection.localResult(values) == .array([visible, restricted]))
+        #expect(try AgentProjection.publicResult(values) == .array([visible, .string("[withheld]")]))
+        #expect(try AgentProjection.publicResult(.object(["passportNumber": .string("123")])) == .object([:]))
+        #expect(try AgentProjection.localResult(.string("验证码：112233")) == .string("[withheld]"))
+    }
+
     @Test func screensDecodedLookupQueriesAndTranslationBeforeMasking() throws {
         let secret = #"{"requests":[{"op":"search_memory","query":"pass\u0077ord=fixture"}]}"#
         #expect(throws: StorageError.self) { try Lookup.parse(secret) }

@@ -27,7 +27,7 @@ extension ServerState {
         guard sources.contains(location) else { throw denied }
         let reviewers = [row["approver"]?.uuid, row["executionDevice"]?.uuid].compactMap { $0 } +
             (row["serviceApprovers"]?.list.compactMap { $0.uuid } ?? [])
-        let result = try basis.target.provider.isLocal ? value : AgentProjection.publicResult(value)
+        let result = try basis.target.provider.isLocal ? AgentProjection.localResult(value) : AgentProjection.publicResult(value)
         return try ChatCardRecord(state: self, request: request, source: location, operation: name,
             result: result, partial: false, receipt: id, reviewers: reviewers,
             now: Date(timeIntervalSince1970: Double(time)))

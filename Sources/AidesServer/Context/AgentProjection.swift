@@ -12,12 +12,18 @@ enum AgentProjection {
         try project(value, local: false, depth: depth)
     }
 
+    static func allowsCloud(_ row: CJ) -> Bool {
+        row["private"] != .bool(true) && row["localOnly"] != .bool(true) &&
+            row["eligible"] != .bool(false) && row["outbound"] != .bool(false)
+    }
+
     private static func project(_ value: CJ, local: Bool, depth: Int) throws -> CJ {
         guard depth <= 16 else { throw ComponentAdapterError.limit }
         switch value {
         case .array(let values):
             return .array(try values.map { try project($0, local: local, depth: depth + 1) })
         case .object(let entries):
+            if !local && !allowsCloud(value) { return .string("[withheld]") }
             var result = [String:CJ]()
             for (key, item) in entries {
                 let level = CloudBoundary.classify(key, field: key)
