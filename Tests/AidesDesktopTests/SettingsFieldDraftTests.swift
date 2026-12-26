@@ -56,3 +56,39 @@ import Testing
         #expect(edit.matches(other) && !edit.dirty && !edit.conflict)
     }
 }
+
+extension SettingsFieldDraftTests {
+    @Test func installedLanguagesChangeWithoutWritingEitherDevicesPreferences() async throws {
+        let first = "aides.settings.first." + UUID().uuidString
+        let second = "aides.settings.second." + UUID().uuidString
+        let a = try #require(UserDefaults(suiteName: first))
+        let b = try #require(UserDefaults(suiteName: second))
+        defer {
+            a.removePersistentDomain(forName: first)
+            b.removePersistentDomain(forName: second)
+        }
+        let local = DesktopLocalization(preferences: a)
+        let peer = DesktopLocalization(preferences: b)
+        local.componentLanguage = "fr"
+        peer.componentLanguage = "follow"
+        var revision = 1
+        let client = ComponentClient(area: nil) { fields in
+            if fields["action"] == .string("revision") {
+                return .object(["revision": .number(Double(revision))])
+            }
+            try #require(fields["action"] == .string("catalog") && fields["languagesOnly"] == .bool(true))
+            let item = ComponentJSON.object(["id": .string("fixture"),
+                "languages": .array([.string("en"), .string("fr"), .string("zh-Hans")])])
+            return .object(["revision": .number(Double(revision)),
+                            "installations": .array(revision == 2 ? [item] : [])])
+        }
+        for stamp in 1...3 {
+            revision = stamp
+            await client.refresh(languagesOnly: true)
+            #expect(client.revision == stamp)
+            let expected = stamp == 2 ? ["fr", "zh-Hans"] : []
+            #expect(ComponentLanguagePicker.available(client.installations) == expected)
+            #expect(local.componentLanguage == "fr" && peer.componentLanguage == "follow")
+        }
+    }
+}
