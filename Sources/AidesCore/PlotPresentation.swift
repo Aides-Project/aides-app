@@ -57,6 +57,15 @@ package enum PlotPresentation {
         }
     }
 
+    static func validLabel(_ value: String, maxBytes: Int = 80) -> Bool {
+        value.utf8.count <= maxBytes &&
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !value.unicodeScalars.contains {
+            $0.properties.isBidiControl || $0.properties.generalCategory == .control ||
+            $0.properties.generalCategory == .lineSeparator || $0.properties.generalCategory == .paragraphSeparator
+        }
+    }
+
     static func number(_ value: ComponentJSON?) -> Double? {
         guard case let .number(x) = value, x.isFinite, abs(x) <= 1e12 else { return nil }
         return x
@@ -131,12 +140,7 @@ package struct PlotData: Equatable, Sendable {
     package init(_ graph: ComponentJSON) throws {
         let invalid = PlotPresentation.invalid
         func label(_ raw: ComponentJSON?) throws -> String {
-            guard let value = raw?.stringValue, value.utf8.count <= 80,
-                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !value.unicodeScalars.contains(where: {
-                      $0.properties.isBidiControl || $0.properties.generalCategory == .control ||
-                      $0.properties.generalCategory == .lineSeparator || $0.properties.generalCategory == .paragraphSeparator
-                  }) else { throw invalid }
+            guard let value = raw?.stringValue, PlotPresentation.validLabel(value) else { throw invalid }
             return value
         }
         func range(_ raw: ComponentJSON?) throws -> ClosedRange<Double>? {
