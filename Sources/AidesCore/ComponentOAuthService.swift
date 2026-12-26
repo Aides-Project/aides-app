@@ -22,6 +22,7 @@ package enum ComponentOAuthService: String, CaseIterable, Sendable {
     /// An MCP resource must also match its exact reviewed path and installer.
     package static let mcpOrigins = [
         "homeassistant":"https://homeassistant.invalid",
+        "hubspot":"https://mcp.hubspot.com",
         "readwiseagent":"https://mcp2.readwise.io",
         "linearagent":"https://mcp.linear.app",
         "airtableagent":"https://mcp.airtable.com",
@@ -52,6 +53,7 @@ package enum ComponentOAuthService: String, CaseIterable, Sendable {
         "youtube":"https://youtube.googleapis.com",
         "googlebookslibrary":"https://books.googleapis.com",
         "blogger":"https://www.googleapis.com",
+        "mastodon":"https://mastodon.invalid",
         "ga4":"https://analyticsdata.googleapis.com",
         "ga4agent":"https://analyticsdata.googleapis.com",
         "searchconsole":"https://www.googleapis.com",

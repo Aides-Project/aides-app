@@ -18,6 +18,8 @@ struct GroupH01SourceTests {
         #expect(!permits("trello","public:synthetic","username"))
         #expect(!permits("trello","public:synthetic:other",member))
         #expect(permits("sentry","synthetic","123"))
+        #expect(permits("sentry","synthetic","99999999999999999999"))
+        #expect(!permits("sentry","synthetic","999999999999999999999"))
         #expect(!permits("sentry","synthetic","organization"))
     }
 
@@ -61,5 +63,26 @@ struct GroupH01SourceTests {
         }
         #expect(ManualConnectionPolicy.validSecret("123:synthetic",declaration:"telegram",subject:"123"))
         #expect(!ManualConnectionPolicy.validSecret("123:synthetic",declaration:"telegram",subject:"999"))
+    }
+}
+
+extension GroupH01SourceTests {
+    @Test func separateInstanceAndPortalIdentityProofs() throws {
+        let workspace = UUID()
+        let mastodon = try GroupMastodonOAuth.profile()
+        let namespace = try #require(mastodon.identityNamespace)
+        let proof = try #require(namespace.proof(subject:"a.example.org:5",workspace:workspace))
+        #expect(try namespace.proof(subject:"b.example.org:5",workspace:workspace) != proof)
+        #expect(try namespace.proof(subject:"oauth",workspace:workspace) == nil)
+        #expect(!ManualConnectionPolicy.validSecret("token",declaration:"mastodon",subject:"a.example.org:5"))
+        for (id,origin) in [("mastodon","https://mastodon.invalid"),("hubspot","https://mcp.hubspot.com")] {
+            #expect(ComponentOAuthService.required(entry:id,declaration:id,origin:origin))
+            #expect(ComponentOAuthService.matches(entry:id,declaration:id,origin:origin))
+            #expect(!ComponentOAuthService.matches(entry:id,declaration:"other",origin:origin))
+        }
+        let portal = OAuthIdentityNamespace(provider:"HubSpot",domain:"hubspot")
+        let first = try #require(portal.proof(subject:"123:5",workspace:workspace))
+        #expect(try portal.proof(subject:"456:5",workspace:workspace) != first)
+        #expect(try portal.proof(subject:"5",workspace:workspace) == nil)
     }
 }

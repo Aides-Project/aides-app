@@ -68,6 +68,7 @@ struct ServiceSourceGrant {
               routes.values.contains(where: { $0.scopes.isSubset(of:account.scopes) })
         else { throw ComponentAdapterError.denied }
         if source.bound {
+            if source.id == "mastodon" { try GroupMastodonOAuth.validate(account) }
             _ = try ServiceEndpoint.selfHosted(account)
         } else if account.endpoint != nil || account.privateNetwork { throw ComponentAdapterError.denied }
         guard let operation, operation["execution"]?["capability"] != .string("account") else { return }
