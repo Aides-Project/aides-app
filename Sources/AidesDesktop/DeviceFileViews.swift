@@ -49,6 +49,23 @@ extension Workspace {
     }
 }
 
+extension Workspace {
+    /// The access page uses nil for *this* Mac. Chat and file plans use nil
+    /// for automatic routing / no selection and must keep this Mac's UUID.
+    var deviceAccessOptions: [DesktopOption<UUID?>] {
+        let local = deviceID.map { [DesktopOption<UUID?>(nil, deviceLabel($0))] } ?? []
+        return local + state.devices.filter { $0.id != deviceID }.map {
+            DesktopOption<UUID?>($0.id, deviceLabel($0.id))
+        }
+    }
+
+    func deviceTargetOptions(_ prompt: String) -> [DesktopOption<UUID?>] {
+        [DesktopOption<UUID?>(nil, prompt)] + state.devices.map {
+            DesktopOption<UUID?>($0.id, deviceLabel($0.id))
+        }
+    }
+}
+
 struct DeviceControls: View {
     let workspace: Workspace
     @ViewState private var editing = false
@@ -66,33 +83,24 @@ struct DeviceControls: View {
     }
 
     var body: some View {
-        SettingsField(L10n.text("Manage device access")) {
-            Picker(L10n.text("Manage device access"), selection: $target) {
-                if let current = workspace.deviceID {
-                    Text(verbatim: workspace.deviceLabel(current)).tag(UUID?.none)
+        VStack(alignment: .leading, spacing: 6) {
+            DesktopPicker(L10n.text("Manage device access"), selection: $target, options: workspace.deviceAccessOptions)
+                .accessibilityIdentifier("device-access-target")
+                .help(workspace.deviceLabel(selected))
+                .accessibilityValue(workspace.deviceLabel(selected))
+                .disabled(editing || files.changingAccess)
+                .onChange(of: workspace.state.devices.map(\.id)) {
+                    if selected == nil { editing = false; target = nil }
                 }
-                ForEach(workspace.state.devices.filter { $0.id != workspace.deviceID }) { entry in
-                    Text(verbatim: workspace.deviceLabel(entry.id)).tag(Optional(entry.id))
+                .onChange(of: files.board.aliases?.map(\.id)) {
+                    if let selected, files.board.aliases?.contains(where: { $0.id == selected }) != true {
+                        editing = false
+                        target = nil
+                    }
                 }
+            if let selected {
+                DeviceRegistrationStatus(workspace: workspace, device: selected)
             }
-            .labelsHidden()
-            .desktopSelectionControl()
-            .help(workspace.deviceLabel(selected))
-            .accessibilityValue(workspace.deviceLabel(selected))
-            .accessibilityIdentifier("device-access-target")
-            .disabled(editing || files.changingAccess)
-            .onChange(of: workspace.state.devices.map(\.id)) {
-                if selected == nil { editing = false; target = nil }
-            }
-            .onChange(of: files.board.aliases?.map(\.id)) {
-                if let selected, files.board.aliases?.contains(where: { $0.id == selected }) != true {
-                    editing = false
-                    target = nil
-                }
-            }
-        }
-        if let selected {
-            DeviceRegistrationStatus(workspace: workspace, device: selected)
         }
         if let profile = files.board.profiles.first(where: { $0.id == selected }) {
             DevicePermissions(workspace:workspace, profile:profile)
@@ -169,42 +177,53 @@ private struct DevicePermissions: View {
     private var legacyLocal: Bool { local && profile.access == nil }
     private var canEnable: Bool { legacyLocal || (profile.access?.managed == true && profile.online) }
 
-    var body: some View {
+    @ViewBuilder private var initiator: some View {
         if let actor = workspace.deviceID {
-            Text(verbatim:L10n.text("Initiator") + " · " + workspace.deviceLabel(actor))
+            Text(verbatim: L10n.text("Initiator") + " · " + workspace.deviceLabel(actor))
                 .desktopUIFont(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    var body: some View {
         if !local && profile.access == nil {
-            Text(L10n.text("Update the workspace server to manage other devices."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
-        } else {
-            if !canEnable {
-                Text(profile.online ? L10n.text("Update Aides on the target Mac to manage its access.") :
-                    L10n.text("The target Mac is offline. Reconnect it and try again."))
+            VStack(alignment: .leading, spacing: 6) {
+                initiator
+                Text(L10n.text("Update the workspace server to manage other devices."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
             }
-            Toggle(L10n.text("Allow system monitoring"), isOn:Binding(
-                get:{ profile.systemGrant != nil },
-                set:{ value in Task { await files.allowSystemSampling(value, on:profile) } }
-            ))
-            .toggleStyle(.switch).accessibilityIdentifier("device-monitoring")
-            .disabled(files.changingAccess || (!canEnable && profile.systemGrant == nil))
-            Text(L10n.text("Allow selected components to read CPU, memory and startup data volume usage. Turning this off invalidates previous selections."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
-            Toggle(L10n.text("Allow file actions"), isOn:Binding(
-                get:{ profile.enabled },
-                set:{ value in Task { await files.change(value ? .filesOn : .filesOff, on:profile) } }
-            ))
-            .toggleStyle(.switch).accessibilityIdentifier("device-file-actions")
-            .disabled(files.changingAccess || (!profile.enabled && (!canEnable || profile.access?.pending != nil)))
-            Text(L10n.text("Choose a folder in Device files in a chat. Turning this off stops sharing and cancels unfinished file plans."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
-            if let grant = profile.grant {
-                Text(verbatim:local ? files.folder?.url.path ?? grant.label : grant.label).textSelection(.enabled)
-                Button(L10n.text("Stop sharing folder")) { Task { await files.change(.clearFolder, on:profile) } }
-                    .disabled(files.changingAccess)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                initiator
+                if !canEnable {
+                    Text(profile.online ? L10n.text("Update Aides on the target Mac to manage its access.") :
+                        L10n.text("The target Mac is offline. Reconnect it and try again."))
+                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                }
+                Toggle(L10n.text("Allow system monitoring"), isOn:Binding(
+                    get:{ profile.systemGrant != nil },
+                    set:{ value in Task { await files.allowSystemSampling(value, on:profile) } }
+                ))
+                .toggleStyle(.switch).accessibilityIdentifier("device-monitoring")
+                .disabled(files.changingAccess || (!canEnable && profile.systemGrant == nil))
+                Text(L10n.text("Allow selected components to read CPU, memory and startup data volume usage. Turning this off invalidates previous selections."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
             }
-            FolderHandoff(workspace:workspace, profile:profile)
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(L10n.text("Allow file actions"), isOn:Binding(
+                    get:{ profile.enabled },
+                    set:{ value in Task { await files.change(value ? .filesOn : .filesOff, on:profile) } }
+                ))
+                .toggleStyle(.switch).accessibilityIdentifier("device-file-actions")
+                .disabled(files.changingAccess || (!profile.enabled && (!canEnable || profile.access?.pending != nil)))
+                Text(L10n.text("Choose a folder in Device files in a chat. Turning this off stops sharing and cancels unfinished file plans."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                if let grant = profile.grant {
+                    Text(verbatim:local ? files.folder?.url.path ?? grant.label : grant.label).textSelection(.enabled)
+                    Button(L10n.text("Stop sharing folder")) { Task { await files.change(.clearFolder, on:profile) } }
+                        .disabled(files.changingAccess)
+                }
+                FolderHandoff(workspace:workspace, profile:profile)
+            }
         }
     }
 }
@@ -270,14 +289,10 @@ struct TargetPicker: View {
             } else {
                 DecisionLabels(lines: [workspace.workspaceHostLabel])
             }
-            Menu {
-                Button(L10n.text("Automatic")) { workspace.files.targets[chat.id] = nil; close() }
-                ForEach(workspace.state.devices) { device in
-                    Button(workspace.deviceLabel(device.id)) { workspace.files.targets[chat.id] = device.id; close() }
-                }
-            } label: { Label(L10n.text("Target device"),systemImage:"desktopcomputer") }
-            .menuStyle(.borderlessButton)
-            .accessibilityLabel(L10n.text("Target device"))
+            DesktopPicker(L10n.text("Target device"), selection: Binding(
+                get: { workspace.files.targets[chat.id] },
+                set: { workspace.files.targets[chat.id] = $0; close() }
+            ), options: workspace.deviceTargetOptions(L10n.text("Automatic")), allowsReselection: true)
         }
     }
 }
@@ -298,6 +313,7 @@ extension FileAction {
 struct FileReview: View {
     let workspace: Workspace
     let ticket: FileTicket
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var preview: String?
     private static func status(_ raw:String) -> String {
         let labels = ["pending":"Needs approval","approved":"Approved","denied":"Cancelled","dispatched":"In progress",
@@ -350,7 +366,12 @@ struct FileReview: View {
             if let preview, files.board.profiles.first(where:{ $0.id == b.target })?.grant?.version == b.generation {
                 Text(verbatim:preview).textSelection(.enabled)
             }
-        }.onDisappear { preview = nil }.frame(maxWidth:.infinity,alignment:.leading).padding(12).background(.quaternary,in:RoundedRectangle(cornerRadius:12))
+        }
+        .onDisappear { preview = nil }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .foregroundStyle(palette.text.color)
+        .background(palette.shade.color, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -528,19 +549,12 @@ struct DeviceFilePanel: View {
     }
 
     private var targetSelection: some View {
-        SettingsField(L10n.text("Target device")) {
-            Picker("", selection: Binding(get: { resolved }, set: { target = $0; source = "" })) {
-                Text(L10n.text("Choose device")).tag(UUID?.none)
-                ForEach(workspace.state.devices) { entry in
-                    Text(verbatim: workspace.deviceLabel(entry.id)).tag(Optional(entry.id))
-                }
-            }
-            .labelsHidden()
-            .desktopSelectionControl()
-            .disabled(previewing || files.changingAccess)
+        DesktopPicker(L10n.text("Target device"), selection: Binding(
+            get: { resolved }, set: { target = $0; source = "" }
+        ), options: workspace.deviceTargetOptions(L10n.text("Choose device")))
             .accessibilityIdentifier("device-files-target")
+            .disabled(previewing || files.changingAccess)
             .help(resolved.map { workspace.deviceLabel($0) } ?? L10n.text("Choose device"))
-        }
     }
 
     @ViewBuilder private func remoteFolder(_ target: DeviceProfile) -> some View {
@@ -563,28 +577,27 @@ struct DeviceFilePanel: View {
     @ViewBuilder private func proposal(_ turn:DeviceTurn) -> some View {
         if turn.clarify && target == nil { Text(L10n.text("Which device should handle these files?")).desktopUIFont(.headline) }
         if let profile, let grant = profile.grant, grant.matches(live) {
-            SettingsField(L10n.text("Action")) {
-                Picker(L10n.text("Action"),selection:Binding(get:{ intent },set:{ action = $0; source = ""; name = "" })) {
-                    ForEach(FileAction.allCases,id:\.self) { op in Text(op.title).tag(op) }
-                }.labelsHidden().desktopSelectionControl().disabled(previewing)
-            }
+            DesktopPicker(L10n.text("Action"), selection: Binding(
+                get: { intent }, set: { action = $0; source = ""; name = "" }
+            ), options: FileAction.allCases.map { DesktopOption($0, $0.title) })
+            .disabled(previewing)
             if [.list, .read, .rename, .organize].contains(intent) { browsing(profile) }
             if intent != .list {
                 if intent == .read || intent == .rename {
-                    Picker(L10n.text("File"),selection:$source) {
-                        Text(L10n.text("Choose file")).tag("")
-                        ForEach(entries.filter { !$0.directory }) { item in Text(verbatim:item.name).tag(item.name) }
-                    }.desktopSelectionControl().disabled(loading != nil || previewing)
+                    DesktopPicker(L10n.text("File"), selection: $source, options:
+                        [DesktopOption("", L10n.text("Choose file"))] + entries.filter { !$0.directory }.map {
+                            DesktopOption($0.name, $0.name)
+                        })
+                    .disabled(loading != nil || previewing)
                     if !source.isEmpty { Text(verbatim: source).desktopUIFont(.callout).textSelection(.enabled) }
                 }
                 if intent == .organize { TextField(L10n.text("Extension (pdf)"),text:$source).desktopInput() }
                 if intent == .save {
-                    Picker(L10n.text("Source"),selection:$artifact) {
-                        Text(L10n.text("Verified project report")).tag(UUID?.none)
-                        ForEach(live.messages.filter { $0.role == .assistant && $0.privateReplyExpiry == nil }) { message in
-                            Text(verbatim:String(message.text.prefix(70))).tag(Optional(message.id))
-                        }
-                    }.desktopSelectionControl()
+                    let responses = live.messages.filter { $0.role == .assistant && $0.privateReplyExpiry == nil }
+                    DesktopPicker(L10n.text("Source"), selection: $artifact, options:
+                        [DesktopOption<UUID?>(nil, L10n.text("Verified project report"))] + responses.map {
+                            DesktopOption<UUID?>($0.id, String($0.text.prefix(70)))
+                        })
                 }
                 if intent != .read {
                     TextField(intent == .save ? "Report.md" : L10n.text("Destination name"),text:$name).desktopInput()
