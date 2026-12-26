@@ -275,11 +275,12 @@ struct BoundComponentPanel: View {
                 .environment(\.selectionSource,item)
                 .id(client.epoch.uuidString + item.fieldID)
         } else {
+            let lease = client.isArtWidget(item) ? String(workspace.connectionRevision) : ""
             ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
                            label: client.pagePresentation(item).label, inbox: inbox, scroll: scroll, navigate: navigate, daySelection:$daySelection)
                 // InboxGroup already remounts the collection on a new lease.
                 // Changing both identities can launch a second read on revocation.
-                .id(inbox == nil ? client.epoch.uuidString + item.fieldID : item.fieldID)
+                .id(inbox == nil ? client.epoch.uuidString + item.fieldID + lease : item.fieldID)
         }
     }
 }
@@ -474,7 +475,9 @@ struct ComponentPanel: View {
 
     private var isWidget: Bool { binding.text("kind") == "widget" }
     private var isMetric: Bool { isWidget && client.usesCellMetric(binding) }
+    private var isArtWidget: Bool { client.isArtWidget(binding) }
     private var canRead: Bool {
+        if isArtWidget { return client.canShowArtWidget(binding, online: online, visible: inViewport) }
         if isRSS { return online && (!isWidget || inViewport) }
         guard isMetric else { return !isWidget || inViewport }
         return inViewport && phase == .active && workspace.isConnected &&
@@ -527,7 +530,7 @@ struct ComponentPanel: View {
                 ComponentSourceButton(workspace: workspace, client: client, binding: binding)
                 Button { launch { form.result = nil; await refresh() } } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || (isMetric && !canRead))
+                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || ((isMetric || isArtWidget) && !canRead))
             }.buttonStyle(.plain)
             if !isWidget && online && page != nil {
                 ComponentCollaborationPanel(workspace:workspace,client:client,binding:binding)
@@ -569,6 +572,19 @@ struct ComponentPanel: View {
                 if let connector = client.bindings.first(where:{ $0["id"] == binding["connector"] }),
                    let account = mail.account(for:connector,client:client) {
                     MailWidgetContent(counter:mail.counter,account:account,page:page,response:data[mail.counter.rawValue])
+                }
+            } else if isArtWidget {
+                if !online {
+                    Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                } else if inViewport && !canRead {
+                    Label(L10n.text("Permission denied."), systemImage: "lock").foregroundStyle(.secondary)
+                } else if canRead, let page, let saved = data["saved"] {
+                    let rows = saved.items("items")
+                    if rows.isEmpty {
+                        Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
+                    } else {
+                        ArtWidgetContent(page: page, rows: rows).id(saved["revision"]?.intValue)
+                    }
                 }
             } else if let page, !isMetric || canRead {
                 let driveActions = client.driveActions(binding)
@@ -782,6 +798,7 @@ struct ComponentPanel: View {
         }
         .onChange(of:canRead) {
             if isMetric && !canRead { work?.cancel(); clearMetric() }
+            if isArtWidget && !canRead { work?.cancel(); data = [:] }
             if isRSS && !canRead { work?.cancel(); rss = nil; contentPreview = nil; waiting = nil }
         }
         .task(id: metricLease) {
@@ -819,6 +836,7 @@ struct ComponentPanel: View {
             fileCopy = nil
             contentPreview = nil
             if isMetric { clearMetric() }
+            if isArtWidget { data = [:] }
             stopReading()
             work?.cancel()
             work = nil
@@ -1173,9 +1191,9 @@ struct ComponentPanel: View {
     }
 
     private func refresh() async {
-        guard !busy, !(isMetric || isRSS) || canRead else { return }
+        guard !busy, !(isMetric || isRSS || isArtWidget) || canRead else { return }
         if isMetric { clearMetric() }
-        if client.mailWidget(binding) != nil { data = [:] }
+        if isArtWidget || client.mailWidget(binding) != nil { data = [:] }
         clearReceived()
         stopReading()
         busy = true
@@ -1193,6 +1211,10 @@ struct ComponentPanel: View {
                                            tables: item?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
             try Task.checkCancellation()
             guard inbox == nil || InboxAccount.accepts(loaded) else { throw ComponentPage.Invalid.unsupported }
+            if isArtWidget {
+                guard canRead else { throw CancellationError() }
+                guard ArtWidget.accepts(loaded.content) else { throw ComponentPage.Invalid.unsupported }
+            }
             let files = PageFileSources(loaded) { client.nativeDocumentExecution($0,page:binding) }
             if let editor = loaded.editor {
                 guard (editor.keys + [editor.show]).allSatisfy({ binding["configuration"]?[$0] == nil })
@@ -1292,6 +1314,7 @@ struct ComponentPanel: View {
                     }
                 }
             }
+            if isArtWidget && !canRead { return }
             if isMetric {
                 guard canRead else { return }
                 if !batch.data.isEmpty { metricLease = UUID() }
@@ -1328,7 +1351,7 @@ struct ComponentPanel: View {
                 mailSources = sources
                 updateMailReads()
             }
-            offers = account == nil ? batch.offers : [:]
+            offers = account == nil && !isArtWidget ? batch.offers : [:]
             highlight = nil
             if let notice, pendingSelection == notice {
                 if let target, let result = data[target], notice.matches(result) {
