@@ -165,6 +165,7 @@ struct ComponentInvocation: Sendable {
                       ComponentCellMetric.resource(in: package.definition(binding)) != nil else { throw invalid }
             }
             try package.requireClient(payload)
+            try state.checkChatGesture(payload, device: device, request: id)
             // A model action on a mixed-purpose connector cannot prove a
             // form value was typed by a person rather than copied from mail.
             if execution["adapter"] == .string("host"), execution["capability"] == .string("model") {
@@ -375,6 +376,9 @@ struct ComponentInvocation: Sendable {
                 guard current.components.receipts[id]?["status"]?.text == "dispatching" else { throw ComponentAdapterError.denied }
                 let result = try set.perform(execution,input:input,effects:effects,installation:owner)
                 try ComponentSchema.check(result,output,strict:false)
+                if payload["chatGesture"] != nil {
+                    try ChatCardEdit.verify(set, execution: execution, input: input, result: result)
+                }
                 var confirmation = try receipt("ok",result:result)
                 if case .agent(let request) = source {
                     try set.verifyAgentChange(execution, input: input, result: result)
@@ -433,6 +437,7 @@ struct ComponentInvocation: Sendable {
             "generation":binding.generation.map(CJ.id) ?? .null, "source":.string(source.name),
             "operation":payload["operation"] ?? .null, "timestamp":.int(Int(Date().timeIntervalSince1970))]
         if case .page(let page) = source {
+            row["chatGesture"] = payload["chatGesture"]
             row["page"] = .id(page.id)
             row["pageVersion"] = .int(page.version)
             row["pageGeneration"] = page.generation.map(CJ.id) ?? .null
@@ -476,6 +481,16 @@ struct ComponentInvocation: Sendable {
         let name = try payload.field("operation")
         let initial = await store.snapshot()
         let op = try resolve(initial,name:name)
+        if payload["chatGesture"] != nil {
+            guard case .page(let page) = source, page.kind == .view,
+                  let record = initial.installed?[binding.component],
+                  let view = record.manifest.views?.first(where: { $0.id == page.entry }),
+                  let connector = record.manifest.connectors?.first(where: { $0.id == binding.entry })
+            else { throw ComponentAdapterError.denied }
+            for path in ["component.json", view.entry, connector.entry] {
+                _ = try ComponentRead.entry(record, path: path, registry: gateway.registry)
+            }
+        }
         let grant = try op["execution"]?["adapter"] == .string("host") ? hostGrant(op,in:initial) : nil
         let effects = Set(op["effects"]?.strings ?? [])
         let sensitive = Self.needsApproval(op,payload:payload)
@@ -519,7 +534,7 @@ struct ComponentInvocation: Sendable {
                     if case .page = source {
                         guard let reviewer else { throw Abort(.conflict) }
                         let review = try state.reviewPage(id,payload:payload,device:reviewer)
-                        guard (reviewer == device && reviewDigest == nil) || reviewDigest == review["reviewDigest"],
+                        guard (reviewer == device && reviewDigest == nil && payload["chatGesture"] == nil) || reviewDigest == review["reviewDigest"],
                               var fields = previous.objectValue else { throw Abort(.conflict) }
                         fields["approver"] = .id(reviewer)
                         fields["decisionTime"] = .int(Int(Date().timeIntervalSince1970 * 1000))
@@ -778,7 +793,7 @@ extension AidesService {
 
     func invokePage(_ p:CJ,device:UUID,delivery:ComponentDelivery = .init()) async throws -> CJ {
         // These identifiers are derived exclusively from verified host state.
-        guard p["selectionGrant"] == nil, p["selectionSource"] == nil || p["action"] == .string("invoke"),
+        guard p["chatGesture"] == nil, p["selectionGrant"] == nil, p["selectionSource"] == nil || p["action"] == .string("invoke"),
               p["sendingPageID"] == nil, p["pageGrant"] == nil, p["hostGrant"] == nil,
               p["reviewer"] == nil, p["approver"] == nil, p["serviceApprovers"] == nil
         else { throw Abort(.badRequest) }
@@ -856,7 +871,7 @@ extension ServerState {
                   let name = row["operation"],
                   let time = row["timestamp"]?.intValue, let status = row["status"]?.text else { return nil }
             let summary: CJ
-            let explicit = origin != device || row["modelTask"] != nil
+            let explicit = origin != device || row["modelTask"] != nil || row["chatGesture"] != nil
             switch status {
             case "waiting":
                 guard now.timeIntervalSince1970 < Double(time)+300, (try? requirePairedDevice(origin)) != nil,

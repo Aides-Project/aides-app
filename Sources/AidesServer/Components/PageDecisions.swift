@@ -77,6 +77,10 @@ extension ServerState {
               row["digest"] == .string(try TaskBasis.fingerprint(original)),
               let summary = row["summary"] ?? context.modelApprovals[key]?.summary,
               let detail = row["review"] ?? context.modelApprovals[key]?.review else { throw Abort(.conflict) }
+        if row["chatGesture"] != nil {
+            guard let origin = row["device"]?.uuid else { throw Abort(.conflict) }
+            try checkChatGesture(original, device: origin, request: key)
+        }
         try SelectionSourceGrant.check(original,in:self)
         let digest = try TaskBasis.fingerprint([device.uuidString, key.uuidString, TaskBasis.fingerprint(row)])
         return .object(["status":.string("waiting"),"summary":summary,"review":detail,
