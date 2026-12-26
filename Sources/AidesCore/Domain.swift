@@ -12,7 +12,7 @@ public enum NotificationKind: String, Codable, Sendable {
     case reminder, sourceUpdate
 }
 
-public struct Message: Codable, Identifiable, Sendable {
+public struct Message: Codable, Identifiable, Equatable, Sendable {
     public let id: UUID
     private let body: String
     public let role: MessageRole
@@ -25,12 +25,27 @@ public struct Message: Codable, Identifiable, Sendable {
     // clients that cannot expire a temporary answer never render it.
     private enum CodingKeys: String, CodingKey {
         case id, body = "text", role, createdAt, notificationKind, attachments, privateReply
+        case richContent = "presentation"
     }
-    private struct PrivateReply: Codable, Sendable {
+    private struct PrivateReply: Codable, Equatable, Sendable {
         let text: String
         let expires: Date
     }
     private var privateReply: PrivateReply?
+
+    private var richContent: MessagePresentation?
+
+    public var presentation: MessagePresentation? {
+        get { richContent }
+        set {
+            guard let newValue, role == .assistant, privateReply == nil,
+                  !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                richContent = nil
+                return
+            }
+            richContent = newValue.validated
+        }
+    }
 
     public var text: String {
         guard role == .assistant, let privateReply, privateReply.expires > .now else { return body }
@@ -41,7 +56,10 @@ public struct Message: Codable, Identifiable, Sendable {
 
     package func displaying(_ text: String, until expiry: Date) -> Self {
         var projection = self
-        if role == .assistant { projection.privateReply = PrivateReply(text:text,expires:expiry) }
+        if role == .assistant {
+            projection.richContent = nil
+            projection.privateReply = PrivateReply(text: text, expires: expiry)
+        }
         return projection
     }
 
@@ -50,7 +68,8 @@ public struct Message: Codable, Identifiable, Sendable {
     public init(
         _ text: String, role: MessageRole, now: Date = .now,
         notificationKind: NotificationKind? = nil,
-        attachments: [ChatAttachmentLabel]? = nil, id: UUID = UUID()
+        attachments: [ChatAttachmentLabel]? = nil, id: UUID = UUID(),
+        presentation: MessagePresentation? = nil
     ) {
         self.id = id
         body = text
@@ -58,6 +77,23 @@ public struct Message: Codable, Identifiable, Sendable {
         createdAt = now
         self.notificationKind = notificationKind
         self.attachments = attachments
+        self.presentation = presentation
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        body = try c.decode(String.self, forKey: .body)
+        role = try c.decode(MessageRole.self, forKey: .role)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        notificationKind = try c.decodeIfPresent(NotificationKind.self, forKey: .notificationKind)
+        attachments = try c.decodeIfPresent([ChatAttachmentLabel].self, forKey: .attachments)
+        privateReply = try c.decodeIfPresent(PrivateReply.self, forKey: .privateReply)
+        // The optional projection must never break an older chat, workspace
+        // restore, or sync page. The durable body remains authoritative.
+        if role == .assistant, privateReply == nil, c.contains(.richContent) {
+            presentation = try? c.decode(MessagePresentation.self, forKey: .richContent)
+        }
     }
 }
 
