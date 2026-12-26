@@ -237,27 +237,21 @@ struct TrustedReplyProjection: Sendable {
     func unavailableChart(_ block: PresentationProposal.Block) -> MessageBlock? {
         guard block.kind == "chart", let kind = block.payload?["kind"]?.stringValue,
               block.source != nil || requestedSourceChart != nil else { return nil }
-        if kind == "map" || kind == "route" { return unavailableMap(block) }
-        guard VerifiedReplyTable.analysisKinds.contains(kind) else { return nil }
         let message: String
-        if ["timeline", "gantt", "calendarHeatmap"].contains(kind) {
+        if kind == "map" || kind == "route" {
+            message = chinese
+                ? "无法绘制离线地图。请核对所选 CSV 的地点名称、纬度和经度列，每条路线至少需要两个地点。"
+                : "Offline map unavailable. Check the label, latitude and longitude columns of the selected CSV. Each route needs at least two stops."
+        } else if ["timeline", "gantt", "calendarHeatmap"].contains(kind) {
             message = chinese
                 ? "无法核实排期。请检查所选 CSV 的开始时间和时区偏移、任务名称和结束时间。日历热力图还需要数值。"
                 : "Check the selected CSV for start times with offsets, task labels and interval ends. Calendar heatmaps need a numeric value for each timestamp."
         } else {
+            guard VerifiedReplyTable.analysisKinds.contains(kind) else { return nil }
             message = chinese
                 ? "无法核实样本。请在所选 CSV 中提供完整的数值列，散点图需指定两列。"
                 : "Check the selected CSV for complete numeric samples. A scatter plot needs two distinct numeric columns."
         }
-        return MessageBlock(id: block.id, kind: "chart", fallback: message)
-    }
-
-    func unavailableMap(_ block: PresentationProposal.Block) -> MessageBlock? {
-        guard block.kind == "chart", let kind = block.payload?["kind"]?.stringValue,
-              kind == "map" || kind == "route", block.source != nil || requestedSourceChart != nil else { return nil }
-        let message = chinese
-            ? "无法绘制离线地图。请核对所选 CSV 的地点名称、纬度和经度列，每条路线至少需要两个地点。"
-            : "Offline map unavailable. Check the label, latitude and longitude columns of the selected CSV. Each route needs at least two stops."
         return MessageBlock(id: block.id, kind: "chart", fallback: message)
     }
 
