@@ -58,10 +58,12 @@ struct ModelGateway: Sendable {
                 #else
                 let requireComplete = purpose != .reply
                 #endif
+                // A negotiated reply is either JSON or the single sentence for
+                // a host-verified table. Both must fit the same reply budget.
                 var request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
                     context: input, maxOutputTokens: purpose.outputLimit, localModel: location,
                     requiresCompleteOutput: requireComplete,
-                    prefersDirectLocalResponse: purpose == .reply && policy.plan.presentationOffer?.expectsJSON == true)
+                    prefersDirectLocalResponse: purpose == .reply && policy.plan.presentationOffer != nil)
                 if purpose == .reply { request.localCanvasHeader = policy.plan.presentationOffer?.creationHeader }
                 return try await guarded.generateStreaming(request, onText: onText)
             }
