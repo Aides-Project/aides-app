@@ -86,15 +86,35 @@ struct EcoE05ProtocolTests {
         await #expect(throws:ComponentAdapterError.conflict) { try await run("formula",version,3,mock:recorder) }
         await #expect(throws:ComponentAdapterError.denied) { try await run("commit",version,mock:recorder) }
         #expect(await recorder.writes == 0)
-        let verified = try await run("formula",version,mock:recorder)
+        let fresh = try await run("preview",mock:recorder)
+        let verified = try await run("formula",fresh["version"],mock:recorder)
         #expect(verified["verified"] == .bool(true))
         #expect(verified["cells"]?.list.last?["formula"] == .string("=SUM(B3:B4)"))
         #expect(verified["cells"]?.list.last?["calculated"] == .string("46024.25"))
         await #expect(throws:ComponentAdapterError.conflict) { try await run("formula",version,mock:recorder) }
         #expect(await recorder.writes == 1)
         let lost = Recorder(disconnect:true)
-        await #expect(throws:ComponentAdapterError.unknown) { try await run("formula",version,mock:lost) }
+        let pending = try await run("preview",mock:lost)
+        await #expect(throws:ComponentAdapterError.unknown) { try await run("formula",pending["version"],mock:lost) }
         #expect(await lost.writes == 1)
+    }
+
+    @Test func expiryAndReplay() async throws {
+        let reviews = SheetsReviews(), now = Date.now
+        let ticket = try await reviews.issue("a",now:now)
+        try await reviews.consume(ticket,fingerprint:"a",now:now)
+        await #expect(throws:ComponentAdapterError.conflict) { try await reviews.consume(ticket,fingerprint:"a") }
+        let stale = try await reviews.issue("a",now:now)
+        await #expect(throws:ComponentAdapterError.conflict) {
+            try await reviews.consume(stale,fingerprint:"a",now:now.addingTimeInterval(300))
+        }
+        let draft = CJ.object(["sheet":.string("May"),"sheetId":.string("7"),"range":.string("B3:B5"),
+                               "mode":.string("formula"),"draft":.string("=SUM(B3:B4)"),"version":.string(ticket)])
+        let prompt = try EcoE05.summary(draft,account:"Office",operation:"formula",file:"Picked")
+        #expect(prompt.contains("=SUM(B3:B4)") && prompt.contains("B3:B5") && !prompt.contains(ticket))
+        #expect(throws:ComponentAdapterError.denied) {
+            try EcoE05.summary(draft,account:"Office",operation:"commit",file:"Picked")
+        }
     }
 
     @Test func createAndCheck() async throws {
