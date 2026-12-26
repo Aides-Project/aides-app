@@ -144,10 +144,18 @@ extension OperationGateway {
             [.pending,.approved,.dispatched].contains(board.tickets[i].status) { board.tickets[i].stop() }
         switch input.action {
         case .register:
-            guard var p = input.profile, p.id == device, p.version == 1, p.alias.utf8.count <= 80,
-                  p.alias.isEmpty || FileAction.leaf(p.alias) else { throw Abort(.badRequest) }
+            guard var p = input.profile, p.id == device, p.version == 1,
+                  DeviceAlias.valid(p.alias) else { throw Abort(.badRequest) }
             let previous = board.profiles.first { $0.id == device }
             guard input.accessVersion == nil || input.accessVersion == 1 else { throw Abort(.upgradeRequired) }
+            // The first registration can seed an untouched alias on a legacy client.
+            // Heartbeats and desktop proofs can never overwrite a workspace edit.
+            guard let alias = board.aliases?.first(where: { $0.id == device }) else { throw Abort(.conflict) }
+            if previous == nil, alias.editor == nil, !p.alias.isEmpty {
+                board.storeAlias(DeviceAlias(device, value: p.alias))
+            } else {
+                p.alias = alias.value
+            }
             board.registerAccess(&p, previous:previous, managed:input.accessVersion == 1)
             if let grant = p.grant, previous?.grant != grant {
                 guard p.enabled else { throw Abort(.forbidden) }
@@ -173,6 +181,8 @@ extension OperationGateway {
             p.lastSeen = .now
             board.profiles.removeAll { $0.id == device }
             board.profiles.append(p)
+        case .setAlias:
+            try policy.editAlias(input, device: device, board: &board, state: state)
         case .access:
             try policy.editAccess(input, device:device, board:&board, state:state)
         case .plan, .planFromPage:

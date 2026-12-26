@@ -8,7 +8,8 @@ extension DeviceBoard {
     }
 
     func needsAccessRefresh(in state: ServerState) -> Bool {
-        profiles.contains { profile in
+        if aliases?.count != state.app.devices.count { return true }
+        return profiles.contains { profile in
             guard let access = profile.access else { return true }
             guard let request = access.pending else { return false }
             return !request.isCurrent(in: state)
@@ -16,6 +17,11 @@ extension DeviceBoard {
     }
 
     mutating func refreshAccess(in state: ServerState) {
+        if aliases == nil { aliases = [] }
+        for device in state.app.devices where aliases?.contains(where: { $0.id == device.id }) != true {
+            let legacy = profiles.first { $0.id == device.id }?.alias ?? ""
+            storeAlias(DeviceAlias(device.id, value: legacy))
+        }
         for i in profiles.indices {
             if profiles[i].access == nil {
                 profiles[i].access = DeviceAccess(managed: false)

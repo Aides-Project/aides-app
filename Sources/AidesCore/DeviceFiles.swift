@@ -201,7 +201,29 @@ package struct FileTicket: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// Workspace metadata, independent of presence and native device capabilities.
+/// A paired Mac can have an alias before its first registration.
+package struct DeviceAlias: Codable, Equatable, Identifiable, Sendable {
+    package let id: UUID
+    package let revision: UUID
+    package let value: String
+    package let editor: UUID?
+
+    package init(_ id: UUID, value: String, editor: UUID? = nil) {
+        self.id = id
+        self.value = value
+        self.editor = editor
+        self.revision = UUID()
+    }
+
+    package static func valid(_ value: String) -> Bool {
+        value.isEmpty || (value.utf8.count <= 80 && FileAction.leaf(value))
+    }
+}
+
 package struct DeviceBoard: Codable, Sendable {
+    // Missing on legacy servers. DeviceProfile.alias mirrors the value for older readers.
+    package var aliases: [DeviceAlias]?
     package var accessSequence: UInt64?
     package var host: UUID?
     package var profiles: [DeviceProfile] = []
@@ -212,11 +234,12 @@ package struct DeviceBoard: Codable, Sendable {
 
 package struct DeviceCall: Codable, Sendable {
     package enum Action: String, Codable, Sendable {
-        case poll, register, access, plan, decide, claim, check, receipt, cancel, view
+        case poll, register, access, setAlias, plan, decide, claim, check, receipt, cancel, view
         case browseFolder, deliverFolderPage, planFromPage
     }
     package let action: Action
     package let workspace: UUID
+    package var aliasRevision: UUID?
     package var pageQuery: FolderPageQuery?
     package var pageID: UUID?
     package var page: FolderPage?

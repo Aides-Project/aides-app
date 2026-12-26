@@ -13,11 +13,21 @@ extension DeviceBoard {
     mutating func revoke(_ id: UUID) {
         if host == id { host = profiles.first { $0.id != id && $0.verifiedHost == true }?.id }
         profiles.removeAll { $0.id == id }
+        aliases?.removeAll { $0.id == id }
         for i in profiles.indices where profiles[i].access?.pending?.requester == id {
             cancelFolder(at: i)
         }
         advanceAccess()
         invalidate(id)
+    }
+
+    mutating func storeAlias(_ alias: DeviceAlias) {
+        aliases?.removeAll { $0.id == alias.id }
+        aliases?.append(alias)
+        if let i = profiles.firstIndex(where: { $0.id == alias.id }) {
+            profiles[i].alias = alias.value
+        }
+        advanceAccess()
     }
 
     mutating func invalidate(_ id: UUID, targetOnly: Bool = false) {
@@ -45,6 +55,18 @@ extension FileTicket {
 }
 
 extension Policy {
+    func editAlias(_ input: DeviceCall, device: UUID, board: inout DeviceBoard, state: ServerState) throws {
+        guard let target = input.target, let revision = input.aliasRevision, let value = input.name,
+              DeviceAlias.valid(value), input.profile == nil, input.edit == nil, input.localProof == nil,
+              input.conditionalHostProof == nil, input.systemDelivery == nil, input.decision == nil,
+              input.pageQuery == nil, input.accessVersion == nil, input.grant == nil, input.data == nil
+        else { throw Abort(.badRequest) }
+        try state.requireDeviceParticipant(target)
+        guard let current = board.aliases?.first(where: { $0.id == target }),
+              current.revision == revision, value != current.value else { throw Abort(.conflict) }
+        board.storeAlias(DeviceAlias(target, value: value, editor: device))
+    }
+
     func resolveTurn(_ request:ContextRequest,text:String,selected:UUID?,cloud:Bool,
                      sender:DeviceDescription? = nil, hostInfo:DeviceDescription = .current,
                      in state:ServerState) throws -> DeviceTurn {
@@ -65,8 +87,22 @@ extension Policy {
         if here { matches.insert(request.deviceID) }
         if host, let hostID { matches.insert(hostID) }
         if action != nil {
-            for profile in board.profiles where !profile.alias.isEmpty && q.contains(profile.alias.lowercased()) {
-                matches.insert(profile.id)
+            // Registered names alone never nominate a device. If the same label
+            // is visible twice, require an explicit stable choice within that group.
+            var labels = [String: Set<UUID>]()
+            var mentioned = Set<String>()
+            for device in state.app.devices {
+                let alias = board.aliases?.first { $0.id == device.id }?.value ??
+                    board.profiles.first { $0.id == device.id }?.alias ?? ""
+                let label = (alias.isEmpty ? device.name.trimmingCharacters(in: .whitespacesAndNewlines) : alias)
+                    .lowercased()
+                labels[label, default: []].insert(device.id)
+                if !alias.isEmpty, q.contains(label) { mentioned.insert(label) }
+            }
+            for label in mentioned {
+                let candidates = labels[label] ?? []
+                if let selected, candidates.contains(selected) { continue }
+                matches.formUnion(candidates)
             }
         }
         // A bound project can run on the server without a registered desktop.
