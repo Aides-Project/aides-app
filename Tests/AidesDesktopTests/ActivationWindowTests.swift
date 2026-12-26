@@ -76,7 +76,6 @@ final class ActivationWindowTests: XCTestCase {
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = host
         window.alphaValue = 0
-        window.ignoresMouseEvents = true
         window.orderBack(nil)
         defer { window.close() }
 
@@ -120,6 +119,21 @@ final class ActivationWindowTests: XCTestCase {
                             ($0.contains("Work") && $0.contains(target.id.uuidString.prefix(8))) })
                     }
                     if match.accessibilityPerformPress?() == true { return }
+                    // DisclosureGroup exposes a frame, but some SwiftUI versions
+                    // don't implement AXPress on its group. Dispatch a local
+                    // click only inside this disposable window.
+                    if identifier == "activation-permissions" {
+                        let frame = window.convertFromScreen(try XCTUnwrap(match.accessibilityFrame?()))
+                        let point = NSPoint(x: frame.minX + 27, y: frame.midY)
+                        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                            let event = try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: point,
+                                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+                                clickCount: 1, pressure: 1))
+                            window.sendEvent(event)
+                        }
+                        return
+                    }
                 }
             } while ContinuousClock.now < deadline
             try capture("failed-" + stage)
