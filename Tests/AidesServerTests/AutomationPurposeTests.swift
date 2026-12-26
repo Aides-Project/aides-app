@@ -36,6 +36,8 @@ struct AutomationPurposeTests {
         #expect(throws: ComponentAdapterError.denied) { try auth.check(Self.grant(source: "dropbox"), retained: true) }
         let narrower = AutomationAuthority(lock: "pinned", grant: Self.grant([.storage, .automation]))
         #expect(throws: ComponentAdapterError.denied) { try narrower.check(prior, retained: true) }
+        let expired = AutomationAuthority(lock: "expired", grant: Self.grant(until: .distantPast))
+        #expect(throws: ComponentAdapterError.denied) { try expired.check(nil, retained: false) }
         let legacy = AutomationAuthority(lock: "legacy", grant: nil)
         try legacy.check(nil, retained: true)
         #expect(throws: ComponentAdapterError.denied) { try legacy.check(prior, retained: true) }
@@ -44,6 +46,33 @@ struct AutomationPurposeTests {
 
 #if DEBUG
 extension AutomationPurposeTests {
+    @Test func missingLiveAuthorityRejectsDispatchAndLateStorage() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try await AccountFixture(root)
+        let account = try await fixture.connect()
+        let (binding, _) = try await fixture.bind(account, in: fixture.area)
+        _ = try await fixture.manage("automate", ["binding":.id(binding.id), "name":.string("Refresh"),
+            "operation":.string("refresh"), "network":.bool(true), "budget":.int(3),
+            "trigger":.string("schedule"), "schedule":.string("14:00"),
+            "input":.object([:]), "timeZone":.string("UTC")], as: fixture.remote.id)
+        var state = await fixture.service.store.snapshot()
+        let id = try #require(state.components.rules.keys.first)
+        _ = try state.enqueueAutomation(.object(["action":.string("runRule"), "rule":.id(id),
+            "requestID":.id(UUID())]), device: fixture.remote.id, now: .now)
+        var rule = try #require(try state.claimAutomation(id, now: .now))
+        let event = try #require(rule.current)
+        // Simulate reopening a cache after losing the managed route. It cannot
+        // silently become an unrestricted legacy result, even on the same binding.
+        rule.purposeGrant = Self.grant()
+        state.components.rules[id] = try .encoding(rule)
+        #expect(throws: ComponentAdapterError.denied) { try state.ownedRule(id, event: event) }
+        try state.finishAutomation(id, event: event, result: .object(["private":.string("synthetic")]))
+        let saved = try state.automation(#require(state.components.rules[id]))
+        #expect(!saved.enabled && saved.status == .revoked && saved.result == nil)
+        #expect(state.components.sync?[id] == nil)
+    }
+
     @Test func cleanupRetiresQueueCacheAndCursorButPreservesUnrelatedRules() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

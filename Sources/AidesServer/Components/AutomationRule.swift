@@ -281,9 +281,12 @@ extension ServerState {
             // Match the host's single-resource choice before pinning the rule.
             let resources = AppleSourceGrant.ordinaryResources(settings)
             selector = input["resource"] == nil && resources.count == 1 ? resources.first : input["resource"]?.stringValue
-            guard let selector, resources.contains(selector) else { throw ComponentAdapterError.denied }
+            guard let selector, resources.contains(where: { $0.utf8.elementsEqual(selector.utf8) }) else { throw ComponentAdapterError.denied }
         }
-        let live = try DataPurposePolicy.grant(for: op, binding: binding, state: self, resource: selector)
+        var selection: Set<DataPurpose> = [.storage, .automation, .display, .index, .vector]
+        if model != nil { selection.insert(.localModel) }
+        let live = try DataPurposePolicy.grant(for: op, binding: binding, state: self, resource: selector)?
+            .restricted(to: selection)
         pins += try AutomationAuthority.pins(live, summarizing: model != nil)
         return try AutomationAuthority(lock: TaskBasis.fingerprint(pins), grant: live)
     }

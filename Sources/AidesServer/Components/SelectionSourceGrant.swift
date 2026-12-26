@@ -23,12 +23,18 @@ enum SelectionSourceGrant {
 
     /// Apply the same source policy to the catalog (including a draft
     /// attachment) and to every subsequent gateway authorization.
-    static func mayRetain(_ binding:ComponentBinding, settings:CJ, original:CJ, in state:ServerState) -> Bool {
+    static func mayRetain(_ binding:ComponentBinding, settings:CJ, original:CJ, in state:ServerState,
+                          syncGrant: DataPurposeGrant? = nil) -> Bool {
         let blocked = ["gmail","gmailagent","googledrive","googledriveagent"]
         guard !blocked.contains(binding.entry),
               !["apple.maps","apple.music","apple.weather"].contains(settings["apple"]?["profile"]?.text ?? ""),
               original["operations"]?.list.contains(where:{
                   guard let descriptor = $0["execution"] else { return false }
+                  // A verified sync projection does not replay a private
+                  // model turn. User selections never carry a sync grant.
+                  if syncGrant != nil && DataPurposePolicy.managed(descriptor) {
+                      return ContentUse.isolated(descriptor) || LogHost.extract(descriptor)
+                  }
                   return ContentUse.privateTurn(descriptor)
               }) != true else { return false }
         if let account = settings["connection"] {

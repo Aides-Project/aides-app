@@ -18,6 +18,7 @@ struct AutomationAuthority {
     }
 
     func check(_ prior: DataPurposeGrant?, retained: Bool, now: Date = .now) throws {
+        if let grant, now >= grant.expiresAt { throw ComponentAdapterError.denied }
         guard let prior else {
             if retained && grant != nil { throw ComponentAdapterError.denied }
             return

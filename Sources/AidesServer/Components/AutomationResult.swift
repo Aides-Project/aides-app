@@ -12,9 +12,14 @@ extension AutomationRule {
               let definition = state.installed?[grant.component]?.definition(grant),
               let operations = definition["operations"]?.list,
               let op = operations.first(where: { $0["id"] == .string(operation) }),
-              let execution = op["execution"], let schema = op["output"],
-              SelectionSourceGrant.mayRetain(grant, settings: settings, original: definition, in: state)
-        else { throw denied }
+              let execution = op["execution"], let schema = op["output"] else { throw denied }
+        if purposeGrant != nil {
+            let auth = try validate(state)
+            guard isSync(in: state), let live = auth.grant,
+                  purposeGrant?.permits(.display, current: live.sources) == true else { throw denied }
+        }
+        guard SelectionSourceGrant.mayRetain(grant, settings: settings, original: definition, in: state,
+                                              syncGrant: purposeGrant) else { throw denied }
 
         if model == nil {
             try ComponentSchema.check(value, schema, strict: false)
@@ -58,14 +63,7 @@ extension AutomationRule {
                           $0.action == "refresh" && $0.callers.contains("automation") }
                   }),
                   let saved = try state.components.checkpoint(id), saved.lock == lock,
-                  saved.committed != nil else { throw denied }
-            if saved.mode == .delta {
-                // Only an explicitly displayable, approved provider may share
-                // a delta projection. Pre-existing private delta rules stay private.
-                let auth = try validate(state)
-                guard let live = auth.grant,
-                      purposeGrant?.permits(.display, current: live.sources) == true else { throw denied }
-            }
+                  saved.committed != nil, saved.mode == .snapshot || purposeGrant != nil else { throw denied }
             pins += [String(time), saved.queryVersion, saved.selector ?? ""]
         default: throw denied
         }
