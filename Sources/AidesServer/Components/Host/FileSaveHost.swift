@@ -6,6 +6,15 @@ enum FileSaveHost {
     @TaskLocal static var failure: (@Sendable (Int, String) throws -> Void)?
     #endif
 
+    /// A new connector may opt in to a display label. Never copy a path,
+    /// token or caller-supplied metadata into this field on an open schema.
+    static func displayName(_ name: String?, schema: CJ?) -> CJ? {
+        guard let name, let schema, schema["type"] == .string("string"), schema["format"] == nil,
+              (try? ComponentFilePin.validate(name)) != nil,
+              (try? ComponentSchema.check(.string(name), schema)) != nil else { return nil }
+        return .string(name)
+    }
+
     static func compare(_ request: HostRequest, scope: HostFileScope) async throws -> CJ {
         guard let a = request.input["handle"]?.stringValue, let b = request.input["other"]?.stringValue,
               Set(request.input.objectValue?.keys.map { $0 } ?? []).isSubset(of: ["handle","other","resource"]) else {
@@ -25,7 +34,11 @@ enum FileSaveHost {
         for token in [a,b] {
             _ = try await HostFiles.stream(request, handle: token, limit: 0, range: 0..<0) { _ in }
         }
-        return .object(["equal":.bool(equal)])
+        let fields = request.operation["output"]?["properties"]
+        var result: [String:CJ] = ["equal":.bool(equal)]
+        result["source"] = displayName(left.name, schema: fields?["source"])
+        result["otherName"] = displayName(right.name, schema: fields?["otherName"])
+        return .object(result)
     }
 
     private static func result(_ id: UUID, _ items: [CJ]) -> CJ {

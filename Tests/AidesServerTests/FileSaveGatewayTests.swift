@@ -15,7 +15,7 @@ struct FileSaveFixture {
     let second: UUID
 
     static func make(_ root: URL, sameFolder: Bool = false, widget: Bool = false,
-                     single: Bool = false, transformProfile: String = "text", grants: Set<String> = ["list","read","move","update","delete"]) async throws -> Self {
+                     single: Bool = false, namedPreview: Bool = false, transformProfile: String = "text", grants: Set<String> = ["list","read","move","update","delete"]) async throws -> Self {
         let host = try Host(environment:["AIDES_DATA_DIR":root.appending(path:"workspace").path])
         let service = try await AidesService(host:host)
         let registry = ComponentRegistry(workspace:host.directory)
@@ -49,10 +49,19 @@ struct FileSaveFixture {
             let capability = name == "transform" ? "format" : "file"
             let effect = reads.contains(name) ? "read" : (name == "move" ? "update" : name)
             let profile = name == "transform" ? transformProfile : name
+            let output: String
+            switch namedPreview ? name : "" {
+            case "compare":
+                output = #"{"type":"object","properties":{"equal":{"type":"boolean"},"source":{"type":"string"},"otherName":{"type":"string"}},"additionalProperties":false}"#
+            case "plan":
+                output = #"{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"index":{"type":"integer"},"name":{"type":"string"},"status":{"type":"string"},"source":{"type":"string"}},"additionalProperties":false}}}}"#
+            default:
+                output = #"{"type":"object","additionalProperties":true}"#
+            }
             return #"""
             {"id":"\#(name)","name":"Test","effects":["\#(effect)"],"availability":[\#(availability)],
              "resources":["file"],"input":{"type":"object","additionalProperties":true},
-             "output":{"type":"object","additionalProperties":true},
+             "output":\#(output),
              "execution":{"adapter":"host","capability":"\#(capability)","action":"\#(operation)","version":1,"profile":{"id":"\#(profile)"}}}
             """#
         }
@@ -120,6 +129,32 @@ struct FileSaveFixture {
 }
 
 struct FileSaveGatewayTests {
+    @Test(arguments: [false, true]) func declaredPreviewNamesOnly(_ named: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await FileSaveFixture.make(root, namedPreview: named)
+        let (a,b,c,dir) = try await f.listing()
+        let compared = try await f.call("compare", .object(["handle":a,"other":c]))
+        #expect(compared["data"]?["equal"] == .bool(false))
+        #expect(compared["data"]?["source"] == (named ? .string("a.txt") : nil))
+        #expect(compared["data"]?["otherName"] == (named ? .string("c.txt") : nil))
+        try Data("kept".utf8).write(to: f.output.appending(path:"busy.txt"))
+        func item(_ token: CJ, _ name: String) -> CJ {
+            .object(["directory":dir,"handle":token,"name":.string(name)])
+        }
+        let items: [CJ] = [item(a, "free.txt"), item(b, "busy.txt"), item(c, "../secret.txt"),
+                           item(.string("invalid"), "refused.txt"),
+                           .object(["directory":dir,"folder":.bool(true),"name":.string("folder")])]
+        let report = try await f.call("plan", .object(["action":.string("create"), "items":.array(items)]))
+        let rows = try #require(report["data"]?["items"]?.arrayValue)
+        try #require(rows.map { $0["status"]?.text } == ["ready","conflict","invalid","denied","ready"])
+        #expect(rows[0]["source"] == (named ? .string("a.txt") : nil))
+        #expect(rows[1]["source"] == (named ? .string("b.txt") : nil))
+        #expect(rows[2]["name"] == .string(""))
+        #expect(rows.dropFirst(2).allSatisfy { $0["source"] == nil })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: f.output.path) == ["busy.txt"])
+    }
+
     @Test func preflightApprovalAndReceipt() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -145,6 +145,9 @@ struct FileSavePlan {
                                  items: [CJ], preview: Bool) async throws -> Self {
         guard (1...32).contains(items.count), action != "delete" || items.count == 1 else { throw ComponentAdapterError.limit }
         var steps = [FileSaveStep](), names = [String](), statuses = [String](), seen = [String:Int]()
+        let output = request.operation["output"]?["properties"]?["items"]?["items"]
+        let label = preview && request.profile == "plan" ? output?["properties"]?["source"] : nil
+        var sources = [Int:CJ]()
         var size = 0
         for (index, item) in items.enumerated() {
             try Task.checkCancellation()
@@ -161,10 +164,23 @@ struct FileSavePlan {
                 }
                 if duplicate && !preview { throw ComponentAdapterError.conflict }
                 steps.append(step)
+                sources[index] = FileSaveHost.displayName(step.source?.name ?? step.content?.name, schema: label)
                 names.append(step.name)
                 statuses.append(duplicate ? "conflict" : "ready")
             } catch let error as ComponentAdapterError where preview {
-                names.append(String((item["name"]?.stringValue ?? "").prefix(180)))
+                // Never reflect an invalid path in an error row. An occupied
+                // destination may still have an independently authorized source.
+                let name = item["name"]?.stringValue ?? ""
+                names.append((try? ComponentFilePin.validate(name)) == nil ? "" : name)
+                if label != nil, error == .conflict || error == .unavailable,
+                   action == "move" || action == "create",
+                   let handle = item["handle"]?.stringValue,
+                   let file = try? await HostFileVault.shared.resolve(handle, scope: scope,
+                       action: action == "move" ? "move" : "read"),
+                   case .external(let pin) = file.source, let leaf = pin.name,
+                   (try? pin.withParent { _ in }) != nil {
+                    sources[index] = FileSaveHost.displayName(leaf, schema: label)
+                }
                 switch error {
                 case .limit: statuses.append("limit")
                 case .invalid: statuses.append("invalid")
@@ -175,8 +191,10 @@ struct FileSavePlan {
             }
         }
         try await request.check()
-        let rows = statuses.indices.map { index in
-            CJ.object(["index":.int(index), "name":.string(names[index]), "status":.string(statuses[index])])
+        let rows = statuses.indices.map { index -> CJ in
+            var row: [String:CJ] = ["index":.int(index), "name":.string(names[index]), "status":.string(statuses[index])]
+            row["source"] = sources[index]
+            return .object(row)
         }
         return Self(steps: steps, report: .object(["items":.array(rows)]))
     }
