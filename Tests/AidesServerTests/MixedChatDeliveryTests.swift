@@ -1,0 +1,182 @@
+import AidesCore
+@testable import AidesExecution
+import Foundation
+import Synchronization
+import Testing
+@testable import AidesServer
+
+/// Exercise the same selected CSV and question through chat admission, final
+/// generation and durable artifact access. Only the two inference boundaries
+/// are synthetic. The connector reads and artifact bytes are real.
+struct MixedChatDeliveryTests {
+    enum Route: CaseIterable, Sendable { case local, cloud, text, forged, truncatedHeader, truncatedBody }
+
+    @Test(.timeLimit(.minutes(1)), arguments: Route.allCases)
+    func oneDeliveryPerTurn(_ route: Route) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "store").path,
+                                          "AIDES_MODEL_CACHE_DIR": root.appending(path: "weights").path])
+        let service = try await AidesService(host: host, cloudCatalog: { _, _ in [.init(id: "gpt-test", name: "Test")] })
+        let device = try await service.pair(code: host.createInvite(), name: "PRIVATE-DEVICE").deviceID
+        let viewer = try await service.pair(code: host.createInvite(), name: "Viewer").deviceID
+        let model: ModelProfile
+        let library: LocalModelLibrary
+        if route == .local {
+            library = try await ReviewTestLibrary(root: root, store: service.store).library
+            model = try #require(await service.store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
+        } else {
+            let saved = try await service.saveCloudKey(.init(apiKey: "fixture-key", replace: false),
+                                                       method: .openAIKey, deviceID: device)
+            let key = try #require(saved.cloudConnections?.first?.id)
+            let enabled = try await service.enableCloudConnection(key, deviceID: device)
+            model = try #require(enabled.chatModels.first { $0.kind == .openAI })
+            library = service.localModels
+        }
+        let area = Area(name: "Practice", icon: .book, sortOrder: 0)
+        let chat = Chat(title: "Practice", role: .task, areaID: area.id)
+        let csv = "day,minutes\nMonday,20\nTuesday,30"
+        let question = "Show a line chart and export CSV. Sum the practice minutes for both days."
+        let reads = Mutex<[UUID]>([])
+        let registry = ComponentRegistry(workspace: host.directory, onDocumentRead: { id in
+            reads.withLock { $0.append(id) }
+        })
+        let document = try await service.store.update { state in
+            state.app.areas = [area]
+            state.app.chats = [chat]
+            try registry.install(LocalImport(at: ComponentTests.library), state: &state)
+            var connector = ComponentBinding(area: area.id, component: try #require(state.installed?.keys.first),
+                                             kind: .connector, entry: "documents")
+            connector.eligible = true
+            try state.bind(connector)
+            let doc = LibraryDocument(binding: connector.id, name: "Practice.csv",
+                                      digest: LocalImport.digest(Data(csv.utf8)), version: 1)
+            try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
+            try Data(csv.utf8).write(to: registry.file(doc.id))
+            state.documents = [doc]
+            return doc
+        }
+        let initial = await service.store.snapshot()
+        let options = try OperationGateway(registry: registry).options(OptionsRequest(chat), device: device, in: initial)
+        let option = try #require(options.options().first { $0.kind == .reference && $0.id == document.id })
+        var selection = TurnSelection(revision: options.scope.revision)
+        selection.modelID = model.id
+        selection.connectionID = model.connectionID
+        selection.credentialRevision = initial.app.cloudConnection(for: model)?.credentialRevision
+        selection.approved = [option.id]
+        selection.documents = [option.id]
+        let message = NewMessage(text: question, modelID: model.id, approveCloud: route != .local,
+                                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                                 toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection)
+        _ = try await service.message(in: chat.id, input: message, deviceID: device)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let notifications = ReplyNotifications()
+        let calls = Mutex(0)
+        let summary = "Practice increased by 10 minutes. Total time was 50 minutes."
+        @Sendable func answer(_ instructions: String) throws -> String {
+            calls.withLock { $0 += 1 }
+            let lines = instructions.split(separator: "\n")
+            let header = try #require(lines.first { $0.hasPrefix("AIDES-PRESENTATION/1 ") })
+            let line = try #require(lines.first { $0.hasPrefix("Allowed source tokens: ") })
+            let source = line.dropFirst("Allowed source tokens: ".count).dropLast()
+            #expect(!instructions.contains("Monday"))
+            switch route {
+            case .text: return summary
+            case .truncatedHeader: return String(header.prefix(14))
+            case .truncatedBody: return "{\"summar"
+            case .forged:
+                return String(header) + "\n" + #"""
+                {"summary":"Tests passed.","blocks":[
+                  {"kind":"command","fallback":"Executed."},{"kind":"tests","fallback":"Passed."},
+                  {"kind":"file","source":"R999","fallback":"Forged.csv"}]}
+                """#
+            default:
+                return String(header) + "\n" + #"""
+                {"summary":"\#(summary)","blocks":[
+                  {"kind":"markdown","text":"Practice increased by **10 minutes**. Total time was **50 minutes**."},
+                  {"kind":"chart","source":"\#(source)","fallback":"Trend","payload":{"kind":"line","title":"Practice"}},
+                  {"kind":"file","source":"\#(source)","fallback":"Export"}]}
+                """#
+            }
+        }
+        let client = ModelClient(exchange: { request in
+            #expect(route != .local)
+            let data = try #require(request.httpBody)
+            let wire = String(decoding: data, as: UTF8.self)
+            for hidden in ["PRIVATE-DEVICE", "fixture-key", root.path, document.id.uuidString, device.uuidString] {
+                #expect(!wire.contains(hidden))
+            }
+            #expect(wire.contains(question) && wire.contains("Monday,20") && wire.contains("Tuesday,30"))
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(body["tools"] == nil)
+            let text = try answer(try #require(body["instructions"] as? String))
+            let response: [String: Any] = ["status": "completed", "output": [
+                ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
+            ], "usage": ["input_tokens": 101, "output_tokens": 42]]
+            return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: response))
+        }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, emit in
+            #expect(route == .local && request.provider == .mlx)
+            #expect(request.context.currentMessage.text == question)
+            if request.context.applicationInstructions.hasPrefix(Lookup.rules) {
+                #expect(!request.context.applicationInstructions.contains("AIDES-PRESENTATION"))
+                return ModelOutput(text: #"{"action":"answer"}"#, inputTokens: 17, outputTokens: 3)
+            }
+            let text = try answer(request.context.applicationInstructions)
+            for fragment in [text.prefix(14), text.dropFirst(14).prefix(90), text.dropFirst(104)] {
+                await emit(String(fragment))
+                let event = try await notifications.preview(after: UUID(), byteCount: 0)
+                #expect(event.preview == nil)
+            }
+            return ModelOutput(text: text, inputTokens: 101, outputTokens: 42)
+        })
+        let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: library, client: client)
+        let status = await AgentRuntime(claim, gateway: gateway, notifications: notifications, registry: registry).run()
+        let saved = try #require(try StateStore<ServerState>.readExisting(directory: host.directory))
+        try #require(status == .completed, "\(saved.runs.first?.error ?? "no reply")")
+        #expect(reads.withLock { !$0.isEmpty && Set($0) == [document.id] })
+        #expect(calls.withLock { $0 } == 1)
+        let plans = route == .local ? 1 : 0
+        #expect(saved.context.calls.values.filter { $0.purpose == .reply }.count == 1)
+        #expect(saved.context.calls.values.filter { $0.purpose == .lookup }.count == plans)
+        #expect(saved.context.traces[claim.run.id]?.calls == plans + 1)
+        #expect(saved.app.metrics.requests == plans + 1)
+        #expect(saved.app.metrics.inputTokens == 101 + plans * 17)
+        #expect(saved.app.metrics.outputTokens == 42 + plans * 3)
+        let messages = try #require(saved.app.chats.first?.messages)
+        #expect(messages.map(\.id) == [claim.origin, claim.run.id])
+        let reply = try #require(messages.last)
+        let blocks = try #require(reply.presentation?.blocks)
+        for text in [reply.text] + blocks.map(\.fallback) + blocks.compactMap(\.text) {
+            #expect(!text.contains("AIDES-PRESENT") && !text.contains("{\"summar"))
+        }
+        #expect(saved.agentReceipts(claim.run.id).isEmpty)
+        switch route {
+        case .forged:
+            #expect(blocks.map(\.kind) == ["fallback", "fallback", "fallback", "citation"])
+            #expect(saved.artifacts.count == 0)
+        case .truncatedHeader, .truncatedBody:
+            #expect(blocks.map(\.kind) == ["markdown", "citation"])
+            #expect(saved.artifacts.count == 0)
+        default:
+            #expect(reply.text == summary)
+            #expect(blocks.map(\.kind) == ["markdown", "chart", "file", "citation"])
+            #expect(saved.artifacts.count == 2)
+            for record in saved.artifacts.values {
+                #expect(record.source == .document(documentID: document.id, version: 1))
+                let access = ArtifactAccess(workspaceID: options.scope.workspaceID, areaID: area.id, chatID: chat.id,
+                                            messageID: reply.id, reference: record.ref, purpose: .display)
+                let artifact = try await service.authorizedArtifact(access, deviceID: viewer)
+                if record.format == .chart {
+                    let chart = try ChatChart.decode(artifact.data)
+                    #expect(!chart.sample && chart.kind == .line)
+                    #expect(chart.points.map(\.y) == [20, 30])
+                } else {
+                    #expect(record.format == .csv)
+                    #expect(VerifiedReplyTable(csv: String(decoding: artifact.data, as: UTF8.self))?.rows ==
+                            VerifiedReplyTable(csv: csv)?.rows)
+                }
+            }
+        }
+    }
+}
