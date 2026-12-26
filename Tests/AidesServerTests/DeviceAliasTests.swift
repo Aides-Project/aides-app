@@ -72,7 +72,13 @@ struct DeviceAliasTests {
         #expect(!selected.clarify && selected.target == editor)
         let reopened = try await AidesService(host: service.host)
         let restored = try await reopened.deviceCall(poll, device: third).board
-        #expect(restored.aliases == latest.devices?.aliases && restored.tickets.last == ticket)
+        #expect(restored.aliases == latest.devices?.aliases)
+        // The workspace persists ISO 8601 seconds, while the in-memory deadline
+        // includes subsecond precision. Compare every field at storage precision.
+        let persisted = try AppJSON.decoder().decode(FileTicket.self, from: AppJSON.encoder().encode(ticket))
+        let recovered = try #require(restored.tickets.last)
+        #expect(recovered == persisted)
+        #expect(try TaskBasis.fingerprint(recovered.basis) == ticket.fingerprint)
     }
 
     @Test func legacyMigrationCompetingEditsAndRevocation() async throws {
