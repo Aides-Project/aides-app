@@ -96,8 +96,14 @@ private final class ModelDownloadTransport: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
+    private struct Delivery: Sendable {
+        let transport: ModelDownloadTransport
+        @MainActor func run() { transport.deliver() }
+    }
+
     override func startLoading() {
-        Task { @MainActor [self] in deliver() }
+        let delivery = Delivery(transport: self)
+        Task { @MainActor in delivery.run() }
     }
 
     @MainActor private func deliver() {
