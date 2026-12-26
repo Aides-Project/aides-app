@@ -473,7 +473,7 @@ struct OAuthProvider: Sendable {
         var verified = registration
         if let lifetime = nativeRefreshLifetime {
             let ttl = body["refresh_expires_in"] ?? .int(lifetime)
-            guard let seconds = ttl.intValue, seconds > duration else { throw ComponentAdapterError.denied }
+            guard let seconds = ttl.intValue, min(lifetime,seconds) > duration else { throw ComponentAdapterError.denied }
             verified.refreshExpiresAt = start + min(lifetime,seconds)
         }
         let proof = OAuthProof(access:access,subject:account.subject,scopes:account.scopes,
