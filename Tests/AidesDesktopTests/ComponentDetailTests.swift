@@ -222,3 +222,30 @@ extension ComponentDetailTests {
         #expect(defaults.selection(current:[], allowed:[], switchedOff:[]).isEmpty)
     }
 }
+
+extension ComponentDetailTests {
+    @Test func skillUsesALiveConnectorButPagesStillRequireAFrozenVersion() async {
+        let area = UUID(), library = UUID().uuidString, sourceID = UUID().uuidString
+        let skill = source.updating("requires", .array([.string("connector:agenda")]))
+        let original = item
+        let package = original.updating("manifest",original["manifest"]?.updating("skills",.array([skill])))
+        let connector = ComponentJSON.object(["area":.string(area.uuidString), "kind":.string("connector"),
+            "installation":.string(package.fieldID), "entry":.string("agenda"), "id":.string(sourceID),
+            "enabled":.bool(true), "version":.number(2), "dataset":.string(library)])
+        let active = connector.updating("id",.string(UUID().uuidString)).updating("dataset",nil)
+            .updating("kind",.string("skill")).updating("connector",.string(sourceID))
+        let card = active.updating("kind",.string("widget")).updating("id",.string(UUID().uuidString))
+            .updating("connectorVersion",.number(2))
+        let client = ComponentClient(area:area) { _ in
+            .object(["revision":.number(1), "installations":.array([package]),
+                     "bindings":.array([connector, active, card]),
+                     "datasets":.array([.object(["id":.string(library),"area":.string(area.uuidString),"name":.string("Calendar")])])])
+        }
+        await client.refresh(force:true)
+        #expect(client.bindingSource(active) == "Calendar")
+        #expect(client.bindingSource(card) == "Calendar")
+        #expect(client.bindingSource(card.updating("connectorVersion",.number(1))) == L10n.text("Review required"))
+        #expect(client.bindingSource(active.updating("connector",nil)).isEmpty)
+        #expect(client.bindingSource(active.updating("area",.string(UUID().uuidString))) == L10n.text("Review required"))
+    }
+}

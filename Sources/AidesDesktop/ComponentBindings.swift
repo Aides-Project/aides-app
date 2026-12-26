@@ -1081,10 +1081,22 @@ struct ComponentBindingEditor: View {
 }
 
 extension ComponentClient {
-    /// Use the same frozen dependency check as the page itself. A stale row
-    /// must not acquire the name of the newly selected account or data.
+    /// Skills refer to a connector by identity. Views and widgets additionally
+    /// pin its version and must not show a newer account or dataset.
     func bindingSource(_ row: ComponentJSON, workspace: Workspace? = nil) -> String {
         if let issue = accountIssue(for:row) { return issue.label + " · " + issue.reason }
+        if row.text("kind") == "skill" {
+            guard let id = row["connector"]?.stringValue else { return "" }
+            guard bindings.contains(row),
+                  let entry = installations.first(where: { $0["id"] == row["installation"] })?["manifest"]?
+                    .items("skills").first(where: { $0["id"] == row["entry"] }) else { return L10n.text("Review required") }
+            let candidates = BindingDraft(existing: row).candidates(for: entry, in: bindings).filter { $0.fieldID == id }
+            guard candidates.count == 1, let source = candidates.first,
+                  source.items("projects").isEmpty || (!row.items("projects").isEmpty &&
+                    Set(row.strings("projects")).isSubset(of: source.strings("projects")))
+            else { return L10n.text("Review required") }
+            return bindingSource(source, workspace: workspace)
+        }
         if let source = row["apple"], let target = UUID(uuidString: source.text("device")) {
             let device = workspace.map { model in
                 model.state.devices.contains(where: { $0.id == target }) ?
@@ -1099,7 +1111,13 @@ extension ComponentClient {
         }
         guard row.text("kind") == "connector" else {
             let page = pagePresentation(row)
-            return page.needsReview ? L10n.text("Review required") : page.sourceSummary
+            guard !page.needsReview else { return L10n.text("Review required") }
+            if let id = row["connector"]?.stringValue, row["configuration"]?["resource"] == nil,
+               let source = bindings.first(where: { $0.fieldID == id }), source["connection"] == nil,
+               source["dataset"] != nil, source.items("resources").isEmpty {
+                return bindingSource(source, workspace: workspace)
+            }
+            return page.sourceSummary
         }
         if let package = installations.first(where:{ $0["id"] == row["installation"] }),
            RSSBinding.matches(package["connectors"]?[row.text("entry")]), let source = RSSBinding.source(row) {
@@ -1110,7 +1128,10 @@ extension ComponentClient {
         }
         let slots = row["slots"]?.objectValue ?? [:]
         let ids = Set(slots.values.map { $0.text("dataset") } + [row.text("dataset")])
-        let names = datasets.filter { ids.contains($0.fieldID) }.map(\.fieldName).sorted().joined(separator:" · ")
+        let names = datasets.filter { ids.contains($0.fieldID) }.map { dataset in
+            let ambiguous = datasets.contains { $0.fieldName == dataset.fieldName && $0.fieldID != dataset.fieldID }
+            return ambiguous ? dataset.fieldName + " · " + String(dataset.fieldID.prefix(8)) : dataset.fieldName
+        }.sorted().joined(separator:" · ")
         let accountName = account.map { account in
             let label = accountLabel(account)
             let shortID = String(account.fieldID.prefix(8))
