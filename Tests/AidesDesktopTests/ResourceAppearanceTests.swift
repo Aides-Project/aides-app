@@ -12,6 +12,20 @@ import Testing
         }
     }
 
+    @Test func updatedProjectRowsInvalidateAnOpenPicker() {
+        let first = ComponentJSON.object(["id": .string("42"), "title": .string("Sample"), "version": .string("v1")])
+        let other = first.updating("id", .string("43"))
+        func response(_ rows: [ComponentJSON], action: String = "tasks") -> ProjectPickerResponse {
+            ProjectPickerResponse(action: action, result: .object(["items": .array(rows)]))
+        }
+        let original = response([first, other])
+        #expect(original == response([first, other]))
+        #expect(original != response([other, first]))
+        #expect(original != response([first.updating("version", .string("v2")), other]))
+        #expect(original != response([first.updating("title", .string("Renamed")), other]))
+        #expect(original != response([first, other], action: "members"))
+    }
+
     @Test func driveReplacementRequiresTheCurrentVersionAndIdentity() {
         let draft = Draft()
         let first = DriveReplacementPicker.Target(id: "a", name: "Report", version: "3")

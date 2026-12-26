@@ -62,6 +62,25 @@ extension ProjectRowSelection {
     }
 }
 
+/// Replacing a response dismisses its picker, including a keyboard
+/// highlight that might otherwise apply to a different row or version.
+struct ProjectPickerResponse: Hashable {
+    let action: String
+    let result: ComponentJSON
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(action)
+        hasher.combine(result.text("resource"))
+        hasher.combine(result.text("asOf"))
+        // ComponentJSON is Equatable, so equality also checks every other
+        // field, including assignees and sections without a version.
+        for row in result.items("items") {
+            hasher.combine(row.fieldID)
+            hasher.combine(row.text("version"))
+        }
+    }
+}
+
 /// No perform closure. Picking an option only updates the active local form.
 /// All reads, proposals and approvals still require their own explicit actions.
 struct ProjectSelectionPanel: View {
@@ -203,22 +222,22 @@ struct ProjectSelectionPanel: View {
                     label("Start a new card before choosing its list.","请先展开新建卡片，再选择目标列表。"))
         } else {
             let rows = result.items("items")
-            // Row indices are scoped to a single result. Even if the next
-            // response has the same titles, never select into a stale form.
-            let options = rows.indices.map { index in
-                let row = rows[index]
+            let response = ProjectPickerResponse(action: action.fieldID, result: result)
+            let options = rows.map { row in
                 let caption = ["key", "id", "projectResource", "title"].map { row.text($0) }.filter { !$0.isEmpty }
-                return DesktopOption<Int?>(index, caption.joined(separator: " · "))
+                return DesktopOption<String?>(row.fieldID, caption.joined(separator: " · "))
             }
-            DesktopPicker(title, selection: Binding<Int?>(
+            DesktopPicker(title, selection: Binding<String?>(
                 get: { nil },
-                set: { index in
-                    guard let index, rows.indices.contains(index), form.result == result else { return }
+                set: { id in
+                    guard let id, form.actionID == response.action, form.result == response.result,
+                          let index = rows.firstIndex(where: { $0.fieldID == id }) else { return }
                     _ = ProjectRowSelection.fill(&form, binding: binding, action: action, granted: grants(action),
                                                  index: index, row: rows[index])
                 }
             ), options: options, showsLabel: false)
             .accessibilityIdentifier("project-select-" + action.fieldID)
+            .id(response)
             if !members && !sections {
                 Text(label("Selecting a row replaces current edits. Use the form below to review changes.",
                            "选择一行会清除原有编辑内容。请在下方表单中核对更改。")).foregroundStyle(.secondary)
