@@ -42,11 +42,11 @@ struct DesktopPickerStyle: Equatable {
 
     func draw(_ item: DesktopPickerItem, in bounds: CGRect, trigger: Bool, selected: Bool,
               enabled: Bool, hovered: Bool, pressed: Bool, focused: Bool) {
-        let interactive = enabled && !item.disabled
+        let interactive = enabled && (trigger || !item.disabled)
         let active = interactive && (hovered || pressed || focused)
         let fill: DesktopPalette.RGB
         if selected {
-            fill = active ? palette.selection.fill : palette.bubble.fill
+            fill = active ? palette.selection.fill : palette.selection.fill.mix(palette.surface, 0.22)
         } else if interactive && pressed {
             fill = palette.selection.fill
         } else if active {

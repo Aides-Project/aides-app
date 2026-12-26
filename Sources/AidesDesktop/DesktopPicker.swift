@@ -50,16 +50,9 @@ struct DesktopPicker<Value: Hashable>: View {
 
     var body: some View {
         if showsLabel, !title.isEmpty {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    label.fixedSize()
-                    Spacer(minLength: 0)
-                    control.fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    label.fixedSize(horizontal: false, vertical: true)
-                    control
-                }
+            DesktopPickerLayout {
+                label
+                control
             }
         } else {
             control
@@ -73,6 +66,37 @@ struct DesktopPicker<Value: Hashable>: View {
 
     private var control: some View {
         DesktopPickerBridge(picker: self)
+    }
+}
+
+/// A short value can become a long one on confirmation. Keep the same
+/// first responder when that change moves the control below its label.
+private struct DesktopPickerLayout: Layout {
+    private func sizes(width: CGFloat?, subviews: Subviews) -> (CGSize, CGSize, Bool) {
+        let proposal = ProposedViewSize(width: width, height: nil)
+        let label = subviews[0].sizeThatFits(.unspecified)
+        let value = subviews[1].sizeThatFits(.unspecified)
+        let stacked = width.map { $0 < label.width + 12 + value.width } ?? false
+        if stacked {
+            return (subviews[0].sizeThatFits(proposal), subviews[1].sizeThatFits(proposal), true)
+        }
+        return (label, value, false)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let (label, value, stacked) = sizes(width: proposal.width, subviews: subviews)
+        let ideal = stacked ? max(label.width, value.width) : label.width + 12 + value.width
+        let height = stacked ? label.height + 6 + value.height : max(label.height, value.height)
+        return CGSize(width: proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ideal, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (label, value, stacked) = sizes(width: bounds.width, subviews: subviews)
+        let top = stacked ? bounds.minY : bounds.midY - label.height / 2
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: top), proposal: ProposedViewSize(label))
+        let x = stacked ? bounds.minX : bounds.maxX - value.width
+        let y = stacked ? top + label.height + 6 : bounds.midY - value.height / 2
+        subviews[1].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(value))
     }
 }
 
@@ -109,7 +133,7 @@ private struct DesktopPickerBridge<Value: Hashable>: NSViewRepresentable {
         let style = DesktopPickerStyle(palette: environment.desktopPalette,
                                        typography: environment.desktopTypography,
                                        rtl: environment.layoutDirection == .rightToLeft)
-        if let id = picker.identifier { view.setAccessibilityIdentifier(id) }
+        view.setAccessibilityIdentifier(picker.identifier)
         view.configure(title: picker.title, placeholder: picker.placeholder ?? picker.title,
                        items: options.map { DesktopPickerItem($0) }, selection: AnyHashable(picker.selection),
                        enabled: environment.isEnabled, style: style) { id in

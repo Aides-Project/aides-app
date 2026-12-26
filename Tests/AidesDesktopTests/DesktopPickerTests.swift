@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import AidesDesktop
 
@@ -70,3 +71,93 @@ struct DesktopPickerTests {
         #expect(!sheet.contains(panel))
     }
 }
+
+#if DEBUG
+
+extension DesktopPickerTests {
+    private final class HiddenWindow: NSPanel {
+        override func addChildWindow(_ child: NSWindow, ordered place: NSWindow.OrderingMode) {
+            child.alphaValue = 0
+            child.ignoresMouseEvents = true
+            super.addChildWindow(child, ordered: place)
+        }
+    }
+
+    @MainActor @Observable fileprivate final class Model {
+        var selection = 1 { didSet { writes += 1 } }
+        var writes = 0
+        var options = [
+            DesktopOption(1, "A"),
+            DesktopOption(2, "Long title that moves this picker below its label"),
+            DesktopOption(3, "C")
+        ]
+    }
+
+    private struct Fixture: View {
+        @Bindable var model: Model
+        var body: some View {
+            DesktopPicker("Resource", selection: $model.selection, options: model.options,
+                          allowsReselection: true)
+                .frame(width: 220, height: 120)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_PICKER_APPEARANCE"] == "1"))
+    func wrappingAndRefreshingOptionsPreservesTheConfirmationTarget() async throws {
+        _ = NSApplication.shared
+        let model = Model()
+        let host = NSHostingView(rootView: Fixture(model: model))
+        let window = HiddenWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize),
+                                  styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        defer { window.close() }
+
+        @MainActor func trigger(in view: NSView) -> DesktopPickerTrigger? {
+            if let button = view as? DesktopPickerTrigger { return button }
+            return view.subviews.compactMap { trigger(in: $0) }.first
+        }
+        @MainActor func settle() async throws {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(80))
+            host.layoutSubtreeIfNeeded()
+        }
+        @MainActor func key(_ code: UInt16, _ text: String) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+            NSApplication.shared.sendEvent(event)
+        }
+
+        try await settle()
+        let button = try #require(trigger(in: host))
+        let initialWidth = button.bounds.width
+        try #require(button.accessibilityPerformShowMenu())
+        try key(125, "\u{f701}")
+        try key(36, "\r")
+        try await settle()
+        #expect(model.selection == 2 && model.writes == 1)
+        #expect(button.bounds.width > initialWidth)
+        #expect(window.firstResponder === button && trigger(in: host) === button)
+        try #require(button.accessibilityPerformShowMenu())
+        try key(125, "\u{f701}")
+        model.options.removeLast()
+        try await settle()
+        #expect(!button.isAccessibilityExpanded())
+        #expect(model.selection == 2 && model.writes == 1)
+        try #require(button.accessibilityPerformShowMenu())
+        model.options[1] = DesktopOption(2, "Offline", disabled: true)
+        try await settle()
+        #expect(!button.isAccessibilityExpanded() && button.isAccessibilityEnabled())
+        #expect(model.selection == 2 && model.writes == 1)
+        try #require(button.accessibilityPerformShowMenu())
+        try key(36, "\r")
+        #expect(model.selection == 1 && model.writes == 2)
+        try await settle()
+        try #require(button.accessibilityPerformShowMenu())
+        try key(36, "\r")
+        #expect(model.selection == 1 && model.writes == 3)
+    }
+}
+#endif

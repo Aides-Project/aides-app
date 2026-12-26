@@ -66,6 +66,12 @@ final class DesktopPickerTrigger: DesktopPickerButton {
             dismiss()
         } else if changed, let popup {
             let previous = popup.highlightedID
+            // Never redirect a pending confirmation to a replacement device,
+            // account or resource when the source list refreshes.
+            if let previous, !items.contains(where: { $0.id == previous && !$0.disabled }) {
+                dismiss()
+                return
+            }
             populate(popup, leading: previous ?? selected?.id, keyboard: popup.keyboard)
         }
     }
