@@ -56,10 +56,22 @@ final class ComponentClient {
             guard workspace.isConnected, let device = workspace.deviceID,
                   workspace.workspaceResetRevision == reset, workspace.connectionError == nil,
                   !workspace.hasPendingTransition else { throw CancellationError() }
-            let result: ComponentJSON = try await workspace.authenticated().post(
-                ["components","manage"], body: payload, waitingForApple: waitingForApple)
-            guard workspace.isConnected, workspace.deviceID == device, workspace.workspaceResetRevision == reset,
-                  workspace.connectionError == nil, !workspace.hasPendingTransition else { throw CancellationError() }
+            let session = try workspace.authenticated()
+            let connection = workspace.connectionRevision
+            func current() -> Bool {
+                guard workspace.isConnected, workspace.deviceID == device, workspace.workspaceResetRevision == reset,
+                      workspace.connectionRevision == connection, workspace.connectionError == nil,
+                      !workspace.hasPendingTransition, let active = try? workspace.authenticated() else { return false }
+                return session.belongsToSameLease(as: active)
+            }
+            let result: ComponentJSON
+            do {
+                result = try await session.post(["components","manage"], body: payload, waitingForApple: waitingForApple)
+            } catch {
+                guard current() else { throw CancellationError() }
+                throw error
+            }
+            guard current() else { throw CancellationError() }
             if let id = result["workspaceID"]?.stringValue, let expected = workspace.currentWorkspaceID,
                UUID(uuidString: id) != expected { throw CancellationError() }
             return result
@@ -179,7 +191,11 @@ final class ComponentClient {
         try Task.checkCancellation()
         var payload = fields
         payload["action"] = .string(action)
-        if ["catalog","index","bind","page","invoke","approve","automate","connect","rotateAccount","probeAccount","oauthBegin","githubRepositories"].contains(action)
+        let activation = ["activationPreview", "activate", "activationReceipt"].contains(action)
+        if activation {
+            payload["presentationVersions"] = .array(NativePresentation.supported.map { .number(Double($0)) })
+        }
+        if activation || ["catalog","index","bind","page","invoke","approve","automate","connect","rotateAccount","probeAccount","oauthBegin","githubRepositories"].contains(action)
             || (action == "install" && payload["delivery"] == .string("registry")) {
             payload["hostCapabilities"] = HostCapability.advertisement
         }
@@ -196,9 +212,20 @@ final class ComponentClient {
         defer { busy = false }
         var payload = fields
         payload["revision"] = .number(Double(expected))
-        let result = try await request(action, payload)
-        await refresh(force: true)
-        return result
+        let start = epoch
+        refreshID = UUID()
+        do {
+            let result = try await request(action, payload)
+            await refresh(force: true)
+            return result
+        } catch {
+            // A lost reply may follow a committed edit. Reconcile once while
+            // still busy, without retrying a mutation or following a new lease.
+            if epoch == start, !Task.isCancelled, !(error is CancellationError) {
+                await refresh(force: true)
+            }
+            throw error
+        }
     }
 
     func signInToGitHub(_ request: GitHubSignIn.Request, at expected: Int, session: ComponentOAuthSession,

@@ -41,13 +41,7 @@ extension ComponentClient {
         var body = fields
         body["workspaceID"] = id
         body["area"] = .string(area.uuidString)
-        do {
-            try await change(action, body, at: revision)
-        } catch {
-            // The host may have committed the write even if the response was lost.
-            if !busy && !Task.isCancelled { await refresh(force: true) }
-            throw error
-        }
+        try await change(action, body, at: revision)
         guard catalog?["workspaceID"] == id, supportsMembership else { throw ServerError.invalidResponse }
     }
 }
