@@ -7,7 +7,8 @@ struct AreaHandoffDeliveryTests {
     @Test func duplicateSubmissionsSurviveRestartAndRefuseChangedContent() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let service = try await AidesService(host: Host(environment: ["AIDES_DATA_DIR": root.path]))
+        let service = try await AidesService(host: Host(environment: ["AIDES_DATA_DIR": root.path,
+                                                                 "AIDES_MODEL_CACHE_DIR": root.appending(path: "models").path]))
         let first = PairedDevice(name: "First")
         let second = PairedDevice(name: "Second")
         let model = ModelProfile(name: "Test", kind: .mock, endpoint: "", model: "fixture")
@@ -35,7 +36,7 @@ struct AreaHandoffDeliveryTests {
             return ids
         }
         #expect(ids == [ChatSubmission.messageID(device: first.id, chat: chat.id, request: key)])
-        let saved = try #require(StateStore<ServerState>.readExisting(directory: root))
+        let saved = try #require(try StateStore<ServerState>.readExisting(directory: root))
         #expect(saved.runs.count == 1)
         #expect(saved.app.chats.first?.messages.count == 1)
         #expect(try saved.acceptedSubmission(key, digest: TaskBasis.fingerprint(original), chatID: chat.id, deviceID: first.id))
@@ -94,7 +95,7 @@ struct AreaHandoffDeliveryTests {
             return result
         }
         #expect(chats.count == 1 && !chats.contains(existing.id))
-        var restored = try #require(StateStore<ServerState>.readExisting(directory: root))
+        var restored = try #require(try StateStore<ServerState>.readExisting(directory: root))
         let current = try restored.handoffDestination(area: work.id, project: nil, preferred: nil, chinese: false)
         let inbox = restored.app.chats[current]
         #expect(inbox.title == "来自其他领域" && inbox.awaitsAutomaticTitle != true && chats.contains(inbox.id))
@@ -108,5 +109,92 @@ struct AreaHandoffDeliveryTests {
         let fresh = try restored.handoffDestination(area: work.id, project: nil, preferred: nil, chinese: false)
         #expect(restored.app.chats[fresh].id != inbox.id && restored.app.chats[fresh].title == "From other Areas")
         #expect(restored.handoffs?.destinations.count == 2)
+    }
+
+    @Test(arguments: [true, false])
+    func twoClientsCannotDuplicateDeliveryOrReauthorizeTheSource(_ selectLater: Bool) async throws {
+        let f = try await AutomationAuthorizationTests.Fixture()
+        defer { f.dispose() }
+        let store = f.service.store
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: f.service.host.directory))
+        let local = ModelProfile(name: "Target", kind: .mock, endpoint: "", model: "target")
+        let provider = CloudConnection(method: .qwenKey, isEnabled: true, modelCount: 1, credentialRevision: 7)
+        let cloud = ModelProfile(name: "Source", kind: .qwen, endpoint: "", model: "synthetic",
+                                 hasCredential: true, connectionID: provider.id)
+        let chat = Chat(title: "Home", role: .task)
+        let device = f.manager.id
+        try await store.update { state in
+            try state.editAutomation(.object(f.request), device: f.creator.id)
+            state.app.chats.append(chat)
+            state.app.models = [local, cloud]
+            state.app.cloudConnections = [provider]
+            state.app.settings.defaultModelID = selectLater ? nil : local.id
+            state.revise()
+        }
+        let input = NewMessage(text: "Pause rule Test", modelID: cloud.id, approveCloud: true,
+                               cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                               toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
+        _ = try await f.service.message(in: chat.id, input: input, deviceID: device)
+        let claim = try #require(try await store.claimQueuedReply())
+        let before = await store.snapshot()
+        let cursor = try await f.service.bootstrap(deviceID: f.creator.id).cursor
+        let proposal = try #require(try await gateway.proposeHandoff(claim: claim, in: before))
+        async let first = gateway.deliverHandoff(proposal, claim: claim, store: store)
+        async let retry = gateway.deliverHandoff(proposal, claim: claim, store: store)
+        let (id, another) = try await (first, retry)
+        #expect(id == another)
+        let delivered = await store.snapshot()
+        #expect(delivered.app.revision == before.app.revision + 1)
+        #expect(delivered.handoffs?.records.count == 1)
+        #expect(delivered.components.rules == before.components.rules)
+        #expect(delivered.context.calls.isEmpty)
+        #expect(try await f.service.changes(after: cursor, deviceID: f.creator.id, timeout: .zero).reset)
+        let record = try #require(delivered.handoffs?.records[id])
+        let original = try #require(delivered.app.chats.first(where: { $0.id == chat.id }))
+        let target = try #require(delivered.app.chats.first(where: { $0.id == record.targetChatID }))
+        #expect(original.messages.map(\.role) == [.user, .assistant])
+        #expect(original.messages.last?.id == claim.run.id && record.sourceTaskID == claim.run.id)
+        #expect(target.messages.map(\.role) == [.user])
+        #expect(target.messages.first?.text.contains("Test") == false)
+        #expect(delivered.runs.first?.status == .completed && delivered.runs.first?.approvedCloud == true)
+        #expect(record.status == (selectLater ? .needsModel : .delivered))
+        var altered = proposal
+        altered.searchRevision = Int.max
+        let different = altered
+        await #expect(throws: (any Error).self) {
+            _ = try await gateway.deliverHandoff(different, claim: claim, store: store)
+        }
+        if selectLater {
+            #expect(delivered.runs.count == 1 && delivered.context.requests[record.targetTaskID] == nil)
+            await #expect(throws: (any Error).self) {
+                _ = try await gateway.startHandoff(id, deviceID: UUID(), modelID: local.id,
+                                                  approveCloud: false, store: store)
+            }
+            _ = try await f.service.selectChatModel(local.id, in: target.id, deviceID: f.creator.id)
+            async let one = gateway.startHandoff(id, deviceID: f.creator.id, modelID: local.id,
+                                                 approveCloud: false, store: store)
+            async let two = gateway.startHandoff(id, deviceID: device, modelID: local.id,
+                                                 approveCloud: false, store: store)
+            let (a, b) = try await (one, two)
+            #expect(a == record.targetTaskID && b == a)
+        }
+        let queued = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        #expect(queued.runs.count == 2 && queued.runs.last?.status == .queued)
+        let pin = try #require(queued.context.requests[record.targetTaskID])
+        #expect(pin.deviceID == device && pin.scope.areaID == f.binding.area)
+        #expect(pin.modelID == local.id && pin.basis?.approvedCloud == false && pin.connectionID == nil)
+        #expect(pin.basis?.workspaceRead == nil && pin.selection?.handoffChatID == nil)
+        let next = try #require(try await store.claimQueuedReply())
+        var verified = await store.snapshot()
+        #expect(try verified.checkedHandoff(for: next).id == id)
+        await #expect(throws: (any Error).self) {
+            _ = try await gateway.proposeHandoff(claim: next, in: queued)
+        }
+        #expect(throws: (any Error).self) { try verified.updateHandoff(for: next.run.id, status: .completed) }
+        var changed = verified
+        changed.bindings?[0].generation = UUID()
+        #expect(throws: (any Error).self) { _ = try changed.checkedHandoff(for: next) }
+        verified.app.devices.removeAll { $0.id == device }
+        #expect(throws: (any Error).self) { _ = try verified.checkedHandoff(for: next) }
     }
 }
