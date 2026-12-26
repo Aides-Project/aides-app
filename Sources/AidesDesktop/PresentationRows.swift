@@ -75,19 +75,7 @@ struct PresentationRows: View {
                 }.desktopInput(.search)
                     .onChange(of:search) { page = 0; choose(nil) }
                 HStack {
-                    Menu {
-                        ForEach(columns,id:\.key) { field in
-                            Button(field.label) {
-                                descending = sort == field.key && !descending
-                                sort = field.key
-                                page = 0
-                                choose(nil)
-                            }
-                        }
-                    } label: {
-                        Label(columns.first { $0.key == sort }?.label ?? L10n.text("Sort"),
-                              systemImage:descending ? "arrow.down" : "arrow.up")
-                    }.fixedSize()
+                    sortPicker
                     Spacer()
                     if filtered.count > pageSize {
                         Button { page -= 1; choose(nil) } label: {
@@ -167,6 +155,21 @@ struct PresentationRows: View {
                   rows[selection].fieldID == highlightedRecord else { return }
             scroll?.scrollTo(Anchor(list:list,index:selection),anchor:.center)
         }
+    }
+
+    private var sortPicker: some View {
+        let selection = Binding(get: { sort }, set: { key in
+            descending = sort == key && !descending
+            sort = key
+            page = 0
+            choose(nil)
+        })
+        let options = columns.map { field in
+            DesktopOption(field.key, field.label, systemImage: sort == field.key
+                ? (descending ? "arrow.down" : "arrow.up") : nil)
+        }
+        return DesktopPicker(L10n.text("Sort"), selection: selection, options: options,
+                             showsLabel: false, allowsReselection: true)
     }
 
     private func highlight() {

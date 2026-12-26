@@ -187,22 +187,19 @@ private struct TravelPlanner: View {
     @ViewBuilder private var plans: some View {
         Button(title("Load active trips", "载入未归档行程")) { launch { try await loadTrips() } }
         if !trips.isEmpty {
-            Picker(title("Trip", "行程"), selection: $trip) {
-                Text("—").tag("")
-                ForEach(trips, id:\.fieldID) { Text(verbatim:$0.text("title")).tag($0.fieldID) }
-            }.onChange(of: trip) { _, choice in
+            DesktopPicker(title("Trip", "行程"), selection: $trip, options:
+                [.init("", "—")] + trips.map { .init($0.fieldID, $0.text("title")) })
+            .onChange(of: trip) { _, choice in
                 clearMail()
                 item = ""; items = []; revision = nil; maps = ""; weather = ""
                 if !choice.isEmpty { launch { try await loadItems(choice) } }
             }
         }
         if !items.isEmpty {
-            Picker(title("Departure or stay", "出发或住宿"), selection: $item) {
-                Text("—").tag("")
-                ForEach(items.filter { $0.text("status") != "cancelled" && !$0.text("start").isEmpty }, id:\.fieldID) { row in
-                    Text(verbatim:row.text("title") + " · " + row.text("start")).tag(row.fieldID)
-                }
-            }.onChange(of: item) { weather = ""; maps = ""; owner = "" }
+            let available = items.filter { $0.text("status") != "cancelled" && !$0.text("start").isEmpty }
+            DesktopPicker(title("Departure or stay", "出发或住宿"), selection: $item, options:
+                [.init("", "—")] + available.map { .init($0.fieldID, $0.text("title") + " · " + $0.text("start")) })
+            .onChange(of: item) { weather = ""; maps = ""; owner = "" }
         }
     }
 
@@ -215,8 +212,8 @@ private struct TravelPlanner: View {
                 .onChange(of:account) { clearMail() }
             if let mailbox {
                 HStack {
-                    TextField(title("From YYYY-MM-DD", "起日 YYYY-MM-DD"),text:$after)
-                    TextField(title("Before YYYY-MM-DD", "止日（不含）YYYY-MM-DD"),text:$before)
+                    TextField(title("From YYYY-MM-DD", "起日 YYYY-MM-DD"),text:$after).desktopInput()
+                    TextField(title("Before YYYY-MM-DD", "止日（不含）YYYY-MM-DD"),text:$before).desktopInput()
                     Button(title("Find mail", "查邮件")) { launch { try await find(mailbox) } }
                 }.onChange(of:[after,before]) { clearMail() }
                 ForEach(messages, id:\.fieldID) { message in
@@ -258,12 +255,9 @@ private struct TravelPlanner: View {
                     launch { try await add(departure, to: page) }
                 }
             }
-            Picker(title("Request in another Area", "请求其他领域添加"), selection:$owner) {
-                Text("—").tag("")
-                ForEach(workspace.state.areas.filter { $0.id != client.area }) { area in
-                    Text(verbatim:area.name).tag(area.id.uuidString)
-                }
-            }
+            let areas = workspace.state.areas.filter { $0.id != client.area }
+            DesktopPicker(title("Request in another Area", "请求其他领域添加"), selection: $owner, options:
+                [.init("", "—")] + areas.map { .init($0.id.uuidString, $0.name) })
             if let area = workspace.state.areas.first(where: { $0.id.uuidString == owner }) {
                 Text(title("Send this exact request yourself in a local Chat in this Area. Review in the owning conversation.",
                            "请在当前领域的本地对话中亲自发送下列请求，再到归属对话审批。"))
@@ -273,12 +267,8 @@ private struct TravelPlanner: View {
     }
 
     private func sourcePicker(_ label: String, pages: [Value], selection: Binding<String>) -> some View {
-        Picker(label,selection:selection) {
-            Text("—").tag("")
-            ForEach(pages, id:\.fieldID) { page in
-                Text(verbatim:client.pagePresentation(page).label).tag(page.fieldID)
-            }
-        }
+        DesktopPicker(label, selection: selection, options:
+            [.init("", "—")] + pages.map { .init($0.fieldID, client.pagePresentation($0).label) })
     }
 
     @ViewBuilder private var location: some View {

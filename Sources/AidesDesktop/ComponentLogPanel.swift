@@ -155,12 +155,8 @@ private struct ComponentLogControls: View {
                 Text(label("empty", "No files available")).foregroundStyle(.secondary)
             } else {
                 let title = label("choose", "Choose a log file")
-                Picker(title, selection: $reader.selected) {
-                    Text(title).tag(UUID?.none)
-                    ForEach(reader.files) { file in
-                        Text(verbatim: file.name).tag(Optional(file.id))
-                    }
-                }.labelsHidden().desktopSelectionControl().accessibilityLabel(title)
+                DesktopPicker(title, selection: $reader.selected, options:
+                    [.init(nil, title)] + reader.files.map { .init($0.id, $0.name) }, showsLabel: false)
                     .accessibilityIdentifier("log-file")
             }
             if reader.offset > 0 {
@@ -186,11 +182,11 @@ private struct ComponentLogControls: View {
                         .accessibilityIdentifier("log-keyword")
                     DesktopClearSearch(text: $reader.filter.keyword) { searching = true }
                 }.desktopInput(.search)
-                Picker(label("level", "Level"), selection: $reader.filter.level) {
-                    ForEach(ComponentLogFilter.levels, id: \.self) { level in
-                        Text(label(level, level == "all" ? "All levels" : level.capitalized)).tag(level)
-                    }
-                }.labelsHidden().accessibilityLabel(label("level", "Level")).desktopSelectionControl().fixedSize()
+                DesktopPicker(label("level", "Level"), selection: $reader.filter.level,
+                              options: ComponentLogFilter.levels.map { level in
+                    .init(level, label(level, level == "all" ? "All levels" : level.capitalized))
+                }, showsLabel: false)
+                .layoutPriority(1)
             }
             DisclosureGroup(label("filters", "More filters")) {
                 VStack(alignment: .leading, spacing: 8) {

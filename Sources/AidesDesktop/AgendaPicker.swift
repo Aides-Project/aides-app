@@ -31,20 +31,15 @@ struct AgendaPicker: View {
     }
 
     private func menu(_ current: AgendaSource, _ choices: [AgendaSource]) -> some View {
-        Menu {
-            ForEach(choices) { source in
-                Button(source.label) {
-                    guard source.current(in: client), current.current(in: client) else { return }
-                    open(source.id)
-                }
-            }
-        } label: {
-            Text(verbatim: current.label).lineLimit(1).truncationMode(.middle)
-        }
-        .frame(maxWidth: 360)
-        .accessibilityLabel(L10n.text("Source"))
-        .accessibilityValue(current.label)
-        .help(current.label)
+        let selection = Binding(get: { current.id }, set: { id in
+            guard let source = choices.first(where: { $0.id == id }),
+                  source.current(in: client), current.current(in: client) else { return }
+            open(source.id)
+        })
+        return DesktopPicker(L10n.text("Source"), selection: selection,
+                             options: choices.map { .init($0.id, $0.label) }, showsLabel: false, allowsReselection: true)
+            .frame(maxWidth: 360, alignment: .leading)
+            .help(current.label)
     }
 
     private var controls: some View {
@@ -78,12 +73,8 @@ private struct AgendaSheet: View {
             Text(L10n.text("This view is read only. Open a source to review or edit an item."))
                 .foregroundStyle(.secondary).desktopUIFont(.callout)
             if current.provider.isTask {
-                Picker(L10n.text("Task filters"), selection: $filter) {
-                    ForEach(AgendaFilter.allCases, id: \.self) { option in
-                        Text(option.title).tag(option)
-                    }
-                }
-                .desktopSelectionControl()
+                DesktopPicker(L10n.text("Task filters"), selection: $filter,
+                              options: AgendaFilter.allCases.map { .init($0, $0.title) })
             }
             if filter == .week {
                 HStack {

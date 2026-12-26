@@ -107,10 +107,9 @@ struct PresentationField: View {
     }
 
     private var menu: some View {
-        Picker(title,selection:selection) {
-            Text(verbatim: copy.emptySelectionLabel).tag("")
-            ForEach(choices,id: \.0) { item in Text(item.1).tag(item.0) }
-        }.desktopSelectionControl()
+        DesktopPicker(title, selection: selection,
+                      options: [.init("", copy.emptySelectionLabel)] + choices.map { .init($0.0, $0.1) },
+                      placeholder: copy.emptySelectionLabel)
     }
 
     var body: some View {

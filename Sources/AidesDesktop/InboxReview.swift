@@ -148,10 +148,8 @@ struct InboxReviewView: View {
                     })) { summary(row) }.toggleStyle(.checkbox)
                 }
                 if review.actions.contains(where: { $0.fieldID == "move" }), !choices.isEmpty {
-                    Picker(L10n.text("Move to"),selection:$review.destination) {
-                        Text(L10n.text("None")).tag("")
-                        ForEach(choices,id:\.fieldID) { folder in Text(folder.fieldName).tag(folder.fieldID) }
-                    }.desktopSelectionControl()
+                    DesktopPicker(L10n.text("Move to"), selection: $review.destination, options:
+                        [.init("", L10n.text("None"))] + choices.map { .init($0.fieldID, $0.fieldName) })
                 }
                 Menu {
                     ForEach(review.actions.indices,id:\.self) { index in

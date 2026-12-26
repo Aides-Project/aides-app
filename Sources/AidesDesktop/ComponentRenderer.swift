@@ -488,13 +488,13 @@ struct ComponentRenderer: View {
         case "toggle":
             return AnyView(Toggle(title,isOn:Binding(get:{state.flag(key)},set:{state = state.updating(key,.bool($0)); userEdited?(node)})).toggleStyle(.switch))
         case "picker":
-            return AnyView(Picker(title,selection:value(node)) {
-                Text(verbatim: page.copy.emptySelectionLabel).tag("")
-                ForEach(Array(node.strings("options").enumerated()),id:\.offset) { index, value in
-                    let labels = node.strings("optionLabels")
-                    Text(page.localize(labels.indices.contains(index) ? labels[index] : value)).tag(value)
-                }
-            }.desktopSelectionControl().fixedSize())
+            let labels = node.strings("optionLabels")
+            let options = node.strings("options").enumerated().map { index, value in
+                DesktopOption(value, page.localize(labels.indices.contains(index) ? labels[index] : value))
+            }
+            return AnyView(DesktopPicker(title, selection: value(node),
+                                         options: [.init("", page.copy.emptySelectionLabel)] + options,
+                                         placeholder: page.copy.emptySelectionLabel))
         case "button":
             if buttonLocked(action, row: row) {
                 return AnyView(Label(title,systemImage:"lock").foregroundStyle(.secondary)
