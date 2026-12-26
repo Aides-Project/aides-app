@@ -30,11 +30,41 @@ struct GoogleDriveContractTests {
             if trusted {
                 // Synthetic catalog metadata after the isolated fixture import.
                 package.github = ComponentOrigin(repository:"Aides-Project/comp-google-drive",ownerID:368857922,
-                    repositoryID:1508706315,version:"1.0.0",digest:package.source)
+                    repositoryID:1508706315,version:package.manifest.version,digest:package.source)
                 package.digest = package.source
                 state.installed?[package.storageKey] = package
             }
             return try #require(package.installation)
+        }
+    }
+
+    @Test func discoveryRejectsStaleDriveReceipt() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        var files = try Self.archive().files
+        let manifest = try #require(files["component.json"])
+        var fields = try #require(JSONDecoder().decode(CJ.self,from:manifest).objectValue)
+        fields["version"] = .string("1.1.0")
+        files["component.json"] = try JSONEncoder().encode(CJ.object(fields))
+        let archive = LocalImport(source:try TaskBasis.fingerprint(files),files:files)
+        let client = try await GoogleDriveLoginTests.Client(root,archive:archive)
+        let auth = try OAuthCoordinator(providers:[GoogleDriveOAuth.profile(GoogleDriveOAuthTests.human),
+            GoogleDriveAgentOAuth.profile(GoogleDriveOAuthTests.agent())])
+        try await OAuthCoordinator.$current.withValue(auth) {
+            for purpose in GoogleDrivePurpose.allCases {
+                #expect(try await client.discover(purpose)["availability"] == .string("available"))
+            }
+            let key = client.installation.uuidString
+            try await client.f.service.store.update { state in
+                let receipt = try #require(state.installed?[key]?.github)
+                state.installed?[key]?.github = ComponentOrigin(repository:receipt.repository,ownerID:receipt.ownerID,
+                    repositoryID:receipt.repositoryID,version:"1.0.0",digest:receipt.digest)
+            }
+            for purpose in GoogleDrivePurpose.allCases {
+                let row = try await client.discover(purpose)
+                #expect(row["availability"] == .string("untrustedComponent"))
+                #expect(row["profiles"] == .array([]))
+            }
         }
     }
 
