@@ -9,6 +9,7 @@ enum SourceUse: Hashable, Sendable {
     enum MethodUse: Hashable, Sendable { case directory, entry, supplement(String) }
     case document(UUID, Int, DocumentUse)
     case operation(SourceLocation, Int?)
+    case workspace(WorkspaceSource)
     case skill(UUID, Int, MethodUse)
     case note(UUID, Int)
     case history(UUID, MessageRole, String)
@@ -51,9 +52,14 @@ struct PlanDependencies: Sendable {
         blocks.values.reduce(into: lookup.union(mandatory).union(history.values)) { $0.formUnion($1) }
     }
 
-    /// An explicit selection already in recent history is included once.
-    /// Its entire pair must survive both initial and template-based fitting.
+    /// A workspace selection cannot be replaced by the same ID in recent
+    /// history, another version or a derived hint during template fitting.
     func keepsReference(in input: ModelContext) -> Bool {
+        for use in mandatory {
+            guard case .workspace = use else { continue }
+            guard input.blocks.contains(where: { $0.kind == .reference && blocks[$0.citation]?.contains(use) == true })
+            else { return false }
+        }
         guard let id = explicitReference else { return true }
         return input.history.contains { $0.sourceMessageID == id } || input.blocks.contains {
             $0.kind == .reference && blocks[$0.citation]?.contains(.selectedMessage(id)) == true
@@ -68,7 +74,8 @@ struct PlanDependencies: Sendable {
         blocks = blocks.filter { keys.contains($0.key) }
         history = history.filter { messages.contains($0.key) }
         let inheritedRestriction = !inherited.isDisjoint(with: messages)
-        let oneTurn = explicitReference != nil || !lookup.isEmpty || !input.attachments.isEmpty
+        let oneTurn = explicitReference != nil || !lookup.isEmpty || !input.attachments.isEmpty ||
+            mandatory.contains { if case .workspace = $0 { return true }; return false }
         // Coarse role facts are reconstructed for each message, never replayed as a source.
         let evidence = deviceOperation ? keys : keys.subtracting([DeviceTurn.citation])
         trace.restricted = oneTurn || !evidence.isEmpty || inheritedRestriction
@@ -85,7 +92,13 @@ struct PlanDependencies: Sendable {
     /// No PDF/CSV parsing, file hash checks or dependent catalog traversal for a greeting.
     func validate(_ request: ContextRequest, state: ServerState, registry: ComponentRegistry,
                   verifyFiles: Bool = true) throws {
-        guard let scopeRevision else { return } // Auxiliary calls have their own policy.
+        guard let scopeRevision else {
+            // Auxiliary calls have their own policy and cannot inherit workspace evidence.
+            if uses.contains(where: { if case .workspace = $0 { return true }; return false }) {
+                throw OperationGateway.Denied()
+            }
+            return
+        }
         guard request.taskID == taskID, request.attemptID == attemptID, attemptID != nil,
               scopeRevision == request.scope.revision else { throw StorageError("This plan belongs to another attempt.") }
         if mail {
@@ -97,7 +110,7 @@ struct PlanDependencies: Sendable {
         guard !needed.isEmpty else { return }
         let access = try TurnAccess(request, state: state, registry: registry, local: local,
                                     validating: needed)
-        try access.validate(needed, verifyFiles: verifyFiles)
+        try access.validate(needed, verifyFiles: verifyFiles, in: state)
     }
 }
 
@@ -184,9 +197,10 @@ struct TurnAccess {
         }
     }
 
-    func validate(_ uses: Set<SourceUse>, verifyFiles: Bool) throws {
+    func validate(_ uses: Set<SourceUse>, verifyFiles: Bool, in state: ServerState? = nil) throws {
         let changed = StorageError("A source or its authorization changed. Review the selection and send a new message.")
         var verified = Set<UUID>()
+        var workspaceRequest: ContextRequest?
         var messages = [UUID: Message]()
         if let history {
             for message in history.recent + history.earlier { messages[message.id] = message }
@@ -194,6 +208,26 @@ struct TurnAccess {
         for use in uses {
             try Task.checkCancellation()
             switch use {
+            case let .workspace(source):
+                // Keep the server snapshot out of the access object. Validate
+                // against its authoritative pin for this attempt, never the
+                // locator's owner or a new grant acquired after admission.
+                guard let state else { throw changed }
+                if workspaceRequest == nil {
+                    guard let id = scope.run, let pin = state.context.requests[id],
+                          pin.basis?.target.provider.isLocal == local,
+                          pin.sensitiveReply == nil, pin.handoffDigest == nil,
+                          try gateway.policy.scope(for: pin, in: state) == scope else { throw changed }
+                    workspaceRequest = pin
+                }
+                guard let pin = workspaceRequest else { throw changed }
+                try state.validateWorkspaceSource(source, for: pin)
+                if verifyFiles, source.kind == .document, verified.insert(source.id).inserted {
+                    guard let reader = source.binding, let doc = state.documents?.first(where: {
+                        $0.id == source.id && $0.version == source.version
+                    }) else { throw changed }
+                    try gateway.verifyWorkspaceCopy(doc, reader: reader, in: state)
+                }
             case let .operation(location, revision):
                 let entry = try catalog.operation(location)
                 guard lookupAllowed, revision == nil || entry.revision == revision else { throw changed }

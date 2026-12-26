@@ -182,7 +182,7 @@ struct TurnPreparation: Sendable {
             do {
                 let access = try TurnAccess(turn.request, state: snapshot, registry: registry, local: turn.local,
                                             validating: turn.consulted)
-                try access.validate(turn.consulted, verifyFiles: true)
+                try access.validate(turn.consulted, verifyFiles: true, in: snapshot)
             } catch is CancellationError { throw CancellationError() }
             catch { throw ApprovalExpired(error) }
             do {

@@ -44,6 +44,7 @@ struct VerifiedEvidence: Codable, Sendable {
     /// no paths, and no package contents. Resolve against the *new* authorized view.
     enum Dependency: Codable, Sendable {
         case operation(SourceLocation, Int?)
+        case workspace(WorkspaceSource)
         case record(UUID)
         case directory(UUID, Int), excerpt(UUID, Int), full(UUID, Int)
         case skill(UUID, Int), entry(UUID, Int), supplement(UUID, Int, String)
@@ -51,6 +52,7 @@ struct VerifiedEvidence: Codable, Sendable {
 
         init(_ source: SourceUse) throws {
             switch source {
+            case let .workspace(locator): self = .workspace(locator)
             case let .operation(location, revision): self = .operation(location, revision)
             case let .document(id, version, .directory): self = .directory(id, version)
             case let .document(id, version, .excerpt): self = .excerpt(id, version)
@@ -72,6 +74,12 @@ struct VerifiedEvidence: Codable, Sendable {
 
         func resolve(in access: TurnAccess) throws -> SourceUse {
             switch self {
+            case let .workspace(locator):
+                guard access.scope.workspace == locator.workspace, access.local || !locator.localOnly
+                else { throw CheckpointError() }
+                // TurnAccess.validate rechecks the whole set against the
+                // current attempt before restore may reopen any bytes.
+                return .workspace(locator)
             case let .record(token):
                 guard access.record?.token == token else { throw CheckpointError() }
                 return .record(token)
@@ -117,6 +125,7 @@ struct VerifiedEvidence: Codable, Sendable {
                         ceiling: try TaskBasis.fingerprint(request.basis),
                         dependencies: try consulted.map(Dependency.init), operations: operations)
         digest = try TaskBasis.fingerprint(record)
+        try checkWorkspace(for: request)
     }
 
     func checked(for request: ContextRequest) throws -> Record {
@@ -125,6 +134,24 @@ struct VerifiedEvidence: Codable, Sendable {
               digest == (try TaskBasis.fingerprint(record)), record.dependencies.count <= 256,
               record.operations.count <= 18, Set(record.operations.map(\.fingerprint)).count == record.operations.count,
               record.operations.allSatisfy({ $0.points.count <= 8 }) else { throw CheckpointError() }
+        try checkWorkspace(for: request)
         return record
+    }
+
+    /// Reopening a point must never add a workspace dependency that was
+    /// absent from the original read set, even on a legacy checkpoint.
+    private func checkWorkspace(for request: ContextRequest) throws {
+        var sources = Set<WorkspaceSource>()
+        for dependency in record.dependencies {
+            guard case let .workspace(source) = dependency else { continue }
+            guard request.basis?.workspaceRead != nil, source.workspace == request.scope.workspaceID,
+                  !source.signature.isEmpty, sources.insert(source).inserted else { throw CheckpointError() }
+        }
+        for read in record.operations {
+            for location in [read.target].compactMap({ $0 }) + read.points.map(\.location) {
+                guard let source = location.workspaceSource else { continue }
+                guard location == source.location, sources.contains(source) else { throw CheckpointError() }
+            }
+        }
     }
 }
