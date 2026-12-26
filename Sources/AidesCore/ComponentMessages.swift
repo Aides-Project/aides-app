@@ -170,6 +170,8 @@ package struct ComponentMessages: Sendable {
             for entry in manifest?[kind + "s"]?.arrayValue ?? [] {
                 if let id = entry["id"]?.stringValue {
                     labels += [kind + "." + id + ".name", kind + "." + id + ".description"]
+                    // The resource editor can display hints before any View is linked.
+                    if kind == "connector" { labels.append("connector." + id + ".resourceHint") }
                 }
             }
         }
