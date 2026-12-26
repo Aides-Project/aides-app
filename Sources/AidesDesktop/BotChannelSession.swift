@@ -11,6 +11,32 @@ extension ComponentClient {
             $0["id"] == binding["installation"] && $0["manifest"]?["id"] == .string("bot-channels")
         }
     }
+
+    /// The second device inspects this operation through Activity, without a
+    /// mounted bot page. Derive its impact from this installation and profile.
+    func botReviewSource(_ label: String, binding: ComponentJSON, operation: String) -> String {
+        let name = binding.text("entry")
+        guard ["discord","telegram"].contains(name), let op = BotChannelAction(rawValue: operation),
+              botPackage(for: binding) != nil,
+              let route = nativeHostOperation(.object(["operation": .string(operation)]), page: binding)?["execution"],
+              route.text("capability") == "service", route["profile"]?.fieldID == name, route.text("action") == op.action
+        else { return label }
+        var lines = [label, (name == "discord" ? "Discord" : "Telegram") + " · " + binding.text("area")]
+        if op == .confirm {
+            lines.append(ccText("Replaces the previous binding for this user and chat, including in other areas.",
+                                "将替换此用户和会话的原绑定，包括其他领域的绑定。"))
+        } else if op == .unbind {
+            lines.append(ccText("Removes linked messages and subscriptions.", "清退关联的来信和订阅。"))
+        } else if op == .subscribe || op.action == "send" {
+            lines.append(name == "discord" ?
+                ccText("Visible to everyone who can read this server channel.", "所有能访问该服务器频道的成员都能看到。") :
+                ccText("Visible in this private chat.", "仅此私聊可见。"))
+            lines.append(op == .subscribe ?
+                ccText("Status only. Each notification needs separate approval.", "仅状态，每次通知仍须单独审批。") :
+                ccText("Send once on approval. No mentions.", "审批后立即发送一次，不提及任何人。"))
+        }
+        return lines.joined(separator: "\n")
+    }
 }
 
 @MainActor @Observable
@@ -32,6 +58,7 @@ final class BotChannelSession {
     private var closed = false
     private var input: JSON?
     private var deadline: Date?
+    private var reviewDeadline: Date?
 
     init(client: ComponentClient, binding: JSON, page: ComponentPage, connected: @escaping () -> Bool) throws {
         let name = binding.text("entry")
@@ -91,6 +118,7 @@ final class BotChannelSession {
         input = nil
         pending = nil
         deadline = nil
+        reviewDeadline = nil
     }
 
     func tick(now: Date = .now) {
@@ -101,7 +129,13 @@ final class BotChannelSession {
             notice = copy("Preview expired. Read the inbox again.", "预览已过期，请重新读取收件箱。")
             return
         }
-        data.prune(now: Int(now.timeIntervalSince1970))
+        let time = Int(now.timeIntervalSince1970)
+        if pending != nil, let reviewDeadline, now >= reviewDeadline {
+            forget()
+            notice = copy("Approval expired. Check Activity before starting over.", "审批已过期，请先查看活动记录。")
+        } else if data.needsPruning(now: time) {
+            data.prune(now: time)
+        }
     }
 
     private var recover: String {
@@ -143,6 +177,9 @@ final class BotChannelSession {
               (try? ComponentPage.parameters(action, state: value, row: .null)) == value else { return }
         if deadline == nil { deadline = .now.addingTimeInterval(600) }
         let requestID = JSON.string(UUID().uuidString)
+        let expiry = row["expires"]?.intValue ?? row["expiresAt"]?.intValue
+        reviewDeadline = min(.now.addingTimeInterval(300),
+                             expiry.map { Date(timeIntervalSince1970: Double($0)) } ?? .distantFuture)
         run(op) {
             let result = try await self.client.pageRequest("invoke", binding: self.binding, fields: [
                 "operation": .string(op.rawValue), "source": .string(op.rawValue), "requestID": requestID,
@@ -153,6 +190,7 @@ final class BotChannelSession {
             else { throw ServerError.invalidResponse }
             self.input = value
             self.pending = result
+            self.tick()
         }
     }
 

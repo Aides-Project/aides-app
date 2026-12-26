@@ -81,15 +81,10 @@ struct BotChannelForm: View {
     }
 
     private var approvalSource: String {
-        var result = origin
-        if let op = session.pending?["review"]?.text("operation"),
-           ["notify","reply","subscribe"].contains(op) {
-            result += "\n" + audience
-            if op != "subscribe" {
-                result += "\n" + label("Send once on approval. No mentions.", "审批后立即发送一次，不提及任何人。")
-            }
-        }
-        return result
+        let operation = session.pending?["review"]?.text("operation") ?? ""
+        let bot = (data.inbox ?? data.code).map { label("Bot", "机器人") + " " + $0.text("bot") }
+        let caption = [session.account.fieldName, bot].compactMap { $0 }.joined(separator: " · ")
+        return session.client.botReviewSource(caption, binding: session.binding, operation: operation)
     }
 
     var audience: String {

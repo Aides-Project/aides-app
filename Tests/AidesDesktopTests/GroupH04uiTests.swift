@@ -266,4 +266,49 @@ struct GroupH04uiTests {
         #expect(!data.eligible(f.link))
         #expect(throws: (any Error).self) { try data.accept(f.outbox, for: .outbox, input: .null, approval: .null) }
     }
+    @Test(arguments: ["discord","telegram"])
+    func expiredPendingReviewAndUnknownReply(_ source: String) async throws {
+        let f = Fixture(source)
+        let session = try await f.open()
+        let impact = f.client.botReviewSource("Account", binding: f.binding, operation: "notify")
+        #expect(impact.contains(f.area.uuidString))
+        #expect(f.client.botReviewSource("Account", binding: f.binding, operation: "other") == "Account")
+        try await f.read(session)
+        let row = try #require(session.data.messages.first)
+        session.request(.reply, row: row, typed: "Draft")
+        try await f.idle(session)
+        let pending = try #require(session.pending)
+        let before = f.log.count
+        session.tick(now: .now.addingTimeInterval(63))
+        session.decide(pending, allow: true)
+        #expect(f.log.count == before && session.data.messages.isEmpty && session.pending == nil)
+        try await f.read(session)
+        session.request(.reply, row: try #require(session.data.messages.first), typed: "New reply")
+        try await f.idle(session)
+        f.next = .null
+        session.decide(try #require(session.pending), allow: true)
+        try await f.idle(session)
+        #expect(session.data.messages.isEmpty && session.notice != nil)
+        let sent = f.log.count
+        session.tick()
+        #expect(f.log.count == sent)
+    }
+
+    @Test func challengeIsScopedAndDiscordPrivateChatIsInboundOnly() throws {
+        let f = Fixture("discord")
+        var data = BotChannelData(platform: f.platform, area: f.area.uuidString)
+        let code = JSON.object(["area":.string(f.area.uuidString),"bot":.string("80"),
+                                "expires":.number(Double(f.now + 299)),"code":.string("AB23CD45EF")])
+        let other = code.updating("area",.string(UUID().uuidString))
+        #expect(throws: (any Error).self) { try data.accept(other, for: .bindcode, input: .null, approval: .null) }
+        try data.accept(code, for: .bindcode, input: .null, approval: .null)
+        #expect(data.code != nil)
+        data.prune(now: f.now + 301)
+        #expect(data.code == nil)
+        let link = f.link.updating("guild", .string(""))
+        let inbox = f.inbox.updating("bindings", .array([link])).updating("messages", .array([]))
+        try data.accept(inbox, for: .inbox, input: .null, approval: .null)
+        #expect(!data.eligible(link))
+        #expect(data.input(.subscribe, row: link) == nil)
+    }
 }
