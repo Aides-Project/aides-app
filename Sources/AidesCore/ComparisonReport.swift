@@ -20,7 +20,7 @@ package struct ComparisonReport: Sendable {
             case .worldbank:
                 ["year", "economy", "indicator", "value", "unit", "yoy", "points"]
             case .sec:
-                ["year", "metric", "value", "unit", "cik", "name", "taxonomy", "tag", "start", "end",
+                ["year", "metric", "value", "unit", "cik", "name", "taxonomy", "tag", "kind", "start", "end",
                  "fy", "fp", "form", "filed", "accession", "url", "basis", "status", "retrieved"]
             }
         }
@@ -144,13 +144,21 @@ extension ComparisonReport {
     package func trends(yearLabel: String, valueLabel: String) -> [Trend] {
         var axes = [Axis]()
         var groups = [Axis: [String: [Int: Observation]]]()
+        let units = Set(rows.compactMap { $0["unit"]?.stringValue }.filter { !$0.isEmpty })
         for (index, row) in rows.enumerated() {
             let subject = row[source == .sec ? "cik" : "indicator"]?.stringValue
             let series = row[source == .sec ? "metric" : "economy"]?.stringValue
+            // A filing with no verified fiscal year remains in the source
+            // table; it cannot suppress independently verified years.
+            if source == .sec, row["year"] == .string(""), row["value"] == nil { continue }
             guard let subject, !subject.isEmpty, let series, !series.isEmpty,
                   let year = row["year"]?.intValue ?? row["year"]?.stringValue.flatMap(Int.init),
                   (1000...9999).contains(year) else { return [] }
-            let unit = row["unit"]?.stringValue ?? ""
+            var unit = row["unit"]?.stringValue ?? ""
+            if source == .sec, unit.isEmpty, row["value"] == nil, units.count == 1 {
+                // Locate a gap in the sole axis. Never add a unit to raw rows.
+                unit = units.first ?? ""
+            }
             let axis = Axis(subject: subject, unit: unit)
             let value: Double?
             switch row["value"] {

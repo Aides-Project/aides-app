@@ -55,6 +55,20 @@ struct EcoCSVReportTests {
         #expect(ComparisonReport.filing(.object(fields)) == nil)
     }
 
+    @Test func unverifiedFiscalYearStaysInCSVAndDoesNotSuppressOtherPeriods() throws {
+        let data = try report(.sec, #"""
+        {"facts":[{"year":"","metric":"income","cik":"1","unit":"","status":"unverifiedFY"},
+                  {"year":"2021","metric":"income","cik":"1","unit":"","status":"missing"},
+                  {"year":"2022","metric":"income","cik":"1","unit":"USD","value":"0","kind":"duration"}]}
+        """#)
+        let trends = data.trends(yearLabel: "Year", valueLabel: "Value")
+        #expect(trends.first?.indices == [1, 2])
+        #expect(trends.first?.chart.points.map(\.y) == [nil, 0])
+        let csv = String(decoding: try #require(data.csv()), as: UTF8.self)
+        #expect(csv.contains("unverifiedFY"))
+        #expect(csv.contains("duration"))
+    }
+
     @Test func malformedRowsDoNotBecomeChartPointsOrExecutableCells() throws {
         for text in ["+42", "-3+2", "@x", "＝x", "  \u{FEFF}＋x", "\tcmd", "\r\n=x", "'=x", "－x", "＠x"] {
             let row = ComponentJSON.object(["name": .string(text), "value": .string(text)])
