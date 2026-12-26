@@ -65,7 +65,8 @@ struct AreaHandoffExecution: Sendable {
         switch record.proposal.action {
         case .shiftEvent: return try await CalendarHandoff.execute(self, record: record, request: request)
         case .markRead: return try await MailHandoff.execute(self, record: record, request: request)
-        case .rename, .pauseRule: throw ComponentAdapterError.denied
+        case .rename: return try await FileHandoff.execute(self, record: record, request: request)
+        case .pauseRule: throw ComponentAdapterError.denied
         }
     }
 
@@ -97,7 +98,9 @@ struct AreaHandoffExecution: Sendable {
             try move.check(payload: payload, id: id, request: request, binding: binding, in: state)
         case .markRead:
             try MailHandoff.check(record, request: request, binding: binding, payload: payload, id: id, in: state)
-        case .rename, .pauseRule: throw ComponentAdapterError.denied
+        case .rename:
+            try FileHandoff.check(record, request: request, binding: binding, payload: payload, id: id, in: state)
+        case .pauseRule: throw ComponentAdapterError.denied
         }
     }
 }
