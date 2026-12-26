@@ -1,0 +1,132 @@
+import Foundation
+import AidesCore
+import Testing
+@testable import AidesServer
+
+private actor TrackTape {
+    struct Step: Sendable {
+        let method: String
+        let path: String
+        let response: String
+        let body: CJ
+        init(_ path: String, _ response: String, _ method: String = "GET", _ body: CJ = .null) {
+            self.method = method
+            self.path = path
+            self.response = response
+            self.body = body
+        }
+    }
+    var steps: [Step]
+    init(_ steps: [Step]) { self.steps = steps }
+    func exchange(_ command: ServiceCommand, path:[String]) throws -> ServiceResponse {
+        guard let item = steps.first else {
+            Issue.record("Unexpected replay")
+            throw ComponentAdapterError.invalid
+        }
+        steps.removeFirst()
+        #expect(item.path == path.joined(separator:"/"))
+        let body: (String,CJ) = switch command {
+        case .post(let data): ("POST", data)
+        case .replace(let data): ("PUT", data)
+        case .patch(let data): ("PATCH", data)
+        case .get: ("GET", .null)
+        default: ("unexpected",.null)
+        }
+        #expect(body.0 == item.method)
+        #expect(body.1 == item.body)
+        return ServiceResponse(status:200, headers:[:], body:Data(item.response.utf8))
+    }
+    func done() { #expect(steps.isEmpty) }
+    nonisolated func client() throws -> TogglTrack {
+        try TogglTrack(scope:TogglScope(subject:"42",selector:"7-8")) { command, path, _ in
+            try await self.exchange(command, path:path)
+        }
+    }
+}
+
+struct EcoE08WriteTests {
+    private let current = "me/time_entries/current"
+    private let path = "workspaces/7/time_entries"
+    private let active = EcoE08ReadTests.running
+    private let closed = EcoE08ReadTests.closed
+    private let stop: CJ = .object(["entry":.string("90")])
+
+    func prepare(_ api: TogglTrack, mode: String, input: CJ) async throws -> CJ {
+        let result = try await api.change(mode, input:input, name:"Studio", authority:"a", preview:true)
+        var fields = input.objectValue ?? [:]
+        let pin: CJ = try #require(result[mode + "Pin"])
+        fields["pin"] = pin
+        fields["version"] = result["version"]
+        return .object(fields)
+    }
+
+    @Test func editOnlyTheApprovedFieldAndRecheckRemote() async throws {
+        let after = closed.replacingOccurrences(of:"Review",with:"New").replacingOccurrences(of:"123456",with:"123789")
+        let get = "me/time_entries/88"
+        let tape = TrackTape([.init(get,closed),.init(get,closed),
+            .init(path+"/88",after,"PUT",.object(["description":.string("New")])),.init(get,after)])
+        let api = try tape.client()
+        let input = try await prepare(api, mode:"edit", input:.object(["title":.string("New"),"entry":.string("88")]))
+        let receipt = try await api.change("edit", input:input, name:"Studio", authority:"a", preview:false)
+        #expect(receipt["description"] == .string("New"))
+        #expect(receipt["tags"] == .string("S"))
+        await tape.done()
+        let stale = TrackTape([.init(get,closed),.init(get,after)])
+        let retry = try await prepare(stale.client(), mode:"edit", input:.object(["title":.string("Other"),"entry":.string("88")]))
+        await #expect(throws: ComponentAdapterError.conflict) {
+            try await stale.client().change("edit", input:retry, name:"Studio", authority:"a", preview:false)
+        }
+        await stale.done()
+    }
+
+    @Test func stopReadbackMissingIsUnknownAndPinCannotReplay() async throws {
+        let stopped = active.replacingOccurrences(of:"-1,",with:"0,").replacingOccurrences(of:"21:00:01Z",with:"21:00:02Z")
+        let tape = TrackTape([.init(current,active),.init(current,active),
+            .init(path+"/90/stop",stopped,"PATCH",.object([:])),.init("me/time_entries/90","null"),.init(current,active)])
+        let api = try tape.client()
+        let input = try await prepare(api, mode:"stop", input:stop)
+        await #expect(throws: ComponentAdapterError.unknown) {
+            try await api.change("stop", input:input, name:"Studio", authority:"a", preview:false)
+        }
+        await #expect(throws: ComponentAdapterError.conflict) {
+            try await api.change("stop", input:input, name:"Studio", authority:"a", preview:false)
+        }
+        await tape.done()
+    }
+
+    @Test func manualEntryAcrossMidnightAndDuplicateRefusal() async throws {
+        let start = "2026-05-01T23:00:00Z", stop = "2026-05-02T01:00:00Z"
+        let fields: CJ = .object(["start":.string(start),"stop":.string(stop),"title":.string("Review"),"tags":.string("S")])
+        let body: CJ = .object(["start":.string(start),"stop":.string(stop),"description":.string("Review"),
+                                "tags":.array([.string("S")]),"duration":.int(7200),"created_with":.string("Aides"),
+                                "workspace_id":.int(7),"project_id":.int(8)])
+        let tape = TrackTape([.init("me/time_entries","[]"),.init("me/time_entries","[]"),.init(path,closed,"POST",body),
+                              .init("me/time_entries/88",closed),.init("me/time_entries","[\(closed)]")])
+        let api = try tape.client()
+        let input = try await prepare(api, mode:"manual", input:fields)
+        let receipt = try await api.change("manual", input:input, name:"Studio", authority:"a", preview:false)
+        #expect(receipt["seconds"] == .int(7200))
+        await #expect(throws: ComponentAdapterError.conflict) { try await prepare(api, mode:"manual", input:fields) }
+        #expect(throws: ComponentAdapterError.invalid) {
+            try TogglChange(mode:"manual",input:.object(["start":.string(start),"stop":.string(start)]),now:.now)
+        }
+        await tape.done()
+    }
+
+    @Test func timerStartedElsewhereNeverStopsIt() async throws {
+        let tape = TrackTape([.init(current,"null"),.init(current,active)])
+        let api = try tape.client()
+        let input = try await prepare(api, mode:"start", input:.object([:]))
+        await #expect(throws: ComponentAdapterError.conflict) {
+            try await api.change("start", input:input, name:"Studio", authority:"a", preview:false)
+        }
+        await tape.done()
+        let gate = TogglGuard()
+        await #expect(throws: ComponentAdapterError.conflict) {
+            try await gate.perform(user:42) { try await gate.perform(user:42) { .null } }
+        }
+        await gate.wait(user:42, seconds:60)
+        await #expect(throws: ComponentAdapterError.unavailable) { try await gate.check(user:42) }
+        try await gate.check(user:43)
+    }
+}
