@@ -95,7 +95,7 @@ struct ChatDataTable: View {
                             .onChange(of: chartSelection.wrappedValue, initial: true) { _, id in
                                 if let id, rows.contains(where: { $0.id == id }) {
                                     selected = [id]
-                                    reader.scrollTo(id, anchor: .center)
+                                    reader.scrollTo(id, anchor: .leading)
                                 } else if selected.count == 1 {
                                     selected = []
                                 }

@@ -113,24 +113,27 @@ private struct ChatChartPanel: View {
     }
 
     @ViewBuilder private var zoomControls: some View {
-        if ChatChartGraphic.canDraw(data.chart.kind), ![.pie, .donut].contains(data.chart.kind) {
+        if ![.pie, .donut].contains(data.chart.kind) {
             Button { filter.zoom = min(8, filter.zoom * 2) } label: {
                 Label(chinese ? "放大" : "Zoom in", systemImage: "plus.magnifyingglass")
             }.disabled(filter.zoom >= 8).help(chinese ? "放大" : "Zoom in")
+                .accessibilityIdentifier("chat-chart-zoom-in")
             Button { filter.zoom = max(1, filter.zoom / 2) } label: {
                 Label(chinese ? "缩小" : "Zoom out", systemImage: "minus.magnifyingglass")
             }.disabled(filter.zoom <= 1).help(chinese ? "缩小" : "Zoom out")
+                .accessibilityIdentifier("chat-chart-zoom-out")
         }
         Button { filter.reset() } label: {
             Label(chinese ? "重置图表" : "Reset chart", systemImage: "arrow.counterclockwise")
         }.help(chinese ? "重置图表" : "Reset chart")
+            .accessibilityIdentifier("chat-chart-reset")
     }
 
     private func section(hidden: Set<Int>, count: Int) -> some View {
         let all = hidden.isEmpty
         let scope = all ? (chinese ? "全部数据" : "All data") : (chinese ? "可见系列" : "Visible series")
         return Section("\(scope) (\(count))") {
-            if ChatChartGraphic.canDraw(data.chart.kind) {
+            if ChatChartGraphic.canDraw(data.chart, indices: data.indices(hiding: hidden)) {
                 Button(chinese ? "导出完整范围的 PNG…" : "Export full-range PNG…") { export(png: true, hidden: hidden) }
             }
             Button(chinese ? "导出原始行 CSV…" : "Export source rows as CSV…") { export(png: false, hidden: hidden) }

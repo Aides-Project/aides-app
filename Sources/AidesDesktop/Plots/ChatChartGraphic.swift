@@ -59,7 +59,9 @@ struct ChatChartGraphic: View {
                     VStack(alignment: .leading, spacing: 5) { legend }
                 }
             }
-            marks
+            // The reading frame embeds marks in a scroll view. Accept the
+            // initial click only for local point selection, never for export.
+            marks.allowsWindowActivationEvents()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -110,25 +112,34 @@ struct ChatChartGraphic: View {
         }
     }
 
-    // Keep the table available for a validated kind without a native mark.
-    // A textual fallback is never offered as a PNG.
-    static func canDraw(_ kind: ChatChart.Kind) -> Bool {
-        kind == .function || kind == .parametric
+    // All recognized kinds use native marks. Invalid trends have only a
+    // textual fallback. Keep their source rows available but skip image export.
+    static func canDraw(_ chart: ChatChart, indices: [Int]) -> Bool {
+        guard !indices.isEmpty else { return false }
+        switch chart.kind {
+        case .line, .area:
+            return (try? ChatTrendPlot(chart: chart, visibleIndices: indices)) != nil
+        default:
+            return true
+        }
     }
 
     @ViewBuilder private var marks: some View {
         switch chart.kind {
+        case .line, .area: ChatTrendChart(context: context)
+        case .bar, .horizontalBar, .stackedBar: ChatBarChart(context: context)
+        case .pie, .donut: ChatShareChart(context: context)
+        case .histogram, .boxPlot, .scatter: ChatDistributionChart(context: context)
+        case .timeline, .gantt, .calendarHeatmap: ChatTimeChart(context: context)
+        case .map, .route: ChatMapChart(context: context)
         case .function, .parametric: ChatFunctionChart(context: context)
-        default:
-            Text(chinese ? "此图形无法显示，请查看数据。" : "Chart unavailable. View the data below.")
-                .desktopUIFont(.callout)
         }
     }
 
     static func png(data: ChatChartData, hidden: Set<Int>, chinese: Bool, typography: DesktopTypography,
                     scheme: ColorScheme, accent: DesktopAccent) -> Data? {
         let indices = data.indices(hiding: hidden)
-        guard canDraw(data.chart.kind), !indices.isEmpty else { return nil }
+        guard canDraw(data.chart, indices: indices) else { return nil }
         let context = ChatChartContext(chart: data.chart, visibleIndices: indices,
                                        selection: .constant(nil), zoom: .constant(1),
                                        resetID: 0, isExpanded: true, chinese: chinese)
