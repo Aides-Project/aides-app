@@ -9,8 +9,20 @@ private typealias Value = ComponentJSON
 /// package-to-package API, implicit connection choice, or hidden network task.
 extension ComponentClient {
     func collaborationSource(_ page: ComponentJSON, component: String, entry: String) -> Bool {
+        let allowed: (String, Set<String>)
+        switch (component,entry) {
+        case ("travel","itinerary"): allowed = (entry,["trips","items"])
+        case ("maps","maps"): allowed = (entry,["route"])
+        case ("weather","weather"): allowed = ("forecast",["forecast"])
+        case ("weather","appleforecast"): allowed = ("apple",["forecast"])
+        case ("calendar","calendar"): allowed = (entry,["list","commit"])
+        case ("email","fastmail"), ("email","outlook"), ("email","icloud"), ("email","imap"):
+            allowed = (entry,["inbox","open"])
+        default: return false
+        }
         guard project == nil, chatProject == nil, page.text("entry") == entry,
               let connector = selectionConnector(for: page), connector.items("projects").isEmpty,
+              connector.text("entry") == allowed.0, allowed.1.isSubset(of:connector.strings("operations")),
               let package = installations.first(where: { $0["id"] == page["installation"] }),
               package["manifest"]?["id"] == .string(component) else { return false }
         #if DEBUG
@@ -278,6 +290,9 @@ private struct TravelPlanner: View {
         if forecasts.isEmpty && routes.isEmpty {
             Text(title("Enable Weather or Maps in this Area.", "请在此领域启用天气或地图。"))
         }
+        if !forecasts.isEmpty && day == nil {
+            Text(title("Choose a departure or stay to see a forecast.", "请选择出发或住宿日期，再查看预报。"))
+        }
         if !forecasts.isEmpty, let day {
             sourcePicker(title("Weather","天气"),pages:forecasts,selection:$weather)
             if let source = forecasts.first(where: { $0.fieldID == weather }) {
@@ -410,6 +425,7 @@ private extension TravelPlanner {
             "requestID":.string(UUID().uuidString), "source":.string(action), "operation":.string(operation),
             "readOnly":.bool(false), "input":input
         ]
+        if purpose == .openMail { draft = nil }
         if purpose == .saveEvent {
             guard let connector = client.selectionConnector(for:itinerary),
                   let package = client.installations.first(where:{ $0["id"] == itinerary["installation"] }),
