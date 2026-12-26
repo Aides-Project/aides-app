@@ -6,6 +6,9 @@ import Vapor
 /// handlers register here alongside read-only artifacts and native cards.
 func registerChatContentRoutes(_ api: RoutesBuilder, service: AidesService) {
     let chat = api.grouped("chat")
+    registerChatCardActionRoutes(api, service: service)
+    registerChatCardViewRoutes(api, service: service)
+    registerCanvasSessionRoutes(api, service: service)
     chat.on(.POST, "artifacts", body: .collect(maxSize: "2kb")) { request in
         let device = try await service.authenticatedDevice(request)
         let access = try decode(ArtifactAccess.self, request)
