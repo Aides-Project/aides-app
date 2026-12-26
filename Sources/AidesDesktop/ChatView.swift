@@ -158,7 +158,13 @@ struct ChatView: View {
                 }
                 Button(L10n.text("Reply preferences…")) { showsPreference = true }
             } label: {
-                Image(systemName: "ellipsis.circle")
+                // A borderless menu can announce the symbol's description before its SwiftUI label.
+                if let image = NSImage(systemSymbolName: "ellipsis.circle",
+                                       accessibilityDescription: L10n.text("Chat options")) {
+                    Image(nsImage: image)
+                } else {
+                    Text(L10n.text("Chat options"))
+                }
             }
             .menuIndicator(.hidden)
             .help(L10n.text("Chat options"))
