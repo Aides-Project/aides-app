@@ -40,6 +40,18 @@ struct LocalOwnerPairingTests {
         }
     }
 
+    @Test func rejectLinkedParentBeforeCreatingAnyDatabase() throws {
+        let url = root
+        defer { try? FileManager.default.removeItem(at: url) }
+        let destination = url.appending(path: "physical/workspace")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let link = url.appending(path: "alias")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: destination.deletingLastPathComponent())
+        let target = HostWorkspace(directory: link.appending(path: "workspace"))
+        #expect(throws: (any Error).self) { try target.initializeIfNew() }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
+    }
+
     @Test func interruptedCreationAndExistingLegacyDatabaseNeverCountAsFirstCreation() throws {
         let url = root
         defer { try? FileManager.default.removeItem(at: url) }

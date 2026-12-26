@@ -49,7 +49,7 @@ struct HostWorkspace {
     func initializeIfNew() throws -> WorkspaceIdentity? {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        return try withDirectory { folder, _ -> WorkspaceIdentity? in
+        return try withDirectory(rejectLinkedParents: true) { folder, _ -> WorkspaceIdentity? in
             guard try names(in: folder).isEmpty else { return nil }
             let lock = try Host.acquireProcessLock(in: folder)
             defer { close(lock) }
@@ -138,8 +138,9 @@ struct HostWorkspace {
         if removed != true { throw StorageError("Workspace no longer exists.") }
     }
 
-    private func withDirectory<T>(_ operation: (Int32, dev_t) throws -> T) throws -> T? {
-        let folder = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    private func withDirectory<T>(rejectLinkedParents: Bool = false, _ operation: (Int32, dev_t) throws -> T) throws -> T? {
+        let links = rejectLinkedParents ? O_NOFOLLOW_ANY : O_NOFOLLOW
+        let folder = open(directory.path, O_RDONLY | O_DIRECTORY | links | O_CLOEXEC)
         if folder < 0 && errno == ENOENT { return nil }
         guard folder >= 0 else { throw StorageError("Cannot open local workspace directory safely") }
         defer { close(folder) }
