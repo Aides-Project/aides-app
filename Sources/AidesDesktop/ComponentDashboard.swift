@@ -411,6 +411,7 @@ struct ComponentPanel: View {
     let navigate: (String) -> Bool
     @Binding var daySelection: WidgetDaySelection?
     var continuedMail: MailReplyDraft? = nil
+    var requestedDay: String? = nil
     @ViewState private var page: ComponentPage?
     @ViewState private var form = ComponentActionForm()
     @ViewState private var comparisonApproval: ComponentJSON?
@@ -526,6 +527,12 @@ struct ComponentPanel: View {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
                 }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || (isMetric && !canRead))
             }.buttonStyle(.plain)
+            if !isWidget && online && page != nil {
+                ComponentCollaborationPanel(workspace:workspace,client:client,binding:binding)
+            }
+            if let requestedDay, let forecast = data["forecast"] {
+                ForecastCoverage(day:requestedDay, dates:(0...2).map { forecast.text("day" + String($0)) })
+            }
             if let inbox = inbox ?? standaloneWriter, continuedMail == nil {
                 Label(inbox.label,systemImage:"person.crop.circle").desktopUIFont(.headline)
                     .textSelection(.enabled)

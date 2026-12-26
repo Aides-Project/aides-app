@@ -10,6 +10,7 @@ struct ComponentWeatherPanel: View {
     let binding: ComponentJSON
     let alias: String
     let navigate: (String) -> Bool
+    var requestedDay: String? = nil
 
     @ViewState private var inWindow = false
     @ViewState private var inViewport = false
@@ -74,6 +75,9 @@ struct ComponentWeatherPanel: View {
                 } else if let failure {
                     Text(verbatim: failure).foregroundStyle(DesktopWarning())
                 } else if let page, let report, report.current(at: .now) {
+                    if let requestedDay {
+                        ForecastCoverage(day:requestedDay,dates:report.values.items("daily").map { $0.text("day") })
+                    }
                     WeatherForecastContent(report: report, copy: page.copy, widget: widget)
                         .id(active.restart)
                 } else {

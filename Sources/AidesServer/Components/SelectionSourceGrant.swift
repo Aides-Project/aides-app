@@ -72,6 +72,11 @@ enum SelectionSourceGrant {
                   $0["id"] == .string(operation)
               })?["execution"] else { throw denied }
 
+        if action == "new", operation == "commit", execution["adapter"] == .string("storage"),
+           execution["action"] == .string("commit"), execution["slot"] == .string("calendar"),
+           execution["collection"] == .string("events"), target.entry == "calendar" {
+            return try TravelCalendarHandoff.localPin(travel:binding,calendar:receiver,page:page,input:input,state:state)
+        }
         guard mayRetain(binding,settings:settings,original:original,in:state) else { throw denied }
 
         switch execution["adapter"]?.text {
