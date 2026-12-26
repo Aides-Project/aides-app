@@ -66,6 +66,10 @@ struct ActivationSource {
         // data to a model. Changes to that preference use the full editor.
         guard !binding.eligible else { throw Abort(.forbidden) }
         _ = try state.dropboxChoiceKey(source,binding:binding,device:device)
+        if let product = GoogleOfficeFile(rawValue:binding.entry) {
+            _ = try state.officeChoiceKey(source.objectValue ?? [:],binding:binding,product:product,
+                                          device:device,committing:committing)
+        }
         if let id = source["connection"]?.uuid {
             guard let row = state.components.connections[id], row["entry"] == source["entry"],
                   row["installation"] == source["installation"] else { throw Abort(.forbidden) }
