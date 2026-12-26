@@ -21,8 +21,7 @@ extension OperationGateway {
               GoogleOfficeFile(rawValue:account.entry) != nil,
               let provider = OAuthCoordinator.current.profile(origin:account.origin,declaration:account.entry),
               let review = provider.ecosystem, review.family == .google else { throw ComponentAdapterError.denied }
-        try account.validateOwner(in:state)
-        try review.requireCurrent(provider,account:account,in:state)
+        try provider.requireCurrent(for:account,in:state)
         return (account,provider)
     }
 }
@@ -43,6 +42,14 @@ extension ServerState {
     /// A raw file ID, a different device, or a stale selection is insufficient.
     mutating func requireOfficeChoice(_ fields: [String:CJ], binding: ComponentBinding,
                                       product: GoogleOfficeFile, device: UUID) throws {
+        if let key = try officeChoiceKey(fields,binding:binding,product:product,device:device,committing:true) {
+            context.driveChoices[key] = nil
+        }
+    }
+
+    /// Verify the same proof at activation preview without consuming it.
+    func officeChoiceKey(_ fields: [String:CJ], binding: ComponentBinding, product: GoogleOfficeFile,
+                         device: UUID, committing: Bool) throws -> String? {
         guard let id = fields["connection"]?.uuid, let row = components.connections[id],
               let operations = fields["operations"]?.strings, !operations.isEmpty,
               fields["operations"] == .array(operations.map(CJ.string)),
@@ -54,25 +61,26 @@ extension ServerState {
         guard account.installation.uuidString == binding.component, account.id == id,
               account.entry == product.rawValue, account.scopes == ["file"],
               let provider = OAuthCoordinator.current.profile(origin:account.origin,declaration:account.entry),
-              let review = provider.ecosystem else { throw ComponentAdapterError.denied }
-        try account.validateOwner(in:self)
-        try review.requireCurrent(provider,account:account,in:self)
+              provider.ecosystem?.family == .google else { throw ComponentAdapterError.denied }
+        try provider.requireCurrent(for:account,in:self)
         if fields["resources"] == nil || fields["resources"] == .array([]) {
             guard !product.agent, operations == ["create"],
                   account.officeOperations(in:self,editable:false).contains("create"),
                   ServiceHost.adapters.flatMap({ $0.routes }).contains(where:{
                       $0.profile == account.entry && $0.operation == "create" && $0.action == "create" && !$0.requiresResource
                   }) else { throw ComponentAdapterError.denied }
-            return
+            return nil
         }
         guard let resource = fields["resources"]?.strings.first,
               fields["resources"] == .array([.string(resource)]), GoogleOfficeFile.valid(resource)
         else { throw ComponentAdapterError.denied }
         let key = try GoogleDriveChoiceLease.key(in:self,account:account,device:device,area:binding.area,id:resource)
-        guard let lease = context.driveChoices.removeValue(forKey:key), lease.expires > .now,
+        guard let revision = contextRevision, revision < Int.max,
+              let lease = context.driveChoices[key], lease.expires > .now,
               lease.connection == id, let editable = lease.officeEditable,
-              lease.officeRevision == contextRevision,
+              lease.officeRevision == (committing ? revision : revision + 1),
               account.officeOperations(in:self,editable:editable).isSuperset(of:operations)
         else { throw ComponentAdapterError.denied }
+        return key
     }
 }
