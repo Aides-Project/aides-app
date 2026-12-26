@@ -236,6 +236,40 @@ final class ComponentClient {
         }
     }
 
+    func signInToNextcloud(_ fields: Payload, session: ComponentOAuthSession, open: (URL) -> Bool,
+                           interval: Duration = .seconds(1)) async throws -> UUID {
+        guard !busy, let expected = revision, fields["revision"]?.intValue == expected,
+              let workspace = catalog?["workspaceID"], fields["workspaceID"] == workspace,
+              let entry = fields["entry"]?.stringValue, let source = ComponentServiceSource.source(entry),
+              source.requiresNextcloudLogin, installations.contains(where: {
+                  $0["id"] == fields["installation"] && $0["manifest"]?.fieldID == source.component && $0.canJoinArea
+              }), fields["confirmed"] == .bool(true), fields["secret"] == nil
+        else { throw NextcloudSignIn.Failure.invalid }
+        busy = true
+        defer { busy = false }
+        let id: UUID
+        do {
+            id = try await NextcloudSignIn.authorize(fields, client: self, session: session, open: open, interval: interval)
+        } catch {
+            // A dropped final reply may follow a committed connection. Never
+            // issue a second login or switch workspaces to reconcile it.
+            if session.current(), !Task.isCancelled { await refresh(force: true) }
+            throw error
+        }
+        try session.check()
+        await refresh(force: true)
+        try session.check()
+        try Task.checkCancellation()
+        guard catalog?["workspaceID"] == workspace, let current = revision, current > expected,
+              connections.contains(where: {
+                  $0.fieldID == id.uuidString && $0["installation"] == fields["installation"] &&
+                  $0.text("entry") == entry && $0.text("declaration") == entry &&
+                  $0.text("origin") == source.origin && $0.text("method") == source.method &&
+                  Set($0.strings("scopes")) == Set(fields["scopes"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+              }) else { throw NextcloudSignIn.Failure.uncertain }
+        return id
+    }
+
     @discardableResult
     func signInToGitHub(_ request: GitHubSignIn.Request, at expected: Int, session: ComponentOAuthSession,
                         present: (GitHubSignIn.Challenge?) -> Void) async throws -> UUID {

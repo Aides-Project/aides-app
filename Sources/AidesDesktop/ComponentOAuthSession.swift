@@ -14,8 +14,9 @@ struct ComponentOAuthSession {
     }
 
     static func capture(_ workspace: Workspace, id: ComponentJSON, picker: GoogleDriveChoiceScope? = nil,
-                        agentPicker: DriveAgentPickerScope? = nil, officePicker: EcosystemPickerScope? = nil) throws -> Self {
-        guard [picker != nil,agentPicker != nil,officePicker != nil].filter({ $0 }).count <= 1 else { throw CancellationError() }
+                        agentPicker: DriveAgentPickerScope? = nil, officePicker: EcosystemPickerScope? = nil,
+                        nextcloudRevision: Int? = nil) throws -> Self {
+        guard [picker != nil,agentPicker != nil,officePicker != nil,nextcloudRevision != nil].filter({ $0 }).count <= 1 else { throw CancellationError() }
         guard let channel = workspace.componentAccountChannel, let device = workspace.deviceID,
               let expected = UUID(uuidString:id.stringValue ?? ""),
               workspace.currentWorkspaceID == expected || (channel == .local && workspace.currentWorkspaceID == nil)
@@ -34,7 +35,10 @@ struct ComponentOAuthSession {
             // during the request. The caller will only use it to cancel.
             guard input["workspaceID"] == id else { throw CancellationError() }
             var payload = input
-            if let officePicker {
+            if let nextcloudRevision {
+                guard input["revision"]?.intValue == nextcloudRevision else { throw CancellationError() }
+                payload["action"] = .string("nextcloudBegin")
+            } else if let officePicker {
                 guard officePicker.workspace == id, input.filter({ $0.key != "port" }) == officePicker.fields
                 else { throw CancellationError() }
                 payload["action"] = .string("ecosystemPickerStart")
@@ -54,7 +58,11 @@ struct ComponentOAuthSession {
             let cleanup = ServerClient(endpoint:client.endpoint,credential:client.credential)
             var payload = officePicker?.fields ?? agentPicker?.fields ?? picker?.fields ?? ["workspaceID":id]
             payload["flow"] = flow
-            if officePicker != nil { payload["action"] = .string("ecosystemPickerCancel") }
+            if let nextcloudRevision {
+                payload["action"] = .string("nextcloudCancel")
+                payload["revision"] = .number(Double(nextcloudRevision))
+                payload["hostCapabilities"] = HostCapability.advertisement
+            } else if officePicker != nil { payload["action"] = .string("ecosystemPickerCancel") }
             else if agentPicker != nil { payload["action"] = .string("googleDriveAgentPickerCancel") }
             else { payload["action"] = .string(picker == nil ? "oauthCancel" : "googleDrivePickerCancel") }
             let _: ComponentJSON? = try? await cleanup.post(route,body:payload)
