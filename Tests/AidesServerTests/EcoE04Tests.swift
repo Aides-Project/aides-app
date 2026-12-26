@@ -50,3 +50,114 @@ struct EcoE04Tests {
         }
     }
 }
+
+private actor DocsExchange {
+    var messages = [DocsWorkflow.Call]()
+    var after = false
+    let agent: Bool
+    let conflict, dropReceipt: Bool
+
+    init(agent: Bool, conflict: Bool = false, dropReceipt: Bool = false) {
+        self.agent = agent
+        self.conflict = conflict
+        self.dropReceipt = dropReceipt
+    }
+
+    func dispatch(_ call: DocsWorkflow.Call) throws -> CJ {
+        messages.append(call)
+        let read: DocsWorkflow.Call = agent
+            ? .mcp("read_doc",["documentId":.string("doc_A"),"commentsIncluded":.bool(false)])
+            : .get("doc_A")
+        if call == read {
+            let version = after || (conflict && messages.count > 1) ? "v2" : "v1"
+            let doc = EcoE04Tests().fixture(after ? "中x文" : "中😀文",revision:version)
+            return agent ? .object(["content":doc]) : doc
+        }
+        if call == .create("Minutes") && !agent {
+            return .object(["documentId":.string("doc_A"),"title":.string("Minutes")])
+        }
+        let body: CJ
+        switch call {
+        case .mcp("update_doc",let args) where agent && args["documentId"] == .string("doc_A"):
+            body = .object(args)
+        case .update("doc_A",let value) where !agent: body = value
+        default: throw ComponentAdapterError.denied
+        }
+        guard body["writeControl"]?["requiredRevisionId"] == .string("v1"),
+              body["requests"]?.arrayValue?.count == 2,
+              body["requests"]?.arrayValue?.last?["insertText"]?["text"] == .string("x")
+        else { throw ComponentAdapterError.invalid }
+        after = true
+        if dropReceipt { throw ComponentAdapterError.unknown }
+        return .object(["documentId":.string("doc_A"),"replies":.array([.object([:]),.object([:])]),
+                        "writeControl":.object(["requiredRevisionId":.string("v2")])])
+    }
+}
+
+extension EcoE04Tests {
+    @Test(arguments:[false,true])
+    func approvedRoundTrip(agent: Bool) async throws {
+        let wire = DocsExchange(agent:agent)
+        let workflow = DocsWorkflow(agent:agent,scope:UUID().uuidString,send:{ try await wire.dispatch($0) })
+        let review = try await workflow.run("preview",id:"doc_A",input:.object(fields))
+        var update = fields
+        update["review"] = review["review"]
+        let result = try await workflow.run("commit",id:"doc_A",input:.object(update))
+        #expect(result["verified"] == .bool(true))
+        #expect(await wire.messages.count == 4)
+        #expect(result["before"] == nil)
+    }
+
+    @Test(arguments:[false,true])
+    func staleOrInterruptedNoReplay(conflict: Bool) async throws {
+        let wire = DocsExchange(agent:false,conflict:conflict,dropReceipt:!conflict)
+        let workflow = DocsWorkflow(agent:false,scope:"one",send:{ try await wire.dispatch($0) })
+        let review = try await workflow.run("preview",id:"doc_A",input:.object(fields))
+        var update = fields
+        update["review"] = review["review"]
+        await #expect(throws:conflict ? ComponentAdapterError.conflict : .unknown) {
+            try await workflow.run("commit",id:"doc_A",input:.object(update))
+        }
+        #expect(await wire.messages.count == (conflict ? 2 : 3))
+        await #expect(throws:ComponentAdapterError.conflict) {
+            try await workflow.run("commit",id:"doc_A",input:.object(update))
+        }
+    }
+
+    @Test func creationRequiresHumanAndRecheck() async throws {
+        let wire = DocsExchange(agent:false)
+        let input: CJ = .object(["title":.string("Minutes")])
+        let created = try await DocsWorkflow(agent:false,scope:"one",send:{ try await wire.dispatch($0) }).create(input)
+        #expect(created["id"] == .string("doc_A"))
+        await #expect(throws:ComponentAdapterError.invalid) {
+            try await DocsWorkflow(agent:true,scope:"two",send:{ try await wire.dispatch($0) }).create(input)
+        }
+        #expect(await wire.messages == [.create("Minutes"),.get("doc_A")])
+    }
+
+    @Test func ticketExpiryScopeAndReplay() async throws {
+        let tickets = DocsReviews(), now = Date()
+        let ticket = try await tickets.issue("before",now:now)
+        await #expect(throws:ComponentAdapterError.conflict) { try await tickets.consume(ticket,digest:"after") }
+        await #expect(throws:ComponentAdapterError.conflict) { try await tickets.consume(ticket,digest:"before") }
+        let expired = try await tickets.issue("bound",now:now)
+        await #expect(throws:ComponentAdapterError.conflict) {
+            try await tickets.consume(expired,digest:"bound",now:now.addingTimeInterval(301))
+        }
+    }
+
+    @Test(arguments:["bold","italic","underline","table","append"])
+    func minimalPatch(mode: String) throws {
+        var edit = fields
+        edit["mode"] = .string(mode)
+        if mode != "append" { edit["text"] = .string("") }
+        if mode == "append" || mode == "table" { edit["start"] = .int(0); edit["end"] = .int(0) }
+        let snapshot = try DocsSnapshot(fixture(),id:"doc_A")
+        let patch = try snapshot.patch(.object(edit))
+        #expect(patch.requests.count == 1)
+        let op = try #require(patch.requests.first)
+        if mode == "table" { #expect(op["insertTable"]?["location"]?["index"] == .int(5)) }
+        else if mode == "append" { #expect(op["insertText"]?["location"]?["index"] == .int(5)) }
+        else { #expect(op["updateTextStyle"]?["fields"] == .string(mode)) }
+    }
+}
