@@ -194,6 +194,7 @@ struct LocalModelCatalogModal: View {
         DesktopSettingsGroup {
             SettingsField(L10n.text("Source")) {
                 Link(item.repository, destination: URL(string: "https://huggingface.co")!.appending(path: item.repository)).desktopLink()
+                    .accessibilityValue(item.repository)
                     .fixedSize(horizontal: false, vertical: true)
                     .disabled(workspace.isPreview)
             }
