@@ -136,6 +136,9 @@ actor MastodonReviews {
     func consume(_ token: String, preview: MastodonPreview, now: Date = .now) throws {
         guard let grant = live[token], grant.expires > now, grant.expires <= now.addingTimeInterval(300),
               grant.digest == preview.digest else { throw ComponentAdapterError.conflict }
-        live.removeValue(forKey: token)
+        // Every device can hold its own preview of this exact scoped draft.
+        // Retire the whole set atomically before dispatch, even if the reply
+        // is lost. A later explicit preview creates a new user decision.
+        live = live.filter { $0.value.digest != grant.digest && $0.value.expires > now }
     }
 }
