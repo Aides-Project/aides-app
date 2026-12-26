@@ -340,6 +340,10 @@ extension ComponentInvocation {
             return try await EcoE04.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
         if op["execution"]?["capability"] == .string("service"),
+           ["googlesheets","googlesheetsagent"].contains(op["execution"]?["profile"]?["id"]?.stringValue ?? "") {
+            return try await EcoE05.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
            op["execution"]?["profile"]?["id"] == .string("dropbox") {
             return try await EcoN09.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
