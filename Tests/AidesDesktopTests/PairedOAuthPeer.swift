@@ -94,6 +94,8 @@ private final class PeerTrust: NSObject, URLSessionTaskDelegate {
         case "stopApple":
             try await apple.stop()
             return .bool(true)
+        case "device":
+            return try await server.post(["device-files"], body: body)
         case "area":
             return try await server.post(["areas"], body: body)
         case "sync":
