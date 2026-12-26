@@ -51,7 +51,11 @@ export function checkGrantScopes(row,selection) {
     case 'polar': allow([],['sleep:read','training_sessions:read']); break;
     case 'shopify':
       allow([],['read_products','read_inventory','read_locations','read_orders']);
-      requireValid(!grants.has('read_orders') || row.protectedOrdersReviewed === true);
+      if (grants.has('read_orders')) {
+        requireValid(row.protectedOrdersReviewed === true && row.managedInstallation === true &&
+          typeof row.storeHandle === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(row.storeHandle) &&
+          row.scopes.includes('read_products') && row.scopes.includes('read_inventory'));
+      }
       break;
     case 'hubspot': allow(['read']); break;
     default: throw new Error('unsupported');
@@ -75,6 +79,17 @@ function endpoints(id, shop) {
     case 'miro': return ['https://miro.com/oauth/authorize','https://api.miro.com/v1/oauth/token'];
     default: throw new Error('unsupported');
   }
+}
+
+// This URL is only for a merchant administrator's separate managed-install
+// decision. Neither a redirect nor the OAuth 'scope' parameter proves a grant.
+export function shopifyOrderRequest(row) {
+  requireValid(row.id === 'shopify');
+  checkGrantScopes(row,['read_orders']);
+  endpoints('shopify',row.shop);
+  const url = new URL('https://admin.shopify.com/store/'+row.storeHandle+'/oauth/install');
+  url.search = new URLSearchParams({client_id:row.client,optional_scopes:'read_orders'});
+  return url.href;
 }
 
 export function authorization(row, {scopes, state, verifier}) {
@@ -176,6 +191,29 @@ export async function withdraw(row,grant,send) {
     !/^text\/html/i.test(result.headers.get('content-type') ?? '');
 }
 
+// A per-user token can be narrower than the installation. Do not label
+// an overbroad bearer as a smaller user grant or return any installation data.
+async function confirmShopify(row,scopes,data,send) {
+  requireValid(typeof data.scope === 'string' && !Object.hasOwn(data,'refresh_token') &&
+    Number.isSafeInteger(data.associated_user?.id) && data.associated_user.id > 0);
+  const installation = data.scope.split(',');
+  checkGrantScopes(row,installation);
+  checkScopes(data.associated_user_scope,scopes,',');
+  requireValid(scopes.every(s => installation.includes(s)));
+  if (row.managedInstallation === true) {
+    requireValid(installation.includes('read_products') && installation.includes('read_inventory'));
+  }
+  const url = 'https://'+row.shop+'/admin/api/2026-10/graphql.json';
+  const headers = {accept:'application/json','content-type':'application/json','X-Shopify-Access-Token':data.access_token};
+  const query = 'query RelayInstallation { shop { myshopifyDomain } currentAppInstallation { accessScopes { handle } } }';
+  const reply = await postJSON(send,url,headers,JSON.stringify({query}));
+  const granted = reply.data?.currentAppInstallation?.accessScopes;
+  requireValid(!Object.hasOwn(reply,'errors') && reply.data?.shop?.myshopifyDomain === row.shop &&
+    Array.isArray(granted) && granted.length === installation.length);
+  const handles = granted.map(scope => scope?.handle);
+  requireValid(installation.every(scope => handles.includes(scope)));
+}
+
 export async function exchange(row, grant, send) {
   const {id,client,secret,callback,shop} = row;
   const {scopes,code,verifier,refresh} = grant;
@@ -208,9 +246,7 @@ export async function exchange(row, grant, send) {
   if (id === 'hubspot') return hubspotGrant(row,grant,data,send,headers,url);
   let subject;
   if (id === 'shopify') {
-    requireValid(!data.refresh_token && Number.isSafeInteger(data.associated_user?.id) && data.associated_user.id > 0);
-    checkScopes(data.scope, scopes, ',');
-    checkScopes(data.associated_user_scope, scopes, ',');
+    await confirmShopify(row,scopes,data,send);
     subject = shop+':'+data.associated_user.id;
   } else {
     requireValid(/^bearer$/i.test(data.token_type));
