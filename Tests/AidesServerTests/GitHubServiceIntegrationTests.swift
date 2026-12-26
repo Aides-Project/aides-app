@@ -36,6 +36,7 @@ struct GitHubServiceIntegrationTests {
                     let id = UUID(), generation = UUID()
                     func principal(_ subject:String) throws -> HostAccount {
                         try HostAccount(registration:.object(["installation":.id(installation),"entry":.string("repository"),
+                            "hostCapabilities":HostCapability.advertisement,
                             "name":.string("Unverified label"),"origin":.string(GitHubAppOAuth.origin),
                             "declaration":.string("account"),"subject":.string(subject),"method":.string("oauth"),
                             "scopes":.array(GitHubAppOAuth.scopes.sorted().map(CJ.string))]),
@@ -119,7 +120,7 @@ struct GitHubServiceIntegrationTests {
                 "expected":.object(["body":.string("Test approved.")])])]
         try JSONEncoder().encode(replies).write(to:peer.root.appending(path:"responses.json"))
         let common:[String:CJ] = ["area":.id(f.area.id),"binding":.id(page.id),"version":.int(page.version),
-                                  "presentationVersion":version]
+                                  "presentationVersion":version,"hostCapabilities":HostCapability.advertisement]
         func request(_ operation:String,resource:String = "org/demo") async throws -> CJ {
             let read = operation == "open-pulls"
             var args:[String:CJ] = ["resource":.string(resource)]

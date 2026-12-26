@@ -131,12 +131,14 @@ struct ComponentDeliveryTests {
         func invoke(_ index: Int, _ operation: String, _ input: CJ, readOnly: Bool = false) async throws -> CJ {
             let page = pages[index]
             return try await service.invokePage(.object(["presentationVersion": version, "action": .string("invoke"), "operation": .string(operation),
+                "hostCapabilities": HostCapability.advertisement,
                 "area": .id(area.id), "binding": .id(page.id), "version": .int(page.version), "requestID": .id(UUID()),
                 "source":.string("pulls"), "readOnly": .bool(readOnly), "input": input]), device: user.id, delivery: io)
         }
         let work = pages[0]
         func approve(_ key: UUID, _ device: UUID) async throws -> CJ {
             try await service.invokePage(.object(["presentationVersion": version, "action": .string("approve"), "approval": .id(key),
+                "hostCapabilities": HostCapability.advertisement,
                 "area": .id(area.id), "binding": .id(work.id), "version": .int(work.version), "allow": .bool(true)]),
                 device: device, delivery: io)
         }
@@ -154,6 +156,14 @@ struct ComponentDeliveryTests {
                 let old = CJ.object(payload)
                 await #expect(throws: StorageError.self) {
                     try await gateway.manage(old, device: user.id, service: service)
+                }
+                // A matching renderer alone cannot negotiate the chat summary contract.
+                if installed.installed?[work.component]?.definition(work)?["chat"] != nil {
+                    payload["presentationVersion"] = version
+                    let missingCapabilities = CJ.object(payload)
+                    await #expect(throws: StorageError.self) {
+                        try await gateway.manage(missingCapabilities, device: user.id, service: service)
+                    }
                 }
             }
             #expect(await server.gets.isEmpty)
@@ -217,6 +227,7 @@ struct ComponentDeliveryTests {
             await #expect(throws: (any Error).self) { try await approve(key, other.id) }
             if body == "confirmed" {
                 let common: [String:CJ] = ["presentationVersion":version, "action":.string("approve"),"approval":.id(key),
+                    "hostCapabilities":HostCapability.advertisement,
                     "area":.id(area.id),"binding":.id(work.id),"version":.int(work.version)]
                 let peer = try await service.store.snapshot().projectedReceipts(area:area.id,device:other.id)
                 #expect(peer["items"]?.list.first?["summary"] == .string("post"))
@@ -250,6 +261,7 @@ struct ComponentDeliveryTests {
             let key = try item.identifier("id")
             await #expect(throws:(any Error).self) {
                 try await recovered.invokePage(.object(["presentationVersion": version, "action":.string("approve"),"approval":.id(key),
+                    "hostCapabilities":HostCapability.advertisement,
                     "area":.id(area.id),"binding":.id(work.id),"version":.int(work.version),"allow":.bool(true)]),
                     device:user.id,delivery:io)
             }
