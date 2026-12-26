@@ -13,7 +13,7 @@ struct ResourceChoice: Sendable {
     let purpose: String
     let request: CJ
     let stamp: String
-    let expires = ContinuousClock.now + .seconds(600)
+    var expires = ContinuousClock.now + .seconds(600)
     var status = "pending"
     var pin: ComponentFilePin?
     var projectGrant: ProjectGrant?
@@ -66,6 +66,26 @@ struct ResourceChoice: Sendable {
         let purpose = try input.field("purpose")
         try state.requireArea(area)
         if input["reuse"] != nil { _ = try input.identifier("reuse") }
+        if purpose == "projectEdit" {
+            // Script/report access is not permission to read arbitrary
+            // project files. Selection is explicit and scoped to this run.
+            try input.fields("op target purpose area project binding run folder", purpose)
+            let project = try input.identifier("project")
+            let run = try input.identifier("run")
+            guard input["folder"]?.boolValue != nil,
+                  let grant = state.checkFolders?[project], grant.workspace == state.workspaceID,
+                  grant.grantor == input["target"]?.uuid, grant.binding.platform == .trustedMac,
+                  grant.binding.id == input["binding"]?.uuid, grant.project == project, grant.area == area,
+                  state.app.projects.contains(where: { $0.id == project && $0.areaID == area }),
+                  let task = state.runs.first(where: { $0.id == run && $0.status == .completed }),
+                  let chat = state.app.chats.first(where: { $0.id == task.chatID && $0.archivedAt == nil }),
+                  chat.projectID == project, chat.areaID == area, state.context.mail[run] == nil,
+                  chat.messages.contains(where: task.matches),
+                  chat.messages.contains(where: { $0.id == run && $0.role == .assistant && $0.privateReplyExpiry == nil })
+            else { throw Abort(.conflict) }
+            return try TaskBasis.fingerprint([TaskBasis.fingerprint(grant), chat.id.uuidString,
+                                              task.inputMessageID.uuidString, chat.approval?.version.uuidString ?? ""])
+        }
         if purpose == "project" {
             try input.fields(common + " project previous platform canReport", "project")
             let project = try input.identifier("project")

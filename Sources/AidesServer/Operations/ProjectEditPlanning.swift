@@ -5,8 +5,8 @@ import Foundation
 private extension ProjectEditChoice.Selection {
     /// Atomic consumption precedes preview. A different client cannot steal
     /// the selection even if it learns the opaque ticket.
-    static func consume(_ request: ProjectEditRequest, run: UUID, device: UUID,
-                        workspace: URL, scope: ProjectEditScope) throws -> Self {
+    static func consumeLocal(_ request: ProjectEditRequest, run: UUID, device: UUID,
+                             workspace: URL, scope: ProjectEditScope) throws -> Self {
         let key = request.ticket.uuidString
         return try ProjectEditChoice.withTickets(in: workspace) { parent in
             let file = openat(parent, key, O_NOFOLLOW | O_RDONLY | O_CLOEXEC | O_NONBLOCK)
@@ -87,24 +87,62 @@ extension OperationGateway {
         let scope = try policy.projectEdits(run: run, device: device, state: state, workspace: registry.workspace)
         return try observed("project.edits.prepare", scope: scope.scope, target: scope.grant.grantor,
                             key: request.ticket.uuidString) {
-            let selection = try ProjectEditChoice.Selection.consume(request, run: run, device: device,
-                                                                   workspace: registry.workspace, scope: scope)
-            let inputs = selection.choice.items
-            let drafts = try ProjectEditCandidates.resolve(run: run, items: inputs, state: state)
-            guard Set(drafts.keys) == Set(inputs.filter(\.model).map(\.id)),
-                  drafts.values.allSatisfy({ $0.utf8.count <= ProjectEditChoice.fileLimit && !$0.utf8.contains(0) })
-            else { throw ProjectIO.changed }
-            var preview = EditPreview(root: scope.root)
-            let items = try inputs.map { input in
-                try Task.checkCancellation()
-                return try preview.item(input, pin: selection.pins[input.id], candidate: drafts[input.id])
-            }
-            let now = Date.now
-            let plan = ProjectEditPlan(id: UUID(), run: run, project: scope.grant.project, device: device,
-                undoOf: nil, expires: now.addingTimeInterval(OperationLimits.approvalLifetime),
-                recoveryExpires: now.addingTimeInterval(86400), sequence: 1, fingerprint: "", items: items)
-            return try scope.record(plan, requester: device, pins: preview.pins)
+            let selection = try ProjectEditChoice.Selection.consumeLocal(request, run: run, device: device,
+                                                                        workspace: registry.workspace, scope: scope)
+            return try preview(run: run, scope: scope, requester: device, inputs: selection.choice.items,
+                               pins: selection.pins, state: state)
         }
+    }
+
+    /// Remote and local requesters can use a scoped selection. A ticket
+    /// for a directory permits new names only, never reading its children.
+    func prepareSubmittedEdits(run: UUID, submission: ProjectEditSubmission, device: UUID,
+                               state: inout ServerState) throws -> ProjectEditRecord {
+        let scope = try policy.projectEdits(run: run, device: device, state: state, workspace: registry.workspace)
+        return try observed("project.edits.prepare", scope: scope.scope, target: scope.grant.grantor,
+                            key: TaskBasis.fingerprint(submission.tickets)) {
+            guard submission.target == scope.grant.grantor, submission.binding == scope.grant.binding.id
+            else { throw ProjectIO.changed }
+            var pins = [UUID: ComponentFilePin]()
+            for (item, ticket) in zip(submission.items, submission.tickets) {
+                guard let choice = state.context.resourceChoices[ticket], choice.id == ticket,
+                      choice.target == submission.target, choice.area == scope.grant.area,
+                      choice.request["project"]?.uuid == scope.grant.project,
+                      choice.request["binding"]?.uuid == submission.binding,
+                      choice.request["run"]?.uuid == run,
+                      choice.request["folder"]?.boolValue == (item.kind == .create) else { throw ProjectIO.changed }
+                let pin = try choice.resolve("projectEdit", device: device, state: state)
+                guard pin.identity == scope.root.identity else { throw ProjectIO.changed }
+                if item.kind == .create {
+                    guard pin.name == nil else { throw ProjectIO.changed }
+                } else {
+                    guard let name = pin.name, name.utf8.elementsEqual(item.name.utf8) else { throw ProjectIO.changed }
+                    pins[item.id] = pin
+                }
+            }
+            let result = try preview(run: run, scope: scope, requester: device, inputs: submission.items,
+                                     pins: pins, state: state)
+            for ticket in submission.tickets { state.context.resourceChoices[ticket] = nil }
+            return result
+        }
+    }
+
+    private func preview(run: UUID, scope: ProjectEditScope, requester: UUID, inputs: [ProjectEditInput],
+                         pins: [UUID: ComponentFilePin], state: ServerState) throws -> ProjectEditRecord {
+        let drafts = try ProjectEditCandidates.resolve(run: run, items: inputs, state: state)
+        guard Set(drafts.keys) == Set(inputs.filter(\.model).map(\.id)),
+              drafts.values.allSatisfy({ $0.utf8.count <= ProjectEditChoice.fileLimit && !$0.utf8.contains(0) })
+        else { throw ProjectIO.changed }
+        var preview = EditPreview(root: scope.root)
+        let items = try inputs.map { input in
+            try Task.checkCancellation()
+            return try preview.item(input, pin: pins[input.id], candidate: drafts[input.id])
+        }
+        let now = Date.now
+        let plan = ProjectEditPlan(id: UUID(), run: run, project: scope.grant.project, device: scope.grant.grantor,
+            undoOf: nil, expires: now.addingTimeInterval(OperationLimits.approvalLifetime),
+            recoveryExpires: now.addingTimeInterval(86400), sequence: 1, fingerprint: "", items: items)
+        return try scope.record(plan, requester: requester, pins: preview.pins)
     }
 
     /// Accept only an exact inverse of a verified receipt. An unavailable

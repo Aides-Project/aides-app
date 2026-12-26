@@ -9,6 +9,12 @@ func registerProjectEditRoutes(_ api: RoutesBuilder, service: AidesService) {
             try await service.prepareProjectEdits(run, request: decode(ProjectEditRequest.self, req), device: device)
         }
     }
+    edits.on(.POST, "proposal", body: .collect(maxSize: "2mb")) { req in
+        try await service.editResponse(req, submission: true) { run, device in
+            try await service.store.submitProjectEdits(run, submission: decode(ProjectEditSubmission.self, req),
+                                                       device: device)
+        }
+    }
     edits.get { req in
         try await service.editResponse(req) { run, device in
             try await service.projectEditHistory(run, device: device)
@@ -32,14 +38,14 @@ func registerProjectEditRoutes(_ api: RoutesBuilder, service: AidesService) {
 
 extension AidesService {
     fileprivate func editResponse<T: Encodable & Sendable>(
-        _ request: Request, _ body: (UUID, UUID) async throws -> T
+        _ request: Request, submission: Bool = false, _ body: (UUID, UUID) async throws -> T
     ) async throws -> Response {
         let device = try await authenticatedDevice(request)
         guard ChatProjection.enabled else { throw Abort(.forbidden) }
         if let data = request.body.data, data.readableBytes > 0 {
-            guard data.readableBytes <= 2048,
+            guard data.readableBytes <= (submission ? ProjectEditChoice.ticketLimit : 2048),
                   (try? ComponentJSONDocument.decode(Data(data.readableBytesView), path: "edits",
-                                                     maxDepth: 2, unsignedIntegersOnly: true)) != nil
+                                                     maxDepth: submission ? 3 : 2, unsignedIntegersOnly: true)) != nil
             else { throw Abort(.badRequest) }
         }
         do {
@@ -133,6 +139,23 @@ extension AidesService {
 }
 
 extension StateStore where State == ServerState {
+    /// No suspension between checking the ticket, consuming it and
+    /// journaling the preview. A journal failure cannot revive the ticket.
+    func submitProjectEdits(_ run: UUID, submission: ProjectEditSubmission, device: UUID) throws -> ProjectEditPlan {
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: storageDirectory))
+        let record = try update { state in
+            try gateway.prepareSubmittedEdits(run: run, submission: submission, device: device, state: &state)
+        }
+        return try editProject(run, device: device) { gateway, state, journal, history in
+            guard history.count < 16, history.filter({ $0.plan.undoOf == nil }).count < 8 else {
+                throw Abort(.conflict, reason: "Start a new turn to propose more file changes.")
+            }
+            let plan = try gateway.reviewEdits(record, device: device, state: state)
+            try journal.save(record, inserting: true)
+            return plan
+        }
+    }
+
     func pruneProjectEdits() throws {
         guard let workspace = snapshot().workspaceID else { return }
         try? ProjectEditChoice.prune(in: storageDirectory)

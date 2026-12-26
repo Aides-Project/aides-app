@@ -49,6 +49,20 @@ extension ResourceChoice {
     }
 
     func available(in state: ServerState) -> CJ {
+        if purpose == "projectEdit" {
+            // Only a still-live, unused selection for this requester and
+            // turn can be resumed. This never refreshes its expiry.
+            let options = state.context.resourceChoices.values.compactMap { choice -> CJ? in
+                guard choice.purpose == purpose, choice.requester == requester,
+                      choice.target == target, choice.area == area, choice.stamp == stamp,
+                      choice.request["run"] == request["run"], choice.folder == folder,
+                      let pin = try? choice.resolve(purpose, device: requester, state: state)
+                else { return nil }
+                return .object(["reuse": .id(choice.id), "name": .string(pin.name ?? pin.root.lastPathComponent),
+                                "folder": .bool(folder)])
+            }
+            return .object(["items": .array(options)])
+        }
         let ids = purpose == "project" ? [request["previous"]?.uuid].compactMap { $0 } :
             (state.bindings ?? []).filter { $0.area == area && $0.kind == .connector }.map(\.id)
         let items: [CJ] = ids.compactMap { source in
@@ -80,7 +94,14 @@ extension ResourceChoice {
         let path = selected.resolvingSymlinksInPath().standardizedFileURL.path.lowercased() + "/"
         guard !path.hasPrefix(workspace), !workspace.hasPrefix(path), value.root.path != "/",
               metric == nil || value.name?.lowercased().hasSuffix(".xlsx") == true else { throw Abort(.forbidden) }
-        if purpose == "project" {
+        if purpose == "projectEdit" {
+            let scope = try gateway.policy.projectEdits(run: request.identifier("run"), device: requester,
+                                                       state: state, workspace: gateway.registry.workspace)
+            guard scope.grant.binding.id == request["binding"]?.uuid, scope.grant.grantor == target,
+                  value.identity == scope.root.identity, value.name?.lowercased() != "check.sh",
+                  (value.name == nil) == folder else { throw Abort(.forbidden) }
+            expires = min(expires, .now + .seconds(ProjectEditChoice.lifetime))
+        } else if purpose == "project" {
             projectGrant = try gateway.projectChoice(self, at: value.root.path)
         } else if purpose == "directory", ticket != nil {
             // A reused directory cannot register a new executable. For a
