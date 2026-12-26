@@ -58,7 +58,10 @@ extension ServerState {
                                               operationID: operation, task: record.messageID, device: deviceID)
             else { throw ArtifactFileError.unavailable }
         case .document(let document, let version):
-            guard record.permitsTableUse(access.purpose),
+            let permitted = record.format == .canvas
+                ? allowsCanvasArtifact(record, purpose: access.purpose, device: deviceID)
+                : record.permitsTableUse(access.purpose)
+            guard permitted,
                   context.requests[record.messageID]?.scope.chatID == chat.id,
                   canDisplayDocumentArtifact(documentID: document, version: version, task: record.messageID,
                                              device: deviceID) else { throw ArtifactFileError.unavailable }
@@ -90,6 +93,7 @@ extension ServerState {
                     $0.location.id == binding && $0.location.version == current.version
                 } == true
         case .document(let document, let version):
+            if record.format == .canvas { return hasCanvasSource(record) }
             guard let source = documents?.first(where: { $0.id == document && $0.version == version }),
                   let basis = pin.basis, basis.allows(source), let area = record.areaID,
                   basis.componentEpoch == components.areaEpochs?[area] else { return false }
