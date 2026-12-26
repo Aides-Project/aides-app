@@ -109,14 +109,21 @@ private struct ServerSettings: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
+    private var serverTitle: String {
+        if workspace.isLocalMode { return workspace.localWorkspace?.name ?? L10n.text("Run on This Mac") }
+        guard ChatSession(workspace) != nil, let host = workspace.files.board.host else {
+            return L10n.text("Paired workspace")
+        }
+        return workspace.deviceLabel(host)
+    }
+
     private var status: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 if workspace.isConnectionBusy { ProgressView().controlSize(.small) }
                 else { Image(systemName: workspace.isLocalMode ? "desktopcomputer" : "server.rack").accessibilityHidden(true) }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: workspace.localWorkspace?.name ?? (workspace.isLocalMode
-                        ? L10n.text("Run on This Mac") : L10n.text("Connect to Another Device")))
+                    Text(verbatim: serverTitle)
                     Text(verbatim: workspace.address).desktopUIFont(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
@@ -125,9 +132,13 @@ private struct ServerSettings: View {
                 Text(L10n.text("Connecting to the workspace…"))
             } else if ChatSession(workspace) != nil {
                 Label(L10n.text("Connected"), systemImage: "checkmark.circle")
-                Text(verbatim: workspace.files.board.host == nil
-                    ? L10n.text("Workspace host pending verification") : workspace.workspaceHostLabel)
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                if workspace.files.board.host == nil {
+                    Text(L10n.text("Workspace host pending verification"))
+                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                } else if workspace.isLocalMode {
+                    Text(verbatim: workspace.workspaceHostLabel)
+                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                }
             } else {
                 Label(L10n.text("Not connected"), systemImage: "wifi.slash")
             }
@@ -360,9 +371,13 @@ struct DeviceRevocation {
 
 private struct PairedDeviceSettings: View {
     let workspace: Workspace
+    private struct PairingCode: Identifiable {
+        let id = UUID()
+        let value: String
+    }
     @ViewState private var revoking: DeviceRevocation?
     @ViewState private var submitting = false
-    @ViewState private var invite: String?
+    @ViewState private var invite: PairingCode?
     @ViewState private var changed = false
     @ViewState private var aliasDirty = false
     @ViewState private var aliasBusy = false
@@ -389,11 +404,11 @@ private struct PairedDeviceSettings: View {
             }
             if let invite {
                 SettingsField(L10n.text("One-time code")) {
-                    Text(verbatim: invite)
+                    Text(verbatim: invite.value)
                         .desktopUIFont(.body, design: .monospaced)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
-                        .accessibilityValue(invite)
+                        .accessibilityValue(invite.value)
                         .privacySensitive()
                 }
                 Text(L10n.text("Enter this code only on your other device. It grants workspace access and expires in 10 minutes."))
@@ -405,9 +420,10 @@ private struct PairedDeviceSettings: View {
         .onChange(of: workspace.connectionRevision) { invite = nil; revoking = nil }
         .onChange(of: workspace.state.devices.map(\.id)) { invite = nil }
         .onDisappear { invite = nil }
-        .task(id: invite) {
-            guard invite != nil else { return }
-            do { try await Task.sleep(for: .seconds(600)); invite = nil } catch { }
+        .task(id: invite?.id) {
+            guard let id = invite?.id else { return }
+            do { try await Task.sleep(for: .seconds(600)) } catch { return }
+            if invite?.id == id { invite = nil }
         }
         .confirmationDialog(L10n.text("Revoke this device?"), isPresented: Binding(
             get: { revoking != nil }, set: { if !$0 { revoking = nil } }
@@ -470,7 +486,7 @@ private struct PairedDeviceSettings: View {
             workspace.newInvite = nil
             await workspace.createInvite()
             guard ChatSession(workspace) == session else { return }
-            invite = workspace.newInvite
+            invite = workspace.newInvite.map { PairingCode(value: $0) }
             workspace.newInvite = nil
         }
     }

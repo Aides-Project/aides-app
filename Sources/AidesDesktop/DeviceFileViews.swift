@@ -54,7 +54,11 @@ struct DeviceControls: View {
     @ViewState private var editing = false
     private var files: DeviceSession { workspace.files }
     @ViewState private var target: UUID?
-    private var selected: UUID? { target ?? workspace.deviceID }
+    private var selected: UUID? {
+        guard let id = target ?? workspace.deviceID,
+              workspace.state.devices.contains(where: { $0.id == id }) else { return nil }
+        return id
+    }
 
     init(workspace: Workspace, target: UUID? = nil) {
         self.workspace = workspace
@@ -77,6 +81,9 @@ struct DeviceControls: View {
             .accessibilityValue(workspace.deviceLabel(selected))
             .accessibilityIdentifier("device-access-target")
             .disabled(editing || files.changingAccess)
+            .onChange(of: workspace.state.devices.map(\.id)) {
+                if selected == nil { editing = false; target = nil }
+            }
             .onChange(of: files.board.aliases?.map(\.id)) {
                 if let selected, files.board.aliases?.contains(where: { $0.id == selected }) != true {
                     editing = false
