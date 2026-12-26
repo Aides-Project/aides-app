@@ -6,7 +6,6 @@ struct WorkspaceView: View {
     private let railWidth: CGFloat = 52
     @Bindable var workspace: Workspace
     let updates: DesktopUpdates
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.desktopPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -515,7 +514,8 @@ struct WorkspaceView: View {
                     }
                 } label: {
                     Label(currentArea?.name ?? L10n.text("Home"), systemImage: "rectangle.stack")
-                        .lineLimit(1).desktopUIFont(.callout, weight: .medium)
+                        .lineLimit(1).desktopUIFont(.callout)
+                        .foregroundStyle(palette.glyph.color)
                 }
                 .frame(maxWidth: 220, alignment: .trailing)
                 .help(currentArea?.name ?? L10n.text("Home"))
@@ -558,7 +558,7 @@ struct WorkspaceView: View {
                 .scrollContentBackground(.hidden)
                 .frame(width: max(0, geometry.size.width - navigationWidth))
                 .frame(maxWidth: .infinity, alignment: .trailing)
-                .background(DesktopSurface.content(in: colorScheme))
+                .background(palette.surface.color)
 
                 navigationPanel(sidebarWidth: sidebarWidth, navigationWidth: navigationWidth, size: size)
                     .animation(
@@ -594,7 +594,7 @@ struct WorkspaceView: View {
                 navigationRail.zIndex(1)
                 HStack(spacing: 0) {
                     if showsChatSidebar {
-                        Divider()
+                        palette.edge.color.frame(width: 1)
                         listSidebar
                             .id(navigation.location)
                             .id(workspace.workspaceResetRevision)
@@ -609,8 +609,7 @@ struct WorkspaceView: View {
         }
         .frame(width: navigationWidth)
         // Avoid sampling the desktop behind a transitioning full-screen window.
-        .background(showsChatSidebar ? DesktopSurface.sidebar(in: colorScheme)
-                                     : DesktopSurface.content(in: colorScheme))
+        .background(showsChatSidebar ? palette.sidebar.color : palette.surface.color)
         .overlay(alignment: .trailing) {
             if showsChatSidebar {
                 ChatSidebarDivider(width: sidebarWidth, size: size) { width in
@@ -734,7 +733,7 @@ struct WorkspaceView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(connectionTitle).fontWeight(.medium)
                     if let message = workspace.connectionError {
-                        Text(L10n.error(message)).foregroundStyle(.secondary)
+                        Text(L10n.error(message)).foregroundStyle(palette.warning)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -756,9 +755,9 @@ struct WorkspaceView: View {
             .desktopUIFont(.callout)
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
-            .background(workspace.connectionError == nil ? Color.primary.opacity(0.045) : .orange.opacity(0.13))
+            .background(palette.shade.color)
             .accessibilityIdentifier("workspace-connection-status")
-            Divider()
+            palette.edge.color.frame(height: 1)
         }
     }
 
@@ -792,7 +791,7 @@ struct WorkspaceView: View {
             .accessibilityIdentifier("workspace-home")
 
             Capsule()
-                .fill(.secondary.opacity(0.24))
+                .fill(palette.edge.color)
                 .frame(width: 18, height: 1)
                 .accessibilityHidden(true)
 
@@ -986,7 +985,7 @@ struct WorkspaceView: View {
         .id(chat.id)
         .environment(\.selectionContext, chatSelection(chat,destination:destination))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DesktopSurface.chat(in: colorScheme))
+        .background(palette.chat.color)
     }
 
     private struct AreaEditor: Hashable, Identifiable {
@@ -1003,6 +1002,7 @@ struct WorkspaceView: View {
 }
 
 struct PageHeading: View {
+    @Environment(\.desktopPalette) private var palette
     let title: String
     let description: String?
 
@@ -1016,7 +1016,7 @@ struct PageHeading: View {
             Text(title).desktopUIFont(.title2, weight: .semibold)
                 .fixedSize(horizontal: false, vertical: true)
             if let description {
-                Text(description).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(description).desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

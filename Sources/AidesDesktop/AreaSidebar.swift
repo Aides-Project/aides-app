@@ -17,7 +17,7 @@ struct ChatSidebarArea {
     let newProject: () -> Void
     let adoptProject: (UUID) -> Void
 
-    @MainActor func activityButton() -> some View {
+    @MainActor func activityButton(palette: DesktopPalette) -> some View {
         SidebarListRow(selected: current == .activity, rowActions: nil,
                        labelHelp: L10n.text("Activity"), action: { show(.activity) }) {
             HStack {
@@ -27,7 +27,8 @@ struct ChatSidebarArea {
                     Text(pending, format: .number)
                         .desktopUIFont(.caption, weight: .semibold, monospacedDigit: true)
                         .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(.orange.opacity(0.18), in: .capsule)
+                        .foregroundStyle(palette.warning)
+                        .background(palette.surface.color, in: .capsule)
                         .accessibilityLabel(L10n.text("Pending · \(pending)"))
                 }
             }
@@ -36,6 +37,8 @@ struct ChatSidebarArea {
 }
 
 struct AreaSidebar: View {
+    @Environment(\.desktopPalette) private var palette
+    @Environment(\.desktopTypography) private var typography
     let area: ChatSidebarArea
     let chats: [Chat]
     let selection: UUID?
@@ -64,8 +67,8 @@ struct AreaSidebar: View {
                             .desktopUIFont(.caption2, weight: .medium)
                     }
                     .desktopUIFont(.callout, weight: .medium)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8).frame(minHeight: 24)
+                    .foregroundStyle(palette.secondary.color)
+                    .padding(.horizontal, 8).frame(minHeight: typography.controlHeight(24))
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -107,6 +110,7 @@ struct AreaSidebar: View {
 }
 
 private struct ProjectSidebarRow: View {
+    @Environment(\.desktopTypography) private var typography
     let workspace: Workspace
     let project: Project
     let chats: [Chat]
@@ -130,7 +134,7 @@ private struct ProjectSidebarRow: View {
                     Text(project.name)
                 } icon: {
                     Image(systemName: isExpanded ? "folder.badge.plus" : "folder.badge.minus")
-                        .frame(width: 22)
+                        .frame(width: typography.controlHeight(22))
                         .accessibilityHidden(true)
                 }
             }
@@ -148,7 +152,7 @@ private struct ProjectSidebarRow: View {
                     }
                     .disabled(ChatSession(workspace) == nil || workspace.isPreview)
                     .accessibilityIdentifier("project-activity-" + project.id.uuidString)
-                    .padding(.leading, 22)
+                    .padding(.leading, typography.controlHeight(22))
                     .sheet(item: $activitySession) { session in
                         ProjectActivitySheet(workspace: workspace, session: session, area: area,
                                              project: project.id, openChat: openChat)
@@ -156,7 +160,7 @@ private struct ProjectSidebarRow: View {
                 }
                 ChatSidebarRows(chats: chats, selection: selection, canArchive: canEdit,
                                 archiveChat: archiveChat, openChat: openChat)
-                    .padding(.leading, 22)
+                    .padding(.leading, typography.controlHeight(22))
                     .transition(.opacity)
             }
         }

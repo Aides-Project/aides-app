@@ -20,6 +20,8 @@ struct ChatSidebarSize {
 }
 
 struct ChatSidebarDivider: View {
+    @Environment(\.appearsActive) private var active
+    @Environment(\.isEnabled) private var isEnabled
     @Environment(\.desktopPalette) private var palette
     let width: CGFloat
     let size: ChatSidebarSize
@@ -30,12 +32,13 @@ struct ChatSidebarDivider: View {
     @State private var isHovering = false
 
     var body: some View {
+        let highlighted = isEnabled && active && (isHovering || initialWidth != nil)
         Rectangle()
             .fill(.clear)
             .overlay {
                 Rectangle()
-                    .fill(isHovering || initialWidth != nil ? palette.focus : Color(nsColor: .separatorColor))
-                    .frame(width: isHovering || initialWidth != nil ? 2 : 1)
+                    .fill(highlighted ? palette.focus : palette.edge.color)
+                    .frame(width: highlighted ? 2 : 1)
             }
             .background(CursorRegion().allowsHitTesting(false))
             .frame(width: 12)

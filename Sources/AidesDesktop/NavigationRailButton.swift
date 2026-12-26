@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct NavigationRailButton: View {
+    @Environment(\.appearsActive) private var active
+    @Environment(\.desktopTypography) private var typography
     @Environment(\.desktopPalette) private var palette
     @Environment(\.isEnabled) private var enabled
     let title: String
@@ -19,12 +21,15 @@ struct NavigationRailButton: View {
     }
 
     var body: some View {
+        let side = typography.controlHeight(36)
+        let fill = highlighted ? palette.selection.background
+            : active && hover && enabled ? palette.hover.background : .clear
         Button(action: action) {
             Image(systemName: icon)
-                .desktopUIFont(.title3, weight: .medium)
-                .foregroundStyle(tint ?? .primary)
-                .frame(width: 36, height: 36)
-                .background(highlighted ? palette.selection.background : hover && enabled ? palette.hover.background : .clear, in: .rect(cornerRadius: 8))
+                .desktopUIFont(.title3, weight: highlighted ? .semibold : .medium)
+                .foregroundStyle(tint ?? (highlighted ? palette.selection.foreground : palette.glyph.color))
+                .frame(width: side, height: side)
+                .background(fill, in: .rect(cornerRadius: DesktopSurface.rowRadius))
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -35,12 +40,13 @@ struct NavigationRailButton: View {
 }
 
 struct SidebarIconHint: ViewModifier {
+    @Environment(\.appearsActive) private var active
     let title: String
     @Environment(\.isEnabled) private var isEnabled
     @FocusState private var isFocused: Bool
     @ViewState private var isHovering = false
 
-    private var isVisible: Bool { isEnabled && (isHovering || isFocused) }
+    private var isVisible: Bool { active && isEnabled && (isHovering || isFocused) }
 
     func body(content: Content) -> some View {
         content
@@ -49,13 +55,7 @@ struct SidebarIconHint: ViewModifier {
             .overlay {
                 if isVisible {
                     GeometryReader { button in
-                        Text(title)
-                            .desktopUIFont(.callout, weight: .medium)
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(.black.opacity(0.92), in: .capsule)
-                            .fixedSize()
+                        SidebarHint(caption: title)
                             .frame(height: button.size.height)
                             .offset(x: button.size.width + 6)
                     }
@@ -64,5 +64,20 @@ struct SidebarIconHint: ViewModifier {
                 }
             }
             .zIndex(isVisible ? 1 : 0)
+    }
+}
+
+struct SidebarHint: View {
+    @Environment(\.desktopPalette) private var palette
+    let caption: String
+
+    var body: some View {
+        Text(verbatim: caption)
+            .desktopUIFont(.callout)
+            .foregroundStyle(palette.surface.color)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(palette.text.color, in: .capsule)
+            .fixedSize()
     }
 }
