@@ -49,7 +49,7 @@ struct SelectionText: View {
             .systemFont(ofSize:headingSize ?? size,weight:bold ? .semibold : .regular)
         let baseline = ceil(font.ascender)
         SelectionTextField(text:text,rich:rich,codeSize:typography.codeSize,font:font,spacing:style == .message ? size * 0.30 : 0,
-            color:foreground.map { NSColor($0) } ?? .labelColor, emphasis:emphasis,
+            color:foreground.map { NSColor($0) } ?? .labelColor, emphasis:emphasis, codeColors:style == .code,
             highlight:NSColor(palette.selection.background),
             actions:SelectionMenu(context:context,source:source,present:{ request = $0 }))
             .alignmentGuide(.firstTextBaseline) { _ in baseline }
@@ -77,6 +77,7 @@ private struct SelectionTextField: NSViewRepresentable {
     let spacing: CGFloat
     let color: NSColor
     let emphasis: String?
+    let codeColors: Bool
     let highlight: NSColor
     let actions: SelectionMenu
 
@@ -110,6 +111,11 @@ private struct SelectionTextField: NSViewRepresentable {
                 let length = String(rich[run.range].characters).utf16.count
                 let range = NSRange(location:offset,length:length)
                 offset += length
+                // Only locally highlighted source gets token colors. Markdown
+                // cannot select an arbitrary foreground for rich message text.
+                if codeColors, let tokenColor = run.swiftUI.foregroundColor {
+                    value.addAttribute(.foregroundColor,value:NSColor(tokenColor),range:range)
+                }
                 if let url = run.link, ["http","https","mailto"].contains(url.scheme?.lowercased() ?? "") {
                     value.addAttribute(.link,value:url,range:range)
                 }
