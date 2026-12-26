@@ -1,0 +1,160 @@
+import AidesCore
+import Darwin
+import Foundation
+
+/// Private, expiring review material. No preimages, names or decisions go into
+/// the synchronized workspace snapshot, task events, provider context or WAL.
+struct ProjectEditJournal {
+    private let folder: Int32
+    private let workspace: UUID
+    private static let failure = StorageError("Project edit history is unavailable.")
+    private static let maxBytes = 4 << 20
+
+    /// One host owns a workspace. Hold an additional exclusive lease through
+    /// every dispatch and readback, including across independently opened stores.
+    static func access<T>(directory: URL, workspace: UUID, create: Bool,
+                          _ body: (Self) throws -> T) throws -> T? {
+        var path = directory.path
+        guard directory.isFileURL, path.hasPrefix("/"), path != "/", !path.utf8.contains(0),
+              !path.split(separator: "/").contains("..") else { throw failure }
+        if path.hasPrefix("/var/") || path.hasPrefix("/tmp/") { path = "/private" + path }
+        var fd = open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY)
+        guard fd >= 0 else { throw failure }
+        defer { close(fd) }
+        var root = stat()
+        guard fstat(fd, &root) == 0, root.st_uid == geteuid(), root.st_mode & 0o022 == 0 else { throw failure }
+
+        // HostWorkspace erases Projects only after verifying workspace identity.
+        for name in ["Projects", ".aides-edit-reviews", workspace.uuidString] {
+            if create {
+                if mkdirat(fd, name, 0o700) == 0 {
+                    guard fsync(fd) == 0 else { throw failure }
+                } else if errno != EEXIST { throw failure }
+            }
+            let child = openat(fd, name, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
+            if child < 0 && errno == ENOENT && !create { return nil }
+            guard child >= 0 else { throw failure }
+            close(fd)
+            fd = child
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_dev == root.st_dev, info.st_uid == root.st_uid,
+                  info.st_mode & 0o077 == 0 else { throw failure }
+        }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw failure }
+        return try body(Self(folder: fd, workspace: workspace))
+    }
+
+    private struct Entry {
+        let name: String
+        let run: UUID
+        let id: UUID
+        let expiry: Int64
+
+        init(_ record: ProjectEditRecord) {
+            run = record.plan.run
+            id = record.plan.id
+            expiry = Int64(record.plan.recoveryExpires.timeIntervalSince1970)
+            name = "\(run.uuidString).\(id.uuidString).\(expiry).review"
+        }
+
+        init?(_ name: String) {
+            let parts = name.split(separator: ".")
+            guard parts.count == 4, parts[3] == "review", let run = UUID(uuidString: String(parts[0])),
+                  let id = UUID(uuidString: String(parts[1])), let expiry = Int64(parts[2]),
+                  name == "\(run.uuidString).\(id.uuidString).\(expiry).review" else { return nil }
+            self.name = name
+            self.run = run
+            self.id = id
+            self.expiry = expiry
+        }
+    }
+
+    private func entries() throws -> [Entry] {
+        let copy = openat(folder, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard copy >= 0 else { throw Self.failure }
+        guard let stream = fdopendir(copy) else { close(copy); throw Self.failure }
+        defer { closedir(stream) }
+        var result = [Entry]()
+        while true {
+            errno = 0
+            guard let item = readdir(stream) else {
+                guard errno == 0 else { throw Self.failure }
+                return result
+            }
+            let count = Int(item.pointee.d_namlen)
+            let name = withUnsafeBytes(of: item.pointee.d_name) { String(decoding: $0.prefix(count), as: UTF8.self) }
+            if let entry = Entry(name) { result.append(entry) }
+            // The exclusive lease excludes any active publisher.
+            if let id = UUID(uuidString: String(name.prefix(36))), name == id.uuidString + ".tmp",
+               (try? metadata(name)) != nil { _ = unlinkat(folder, name, 0) }
+        }
+    }
+
+    private func metadata(_ name: String) throws -> stat {
+        var info = stat(), parent = stat()
+        guard fstat(folder, &parent) == 0, fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+              info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_uid == geteuid(),
+              info.st_dev == parent.st_dev, info.st_mode & 0o077 == 0 else { throw Self.failure }
+        return info
+    }
+
+    private func read(_ entry: Entry) throws -> ProjectEditRecord {
+        let info = try metadata(entry.name)
+        let file = openat(folder, entry.name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { throw Self.failure }
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var opened = stat()
+        guard fstat(file, &opened) == 0, opened.st_dev == info.st_dev, opened.st_ino == info.st_ino,
+              opened.st_size > 0, opened.st_size <= Self.maxBytes,
+              let bytes = try handle.read(upToCount: Int(opened.st_size) + 1), bytes.count == opened.st_size,
+              let record = try? JSONDecoder().decode(ProjectEditRecord.self, from: bytes),
+              record.workspace == workspace, Entry(record).name == entry.name else { throw Self.failure }
+        return record
+    }
+
+    func history(_ run: UUID) throws -> [ProjectEditRecord] {
+        let names = try entries().filter { $0.run == run }
+        guard names.count <= 24 else { throw Self.failure }
+        return try names.map(read).filter { $0.plan.recoveryExpires > .now }.sorted { $0.plan.expires < $1.plan.expires }
+    }
+
+    func save(_ record: ProjectEditRecord, inserting: Bool = false) throws {
+        guard record.workspace == workspace else { throw Self.failure }
+        let name = Entry(record).name
+        let bytes = try JSONEncoder().encode(record)
+        guard bytes.count <= Self.maxBytes else { throw Self.failure }
+        let temp = UUID().uuidString + ".tmp"
+        let file = openat(folder, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard file >= 0 else { throw Self.failure }
+        defer { close(file); _ = unlinkat(folder, temp, 0) }
+        try bytes.withUnsafeBytes { buffer in
+            var offset = 0
+            while offset < buffer.count {
+                let count = Darwin.write(file, buffer.baseAddress?.advanced(by: offset), buffer.count - offset)
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { throw Self.failure }
+                offset += count
+            }
+        }
+        if !inserting { _ = try metadata(name) }
+        var stamp = stat()
+        guard fsync(file) == 0, fstat(file, &stamp) == 0, try metadata(temp).st_ino == stamp.st_ino,
+              renameatx_np(folder, temp, folder, name, inserting ? UInt32(RENAME_EXCL) : 0) == 0,
+              fsync(folder) == 0, try metadata(name).st_ino == stamp.st_ino else { throw Self.failure }
+    }
+
+    func purgeExpired(using gateway: OperationGateway) throws {
+        let now = Date.now
+        for entry in try entries() where entry.expiry <= Int64(now.timeIntervalSince1970) {
+            guard let record = try? read(entry), record.plan.recoveryExpires <= now else { continue }
+            // The recovery owner may retain an unverified object. Never infer
+            // permission to delete a project file from a journal filename.
+            do {
+                try gateway.purgeEditRecovery(record)
+                _ = try metadata(entry.name)
+                _ = unlinkat(folder, entry.name, 0)
+            } catch { continue }
+        }
+    }
+}
