@@ -66,7 +66,7 @@ struct AreaHandoffExecution: Sendable {
         case .shiftEvent: return try await CalendarHandoff.execute(self, record: record, request: request)
         case .markRead: return try await MailHandoff.execute(self, record: record, request: request)
         case .rename: return try await FileHandoff.execute(self, record: record, request: request)
-        case .pauseRule: throw ComponentAdapterError.denied
+        case .pauseRule: return try await RuleHandoff.execute(self, record: record, request: request)
         }
     }
 
