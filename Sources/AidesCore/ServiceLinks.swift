@@ -3,7 +3,7 @@ import Foundation
 /// Derived twice, once from the host adapter's actual reply and once by the
 /// native page. Never interpret a package field, title or markdown as a URL.
 package struct ServiceLinks: Sendable {
-    package enum Source: Sendable { case zoom, sec, worldBank, canva, books }
+    package enum Source: Sendable { case zoom, sec, worldBank, canva, books, googleOffice }
     package let source: Source
     package let destinations: [ComponentDestination]
 
@@ -15,6 +15,7 @@ package struct ServiceLinks: Sendable {
         else { return false }
         switch execution["profile"]?["id"]?.stringValue {
         case "zoom": return id == "join"
+        case "googledocs", "googlesheets", "googleslides": return id == "open"
         case "canva": return ["inspect", "generate", "copy", "commit", "create"].contains(id)
         default: return false
         }
@@ -44,6 +45,14 @@ package struct ServiceLinks: Sendable {
             guard let report = ComparisonReport(source: .worldbank, result: result) else { return nil }
             source = .worldBank
             raw = report.indicatorLinks.map(\.absoluteString)
+        case ("googledocs", "open", "read"), ("googlesheets", "open", "read"), ("googleslides", "open", "read"):
+            guard result.objectValue?.count == 2, let file = result["id"]?.stringValue,
+                  GoogleOfficeFile.valid(file) else { return nil }
+            let product = profile == "googledocs" ? "document" : profile == "googlesheets" ? "spreadsheets" : "presentation"
+            let entry = "https://docs.google.com/" + product + "/d/" + file + "/edit"
+            guard result["link"] == .string(entry) else { return nil }
+            source = .googleOffice
+            raw = [entry]
         case ("googlebooks", "search", "read"), ("googlebookslibrary", "volumes", "read"),
              ("openlibrary", "lookup", "read"):
             guard let items = result["items"]?.arrayValue, items.count <= 64 else { return nil }
@@ -65,6 +74,16 @@ package struct ServiceLinks: Sendable {
         let links = raw.compactMap(ComponentDestination.init)
         guard !links.isEmpty, links.count == raw.count, links.count <= 64 else { return nil }
         destinations = links
+    }
+
+    package func matches(resource: String?) -> Bool {
+        switch source {
+        case .zoom: return resource == "me"
+        case .googleOffice:
+            guard let resource, GoogleOfficeFile.valid(resource) else { return false }
+            return destinations.first?.url.pathComponents.dropLast().last == resource
+        default: return true
+        }
     }
 
     private static func book(_ item: ComponentJSON, openLibrary: Bool) -> String? {
