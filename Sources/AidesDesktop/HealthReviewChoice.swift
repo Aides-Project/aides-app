@@ -41,7 +41,7 @@ struct HealthReviewChoice: Identifiable, Equatable {
                 default: continue
                 }
                 guard policy.choices(for: resource).contains(.display),
-                      account["serviceOperations"] == nil || account.strings("serviceOperations").contains(op.fieldID),
+                      account.strings("serviceOperations").contains(op.fieldID),
                       page["configuration"]?["resource"].map({ $0 == .string(resource) }) ?? true else { continue }
                 let label = [source, presentation.sourceSummary, String(account.fieldID.prefix(8))]
                     .filter { !$0.isEmpty }.joined(separator: " · ")
