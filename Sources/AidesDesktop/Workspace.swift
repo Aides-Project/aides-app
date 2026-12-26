@@ -95,7 +95,11 @@ final class Workspace {
     private(set) var localServerStatus = "Starting local App Server…"
     private var connection = WorkspaceConnection(mode: .local)
     private var hasLoadedConnection = false
+    #if DEBUG
+    private let connectionStore = LocalPairingFixture.current?.store ?? WorkspaceConnectionStore.application
+    #else
     private let connectionStore = WorkspaceConnectionStore.application
+    #endif
 
     var isLocalMode: Bool { connection.mode.isLocal }
     var hasPendingTransition: Bool { connection.transition != nil }
@@ -437,6 +441,9 @@ final class Workspace {
         do {
             (credential, initial) = try await pairing.open(identity: identity, expectedDevice: opened.pairedID, read: {
                 guard previous != nil || adoptLegacy else { return nil }
+                #if DEBUG
+                if let fixture = LocalPairingFixture.current { return fixture.credential }
+                #endif
                 return try CredentialStore.read(account: previous, endpoint: endpoint)
             }, reconnect: { current in
                 let service = ServerClient(endpoint:endpoint, credential:current)
@@ -1446,6 +1453,9 @@ private struct LocalModelProfileForm: Encodable {
 
 enum LocalService {
     static func run(_ command: String, arguments: [String] = []) async throws -> String {
+        #if DEBUG
+        if let fixture = LocalPairingFixture.current { return try await fixture.helper(command, arguments) }
+        #endif
         guard let executable = Bundle.main.url(forResource: "aides-service", withExtension: nil) else {
             throw ServerError.response(status: 404, message: "Use the packaged aides app to start a local server, or start AidesServer manually.")
         }

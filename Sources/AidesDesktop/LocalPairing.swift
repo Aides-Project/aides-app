@@ -1,6 +1,17 @@
 import AidesCore
 import Foundation
 
+#if DEBUG
+/// Scoped negative-path tests use a disposable journal, an in-memory
+/// credential and a recording helper that never mints a real invitation.
+struct LocalPairingFixture: Sendable {
+    @TaskLocal static var current: LocalPairingFixture?
+    let store: WorkspaceConnectionStore
+    let credential: AccountCredential?
+    let helper: @MainActor @Sendable (String, [String]) throws -> String
+}
+#endif
+
 /// Never infer "new" from a missing credential, a failed request, a saved
 /// transition, the device name, or a count of currently paired devices.
 enum LocalPairing {
