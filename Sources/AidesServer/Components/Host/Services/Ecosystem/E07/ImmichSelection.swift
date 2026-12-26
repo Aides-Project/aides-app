@@ -98,8 +98,8 @@ extension ImmichAPI {
     }
 
     static func newName(_ input: CJ) throws -> String {
-        let name = try input.field("name")
-        guard validName(name), name.utf8.count <= 96, name == name.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard let name = input["name"]?.stringValue, validName(name), name.utf8.count <= 96,
+              name == name.trimmingCharacters(in:.whitespacesAndNewlines)
         else { throw ComponentAdapterError.invalid }
         return name
     }
