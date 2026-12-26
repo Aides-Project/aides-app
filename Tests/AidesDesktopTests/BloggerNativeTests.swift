@@ -232,3 +232,32 @@ extension BloggerNativeTests {
         #expect(calls.count == 1)
     }
 }
+
+extension BloggerNativeTests {
+    @Test func queueShowsTopLevelCountsWithoutAnEmptyResult() throws {
+        let queue = J.object(["resource":.string("12"),"source":.string("blogger"),
+                              "drafts":.number(0),"scheduled":.number(200),"status":.string("partial")])
+        for response in [queue,queue.updating("items",.array([]))] {
+            var editor = BloggerEditor()
+            var form = ComponentActionForm(fields:fields)
+            _ = try form.begin(action("queue"),row:.null,data:[:])
+            let result = editor.receive(response,form:&form,approved:false)
+            #expect(result == .ready && form.result == nil && editor.queue == response)
+            editor.invalidate()
+            #expect(editor.queue == nil)
+        }
+    }
+
+    @Test func unknownOrMissingDecisionNeverConfirmsOrRetries() throws {
+        for approved in [true,false] {
+            var form = ComponentActionForm(fields:fields)
+            var editor = try reviewed(fields,response:reply)
+            _ = try begin("publish",editor:&editor,form:&form)
+            let live = reply.updating("items",.array([row.updating("state",.string("LIVE"))]))
+            let state = editor.receive(approved ? .null : live,form:&form,approved:approved)
+            #expect(state == .unknown && editor.receipt == nil && editor.draft.body == draft.body)
+            #expect(form.submittedRow == nil && form.result == nil && editor.review == nil)
+            #expect(editor.claim("publish",fields:fields) == nil)
+        }
+    }
+}

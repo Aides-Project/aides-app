@@ -451,12 +451,12 @@ struct ComponentPanel: View {
     let navigate: (String) -> Bool
     @Binding var daySelection: WidgetDaySelection?
     var continuedMail: MailReplyDraft? = nil
+    @ViewState private var blogger = BloggerEditor()
+    private var isBlogger: Bool { binding.text("kind") == "view" && binding.text("entry") == "blogger" }
     var requestedDay: String? = nil
     @ViewState private var page: ComponentPage?
     @ViewState private var form = ComponentActionForm()
     @ViewState private var serviceDraft: ComponentServiceDraft?
-    @ViewState private var blogger = BloggerEditor()
-    private var isBlogger: Bool { binding.text("kind") == "view" && binding.text("entry") == "blogger" }
     private var draftExpired: Bool {
         guard let serviceDraft, let page else { return false }
         return !serviceDraft.current(client,binding:binding,page:page,online:online)
@@ -1814,9 +1814,6 @@ struct ComponentPanel: View {
               client.cloudflareOperations(binding)?.contains(action.text("operation")) != false,
               client.vercelOperations(binding)?.contains(action.text("operation")) != false,
               (inbox ?? standaloneWriter)?.operations.contains(action.text("operation")) != false else { return }
-        if let operation = client.nativeHostOperation(action,page:binding),
-           let profile = operation["execution"]?["profile"]?.fieldID,
-           ProjectNativeAction.reserved(profile:profile,operation:operation.fieldID) { return }
         if isBlogger || client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID == "blogger" {
             guard isBlogger, row == .null, BloggerAccess.reads.contains(id), let page, let lease = serviceDraft,
                   lease.current(client,binding:binding,page:page,online:online),
@@ -1824,6 +1821,9 @@ struct ComponentPanel: View {
             else { message = L10n.text("Permission denied."); return }
             blogger.invalidate()
         }
+        if let operation = client.nativeHostOperation(action,page:binding),
+           let profile = operation["execution"]?["profile"]?.fieldID,
+           ProjectNativeAction.reserved(profile:profile,operation:operation.fieldID) { return }
         guard ProjectRowSelection.permits(id,binding:binding,form:&form) else { return }
         let fields = form.fields, epoch = client.epoch
         launch {
@@ -2092,13 +2092,13 @@ struct ComponentPanel: View {
             }
             let bloggerWrite = isBlogger && form.actionID.map(BloggerAccess.writes.contains) == true
             if isBlogger { blogger.invalidate(); form.clearSubmission() }
+            if isBlogger, case ServerError.response(409,_) = error {
+                message = page?.copy.languages.first == "zh-Hans"
+                    ? "版本冲突或预览过期，本地文字已保留。请重新比较并核对两版。"
+                    : "The post changed or the preview expired. Your local text is intact. Compare both versions again."
+                return
+            }
             if case ServerError.response(409,_) = error {
-                if isBlogger {
-                    message = page?.copy.languages.first == "zh-Hans"
-                        ? "版本冲突或预览过期，本地文字已保留。请重新比较并核对两版。"
-                        : "The post changed or the preview expired. Your local text is intact. Compare both versions again."
-                    return
-                }
                 let conflict = isRSS ? page?.copy.message("ui.status.conflict") : nil
                 message = conflict ?? L10n.text("Reload before saving.")
                 return
