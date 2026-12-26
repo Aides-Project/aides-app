@@ -413,6 +413,29 @@ struct ComponentPanel: View {
     var continuedMail: MailReplyDraft? = nil
     @ViewState private var page: ComponentPage?
     @ViewState private var form = ComponentActionForm()
+    @ViewState private var comparisonApproval: ComponentJSON?
+
+    private var comparison: ComponentComparison? {
+        guard let key = comparisonApproval, let result = form.result,
+              let action = form.actionID.flatMap({ page?.action($0) }) else { return nil }
+        return ComponentComparison(workspace: workspace, client: client, binding: binding,
+                                   action: action, result: result, approval: key)
+    }
+
+    private var filingAccess: (() -> Bool)? {
+        guard let id = form.actionID, ["filings", "review"].contains(id),
+              let action = page?.action(id), action.text("operation") == id,
+              let op = client.nativeHostOperation(action, page: binding),
+              op["execution"]?["profile"]?["id"] == .string("sec"),
+              op["execution"]?["capability"] == .string("service"),
+              op["execution"]?["action"] == .string("read"),
+              let session = ChatSession(workspace) else { return nil }
+        let epoch = client.epoch
+        return {
+            session == ChatSession(workspace) && client.epoch == epoch &&
+                client.nativeHostOperation(action, page: binding) == op
+        }
+    }
     @ViewState private var drivePaging = ComponentDrivePaging()
     @ViewState private var data = [String: ComponentJSON]()
     @ViewState private var offers = [String: [ComponentJSON]]()
@@ -597,7 +620,8 @@ struct ComponentPanel: View {
                                   cloudflareOperations:client.cloudflareOperations(binding),
                                   vercelOperations:client.vercelOperations(binding),
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
-                                    ? form.stagedMailRow(page) : nil, locationContext:locationContext, openMeteo:credit)
+                                    ? form.stagedMailRow(page) : nil, locationContext:locationContext, openMeteo:credit,
+                                  comparison: comparison, filingAccess: filingAccess)
                     .disabled(busy || waiting != nil || uncertain)
                 if let credit { credit }
                 if let output = form.result, !page.rendersResult {
@@ -1565,6 +1589,8 @@ struct ComponentPanel: View {
                         form.fields = git.clearSelections(after:action,output:output,page:page,fields:form.fields)
                     }
                     form.result = response["data"]
+                    comparisonApproval = form.actionID == "compare" ? approval : nil
+                    if comparison != nil { return }
                     rememberAppleWrite()
                 }
                 // Loading an editor or staging an attachment changes only its

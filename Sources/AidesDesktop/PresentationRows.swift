@@ -210,6 +210,7 @@ struct PresentationResult: View {
     let columns: [PageColumn]
     let query: String
     let reference: ((ComponentJSON) -> (() -> Void)?)?
+    var filingAccess: (() -> Bool)?
 
     var body: some View {
         let items = ComponentPage.rows(node["itemsKey"] == nil ? result : result[node.text("itemsKey")])
@@ -222,7 +223,9 @@ struct PresentationResult: View {
                 if index > 0 { Divider() }
                 ForEach(columns,id:\.key) { column in
                     if let entry = item[column.key] {
-                        if let strings = entry.arrayValue {
+                        if let filingAccess, column.key == "url", let url = ComparisonReport.filing(item) {
+                            ComparisonLink(url: url, active: filingAccess)
+                        } else if let strings = entry.arrayValue {
                             field(column, value:strings.isEmpty ? "—" : strings.map(\.printable).joined(separator:", "))
                         } else { field(column, value:column.display(entry)) }
                     }
