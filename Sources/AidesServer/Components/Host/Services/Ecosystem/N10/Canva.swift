@@ -51,9 +51,10 @@ enum EcoN10: MCPAuthorizationSource {
         if op == "generate", scope.brand != nil, !session.route.scopes.contains("brand") {
             throw ComponentAdapterError.denied
         }
+        guard let lease = r.accountLease else { throw ComponentAdapterError.denied }
         let key = try TaskBasis.fingerprint(CJ.array([.id(a.workspace),.id(a.owner),.id(a.installation),.id(a.id),
             .id(a.generation),.id(r.binding.id),.id(generation),.int(r.binding.version),
-            .id(r.device),.string(selector),.int(r.accountLease ?? -1)]))
+            .id(r.device),.string(selector),.id(lease)]))
         try await session.check()
         if op == "status" { return await CanvaDesk.shared.status(key) }
         if op == "export" { _ = try await CanvaExport.destination(session) }
