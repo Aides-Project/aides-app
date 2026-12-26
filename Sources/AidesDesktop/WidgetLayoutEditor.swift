@@ -125,6 +125,11 @@ struct WidgetLayoutDraft: Identifiable {
         try await client.change("widgetLayout", [
             "area": .string(area.uuidString), "widgetRevision": .number(Double(widgetRevision)),
             "items": .array(rows.map(\.payload))], at: revision)
+        // A successful POST does not mean that its readback survived an
+        // interruption or another editor's subsequent save.
+        guard belongs(to: client), let saved = client.widgetRevision,
+              saved > widgetRevision, saved - 1 == widgetRevision
+        else { throw ServerError.response(status: 409, message: "Reload before saving.") }
     }
 }
 
@@ -148,52 +153,52 @@ struct WidgetLayoutEditor: View {
     @GestureState private var dropTarget: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var outdated: Bool {
-        client.revision != draft.revision || client.widgetRevision != draft.widgetRevision
+    private enum Departure: Equatable {
+        case close, reload, configure(String?)
     }
 
+    @ViewState private var pending: Departure?
+    @ViewState private var dirty = false
+    @ViewState private var blocked = false
+    private var outdated: Bool { !draft.current(in: client) }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PageHeading(L10n.text("Edit Dashboard"), description:
-                L10n.text("Removing a widget hides it here. Bindings, permissions and data stay unchanged."))
-            if outdated || failure != nil {
-                Label(failure ?? L10n.text("Dashboard changed. Reload to continue."), systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(DesktopWarning())
-                Button(L10n.text("Reload")) {
-                    Task {
-                        await client.refresh(force: true)
-                        if let fresh = WidgetLayoutDraft(client) { draft = fresh; failure = nil }
+        VStack(alignment: .leading, spacing: 12) {
+            PageHeading(L10n.text("Edit Dashboard"))
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if outdated {
+                        conflict
+                    } else {
+                        if let failure {
+                            Label(failure, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(DesktopWarning())
+                        }
+                        editor
                     }
                 }
-                Spacer()
-            } else {
-                ScrollView {
-                    VStack(spacing: 12) {
-                        ForEach($draft.rows) { $row in
-                            if let index = draft.rows.firstIndex(where: { $0.id == row.id }) {
-                                controls($row, index: index)
-                            }
-                        }
-                    }.padding(4).coordinateSpace(name: draft.id)
-                }
-                if !draft.valid { Text(L10n.text("Use up to 80 characters.")).foregroundStyle(DesktopWarning()) }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(4)
+                .coordinateSpace(name: draft.id)
             }
+            if !outdated && !draft.valid {
+                Text(L10n.text("Use up to 80 characters.")).foregroundStyle(DesktopWarning())
+            }
+            Divider()
             HStack {
-                Button(L10n.text("Configure widgets…")) { dismiss(); configure(nil) }
-                    .disabled(draft.changed || outdated)
                 Spacer()
-                Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.text("Cancel")) { leave(.close) }.keyboardShortcut(.cancelAction)
                 Button(L10n.text("Save")) { save() }.keyboardShortcut(.defaultAction)
                     .buttonStyle(.desktopFlatProminent)
-                    .disabled(!draft.changed || outdated || !draft.valid || failure != nil)
+                    .disabled(!draft.changed || outdated || !draft.valid)
             }
         }
-        .padding(24)
-        .frame(width: 600, height: 450)
+        .desktopUIFont(.body)
+        .padding(16)
         .disabled(submitting)
-        .interactiveDismissDisabled(submitting || draft.changed)
         .background {
-            if !outdated, failure == nil, !submitting {
+            if !outdated, !submitting {
                 Button(L10n.text("Move up")) { moveSelected(by: -1) }
                     .keyboardShortcut(.upArrow, modifiers: [.command, .option])
                     .frame(width: 0,height: 0).clipped().accessibilityHidden(true)
@@ -202,19 +207,117 @@ struct WidgetLayoutEditor: View {
                     .frame(width: 0,height: 0).clipped().accessibilityHidden(true)
             }
         }
-        .onAppear { selectedRow = draft.rows.first(where: { !$0.hidden })?.id }
+        .preference(key: SettingsDraftKey.self, value: draft.changed)
+        .preference(key: SettingsBusyKey.self, value: submitting)
+        .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $pending) { leave($0, discarding: true) }
+        .managementSheetSize(preferredSize)
+    }
+
+    private var preferredSize: CGSize {
+        let size = ManagementLayout.preferred(NSApp?.keyWindow?.sheetParent ?? NSApp?.keyWindow)
+        return CGSize(width: min(680, size.width), height: min(620, size.height))
+    }
+
+    private var conflict: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(client.message ?? L10n.text("Dashboard changed. Reload to continue."),
+                  systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
+            if draft.changed, draft.reviewingChanges(in: client) != nil {
+                Text(L10n.text("Review your edits on the latest layout. Your edits take priority where both layouts changed."))
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(L10n.text("Review my edits")) {
+                    if let latest = draft.reviewingChanges(in: client) {
+                        draft = latest
+                        failure = nil
+                    }
+                }
+            }
+            Button(L10n.text("Reload")) {
+                if client.catalog == nil {
+                    // Reconnect before asking whether to discard any local edits.
+                    submitting = true
+                    Task {
+                        defer { submitting = false }
+                        await client.refresh(force: true)
+                    }
+                } else {
+                    leave(.reload)
+                }
+            }
+        }
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(L10n.text("Removing a widget hides it here. Bindings, permissions and data stay unchanged."))
+                .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !draft.placed.isEmpty {
+                DesktopSectionHeader(L10n.text("On the dashboard"))
+                ForEach($draft.rows) { $row in
+                    if !row.hidden {
+                        controls($row)
+                        Divider()
+                    }
+                }
+            }
+            if !draft.available.isEmpty {
+                DesktopSectionHeader(L10n.text("Available widgets"))
+                ForEach(draft.available) { item in
+                    SettingsActions {
+                        widgetLabel(item)
+                        Button(L10n.text("Add to Dashboard")) { draft.place(item.id) }
+                            .accessibilityIdentifier("add-widget-" + item.id)
+                            .accessibilityHint(item.title)
+                    }
+                    Divider()
+                }
+            }
+            Button(L10n.text("Configure widgets…")) { leave(.configure(nil)) }
+        }
+    }
+
+    private func leave(_ target: Departure, discarding: Bool = false) {
+        guard !submitting else { return }
+        if draft.changed && !discarding { pending = target; return }
+        pending = nil
+        switch target {
+        case .close: dismiss()
+        case .configure(let installation):
+            guard !outdated else { return }
+            dismiss()
+            configure(installation)
+        case .reload:
+            submitting = true
+            Task {
+                defer { submitting = false }
+                await client.refresh(force: true)
+                guard draft.belongs(to: client), let latest = WidgetLayoutDraft(client) else { return }
+                draft = latest
+                failure = nil
+            }
+        }
     }
 
     private func moveSelected(by step: Int) {
-        guard let selectedRow, let index = draft.rows.firstIndex(where: { $0.id == selectedRow }) else { return }
-        draft.move(selectedRow, to: index + step)
+        guard let selectedRow else { return }
+        draft.movePlaced(selectedRow, by: step)
         self.selectedRow = selectedRow
     }
 
-    private func controls(_ row: Binding<WidgetLayoutDraft.Row>, index: Int) -> some View {
+    private func widgetLabel(_ item: WidgetLayoutDraft.Row) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: item.title).desktopUIFont(.body, weight: .semibold)
+            Text(verbatim: item.source).desktopUIFont(.caption).foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func controls(_ row: Binding<WidgetLayoutDraft.Row>) -> some View {
         let item = row.wrappedValue
         let coordinateSpace = draft.id
         return VStack(alignment: .leading, spacing: 10) {
+            widgetLabel(item)
             HStack {
                 Image(systemName: "line.3.horizontal")
                     .foregroundStyle(.secondary)
@@ -222,44 +325,39 @@ struct WidgetLayoutEditor: View {
                     .contentShape(.rect)
                     .gesture(reorder(item.id))
                     .accessibilityLabel(L10n.text("Drag to reorder"))
-                Text(item.title).desktopUIFont(.headline).lineLimit(1).help(item.title)
-                Spacer()
-                Button { draft.move(item.id, to: index - 1) } label: {
+                Button { draft.movePlaced(item.id, by: -1) } label: {
                     Label(L10n.text("Move up"), systemImage: "arrow.up")
-                }.labelStyle(.iconOnly).disabled(index == 0)
-                Button { draft.move(item.id, to: index + 1) } label: {
+                }.labelStyle(.iconOnly).disabled(draft.placed.first?.id == item.id)
+                    .accessibilityIdentifier("move-widget-up-" + item.id)
+                Button { draft.movePlaced(item.id, by: 1) } label: {
                     Label(L10n.text("Move down"), systemImage: "arrow.down")
-                }.labelStyle(.iconOnly).disabled(index == draft.rows.count - 1)
-                Button(L10n.text(item.hidden ? "Add" : "Remove")) { row.hidden.wrappedValue.toggle() }
+                }.labelStyle(.iconOnly).disabled(draft.placed.last?.id == item.id)
+                    .accessibilityIdentifier("move-widget-down-" + item.id)
+                Spacer()
+                Button(L10n.text("Remove")) { row.hidden.wrappedValue = true }
+                    .accessibilityIdentifier("hide-widget-" + item.id)
             }
-            Text(item.source).desktopUIFont(.caption).foregroundStyle(.secondary)
-                .lineLimit(2).help(item.source)
-            if !item.hidden {
-                TextField(L10n.text("Display name"), text: row.name, prompt: Text(item.title))
-                    .desktopInput()
-                    .focused($selectedRow, equals: item.id)
-                    .onKeyPress(keys: [.upArrow, .downArrow]) { key in
-                        guard key.modifiers.isSuperset(of: [.command, .option]),
-                              (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
-                        else { return .ignored }
-                        moveSelected(by: key.key == .upArrow ? -1 : 1)
-                        return .handled
-                    }
-                HStack {
-                    Picker(L10n.text("Size"), selection: row.size) {
-                        ForEach(["small", "medium", "large"], id: \.self) { key in
-                            Text(L10n.lookup(key.capitalized)).tag(key)
-                        }
-                    }.pickerStyle(.segmented).desktopSelectionControl()
-                    Spacer()
-                    Button(L10n.text("Change data source…")) { dismiss(); configure(item.installation) }
-                        .disabled(draft.changed)
-                        .help(L10n.text("Review the binding and permissions in Area Settings."))
+            TextField(L10n.text("Display name"), text: row.name, prompt: Text(item.title))
+                .desktopInput()
+                .focused($selectedRow, equals: item.id)
+                .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+                    guard key.modifiers.isSuperset(of: [.command, .option]),
+                          (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
+                    else { return .ignored }
+                    moveSelected(by: key.key == .upArrow ? -1 : 1)
+                    return .handled
                 }
+            SettingsActions {
+                Picker(L10n.text("Size"), selection: row.size) {
+                    ForEach(["small", "medium", "large"], id: \.self) { key in
+                        Text(L10n.lookup(key.capitalized)).tag(key)
+                    }
+                }.pickerStyle(.menu).desktopSelectionControl()
+                Button(L10n.text("Change data source…")) { leave(.configure(item.installation)) }
+                    .help(L10n.text("Review the binding and permissions in Area Settings."))
             }
         }
-        .padding(14)
-        .background(.primary.opacity(0.045), in: .rect(cornerRadius: 12))
+        .padding(.vertical, 4)
         .overlay {
             if dropTarget == item.id {
                 RoundedRectangle(cornerRadius: 12).strokeBorder(palette.focus, lineWidth: 2).allowsHitTesting(false)
@@ -284,7 +382,7 @@ struct WidgetLayoutEditor: View {
     }
 
     private func target(at point: CGPoint) -> String? {
-        draft.rows.first { row in frames[row.id]?.insetBy(dx: 0, dy: -6).contains(point) == true }?.id
+        draft.placed.first { row in frames[row.id]?.insetBy(dx: 0, dy: -6).contains(point) == true }?.id
     }
 
     private func save() {

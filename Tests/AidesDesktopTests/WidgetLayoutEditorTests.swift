@@ -34,6 +34,7 @@ struct WidgetLayoutEditorTests {
                 #expect(added["name"] == .string("我的日历"))
                 #expect(added["size"] == .string("small"))
                 #expect(rows.first { $0.fieldID == "last" }?["hidden"] == .bool(true))
+                revision += 1
                 return .object([:])
             }
             return catalog()
