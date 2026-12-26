@@ -9,6 +9,7 @@ struct AreaDashboard: View {
     let show: (WorkspacePage) -> Void
     let openChat: (UUID) -> Void
     let openSettings: () -> Void
+    @ViewState private var xeroFocus = XeroTileFocus()
     @ViewState private var miroFocus = MiroWidgetFocus()
     @ViewState private var projectFocus = ProjectWidgetFocus()
     @ViewState private var daySelection: WidgetDaySelection?
@@ -97,14 +98,17 @@ struct AreaDashboard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("area-dashboard")
+        .environment(\.xeroTileFocus,xeroFocus)
         .environment(\.miroFocus,miroFocus)
         .environment(\.projectWidgetFocus,projectFocus)
         .onChange(of:selection) {
+            xeroFocus.keepOnly(selection)
             projectFocus.keepOnly(selection)
             if let daySelection, selection != .component(daySelection.view.fieldID) { self.daySelection = nil }
         }
         .onChange(of:client.epoch) { daySelection = nil; projectFocus.keepOnly(nil) }
         .managementFocusRestore(coveredBy: editor != nil || nextSetup != nil || setup != nil)
+        .onChange(of:client.epoch) { xeroFocus.keepOnly(nil) }
         .onChange(of: workspace.workspaceResetRevision) { editor = nil; setup = nil; nextSetup = nil }
         .sheet(item: $editor, onDismiss: {
             if let nextSetup { setup = nextSetup; self.nextSetup = nil }
@@ -279,6 +283,9 @@ struct BoundComponentPanel: View {
         } else if client.usesAppleWeather(item) {
             ComponentWeatherPanel(workspace:workspace, client:client, binding:item, alias:title, navigate:navigate)
                 .id(client.epoch.uuidString + item.fieldID)
+        } else if XeroTileFocus.applies(item,client:client) {
+            XeroTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if client.usesLogs(item) {
             ComponentLogPanel(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .id(client.epoch.uuidString + item.fieldID)
@@ -426,6 +433,7 @@ struct PageReadBatch {
 
 struct ComponentPanel: View {
     let workspace: Workspace
+    @Environment(\.xeroTileFocus) private var xeroFocus
     @Environment(\.projectWidgetFocus) private var projectFocus
     @ViewState private var review: InboxReview?
     @ViewState private var received: InboxAttachments?
@@ -553,6 +561,37 @@ struct ComponentPanel: View {
         return alias
     }
 
+    private var isXeroView: Bool {
+        !isWidget && (binding.text("entry") == "xero" || client.bindings.contains {
+            $0["id"] == binding["connector"] && $0.text("entry") == "xero"
+        })
+    }
+
+    @ViewBuilder private func xeroPanel(_ page: ComponentPage) -> some View {
+        if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+           let access = XeroNativeAccess(client,binding:binding,page:page), !access.allowed.isEmpty {
+            let snapshot = form
+            XeroNativePanel(workspace:workspace,client:client,binding:binding,page:page,lease:lease,access:access,form:$form) { read in
+                guard online, !busy, !uncertain, waiting == nil,
+                      let (id, fields) = read.prepare(snapshot,allowed:access.allowed,tenants:access.tenants),
+                      let action = page.action(id) else { return }
+                launch {
+                    guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                          access == XeroNativeAccess(client,binding:binding,page:page),
+                          snapshot.actionID == form.actionID, snapshot.fields == form.fields,
+                          snapshot.submittedFields == form.submittedFields, snapshot.result == form.result else { return }
+                    form.fields = fields
+                    await apply { try await invoke(action,row:.null,readOnly:false) }
+                }
+            }
+            .disabled(busy || waiting != nil || work != nil || uncertain)
+        } else if !busy {
+            Text(page.copy.languages.first == "zh-Hans"
+                 ? "请重新连接 Xero，在领域设置中允许组织列表与展示用途，然后重新载入。"
+                 : "Reconnect Xero, allow Organisations and display in Area settings, then reload.")
+        }
+    }
+
     private var heading: some View {
         Text(title).desktopUIFont(isWidget ? .title3 : .title2, weight: .semibold)
             .fixedSize(horizontal: false, vertical: true)
@@ -609,6 +648,8 @@ struct ComponentPanel: View {
                     folders:mailReads.data["folders"]?.items("items") ?? [],
                     pending:busy || waiting != nil,submit:submitReviewed,close:closeReview)
                     .disabled(busy || waiting != nil)
+            } else if let page, isXeroView {
+                xeroPanel(page)
             } else if let page, let mail = client.mailWidget(binding) {
                 if let connector = client.bindings.first(where:{ $0["id"] == binding["connector"] }),
                    let account = mail.account(for:connector,client:client) {
@@ -918,6 +959,7 @@ struct ComponentPanel: View {
             }
         }
         .onDisappear {
+            if isXeroView { work?.cancel(); discardPage() }
             if nextcloudStorage != nil || (!isWidget && LarkNativeAccess.origins[binding.text("entry")] != nil) { discardPage() }
             clearReceived(revoke:true)
             filePreview = nil
@@ -1320,6 +1362,12 @@ struct ComponentPanel: View {
 
     private func refresh(cardSave: CardDAVPage.Receipt? = nil) async {
         guard !busy, !(isMetric || isRSS || isArtWidget) || canRead else { return }
+        let xeroLocation = xeroFocus?.take(binding)
+        if xeroLocation != nil {
+            guard page == nil, form.fields == .object([:]), form.edited.isEmpty,
+                  form.actionID == nil, form.result == nil, waiting == nil, !uncertain else { return }
+        }
+        if isXeroView { form.clearSubmission() }
         let projectLocation = projectFocus?.take(binding)
         if projectLocation != nil {
             // A late navigation must not reset an existing form or its approval.
@@ -1356,6 +1404,7 @@ struct ComponentPanel: View {
                 guard canRead else { throw CancellationError() }
                 guard ArtWidget.accepts(loaded.content) else { throw ComponentPage.Invalid.unsupported }
             }
+            if isXeroView, !XeroNativeAccess.accepts(loaded) { throw ComponentPage.Invalid.unsupported }
             let files = PageFileSources(loaded) { client.nativeDocumentExecution($0,page:binding) }
             if let editor = loaded.editor {
                 guard (editor.keys + [editor.show]).allSatisfy({ binding["configuration"]?[$0] == nil })
@@ -1371,7 +1420,13 @@ struct ComponentPanel: View {
                     throw ComponentPage.Invalid.unsupported
                 }
             }
-            if let projectLocation {
+            if let xeroLocation {
+                guard isXeroView, xeroLocation.prefill(&form,view:binding,page:loaded,client:client,
+                    device:workspace.deviceID,connection:workspace.connectionRevision,online:online) else {
+                    message = L10n.text("Choose a compatible view in Area Settings.")
+                    return
+                }
+            } else if let projectLocation {
                 var initial = ComponentActionForm()
                 initial.fields = loaded.content["state"] ?? .object([:])
                 guard binding["configuration"]?.objectValue?.isEmpty != false,
@@ -1390,6 +1445,9 @@ struct ComponentPanel: View {
                 let cleared = files.clearingPickers(loaded.controls,fields:form.fields)
                 for id in files.changed(from:form.fields,to:cleared) { data[id] = nil; offers[id] = nil }
                 form.fields = cleared
+            }
+            if isXeroView, page == nil, xeroLocation == nil {
+                form.fields = XeroNativePeriod.month(loaded.content["state"] ?? .object([:]))
             }
             let initialLoad = page == nil
             page = loaded
@@ -1827,6 +1885,7 @@ struct ComponentPanel: View {
     }
 
     private func perform(_ id: String, row: ComponentJSON) {
+        guard !isXeroView else { return }
         guard !uncertain, !busy, waiting == nil, row != .null || completedAppleWrite != id,
               let action = page?.action(id),
               client.cloudflareOperations(binding)?.contains(action.text("operation")) != false,
@@ -2016,6 +2075,16 @@ struct ComponentPanel: View {
                         let result = response["data"] ?? .null
                         try templateChoice.accept(result, approval: approval, source: originalTemplates, form: form)
                         form.result = result
+                        return
+                    }
+                    if isXeroView {
+                        guard let page, let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                              let access = XeroNativeAccess(client,binding:binding,page:page),
+                              let id = form.actionID, access.allowed.contains(id),
+                              id == "organisations" || access.tenants.contains(submitted.text("resource")),
+                              form.submittedFields == submitted else { discardPage(); return }
+                        form.result = response["data"]
+                        guard XeroNativeResult(form) != nil else { throw ServerError.invalidResponse }
                         return
                     }
                     var visible = response["data"]
