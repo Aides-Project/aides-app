@@ -34,7 +34,7 @@ struct AreaHandoffDeliveryTests {
             for try await id in group { ids.insert(id) }
             return ids
         }
-        #expect(ids.count == 1)
+        #expect(ids == [ChatSubmission.messageID(device: first.id, chat: chat.id, request: key)])
         let saved = try #require(StateStore<ServerState>.readExisting(directory: root))
         #expect(saved.runs.count == 1)
         #expect(saved.app.chats.first?.messages.count == 1)

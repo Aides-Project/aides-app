@@ -112,7 +112,7 @@ extension ServerState {
               destination.messages.contains(where: { $0.id == record.targetMessageID && $0.role == .user })
         else { throw StorageError("Review this request in its original Area.") }
         _ = try origin.acceptedInput(in: source, request: pin)
-        try validateWorkspaceSource(proposal.source, for: pin)
+        try validateHandoffSource(proposal.source, for: pin)
     }
 
     /// Must be repeated by the target executor at each approval/dispatch boundary.

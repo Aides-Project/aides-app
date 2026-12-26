@@ -280,7 +280,8 @@ struct AidesService: Sendable {
             }
         }
         let labels = attachments.map(\.label)
-        let original = Message(text, role: .user, attachments: labels.isEmpty ? nil : labels)
+        let messageID = input.requestID.map { ChatSubmission.messageID(device: deviceID, chat: id, request: $0) } ?? UUID()
+        let original = Message(text, role: .user, attachments: labels.isEmpty ? nil : labels, id: messageID)
         let replyID = UUID()
         let snapshots = try await stageSnapshots(input, for: id, message: original.id, reply: replyID, device: deviceID)
         defer { withExtendedLifetime(snapshots) {} }
