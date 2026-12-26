@@ -94,8 +94,9 @@ struct VerifiedReplyTable: Sendable {
         guard let fields = proposal.objectValue,
               Set(fields.keys).isSubset(of: ["kind", "title", "xLabel", "yLabel", "unit", "timeZone"]),
               let kind = proposal["kind"]?.stringValue,
-              ["line","area","bar","horizontalBar","stackedBar","pie","donut"].contains(kind),
-              rows.count <= 4096 else { return nil }
+              rows.count <= ChatChart.maxPoints else { return nil }
+        if kind == "map" || kind == "route" { return geography(kind, fields: fields) }
+        guard ["line","area","bar","horizontalBar","stackedBar","pie","donut"].contains(kind) else { return nil }
         let numeric = columns.indices.filter { index in
             rows.contains { !$0[index].isEmpty } && rows.allSatisfy { $0[index].isEmpty || Self.number($0[index]) != nil }
         }
@@ -135,6 +136,47 @@ struct VerifiedReplyTable: Sendable {
         }
         return .object(["kind": .string(kind), "title": .string(columns[y] + " · " + columns[x]),
                         "xLabel": .string(columns[x]), "yLabel": .string(columns[y]),
+                        "sample": .bool(false), "points": .array(points)])
+    }
+
+    /// Labels and coordinates must have explicit roles in the document. Never
+    /// infer axes from numeric ranges, send names to a geocoder, or sort stops.
+    private func geography(_ kind: String, fields: [String: CJ]) -> CJ? {
+        func matches(_ aliases: Set<String>) -> [Int] {
+            columns.indices.filter { aliases.contains(columns[$0].lowercased()) }
+        }
+        let names = matches(["label", "name", "place", "stop", "标签", "名称", "地点", "站点"])
+        let latitudes = matches(["latitude", "lat", "纬度"])
+        let longitudes = matches(["longitude", "lon", "lng", "经度"])
+        let groups = matches(["series", "route", "系列", "路线"])
+        guard names.count == 1, latitudes.count == 1, longitudes.count == 1, groups.count <= 1,
+              let name = names.first, let lat = latitudes.first, let lon = longitudes.first,
+              fields["unit"] == nil, fields["timeZone"] == nil,
+              fields["xLabel"] == nil || fields["xLabel"] == .string(columns[lon]),
+              fields["yLabel"] == nil || fields["yLabel"] == .string(columns[lat]) else { return nil }
+
+        var points = [CJ]()
+        var counts = [String: Int]()
+        for row in rows {
+            let label = row[name]
+            guard !label.trimmingCharacters(in: .whitespaces).isEmpty, label.utf8.count <= 256,
+                  let latitude = Self.number(row[lat]), (-90...90).contains(latitude),
+                  let longitude = Self.number(row[lon]), (-180...180).contains(longitude) else { return nil }
+            var point: [String: CJ] = ["label": .string(label), "latitude": .number(latitude),
+                                     "longitude": .number(longitude)]
+            if let column = groups.first {
+                let series = row[column]
+                guard !series.trimmingCharacters(in: .whitespaces).isEmpty, series.utf8.count <= 80 else { return nil }
+                point["series"] = .string(series)
+                counts[series, default: 0] += 1
+                guard counts.count <= ChatChart.maxSeries else { return nil }
+            }
+            points.append(.object(point))
+        }
+        // An incomplete series cannot describe a route. Do not join separate
+        // series together or drop an invalid stop to fill the gap.
+        guard kind != "route" || (points.count >= 2 && counts.values.allSatisfy({ $0 >= 2 })) else { return nil }
+        return .object(["kind": .string(kind), "title": .string(columns[name] + " · " + columns[lat] + " / " + columns[lon]),
                         "sample": .bool(false), "points": .array(points)])
     }
 }
