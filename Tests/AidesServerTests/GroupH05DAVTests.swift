@@ -21,6 +21,16 @@ struct GroupH05DAVTests {
             }
             #expect(resumed.draft?.data.rows.count == 2)
         }
+        #expect(throws: ComponentAdapterError.conflict) {
+            try resumed.accept(.page([], next: nil, baseline: base), profile: profile)
+        }
+        #expect(throws: ComponentAdapterError.conflict) {
+            try resumed.accept(.page([.delete("a")], next: nil, baseline: page), profile: profile)
+        }
+        var final = resumed
+        try final.accept(.page([], next: nil, baseline: page), profile: profile)
+        try final.publish()
+        #expect(final.committed?.token == page && final.committed?.rows.count == 2)
         try resumed.accept(.expired, profile: profile)
         #expect(resumed.committed?.token == base && resumed.committed?.rows.count == 1)
         #expect(resumed.cursor == ServiceSyncCursor(baseline: nil, next: nil))

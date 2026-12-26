@@ -129,6 +129,16 @@ struct SyncCheckpoint: Codable, Sendable {
                 guard (mode == .snapshot || baseline != nil), baseline.map({ Self.validToken($0, dav: dav) }) != false else {
                     throw ComponentAdapterError.invalid
                 }
+                // DAV uses the same token namespace between pages and
+                // between rounds. A final page may confirm the last token
+                // without changes, but must never rewind to a prior page.
+                if dav, mode == .delta, let baseline {
+                    let repeated = Self.sameSelector(cursor.baseline, baseline) ||
+                        round.seen.contains(LocalImport.digest(Data(baseline.utf8)))
+                    if repeated, !changes.isEmpty || !Self.sameSelector(cursor.next ?? cursor.baseline, baseline) {
+                        throw ComponentAdapterError.conflict
+                    }
+                }
                 round.data.token = baseline
                 round.complete = true
             }
