@@ -133,3 +133,29 @@ import Testing
     #expect(player.phase == .running)
     player.stop()
 }
+
+@MainActor @Test func canvasRestartIgnoresAnEarlierGenerationEvenWhenItsReplyArrivesLast() async throws {
+    let first = PlayerWire()
+    let second = PlayerWire()
+    var connections = [first, second]
+    let player = ChatCanvasPlayer(document: first.player().document, canRead: { true }, connect: {
+        connections.removeFirst()
+    }, release: {})
+    player.start()
+    await first.wait { first.answer != nil }
+    let token = player.generation
+    player.start()
+    #expect(player.generation != token)
+    try await second.resolve(20)
+    await second.wait { player.phase == .running }
+    let revision = player.revision
+    try await first.resolve(99)
+    player.send(id: "n", value: .number(30))
+    await second.wait { second.answer != nil }
+    #expect(player.revision == revision && player.frame.state["n"] == .number(20))
+    try await second.resolve(30)
+    await second.wait { player.settled }
+    #expect(player.frame.state["n"] == .number(30))
+    #expect(first.calls == ["start", "stop"] && second.calls == ["start", "n"])
+    player.stop()
+}

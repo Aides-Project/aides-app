@@ -1,0 +1,14 @@
+{
+  "AI-generated interactive canvas": "AI 生成的交互作品",
+  "Canvas preview unavailable. Check access and try again.": "无法预览画布。请检查访问权限后重试。",
+  "Choose Interact to load the 3D scene.": "点击「交互」加载三维场景。",
+  "Example data": "示例数据",
+  "Expand canvas": "展开画布",
+  "Input was not applied. Check the value and try again.": "输入未生效。请检查数值后重试。",
+  "Interact": "交互",
+  "Loading canvas preview…": "正在加载画布预览…",
+  "Restart canvas": "重置并重新运行画布",
+  "Starting canvas…": "正在启动画布…",
+  "The canvas stopped. Retry to start again.": "画布已停止。请重试以重新启动。",
+  "Verified snapshot": "已核验的数据快照"
+}
