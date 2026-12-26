@@ -148,4 +148,31 @@ struct EcoImmichWriteTests {
         #expect(throws: ComponentAdapterError.denied) { try check(add, membership, "add", "albums.add") }
         #expect(throws: ComponentAdapterError.denied) { try check(add, target, "add", "albums.add", root: user + "/" + album) }
     }
+
+    @Test func deletionCredentialNeverReachesTheLibrary() throws {
+        func check(_ profile: String, _ path: [String], query: Bool = false, slash: Bool = false) throws {
+            let source = try #require(ComponentServiceSource.source(profile))
+            var fields: [String: CJ] = ["entry": .string(profile), "declaration": .string(profile),
+                "origin": .string(source.origin), "method": .string(source.method), "name": .string("Fixture"),
+                "subject": .string(user), "privateNetwork": .bool(false), "permissions": .array([.string("read")]),
+                "endpoint": .string("https://photos.test:8443/site")]
+            for key in ["id", "installation", "owner", "generation", "workspace"] { fields[key] = .id(UUID()) }
+            let account = try HostAccount.decode(.object(fields))
+            let endpoint = try ServiceEndpoint.selfHosted(account)
+            var url = try endpoint.url(segments: path, query: query ? [.init(name: "force", value: "true")] : [],
+                                       trailingSlash: slash)
+            var headers = [String: String]()
+            try ServiceCredentials.apply("fixture", account: account, endpoint: endpoint, url: &url,
+                                         headers: &headers, method: "DELETE")
+            if profile == "immich" { #expect(headers == ["X-Api-Key": "fixture"]) }
+            else { #expect(headers == ["Authorization": "Token fixture"]) }
+        }
+        try check("immich", membership)
+        try check("paperless", ["api", "documents", "123"], slash: true)
+        #expect(throws: ComponentAdapterError.denied) { try check("immich", membership, query: true) }
+        #expect(throws: ComponentAdapterError.denied) { try check("immich", membership, slash: true) }
+        for path in [upload, upload + [asset], ["api", "albums", album], ["api", "albums", "any", "assets"]] {
+            #expect(throws: ComponentAdapterError.denied) { try check("immich", path) }
+        }
+    }
 }
