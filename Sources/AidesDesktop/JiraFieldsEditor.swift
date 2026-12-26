@@ -28,8 +28,10 @@ struct JiraScreenEditor: View {
                     .desktopUIFont(.body, weight: .medium)
             } else {
                 Text(verbatim: screen.choice.label)
+                let summary = label("Summary (required)", "摘要（必填）")
+                Text(summary).desktopUIFont(.callout, weight: .medium)
                 if review == nil {
-                    TextField(label("Summary (required)", "摘要（必填）"), text: $title)
+                    TextField(summary, text: $title, prompt: Text(label("Up to 255 characters", "最多 255 个字符")))
                         .textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("jira-summary")
                 } else { Text(verbatim: title) }
@@ -58,8 +60,8 @@ struct JiraScreenEditor: View {
                            "有必填字段需要使用原始界面，请在 Jira 中完成。")).foregroundStyle(DesktopWarning())
             } else {
                 if input == nil {
-                    Text(label("Complete required fields and check lengths. Use one line per field, up to 255 characters for the summary and 4,096 for the combined field entries.",
-                               "请填写必填项并检查长度。各项仅限单行，摘要最多 255 个字符，其余字段连同字段名合计最多 4096 个字符。"))
+                    Text(label("Complete required fields. Field entries including IDs must fit in 4,096 characters.",
+                               "请填写必填项。字段内容连同字段 ID 合计最多 4096 个字符。"))
                         .desktopUIFont(.callout).foregroundStyle(.secondary)
                 }
                 Button(label("Review changes", "预览变更")) { review = input }
@@ -72,7 +74,7 @@ struct JiraScreenEditor: View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(screen.fields) { field in
                 if let value = values[field.id] {
-                    Text(verbatim: field.title + " · " + field.id).desktopUIFont(.callout, weight: .medium)
+                    Text(verbatim: field.caption).desktopUIFont(.callout, weight: .medium)
                     Text(verbatim: field.display(value))
                 }
             }
@@ -90,6 +92,10 @@ struct JiraScreenEditor: View {
     }
 }
 
+private extension JiraFields.Field {
+    var caption: String { title == id ? title : title + " · " + id }
+}
+
 private struct JiraFieldInput: View {
     let field: JiraFields.Field
     let chinese: Bool
@@ -97,7 +103,7 @@ private struct JiraFieldInput: View {
 
     private func label(_ en: String, _ zh: String) -> String { chinese ? zh : en }
     private var title: String {
-        field.title + " · " + field.id + (field.required ? label(" (required)", "（必填）") : label(" (optional)", "（可选）"))
+        field.caption + (field.required ? label(" (required)", "（必填）") : label(" (optional)", "（可选）"))
     }
 
     var body: some View {
@@ -105,7 +111,8 @@ private struct JiraFieldInput: View {
             Text(verbatim: title).desktopUIFont(.callout, weight: .medium)
             switch field.kind {
             case .text:
-                TextField(title, text: $value).textFieldStyle(.roundedBorder).accessibilityLabel(title)
+                TextField(title, text: $value, prompt: Text(label("One line", "单行文本")))
+                    .textFieldStyle(.roundedBorder).accessibilityLabel(title)
             case .day:
                 dayPicker
             case .option:

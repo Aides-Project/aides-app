@@ -26,7 +26,7 @@ struct JiraFieldsAccess: Equatable {
     static func accepts(_ action: ComponentJSON, result: ComponentJSON) -> Bool {
         guard let keys = inputs[action.fieldID], ProjectNativeAction.matches(action, keys: keys),
               result.text("action") == action.fieldID, result.text("type") == "result",
-              result["itemsKey"] == nil || result.text("itemsKey") == "items" else { return false }
+              result.text("itemsKey") == "items" else { return false }
         let required: Set<String> = switch action.fieldID {
         case "issues","detail": ["id","key","title","state","version","link"]
         case "types": ["id","title"]
@@ -41,6 +41,11 @@ struct JiraFieldsAccess: Equatable {
     init?(_ client: ComponentClient, binding: ComponentJSON, page: ComponentPage, fields: ComponentJSON) {
         let resource = fields.text("resource")
         guard binding.text("entry") == "jira", page.editor == nil, page.sources.isEmpty,
+              client.areaEnabled, client.area?.uuidString == binding.text("area"),
+              let installation = client.installations.first(where: { $0["id"] == binding["installation"] }),
+              client.isMember(installation),
+              let view = installation["manifest"]?.items("views").first(where: { $0.fieldID == "jira" }),
+              view.strings("requires") == ["connector:jira"],
               JiraFields.validResource(resource),
               let source = client.bindings.first(where: { $0["id"] == binding["connector"] }),
               let account = client.connections.first(where: { $0["id"] == source["connection"] }),
