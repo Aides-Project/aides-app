@@ -32,6 +32,7 @@ struct OAuthRegistration: Codable, Equatable, Sendable {
     let standard: Standard?
     var verifiedSubject: String?
     var refreshExpiresAt: Int?
+    var mastodon: GroupMastodonOAuth.Credential?
 }
 
 /// Public desktop clients only, from adapters or a signed workspace snapshot. Neither
