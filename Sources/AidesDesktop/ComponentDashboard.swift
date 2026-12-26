@@ -652,9 +652,10 @@ struct ComponentPanel: View {
         }
         .sheet(item:$filePreview) { item in
             ComponentFilePreviewSheet(item:item, host:workspace.deviceLabel(workspace.files.board.host),
-                active:item.epoch == client.epoch && client.bindings.contains(binding) &&
-                    workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition,
+                active:item.epoch == client.epoch && filePreview?.id == item.id &&
+                    client.bindings.contains(binding) && !client.pagePresentation(binding).needsReview && online,
                 server:try? workspace.authenticated())
+                .managementSheetSize()
         }
         .sheet(item:$fileCopy) { item in
             ComponentFileCopySheet(item:item,source:workspace.deviceLabel(item.host),
@@ -669,8 +670,9 @@ struct ComponentPanel: View {
         .sheet(item:$contentPreview) { item in
             ComponentContentSheet(item:item,label:label) {
                 item.epoch == client.epoch && contentPreview?.id == item.id && client.bindings.contains(binding) &&
-                    workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition
+                    !client.pagePresentation(binding).needsReview && online
             }
+            .managementSheetSize()
         }
         .environment(\.selectionSource,binding)
         .onChange(of:visibleMailSources) { updateMailReads() }
@@ -696,7 +698,11 @@ struct ComponentPanel: View {
             fileCopy = nil
             if !online && driveListing != nil { clearDriveAccess() }
         }
-        .onChange(of:ChatSession(workspace)) { clearLocationPicks() }
+        .onChange(of:ChatSession(workspace)) {
+            clearLocationPicks()
+            filePreview = nil
+            contentPreview = nil
+        }
         .onChange(of:workspace.files.board.host) {
             clearLocationPicks()
             clearReceived(revoke:true)
