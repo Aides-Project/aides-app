@@ -100,7 +100,7 @@ struct VercelAPI: Sendable {
     init(_ session: ServiceSession) throws {
         let account = try session.principal()
         let input = session.request.input
-        guard account.declaration == "vercel", let selector = session.request.selector,
+        guard let selector = session.request.selector,
               input["resource"].map({ $0 == .string(selector) }) ?? true,
               input.objectValue?.values.allSatisfy({ $0.stringValue != nil }) == true
         else { throw ComponentAdapterError.denied }
@@ -108,6 +108,7 @@ struct VercelAPI: Sendable {
         self.input = input
         resource = selector
         if account.method == "oauth" {
+            guard account.declaration == "vercel" else { throw ComponentAdapterError.denied }
             let fields = session.request.settings
             let target = try VercelService.validateBinding(fields,account:account)
             guard fields["resources"] == .array([.string(selector)]),
@@ -118,9 +119,13 @@ struct VercelAPI: Sendable {
             id = target.project
         } else {
             #if DEBUG
-            // Historical synthetic fixtures inject an adapter directly and
-            // never register a token with the host.
-            guard account.subject.wholeMatch(of: /(?:team_)?[A-Za-z0-9]{1,96}/) != nil,
+            // The injected diagnostic adapter owns only a synthetic principal
+            // and can never send its fixture token outside the loopback peer.
+            guard session.transport.isLoopbackTest, account.method == "token",
+                  account.entry == "source", account.declaration == "vercelfixture",
+                  account.origin == "https://vercel.invalid",
+                  try session.endpoint().authority == "vercel.invalid",
+                  account.subject.wholeMatch(of: /(?:team_)?[A-Za-z0-9]{1,96}/) != nil,
                   selector.hasPrefix(account.subject + "/") else { throw ComponentAdapterError.denied }
             let project = String(selector.dropFirst(account.subject.count + 1))
             guard project.wholeMatch(of: /prj_[A-Za-z0-9]{1,96}/) != nil else { throw ComponentAdapterError.denied }
