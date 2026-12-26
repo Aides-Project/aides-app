@@ -77,6 +77,12 @@ struct RecordAreaReadTests {
         #expect(throws: (any Error).self) { try f.state.validateWorkspaceSource(source.unsigned) }
         let filtered = try await f.search("例会", area: f.work.id)
         #expect(filtered.hits.map(\.source) == [source])
+        for weekday in ["周五", "Friday"] {
+            let day = try await f.search(weekday, area: f.work.id)
+            #expect(day.hits.map(\.source) == [source])
+        }
+        let unrelated = try await f.search("星期四")
+        #expect(unrelated.total == 0)
 
         var revoked = f.state
         revoked.app.devices = []

@@ -65,6 +65,7 @@ struct RecordDatasetSearch {
         let collection: String
         let fields: Set<String>
         let columns: [String]
+        let dates: [String]
         let amount: Bool
         let level: CloudBoundary.Level
     }
@@ -91,8 +92,9 @@ struct RecordDatasetSearch {
         let base: CloudBoundary.Level = cloudCollections.contains(collection) ? .ordinary : .localOnly
         let level = CloudBoundary.classify(set.name, inherited: base)
         guard level != .credential, Self.safe(set.name) else { throw Self.stale }
+        let dates = columns.filter { fields[$0]?["format"] == .string("date") || $0 == "date" || $0 == "due" }
         return Projection(index: index, collection: collection, fields: Set(columns).union(["id", "version"]),
-                          columns: columns, amount: numeric && columns.contains("amount"), level: level)
+                          columns: columns, dates: dates, amount: numeric && columns.contains("amount"), level: level)
     }
 
     private static func safe(_ text: String) -> Bool {
@@ -116,7 +118,8 @@ struct RecordDatasetSearch {
         let result = try set.query(call, input: input, projection: p.fields)
         let records = set.records[p.collection] ?? []
         return (result["items"]?.list ?? []).enumerated().compactMap { i, item in
-            guard let id = item["id"]?.stringValue, !id.isEmpty, records.indices.contains(offset + i) else { return nil }
+            guard let id = item["id"]?.stringValue, !id.isEmpty, records.indices.contains(offset + i),
+                  CloudBoundary.classify(id) != .credential, Self.safe(id) else { return nil }
             let original = records[offset + i]
             var level = p.level
             if original["private"] == .bool(true) || original["localOnly"] == .bool(true) ||
@@ -189,6 +192,27 @@ struct RecordDatasetSearch {
         return Match(candidate: hit, body: body, event: event)
     }
 
+    /// Match the recorded civil day, independent of the Hub's current time
+    /// zone. Keep every matching week; a weekday is not a unique event.
+    private static func weekday(_ query: String) -> Int? {
+        let days = [["周日", "星期日", "周天", "星期天", "sunday"], ["周一", "星期一", "monday"],
+                    ["周二", "星期二", "tuesday"], ["周三", "星期三", "wednesday"],
+                    ["周四", "星期四", "thursday"], ["周五", "星期五", "friday"],
+                    ["周六", "星期六", "saturday"]]
+        return days.firstIndex { $0.contains(query.lowercased()) }.map { $0 + 1 }
+    }
+
+    private static func matchesDay(_ day: Int?, row: Row, columns: [String]) -> Bool {
+        guard let day else { return false }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return columns.contains { key in
+            guard let date = row.item[key]?.stringValue, date.utf8.count == 10,
+                  let anchor = try? Date(date + "T00:00:00Z", strategy: .iso8601) else { return false }
+            return calendar.component(.weekday, from: anchor) == day
+        }
+    }
+
     func search(_ query: String, local: Bool) throws -> WorkspaceCandidates {
         var result = WorkspaceCandidates()
         let markers = #"(?:\b(?:sum|total)(?:\s+(?:of|for))?\b|总金额|总额|合计|总计)"#
@@ -200,11 +224,13 @@ struct RecordDatasetSearch {
                 guard local || p.level == .ordinary else { continue }
                 let total = query != term && p.amount
                 let needle = total ? term : query
+                let weekday = Self.weekday(needle)
                 var selected: [Row] = []
                 for start in stride(from: 0, to: set.records[p.collection]?.count ?? 0, by: 500) {
                     try Task.checkCancellation()
                     for row in try page(p, offset: start, count: 500) where local || !row.localOnly {
-                        guard needle.isEmpty || row.body.localizedCaseInsensitiveContains(needle) else { continue }
+                        guard needle.isEmpty || row.body.localizedCaseInsensitiveContains(needle) ||
+                                Self.matchesDay(weekday, row: row, columns: p.dates) else { continue }
                         if total { selected.append(row) }
                         else { result.hits.append(try match(p, rows: [row], total: false).candidate) }
                     }
