@@ -52,6 +52,7 @@ struct OAuthProvider: Sendable {
     var profileEpoch: Int? { service?.epoch }
     /// These interactive flows can start without a user-supplied identifier.
     var verifiesIdentity: Bool { standard != nil || mcp != nil || identityNamespace != nil }
+    private var trakt: Bool { standard?.native == true && id == "trakt" }
     private var nativeRefreshLifetime: Int? {
         guard standard?.native == true else { return nil }
         switch id {
@@ -311,7 +312,9 @@ struct OAuthProvider: Sendable {
         let registration = try registration(value,account:account)
         fields["client_id"] = value
         fields["response_type"] = "code"
-        fields["scope"] = requestedScopes.sorted().joined(separator:standard?.scopeSeparator ?? " ")
+        // Trakt has a single implicit grant. It returns the scope on token
+        // exchange but does not define a scope parameter for authorization.
+        if !trakt { fields["scope"] = requestedScopes.sorted().joined(separator:standard?.scopeSeparator ?? " ") }
         fields["redirect_uri"] = callback.redirect
         fields["state"] = callback.state
         fields["code_challenge"] = Self.challenge(callback.verifier)
@@ -336,6 +339,14 @@ struct OAuthProvider: Sendable {
 
     private func post(_ endpoint: ServiceEndpoint, fields: [String:String],
                       transport: ServiceTransport, beforeWrite: (@Sendable () async throws -> Void)? = nil) async throws -> ServiceResponse {
+        if trakt {
+            guard let client = fields["client_id"], client == TraktAppLink.clientID,
+                  fields["client_secret"] == nil else { throw ComponentAdapterError.denied }
+            return try await transport.send(endpoint,url:endpoint.url(),method:"POST",
+                headers:["Content-Type":"application/json","Accept":"application/json",
+                         "trakt-api-key":client,"trakt-api-version":"2"],
+                body:JSONEncoder().encode(fields),limit:131_072,timeout:15,beforeWrite:beforeWrite)
+        }
         return try await transport.send(endpoint,url:endpoint.url(),method:"POST",
             headers:["Content-Type":"application/x-www-form-urlencoded","Accept":"application/json"],
             body:Self.formBody(fields),limit:131_072,timeout:15,beforeWrite:beforeWrite)
@@ -396,6 +407,7 @@ struct OAuthProvider: Sendable {
             }
             fields["grant_type"] = "refresh_token"
             fields["refresh_token"] = old
+            if trakt { fields["redirect_uri"] = TraktAppLink.redirect }
             // Entra refresh tokens can cover earlier consents. Ask only for
             // this connection's scopes and verify the returned set again.
             if id == "outlook" || id == "onedrive" || ecosystem?.family == .microsoft {
@@ -502,9 +514,9 @@ struct OAuthProvider: Sendable {
 
     private func revokeGrant(access: String?, refresh: String?, registration: OAuthRegistration,
                              transport: ServiceTransport) async -> String {
-        // Public PKCE Zoom revocation takes only the access token and
-        // client_id. Never substitute a refresh token or send a Basic header.
-        if standard?.native == true, id == "zoom" {
+        // Trakt (JSON) and public PKCE Zoom (form) revoke the access
+        // token with client_id. Never substitute a refresh token.
+        if trakt || (standard?.native == true && id == "zoom") {
             guard let revoke, let access, (try? HostAccount.validate(access,limit:32768)) != nil
             else { return "unconfirmed" }
             return await Task {
@@ -542,6 +554,13 @@ struct OAuthProvider: Sendable {
     func acceptsWithdrawal(_ response: ServiceResponse, usedAccess: Bool) -> Bool {
         guard response.status == 200 else { return false }
         if standard?.native == true, id == "airtable" { return false }
+        if trakt {
+            guard usedAccess else { return false }
+            if response.body.isEmpty { return true }
+            guard OAuthStandardService.isJSON(response),
+                  let value = try? ComponentJSONDocument.decode(response.body,path:"withdraw") else { return false }
+            return value == .object([:])
+        }
         if standard?.native == true, id == "zoom" {
             guard usedAccess, OAuthStandardService.isJSON(response),
                   let value = try? ComponentJSONDocument.decode(response.body,path:"withdraw") else { return false }
