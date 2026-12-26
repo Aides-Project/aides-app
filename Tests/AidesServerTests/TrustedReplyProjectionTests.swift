@@ -183,7 +183,7 @@ extension TrustedReplyProjectionTests {
         let keys = plan.trace.sources.filter { $0.location.id == f.first.id }.map(\.id)
         #expect(keys.count > 1)
         let claim = try claim(f)
-        let file = PresentationProposal.Block(id: "b1", kind:"file", fallback:"CSV", source: try #require(keys.first))
+        let file = PresentationProposal.Block(id: "b1", kind:"file", fallback:"CSV", source: keys.first)
         let projection = TrustedReplyProjection(claim: claim, plan: plan, state: f.state)
         let attachment = try #require(projection.attachment(file))
         #expect(VerifiedReplyTable(csv: String(decoding: attachment.data, as: UTF8.self))?.rows.count == lines.count)

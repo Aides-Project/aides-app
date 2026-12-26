@@ -17,6 +17,7 @@ struct TrustedReplyProjection: Sendable {
     private let exportRequested: Bool
     private let offer: PresentationOffer?
     private var sources = [Source]()
+    private var canvasInput: CanvasInputGrant?
 
     init(claim: ClaimedReply, plan: ContextPlan, state: ServerState) {
         owner = claim.owner
@@ -34,6 +35,9 @@ struct TrustedReplyProjection: Sendable {
               question.role == .user, question.text.utf8.elementsEqual(plan.input.currentMessage.text.utf8),
               (try? claim.index(in: state)) != nil, state.context.mail[owner.taskID] == nil,
               state.pendingChatAttachments?[owner.taskID] == nil, !Task.isCancelled else { return }
+        if let grant = plan.canvasInput, grant.matches(request.selection), state.hasCanvasInput(request) {
+            canvasInput = grant
+        }
         let input = Dictionary(grouping: plan.input.blocks, by: \.citation)
         let unique = Dictionary(grouping: plan.trace.sources, by: \.id)
         var documents = [UUID: VerifiedReplyTable]()
@@ -49,13 +53,18 @@ struct TrustedReplyProjection: Sendable {
             var table: VerifiedReplyTable?
             var origin: ArtifactSource?
             let offered = offer?.sources.contains(key) == true &&
-                (exportRequested || offer?.kinds.contains("chart") == true)
+                (exportRequested || offer?.kinds.contains("chart") == true ||
+                 (canvasInput?.key == key && offer?.kinds.contains("canvas") == true))
             switch use {
             case let .document(id, version, mode):
                 guard location.id == id, location.version == version, mode != .directory else { continue }
                 if offered, mode == .full, request.selection?.documents.contains(id) == true {
                     if checked.insert(id).inserted, let doc = state.displayDocument(request, location: location) {
-                        documents[id] = Self.selectedTable(doc, plan: plan, input: input)
+                        if let grant = canvasInput, grant.key == key {
+                            documents[id] = grant.table(for: doc)
+                        } else if plan.canvasInput == nil {
+                            documents[id] = Self.selectedTable(doc, plan: plan, input: input)
+                        }
                     }
                     table = documents[id]
                     origin = .document(documentID: id, version: version)
@@ -116,6 +125,7 @@ struct TrustedReplyProjection: Sendable {
               request.attemptID == owner.attemptID, request.origin == claim.origin,
               request.scope.chatID == claim.chatID, (try? state.requirePairedDevice(request.deviceID)) != nil
         else { return false }
+        if let canvasInput, !canvasInput.matches(request.selection) || !state.hasCanvasInput(request) { return false }
         for source in sources {
             let current = trace.sources.filter { $0.id == source.key }
             guard current.count == 1, current.first?.kind == .reference,
@@ -158,6 +168,7 @@ struct TrustedReplyProjection: Sendable {
     func fallback(_ block: PresentationProposal.Block) -> String? {
         guard allowed(block)?.table != nil else { return nil }
         switch block.kind {
+        case "canvas": return chinese ? "汇总数据画布" : "Summary canvas"
         case "chart": return chinese ? "来源图表" : "Chart from source"
         case "file": return chinese ? "数据.csv" : "Data.csv"
         default: return nil
@@ -168,11 +179,13 @@ struct TrustedReplyProjection: Sendable {
         guard !Task.isCancelled, let item = allowed(block), let source = item.origin,
               let table = item.table else { return nil }
         switch block.kind {
+        case "canvas":
+            return canvasInput?.attachment(block, source: source, table: table, chinese: chinese)
         case "file":
-            guard exportRequested, block.payload == nil else { return nil }
+            guard canvasInput == nil, exportRequested, block.payload == nil else { return nil }
             return ReplyAttachment(data: table.csv, format: .csv, source: source)
         case "chart":
-            guard let request = block.payload, let value = table.chart(request),
+            guard canvasInput == nil, let request = block.payload, let value = table.chart(request),
                   let chart = try? ChatChart(value), !chart.sample,
                   let bytes = try? JSONEncoder().encode(chart) else { return nil }
             return ReplyAttachment(data: bytes, format: .chart, source: source)
@@ -186,16 +199,27 @@ extension ServerState {
     /// passage and a new validation of the source just before the commit.
     fileprivate func displayDocument(_ request: ContextRequest, location: SourceLocation) -> LibraryDocument? {
         guard let basis = request.basis, request.selection?.documents.contains(location.id) == true,
-              let binding = bindings?.first(where: { b in
-                  b.kind == .connector && b.area == request.scope.areaID && componentsAllowed(b) &&
-                  bindingInTime(b.id) && (b.projects.isEmpty || b.projects.contains { $0 == request.scope.projectID }) &&
-                  installed?[b.component].map { basis.allows(b, package: $0) } == true &&
-                  contextDocuments(b, local: basis.target.provider.isLocal).contains { $0.id == location.id }
-              }), basis.componentEpoch == components.areaEpochs?[binding.area],
-              let document = contextDocuments(binding, local: basis.target.provider.isLocal).first(where: {
-                  $0.id == location.id && $0.version == location.version && $0.name.lowercased().hasSuffix(".csv")
-              }), basis.allows(document) else { return nil }
-        return document
+              (try? request.validateFormat()) != nil, (try? requirePairedDevice(request.deviceID)) != nil,
+              let chat = app.chats.first(where: { $0.id == request.scope.chatID && $0.archivedAt == nil }),
+              let scope = try? resolve(chat), request.accepts(scope) else { return nil }
+        let local = basis.target.provider.isLocal
+        var match: LibraryDocument?
+        for binding in bindings ?? [] where binding.kind == .connector && binding.area == request.scope.areaID {
+            if let choice = request.selection?.scopedCanvasSummary, choice.bindingID != binding.id { continue }
+            guard componentsAllowed(binding), bindingInTime(binding.id),
+                  basis.componentEpoch == components.areaEpochs?[binding.area],
+                  binding.projects.isEmpty || binding.projects.contains(where: { $0 == request.scope.projectID }),
+                  local || (binding.eligible && request.selection?.approved.contains(location.id) == true),
+                  let package = installed?[binding.component], basis.allows(binding, package: package),
+                  let doc = contextDocuments(binding, local: local).first(where: { $0.id == location.id }),
+                  doc.version == location.version, doc.name.lowercased().hasSuffix(".csv"), basis.allows(doc)
+            else { continue }
+            // A generic document selection does not disambiguate between
+            // connectors. A file must never silently switch to another one.
+            guard match == nil else { return nil }
+            match = doc
+        }
+        return match
     }
 
     /// The operation location contains the revision and digest assigned by
