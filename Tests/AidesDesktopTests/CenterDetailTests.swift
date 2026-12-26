@@ -79,13 +79,17 @@ struct CenterDetailTests {
     @Test func secondaryTextContrastOnBothSurfacesAndLightPaper() {
         for dark in [false, true] {
             for increased in [false, true] {
-                let palette = DesktopPalette(accent: .init(1, 0.8, 0), dark: dark, increased: increased)
-                let color = CenterDetailSecondary.ink(palette).resolve(in: EnvironmentValues())
-                let ink = DesktopPalette.RGB(Double(color.red), Double(color.green), Double(color.blue))
-                let minimum = increased ? 7.0 : 4.5
-                #expect(ink.contrast(with: palette.surface) >= minimum)
-                if !dark {
-                    #expect(ink.contrast(with: .init(0.960, 0.948, 0.913)) >= minimum)
+                let injected = DesktopPalette(accent: .init(1, 0.8, 0), dark: dark, increased: increased)
+                let themes = DesktopTheme.allCases.map { $0.palette(dark: dark, increased: increased) }
+                for palette in themes + [injected] {
+                    let minimum = increased ? 7.0 : 4.5
+                    let ink = palette.secondary
+                    for surface in [palette.surface, palette.sidebar, palette.hover.fill] {
+                        #expect(ink.contrast(with: surface) >= minimum)
+                    }
+                    if !dark {
+                        #expect(ink.contrast(with: .init(0.960, 0.948, 0.913)) >= minimum)
+                    }
                 }
             }
         }

@@ -25,18 +25,18 @@ struct CenterGrant: View {
                 let detail = Self.details(grant, package: package, client: client, workspace: model.workspace)
                 if !detail.isEmpty {
                     Text(verbatim: detail).desktopUIFont(.callout)
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                 }
             }
             if !grant.items("projects").isEmpty {
                 Text(ccText("Restricted to selected projects", "仅限所选项目"))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if grant.flag("eligible") {
-                Text(L10n.text("Eligible for cloud approval")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(L10n.text("Eligible for cloud approval")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if grant.text("kind") == "skill" && grant.flag("manual") {
-                Text(L10n.text("Manual only")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(L10n.text("Manual only")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         }
         .padding(.leading, 32)
