@@ -64,6 +64,7 @@ struct ComponentComparison {
 
 struct ComparisonPanel: View {
     let context: ComponentComparison
+    let serviceLinks: ComponentServiceLinks?
     let columns: [PageColumn]
     let title: String
     let chinese: Bool
@@ -203,8 +204,14 @@ struct ComparisonPanel: View {
         }
     }
 
-    private func link(_ url: URL) -> some View {
-        ComparisonLink(url: url, active: { context.active })
+    @ViewBuilder private func link(_ url: URL) -> some View {
+        if let serviceLinks, serviceLinks.approval == context.approval,
+           let target = serviceLinks.destination(url.absoluteString) {
+            ServiceLinkButton(context: serviceLinks, target: target)
+                .id(serviceLinks.approval + target.serviceLinkDigest)
+        } else {
+            Text(verbatim: url.absoluteString)
+        }
     }
 
     private var metadata: some View {
@@ -244,35 +251,4 @@ private struct ComparisonTrend: View {
             if let index = point.wrappedValue, filter.hidden.contains(data.series[index]) { selection = nil }
         }
     }
-}
-
-struct ComparisonLink: View {
-    let url: URL
-    let active: () -> Bool
-    @ViewState private var review = ContentLinkReview()
-    @ViewState private var failed = false
-
-    var body: some View {
-        VStack(alignment: .leading) {
-            Button {
-                if active(), let destination = ComponentDestination(url.absoluteString) { review.select(destination) }
-            } label: {
-                Label(url.absoluteString, systemImage: "arrow.up.right.square")
-                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-            }.buttonStyle(.link)
-            if failed { Text(L10n.text("Could not open the link.")).foregroundStyle(DesktopWarning()) }
-        }
-        .alert(L10n.text("Open this link in your browser?"), isPresented: Binding(
-            get: { review.pending != nil }, set: { if !$0 { review.cancel() } }
-        ), presenting: review.pending) { target in
-            Button(L10n.text("Cancel"), role: .cancel) { review.cancel() }
-            Button(L10n.text("Open in Browser")) {
-                failed = !review.confirm(target, active: active() && target.url == url) { NSWorkspace.shared.open($0) }
-            }
-        } message: { target in
-            Text(verbatim: target.url.absoluteString + "\n" + L10n.text("The site may track your visit."))
-        }
-        .onDisappear { review.cancel() }
-    }
-
 }

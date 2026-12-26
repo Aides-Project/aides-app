@@ -423,20 +423,7 @@ struct ComponentPanel: View {
                                    action: action, result: result, approval: key)
     }
 
-    private var filingAccess: (() -> Bool)? {
-        guard let id = form.actionID, ["filings", "review"].contains(id),
-              let action = page?.action(id), action.text("operation") == id,
-              let op = client.nativeHostOperation(action, page: binding),
-              op["execution"]?["profile"]?["id"] == .string("sec"),
-              op["execution"]?["capability"] == .string("service"),
-              op["execution"]?["action"] == .string("read"),
-              let session = ChatSession(workspace) else { return nil }
-        let epoch = client.epoch
-        return {
-            session == ChatSession(workspace) && client.epoch == epoch &&
-                client.nativeHostOperation(action, page: binding) == op
-        }
-    }
+    @ViewState private var serviceLinks: ComponentServiceLinks?
     @ViewState private var drivePaging = ComponentDrivePaging()
     @ViewState private var data = [String: ComponentJSON]()
     @ViewState private var offers = [String: [ComponentJSON]]()
@@ -628,7 +615,7 @@ struct ComponentPanel: View {
                                   vercelOperations:client.vercelOperations(binding),
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
                                     ? form.stagedMailRow(page) : nil, locationContext:locationContext, openMeteo:credit,
-                                  comparison: comparison, filingAccess: filingAccess)
+                                  comparison: comparison, serviceLinks: serviceLinks)
                     .disabled(busy || waiting != nil || uncertain)
                 if let credit { credit }
                 if let output = form.result, !page.rendersResult {
@@ -1551,6 +1538,7 @@ struct ComponentPanel: View {
                 else { clearDriveAccess(); return }
             }
             form.result = nil
+            serviceLinks = nil
             let route = inbox == nil ? nil : form.actionID.flatMap(InboxAttachmentAction.init(rawValue:))
             if route != nil {
                 guard submitted == form.fields, epoch == client.epoch, client.bindings.contains(binding),
@@ -1612,16 +1600,24 @@ struct ComponentPanel: View {
                         form.result = result
                         return
                     }
+                    var visible = response["data"]
+                    if let action, let output = visible {
+                        serviceLinks = ComponentServiceLinks(workspace: workspace, client: client, binding: binding,
+                                                             action: action, result: output, approval: approval)
+                        if let op = client.nativeHostOperation(action, page: binding), ServiceLinks.privateOutput(op) {
+                            visible = ComponentServiceLinks.pageOutput(output)
+                        }
+                    }
                     if let editor = page?.editor, let action {
-                        guard form.submittedFields == submitted, let output = response["data"] else { return }
+                        guard form.submittedFields == submitted, let output = visible else { return }
                         form.fields = try editor.applying(action.fieldID,output:output,to:submitted,data:actionData)
                     }
-                    if let page, let action, let output = response["data"], let git = gitPage(page,data:data) {
+                    if let page, let action, let output = visible, let git = gitPage(page,data:data) {
                         form.fields = git.clearSelections(after:action,output:output,page:page,fields:form.fields)
                     }
-                    form.result = response["data"]
+                    form.result = visible
                     comparisonApproval = form.actionID == "compare" ? approval : nil
-                    if comparison != nil { return }
+                    if comparison != nil || serviceLinks?.links.source == .zoom || serviceLinks?.links.source == .sec { return }
                     rememberAppleWrite()
                 }
                 // Loading an editor or staging an attachment changes only its

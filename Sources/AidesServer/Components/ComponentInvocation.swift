@@ -89,6 +89,13 @@ struct ComponentInvocation: Sendable {
                 guard !child, source.name == "view", payload["readOnly"] == .bool(false) else { throw invalid }
             }
         }
+        if ServiceLinks.privateOutput(op) {
+            guard !child, case .page(let page) = source, page.kind == .view, payload["readOnly"] == .bool(false),
+                  payload["chatGesture"] == nil, payload["source"] == .string(name),
+                  package.definition(page)?["actions"]?.list.contains(where: {
+                      $0["id"] == .string(name) && $0["operation"] == .string(name)
+                  }) == true else { throw invalid }
+        }
         // A transfer continuation is private to a manually invoked View action.
         if execution["adapter"] == .string("host"), execution["capability"] == .string("file"),
            input["transfer"] == .bool(true) {
