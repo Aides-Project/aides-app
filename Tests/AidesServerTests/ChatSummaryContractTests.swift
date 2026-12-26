@@ -17,7 +17,7 @@ struct ChatSummaryContractTests {
         for row in cases {
             let name = try row.field("id")
             let page = try #require(row["page"])
-            let expected = try #require(row["valid"]?.boolValue)
+            let expected = try #require(row["valid"]?.boolValue as Bool?)
             let valid = (try? NativePresentation.validate(page)) != nil
             #expect(valid == expected, "\(name)")
         }
@@ -32,7 +32,7 @@ struct ChatSummaryContractTests {
             let files = try package.mapValues { try JSONEncoder().encode($0) }
             let minimum = try #require(package["component.json"]?["minAidesVersion"]?.stringValue)
             let supported = try PackageContract.supports(minimum)
-            let expected = try #require(row["valid"]?.boolValue) && supported
+            let expected = try #require(row["valid"]?.boolValue as Bool?) && supported
             let preview = (try? ComponentMessages.preflight(files)) != nil
             let validated = try? PackageContract(files: files).validate()
             #expect(preview == expected, "preview: \(name)")
