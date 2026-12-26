@@ -1,4 +1,5 @@
 import AidesCore
+import AppKit
 import Foundation
 import Testing
 @testable import AidesDesktop
@@ -68,10 +69,63 @@ import Testing
             "Enter a name of 1–80 characters on one line.": "名称应为 1–80 个字符，不能换行。",
             "Device permissions": "设备权限",
             "Manage device access": "管理设备权限",
+            "Share file names": "共享文件名",
             "Hide pairing code": "隐藏配对码"
         ] {
             #expect(L10n.lookup(key, language: .english) == key)
             #expect(L10n.lookup(key, language: .simplifiedChinese) == expected)
         }
+    }
+
+    @Test func folderApprovalExpiresAndCannotFollowAChangedScope() {
+        let chat = Chat(title: "Synthetic", role: .task, projectID: UUID(), areaID: UUID())
+        var profile = DeviceProfile(UUID(), alias: "", enabled: false)
+        let now = Date()
+        #expect(DeviceSession.canChoose(chat, current: chat, profile: profile, request: nil))
+        var access = DeviceAccess(managed: true)
+        access.pending = FolderRequest(requester: UUID(), chat: chat, expires: now.addingTimeInterval(60))
+        let version = access.fileVersion
+        profile.access = access
+        #expect(DeviceSession.canChoose(chat, current: chat, profile: profile, request: version, now: now))
+        #expect(!DeviceSession.canChoose(chat, current: chat, profile: profile, request: nil, now: now))
+        #expect(!DeviceSession.canChoose(chat, current: chat, profile: profile, request: version, now: now.addingTimeInterval(60)))
+        var changed = chat
+        changed.areaID = UUID()
+        #expect(!DeviceSession.canChoose(chat, current: changed, profile: profile, request: version, now: now))
+        #expect(!DeviceSession.canChoose(chat, current: nil, profile: profile, request: version, now: now))
+        profile.access?.fileVersion = UUID()
+        #expect(!DeviceSession.canChoose(chat, current: chat, profile: profile, request: version, now: now))
+        profile.access?.pending = nil
+        #expect(!DeviceSession.canChoose(chat, current: chat, profile: profile, request: version, now: now))
+        profile.access?.managed = false
+        #expect(!DeviceSession.canChoose(chat, current: chat, profile: profile, request: nil))
+    }
+
+    @Test func chatFilePanelTracksTheActualSessionAndChatScope() {
+        let workspace = Workspace(preview: true)
+        let chat = Chat(title: "Synthetic", role: .task, projectID: UUID(), areaID: UUID())
+        workspace.deviceID = UUID()
+        workspace.state.chats = [chat]
+        let session = ChatSession(workspace)
+        #expect(DeviceFilePanel.isCurrent(chat, session: session, in: workspace))
+        workspace.state.chats[0].archivedAt = .now
+        #expect(!DeviceFilePanel.isCurrent(chat, session: session, in: workspace))
+        workspace.state.chats = [Chat(title: chat.title, role: .task, projectID: UUID(), areaID: chat.areaID, id: chat.id)]
+        #expect(!DeviceFilePanel.isCurrent(chat, session: session, in: workspace))
+        workspace.state.chats = [chat]
+        workspace.deviceID = UUID()
+        #expect(!DeviceFilePanel.isCurrent(chat, session: session, in: workspace))
+        #expect(!DeviceFilePanel.isCurrent(chat, session: nil, in: workspace))
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_DEVICE_EVIDENCE"] != nil))
+    func folderPanelIsDirectoryOnlyAndDescribesTheSeparateReview() {
+        let panel = DeviceSession.folderPanel(scope: "Fixture · Project", replacing: true)
+        #expect(panel.canChooseDirectories && !panel.canChooseFiles && !panel.canCreateDirectories)
+        #expect(!panel.allowsMultipleSelection && !panel.resolvesAliases && !panel.treatsFilePackagesAsDirectories)
+        #expect(panel.message.contains("Fixture · Project"))
+        #expect(panel.message.contains(L10n.text("Share file names in this chat’s area and project. Reading or changing files requires a separate plan.")))
+        #expect(panel.message.contains(L10n.text("Choosing another folder replaces the shared folder on this device and cancels its unfinished plans.")))
+        #expect(!panel.isVisible)
     }
 }

@@ -17,6 +17,7 @@ import Testing
         let host = PairedDevice(name:"Studio"), peer = PairedDevice(name:"MacBook")
         let chat = Chat(title:"Fixture",role:.task)
         workspace.state.devices = [host,peer]
+        workspace.state.chats = [chat]
         workspace.deviceID = peer.id
         let item = SavedWorkspace(identity:.init(id:UUID(),path:"/Fixture/Workspace",volume:1,directory:4,database:7),
                                   name:"Personal",owner:"MacBook",lastUsed:.now)

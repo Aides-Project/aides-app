@@ -29,6 +29,7 @@ final class DeviceSession {
     @ObservationIgnored private weak var workspace: Workspace?
     @ObservationIgnored private var worker: Task<Void,Never>?
     @ObservationIgnored private var scopedURL: URL?
+    @ObservationIgnored private weak var folderPanel: NSOpenPanel?
     private let keys = LocalKeychain(service:"org.typogalaxy.aides.device-folders")
     private var key: String { workspaceID.uuidString + "/" + device.uuidString }
     private var support: URL { FileManager.default.homeDirectoryForCurrentUser.appending(path:"Library/Application Support") }
@@ -49,6 +50,8 @@ final class DeviceSession {
         registration.stop()
         registration = DeviceRegistration()
         epoch = UUID()
+        folderPanel?.cancel(nil)
+        folderPanel = nil
         waitingForHostProof = false
         workspace = nil
         board = DeviceBoard()
@@ -364,25 +367,57 @@ final class DeviceSession {
         }
     }
 
-    func choose(_ chat:Chat, request:UUID? = nil) async {
-        guard let own = ownProfile, !changingAccess,
-              own.access == nil || own.access?.managed == true,
-              own.access?.pending?.matches(chat) != false,
-              (own.access?.pending == nil ? nil : own.access?.fileVersion) == request else {
+    static func folderPanel(scope: String, replacing: Bool) -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.prompt = L10n.text("Share file names")
+        panel.message = [scope,
+            L10n.text("Share file names in this chat’s area and project. Reading or changing files requires a separate plan."),
+            replacing ? L10n.text("Choosing another folder replaces the shared folder on this device and cancels its unfinished plans.") : nil
+        ].compactMap { $0 }.joined(separator: "\n")
+        return panel
+    }
+
+    static func canChoose(_ chat: Chat, current: Chat?, profile: DeviceProfile?, request: UUID?,
+                          now: Date = .now) -> Bool {
+        guard let current, current.id == chat.id, current.archivedAt == nil,
+              current.areaID == chat.areaID, current.projectID == chat.projectID,
+              let profile, profile.access == nil || profile.access?.managed == true else { return false }
+        guard let pending = profile.access?.pending else { return request == nil }
+        return pending.matches(current) && pending.expires > now && request == profile.access?.fileVersion
+    }
+
+    func choose(_ chat: Chat, request: UUID?, owner: WorkspacePresentation) async {
+        guard !changingAccess, let parent = owner.window, parent.attachedSheet == nil else { return }
+        guard let workspace, let session = ChatSession(workspace), let own = ownProfile,
+              Self.canChoose(chat, current: workspace.state.chats.first { $0.id == chat.id },
+                             profile: own, request: request) else {
             warning = "Access changed or expired. Check the target device and try again."
             return
         }
         let generation = epoch
         changingAccess = true
-        defer { if generation == epoch { changingAccess = false } }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.message = L10n.text("Share file names in this chat’s area and project. Reading or changing files requires a separate plan.")
-        guard await panel.begin() == .OK, let url = panel.url, generation == epoch else { return }
+        defer {
+            if generation == epoch { changingAccess = false; folderPanel = nil }
+        }
+        let scope = [workspace.deviceLabel(device),
+                     workspace.state.areas.first { $0.id == chat.areaID }?.name,
+                     workspace.state.projects.first { $0.id == chat.projectID }?.name, chat.title]
+            .compactMap { $0 }.joined(separator: " · ")
+        let panel = Self.folderPanel(scope: scope, replacing: own.grant != nil)
+        folderPanel = panel
+        guard await panel.beginSheetModal(for: parent) == .OK, let url = panel.url,
+              generation == epoch, owner.window === parent, !Task.isCancelled else { return }
         do {
-            guard ownProfile?.access?.fileVersion == own.access?.fileVersion else {
+            guard ChatSession(workspace) == session,
+                  ownProfile?.access?.fileVersion == own.access?.fileVersion, ownProfile?.grant == own.grant,
+                  Self.canChoose(chat, current: workspace.state.chats.first { $0.id == chat.id },
+                                 profile: ownProfile, request: request) else {
                 throw ServerError.response(status:409,message:"")
             }
             let next = try DeviceFolder(url:url,workspace:workspaceID,device:device,chat:chat,protected:protected,
@@ -390,14 +425,16 @@ final class DeviceSession {
             let record = Bookmark(bookmark:try url.bookmarkData(),stamp:next.rootStamp,generation:next.grant.version)
             if own.access != nil {
                 try await edit(.publishFolder, profile:own, chat:chat, folder:next.grant)
-                guard ownProfile?.grant == next.grant else { throw CancellationError() }
+                guard generation == epoch, ChatSession(workspace) == session,
+                      ownProfile?.grant == next.grant else { throw CancellationError() }
             }
             try keys.save(JSONEncoder().encode(record),account:key)
-            if scopedURL == nil && url.startAccessingSecurityScopedResource() { scopedURL = url }
+            scopedURL?.stopAccessingSecurityScopedResource()
+            scopedURL = url.startAccessingSecurityScopedResource() ? url : nil
             folder = next
             enabled = true
             if own.access == nil { try await register() }
-            warning = nil
+            if generation == epoch { warning = nil }
         } catch {
             guard generation == epoch else { return }
             if error is ServerError || error is CancellationError {

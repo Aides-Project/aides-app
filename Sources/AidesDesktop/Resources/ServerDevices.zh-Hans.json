@@ -1,4 +1,5 @@
 {
+  "Share file names": "共享文件名",
   "The workspace owner must explicitly recover access for this Mac. Retry cannot restore pairing.": "需工作区所有者明确为这台 Mac 恢复访问。重试无法恢复配对。",
   "The local workspace changed. Check the current workspace and try again.": "本机工作区已更改，请核对当前工作区后重试。",
   "Enter the HTTPS address of another server without a path or credentials.": "请输入另一台服务器的 HTTPS 地址，不要包含路径或凭据。",

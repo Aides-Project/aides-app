@@ -63,6 +63,7 @@ private struct ServerSettings: View {
     @ViewState private var showsPairing = false
     @ViewState private var submitting = false
     @ViewState private var review: WorkspaceSwitchReview?
+    @ViewState private var reviewSize: CGSize?
     @ViewState private var changed = false
 
     private var startingAddress: String { workspace.isLocalMode ? "" : workspace.address }
@@ -90,7 +91,7 @@ private struct ServerSettings: View {
                 review = nil
                 if let choice { pair(choice: choice, reviewed: request) }
             }
-            .managementSheetSize(CGSize(width: 500, height: 414))
+            .managementSheetSize(reviewSize)
         }
         .onChange(of: workspace.connectionRevision) {
             review = nil
@@ -197,6 +198,8 @@ private struct ServerSettings: View {
                     changed = false
                     if workspace.isLocalMode {
                         guard let item = workspace.localWorkspace else { changed = true; return }
+                        let available = ManagementLayout.preferred(NSApp?.keyWindow)
+                        reviewSize = CGSize(width: min(500, available.width), height: min(414, available.height))
                         review = WorkspaceSwitchReview(item: item, address: address, revision: workspace.connectionRevision)
                     } else {
                         pair(choice: .keep, reviewed: nil)
