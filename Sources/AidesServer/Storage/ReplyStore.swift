@@ -218,7 +218,9 @@ extension ServerState {
             saved.omissions.removeAll()
             saved.attachmentLabels = nil
             if context.mail[id]?.serviceUse != nil {
-                text = "Private service reply expired. Select the source again to see the current result."
+                text = context.requests[id]?.componentLocale?.lowercased().hasPrefix("zh") == true
+                    ? "服务回复已过期。请重新选择来源，查看最新结果。"
+                    : "Private service reply expired. Select the source again to see the current result."
             } else if context.mail[id]?.driveUse != nil {
                 text = "Private Drive reply expired. Select Google Drive again to review the current file."
             } else {
