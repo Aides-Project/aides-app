@@ -127,7 +127,7 @@ extension ComponentSystemAccessTests {
                         Section { ComponentSystemPicker(workspace: workspace, draft: .constant(draft)) }
                     }.formStyle(.desktopSettings)
                         .background(palette.surface.color)
-                        .foregroundStyle(palette.text.color, palette.secondary.color)
+                        .foregroundStyle(palette.text.color)
                         .environment(\.desktopAccent, DesktopAccent(theme: theme))
                         .environment(\.desktopTypography, typography)
                         .font(typography.uiFont(.body)).environment(\.colorScheme, dark ? .dark : .light)

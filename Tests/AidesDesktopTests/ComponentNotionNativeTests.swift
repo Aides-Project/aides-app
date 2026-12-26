@@ -32,7 +32,7 @@ extension ComponentNotionBindingTests {
                 @MainActor func shot(_ name: String, _ body: some View, width: CGFloat = 540, height: CGFloat) async throws {
                     let size = NSRect(x: 0, y: 0, width: width, height: height)
                     let root = body.frame(width: width, height: height).background(palette.surface.color)
-                        .foregroundStyle(palette.text.color, palette.secondary.color)
+                        .foregroundStyle(palette.text.color)
                         .environment(\.desktopTypography, type)
                         .environment(\.desktopAccent, DesktopAccent(theme: theme))
                         .environment(\.colorScheme, dark ? .dark : .light)
