@@ -65,15 +65,21 @@ actor DiscordGateway {
         while true {
             try Task.checkCancellation()
             let now = ContinuousClock.now
-            if !ready && now - start > .seconds(60) { throw ServiceTransportError.timeout }
-            if let due = nextBeat {
-                if now >= due {
-                    guard !waiting else { throw ServiceTransportError.timeout }
-                    nextBeat = now + interval
-                    try await heartbeat(socket)
-                }
-            } else if now - start > .seconds(12) { throw ServiceTransportError.timeout }
-            try await Task.sleep(for: .milliseconds(200))
+            if !ready && now - start >= .seconds(60) { throw ServiceTransportError.timeout }
+            guard let due = nextBeat else {
+                guard now - start < .seconds(12) else { throw ServiceTransportError.timeout }
+                try await Task.sleep(for: .milliseconds(200))
+                continue
+            }
+            if now < due {
+                // Once authenticated, sleep through the entire idle interval.
+                let wake = ready ? due : min(due, start + .seconds(60))
+                try await Task.sleep(until: wake, clock: .continuous)
+                continue
+            }
+            guard !waiting else { throw ServiceTransportError.timeout }
+            nextBeat = now + interval
+            try await heartbeat(socket)
         }
     }
 
@@ -83,9 +89,9 @@ actor DiscordGateway {
             guard op == 10, let ms = data["heartbeat_interval"]?.intValue, (1000...120_000).contains(ms)
             else { throw ServiceTransportError.response }
             interval = .milliseconds(ms)
-            nextBeat = .now + .milliseconds(Int.random(in: 0..<ms))
             fresh = cursor == nil
             try await socket.write(JSONEncoder().encode(api.login(resuming: cursor)))
+            nextBeat = .now + .milliseconds(Int.random(in: 0..<ms))
             return
         }
         switch op {
