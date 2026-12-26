@@ -46,7 +46,6 @@
   "Adding a component grants no access. Configure features and permissions separately.": "加入组件不会自动授权。请单独配置功能和访问权限。",
   "Update the App Server to manage Area components.": "请先更新 App Server，再管理领域组件。",
   "Add a component in Area Settings → Manage components.": "请从「领域设置 → 管理组件」添加组件。",
-  "All added components": "已加入的全部组件",
   "Installation grants no access. Add a component to an Area before configuring it.": "安装不会自动授权。请先将组件加入领域，再进行配置。",
   "Existing package · Updates unavailable": "已有组件包 · 不支持更新",
   "Add to Area": "加入领域",
