@@ -93,21 +93,25 @@ struct CloudflareResource: View {
     @Binding var draft: BindingDraft
 
     var body: some View {
-        TextField("",text:Binding(get:{ draft.value.strings("resources").joined(separator:", ") },
-                                 set:{ draft.selectCloudflareResource($0) }))
-            .desktopInput(label:L10n.text("Cloudflare resource"))
-        Text(L10n.text("Enter Account ID to list zones or Account ID/Zone ID for one zone. Use 32 lowercase hexadecimal characters for each ID. The host checks ownership when reading the resource."))
-            .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        if account.text("method") == "oauth" {
-            Text(L10n.text("Cloudflare OAuth is read-only. DNS records require DNS Read."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
-        } else if account.strings("scopes").contains("account.read") {
-            Text(L10n.text("For a specific resource, use Account ID/worker/name, Account ID/pages/name or Account ID/r2/name."))
+        VStack(alignment: .leading, spacing: 6) {
+            let resource = Binding<String>(get: { draft.value.strings("resources").joined(separator: ", ") },
+                                           set: { draft.selectCloudflareResource($0) })
+            DesktopEditableField(L10n.text("Cloudflare resource"), text: resource, onRevert: { [old = draft] in
+                draft.revertResourceEdit(to: old)
+            })
+            Text(L10n.text("Enter Account ID to list zones or Account ID/Zone ID for one zone. Use 32 lowercase hexadecimal characters for each ID. The host checks ownership when reading the resource."))
                 .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }
-        if CloudflareBinding.Target(resources:draft.value.strings("resources")) == nil {
-            Text(L10n.text("Choose one Cloudflare resource for this binding."))
-                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            if account.text("method") == "oauth" {
+                Text(L10n.text("Cloudflare OAuth is read-only. DNS records require DNS Read."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+            } else if account.strings("scopes").contains("account.read") {
+                Text(L10n.text("For a specific resource, use Account ID/worker/name, Account ID/pages/name or Account ID/r2/name."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+            if CloudflareBinding.Target(resources:draft.value.strings("resources")) == nil {
+                Text(L10n.text("Choose one Cloudflare resource for this binding."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            }
         }
     }
 }

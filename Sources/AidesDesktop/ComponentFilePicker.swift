@@ -111,12 +111,13 @@ struct ComponentFilePicker: View {
         }
         if !local || choices.pins["source"] != nil {
             let cell = ComponentCellMetric(sheet:choices.metricSheet,cell:choices.metricCell)
-            TextField("", text: $choices.metricSheet).accessibilityLabel(L10n.text("Worksheet name"))
-                .desktopInput(label: L10n.text("Worksheet name"))
-                .disabled(choices.remote["source"] != nil)
-            TextField("", text: $choices.metricCell).accessibilityLabel(L10n.text("Cell address (for example, A3)"))
-                .desktopInput(label: L10n.text("Cell address (for example, A3)"))
-                .disabled(choices.remote["source"] != nil)
+            if choices.remote["source"] != nil {
+                SettingsDetail(L10n.text("Worksheet name"), value: choices.metricSheet)
+                SettingsDetail(L10n.text("Cell address (for example, A3)"), value: choices.metricCell)
+            } else {
+                DesktopEditableField(L10n.text("Worksheet name"), text: $choices.metricSheet)
+                DesktopEditableField(L10n.text("Cell address (for example, A3)"), text: $choices.metricCell)
+            }
             if !cell.isValid {
                 Text(L10n.text("Enter the exact worksheet name and one uppercase cell address."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)

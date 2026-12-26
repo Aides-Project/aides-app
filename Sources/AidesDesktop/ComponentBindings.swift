@@ -154,12 +154,12 @@ struct ComponentEntrySettings: View {
             .accessibilityIdentifier("add-binding-" + item.fieldID + "-" + kind + "-" + entry.fieldID)
         if let schemas = connector?.items("datasets"), !schemas.isEmpty {
             if schemas.count > 1 {
-                Picker(L10n.text("Data structure"), selection: $schemaID) {
-                    Text(L10n.text("None")).tag("")
-                    ForEach(schemas, id: \.fieldID) { schema in Text(schema.fieldName + " · " + schema.fieldID).tag(schema.fieldID) }
-                }.desktopSelectionControl()
+                DesktopPicker(L10n.text("Data structure"), selection: $schemaID,
+                    options: [DesktopOption("", L10n.text("None"))] + schemas.map {
+                        DesktopOption($0.fieldID, $0.fieldName + " · " + $0.fieldID)
+                    }, placeholder: L10n.text("Unavailable"))
             }
-            TextField("", text: $datasetName).desktopInput(label: L10n.text("Dataset name"))
+            DesktopEditableField(L10n.text("Dataset name"), text: $datasetName)
             Button(L10n.text("Create dataset")) { createDataset() }
                 .disabled(datasetName.trimmed.isEmpty || (schemas.count > 1 && schemaID.isEmpty))
         }
@@ -226,6 +226,22 @@ struct BindingDraft: Identifiable {
             "installation": .string(installation), "enabled": .bool(true), "name": .string(entry.fieldName),
             "manual": .bool(kind == "skill"), "eligible": .bool(false), "projects": .array([]),
             "operations": .array([]), "resources": .array([]), "configuration": .object([:])])
+    }
+
+    /// Esc cancels one draft edit, including its dependent resets. Never carry
+    /// choices between editor sessions or overwrite other changes arriving mid-edit.
+    @discardableResult
+    mutating func revertResourceEdit(to original: BindingDraft) -> Bool {
+        guard id == original.id else { return false }
+        let dependent = ["resources", "operations", "eligible", "dataPurposes", "resourcePurposes"]
+        let remaining = dependent.reduce(value) { $0.updating($1, original.value[$1]) }
+        guard remaining == original.value else { return false }
+        var restored = original
+        restored.appleTarget = appleTarget
+        restored.appleTicket = appleTicket
+        restored.ecosystemFile = ecosystemFile
+        self = restored
+        return true
     }
 
     func candidates(for entry: ComponentJSON, in bindings: [ComponentJSON]) -> [ComponentJSON] {
@@ -639,20 +655,22 @@ struct ComponentBindingEditor: View {
         VStack(alignment: .leading, spacing: 0) {
             Form {
                 Section {
-                    let area = workspace.state.areas.first { $0.id == client.area }?.name
-                    Text(verbatim: [area, item.settingsLabel].compactMap { $0 }.joined(separator: " · "))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if let error { Text(verbatim: error).foregroundStyle(DesktopWarning()).textSelection(.enabled) }
-                    if staleScope {
-                        Text(L10n.text("The selection expired or changed. Review the resource and choose again."))
-                            .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                    }
-                    if scopeChanged {
-                        Text(L10n.text("The configuration changed on another device. Your draft is still here. Review the current settings before making a new edit."))
-                            .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if invalidReferences {
-                        Text(L10n.text("Complete the required fields first.")).foregroundStyle(DesktopWarning())
+                    VStack(alignment: .leading, spacing: 6) {
+                        let area = workspace.state.areas.first { $0.id == client.area }?.name
+                        Text(verbatim: [area, item.settingsLabel].compactMap { $0 }.joined(separator: " · "))
+                            .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        if let error { Text(verbatim: error).foregroundStyle(DesktopWarning()).textSelection(.enabled) }
+                        if staleScope {
+                            Text(L10n.text("The selection expired or changed. Review the resource and choose again."))
+                                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                        }
+                        if scopeChanged {
+                            Text(L10n.text("The configuration changed on another device. Your draft is still here. Review the current settings before making a new edit."))
+                                .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
+                        }
+                        if invalidReferences {
+                            Text(L10n.text("Complete the required fields first.")).foregroundStyle(DesktopWarning())
+                        }
                     }
                 } header: {
                     ComponentSectionHeader(item: item, title: item.displayName(kind, entry))
@@ -684,7 +702,7 @@ struct ComponentBindingEditor: View {
                         DesktopSectionHeader(L10n.text("Limit to projects"))
                     }
                 }
-            }.formStyle(.grouped).disabled(savingOrChecking || scopeChanged)
+            }.formStyle(.desktopSettings).disabled(savingOrChecking || scopeChanged)
             Divider()
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel"), action: cancel)
@@ -786,45 +804,50 @@ struct ComponentBindingEditor: View {
 
     @ViewBuilder private var bindingDetails: some View {
         Section {
-            TextField("", text: string("name")).desktopInput(label: L10n.text("Name"))
+            DesktopEditableField(L10n.text("Name"), text: string("name"))
             Toggle(L10n.text("Enabled"), isOn: flag("enabled")).toggleStyle(.switch)
-            Toggle(L10n.text("Limit access time"), isOn: Binding(get: { draft.value["expires"] != nil }, set: {
-                put("expires", $0 ? .number(Date.now.addingTimeInterval(3600).timeIntervalSince1970.rounded()) : nil)
-            })).toggleStyle(.switch)
-            if let timestamp = draft.value["expires"]?.intValue {
-                DatePicker(L10n.text("Expires"), selection: Binding(
-                    get: { Date(timeIntervalSince1970: Double(timestamp)) },
-                    set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(L10n.text("Limit access time"), isOn: Binding(get: { draft.value["expires"] != nil }, set: {
+                    put("expires", $0 ? .number(Date.now.addingTimeInterval(3600).timeIntervalSince1970.rounded()) : nil)
+                })).toggleStyle(.switch)
+                if let timestamp = draft.value["expires"]?.intValue {
+                    DatePicker(L10n.text("Expires"), selection: Binding(
+                        get: { Date(timeIntervalSince1970: Double(timestamp)) },
+                        set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
+                }
             }
             if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
             if vercelRequest != nil || VercelBinding.previewOnly(item,kind:kind) {
-                Text(VercelAccess.purpose).desktopUIFont(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal:false,vertical:true)
-                if let vercelIssue {
-                    Text(vercelIssue).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                } else if vercelRequest != nil && vercelGrant == nil {
-                    ProgressView(L10n.text("Checking account options…")).controlSize(.small)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(VercelAccess.purpose).desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal:false,vertical:true)
+                    if let vercelIssue {
+                        Text(vercelIssue).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    } else if vercelRequest != nil && vercelGrant == nil {
+                        ProgressView(L10n.text("Checking account options…")).controlSize(.small)
+                    }
                 }
             } else if !gitOnly && !logs && !driveAgent && !gmail && !gmailSkill && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess && standard == nil)) {
                 Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
                     .disabled(!allowsCloud && !draft.value.flag("eligible"))
             }
             if kind == "widget" && client.widgetRevision == nil {
-                Picker(L10n.text("Size"), selection: string("size", fallback: "medium")) {
-                    ForEach(["small","medium","large"], id: \.self) { Text(L10n.lookup($0.capitalized)).tag($0) }
-                }.desktopSelectionControl()
+                DesktopPicker(L10n.text("Size"), selection: string("size", fallback: "medium"),
+                    options: ["small", "medium", "large"].map { DesktopOption($0, L10n.lookup($0.capitalized)) })
                 let order = draft.value["order"]?.intValue ?? 0
                 Stepper(L10n.text("Position \(order)"), value: Binding(get: { order }, set: {
                     put("order", .number(Double($0)))
                 }), in: 0...100)
             }
             if kind != "connector" && (requiresConnector || !dependencies.isEmpty) {
-                link("connector", L10n.text("Connector"), dependencies)
-                if missing {
-                    if kind == "widget", MailWidget(entry:entry,package:item) != nil {
-                        Text(L10n.text("Choose an account with access to this count and an active refresh schedule."))
-                            .foregroundStyle(DesktopWarning())
-                    } else { Text(L10n.text("Missing dependency")).foregroundStyle(DesktopWarning()) }
+                VStack(alignment: .leading, spacing: 6) {
+                    link("connector", L10n.text("Connector"), dependencies)
+                    if missing {
+                        if kind == "widget", MailWidget(entry:entry,package:item) != nil {
+                            Text(L10n.text("Choose an account with access to this count and an active refresh schedule."))
+                                .foregroundStyle(DesktopWarning())
+                        } else { Text(L10n.text("Missing dependency")).foregroundStyle(DesktopWarning()) }
+                    }
                 }
             }
         }
@@ -852,9 +875,11 @@ struct ComponentBindingEditor: View {
                     DriveAgentPicker(workspace:workspace,client:client,scope:scope).id(scope.epoch)
                 }
                 if let standard {
-                    Text(verbatim: standard.origin + " · " + standard.entry).desktopUIFont(.callout).textSelection(.enabled)
-                    Text(L10n.text("Only the selected account’s read operation is available in this view."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: standard.origin + " · " + standard.entry).desktopUIFont(.callout).textSelection(.enabled)
+                        Text(L10n.text("Only the selected account’s read operation is available in this view."))
+                            .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 if notion, let selectedAccount {
                     ComponentNotionResources(draft: $draft).id(selectedAccount.fieldID)
@@ -910,34 +935,38 @@ struct ComponentBindingEditor: View {
                         ComponentResourceSlot(spec:slot,datasets:client.datasets,binding:$draft.value)
                     }
                     if draft.value["slots"] == nil, let legacy = client.datasets.first(where:{ $0.fieldID == draft.value.text("dataset") }) {
-                        Text(L10n.text("Current dataset") + " · " + legacy.fieldName).desktopUIFont(.caption)
-                        Button(L10n.text("Revoke access")) { put("dataset",nil); put("slots",.object([:])) }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L10n.text("Current dataset") + " · " + legacy.fieldName).desktopUIFont(.caption)
+                            Button(L10n.text("Revoke access")) { put("dataset",nil); put("slots",.object([:])) }
+                        }
                     }
                 }
-                Picker(L10n.text("Time zone"),selection:string("timeZone",optional:true)) {
-                    Text(L10n.text("System")).tag("")
-                    ForEach(TimeZone.knownTimeZoneIdentifiers,id:\.self) { Text(verbatim:$0).tag($0) }
-                }.desktopSelectionControl()
+                DesktopPicker(L10n.text("Time zone"), selection: string("timeZone", optional: true),
+                    options: [DesktopOption("", L10n.text("System"))] + TimeZone.knownTimeZoneIdentifiers.map {
+                        DesktopOption($0, $0)
+                    }, placeholder: L10n.text("Unavailable"))
             }
             if offersFilePicker {
-                if officeOutput, storageRoles == ["output"] {
-                    Text(ccText("To export a copy, choose an output folder and enable export. After setup, allow storage under Source data use.",
-                                "如需导出副本，请选择输出文件夹并启用导出。设置完成后，在来源数据用途里允许保存副本。"))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                VStack(alignment: .leading, spacing: 6) {
+                    if officeOutput, storageRoles == ["output"] {
+                        Text(ccText("To export a copy, choose an output folder and enable export. After setup, allow storage under Source data use.",
+                                    "如需导出副本，请选择输出文件夹并启用导出。设置完成后，在来源数据用途里允许保存副本。"))
+                            .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    }
+                    if serviceResources?.profile == "immich", storageRoles?.isEmpty == false {
+                        Text(L10n.text("For uploads, allow reading the source and listing its folder. For downloads, choose an output folder and allow listing. Each download creates a new JPEG."))
+                            .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    } else if storageRoles == ["source"], serviceResources?.uploadSource == true {
+                        Text(L10n.text("Allow reading for a selected file. For a folder, also allow listing. Review each upload separately."))
+                            .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    }
+                    ComponentFilePicker(workspace:workspace, binding:fileBinding, metricOnly:metricOnly,
+                                        current: storage == .googledrive && checkedDriveItem == nil ? .object([:]) :
+                                            draft.value["fileSelections"] ?? .object([:]),
+                                        choices: $fileChoices, error: $error, attachmentOperations: mail == nil && oauthMail == nil && !gmail ? nil : permitted,
+                                        storageRoles:storageRoles,
+                                        logs: logs)
                 }
-                if serviceResources?.profile == "immich", storageRoles?.isEmpty == false {
-                    Text(L10n.text("For uploads, allow reading the source and listing its folder. For downloads, choose an output folder and allow listing. Each download creates a new JPEG."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                } else if storageRoles == ["source"], serviceResources?.uploadSource == true {
-                    Text(L10n.text("Allow reading for a selected file. For a folder, also allow listing. Review each upload separately."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                }
-                ComponentFilePicker(workspace:workspace, binding:fileBinding, metricOnly:metricOnly,
-                                    current: storage == .googledrive && checkedDriveItem == nil ? .object([:]) :
-                                        draft.value["fileSelections"] ?? .object([:]),
-                                    choices: $fileChoices, error: $error, attachmentOperations: mail == nil && oauthMail == nil && !gmail ? nil : permitted,
-                                    storageRoles:storageRoles,
-                                    logs: logs)
             }
             if vercel {
                 if let selectedAccount { VercelResourcePicker(draft:$draft,account:selectedAccount) }
@@ -1014,10 +1043,13 @@ struct ComponentBindingEditor: View {
                         }))
                 }
             } else if (!gitHub || (selectedAccount != nil && !gitHubApp)) && standard == nil && !notion && storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" && (appleProfile == nil || $0.fieldID != "apple") }) {
-                TextField("", text: Binding(
+                let ids = Binding<String>(
                     get: { draft.value.strings("resources").filter { appleProfile == nil || $0 != "apple" }.joined(separator: "\n") },
-                    set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }
-                ), axis: .vertical).lineLimit(2...6).desktopInput(.multiline, label: L10n.text("Resource identifiers, one per line"))
+                    set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) })
+                DesktopEditableField(L10n.text("Resource identifiers, one per line"), text: ids,
+                                     kind: .multiline, lines: 2...6, onRevert: { [old = draft] in
+                    draft.revertResourceEdit(to: old)
+                })
             }
             if !gitAccess && requiresDirectory {
                 if workspace.isLocalMode {
@@ -1071,11 +1103,13 @@ struct ComponentBindingEditor: View {
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
             if gitHub {
-                Text(L10n.text("To list pull requests, allow both list and page reads. To inspect details, allow inspection and either checks or comments. Posting requires separate approval."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                if gitHubApp && invalidAccountSelection {
-                    Text(L10n.text("Select an accessible repository and review its allowed operations."))
-                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L10n.text("To list pull requests, allow both list and page reads. To inspect details, allow inspection and either checks or comments. Posting requires separate approval."))
+                        .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    if gitHubApp && invalidAccountSelection {
+                        Text(L10n.text("Select an accessible repository and review its allowed operations."))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    }
                 }
             }
             if driveAgent {
@@ -1087,10 +1121,12 @@ struct ComponentBindingEditor: View {
                     .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             if gmailAgent {
-                Text(verbatim:MailConsent.gmailagent.notice)
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                Text(L10n.text("Enable each Gmail action separately. Sending uses a draft from this task. Replies and forwards also require the original message from this task."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim:MailConsent.gmailagent.notice)
+                        .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    Text(L10n.text("Enable each Gmail action separately. Sending uses a draft from this task. Replies and forwards also require the original message from this task."))
+                        .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
             }
             if allowed != nil && !MailWidgetCounter.offered(by:connector,provider:entry.fieldID).isEmpty {
                 Text(L10n.text("Select background refresh and each count separately. Add a schedule in Automations, then bind each widget to this connector."))
@@ -1143,30 +1179,30 @@ struct ComponentBindingEditor: View {
             key == "connector" ? client.entryTitle(row) : (key == "connection" ? client.accountLabel(row) : row.fieldName)
         }
         let groups = Dictionary(grouping: choices, by: { titleForRow($0) })
-        return Picker(title, selection: string(key, optional: true)) {
-            Text(L10n.text("None")).tag("")
-            if !draft.value.text(key).isEmpty && !choices.contains(where: { $0.fieldID == draft.value.text(key) }) {
-                let current = draft.value.text(key)
-                if key == "connection", let row = client.connections.first(where: { $0.fieldID == current }),
-                   row["installation"] == item["id"], row["entry"] == entry["id"],
-                   client.accountStatus(current) != .active {
-                    Text(verbatim:client.accountLabel(row) + " · " + client.accountStatus(current).label(issue:client.credentialIssue(current)))
-                        .tag(current).disabled(true)
-                } else {
-                    Text(L10n.text("Unavailable")).tag(current).disabled(true)
-                }
+        var options = [DesktopOption("", L10n.text("None"))]
+        let current = draft.value.text(key)
+        if !current.isEmpty && !choices.contains(where: { $0.fieldID == current }) {
+            let label: String
+            if key == "connection", let row = client.connections.first(where: { $0.fieldID == current }),
+               row["installation"] == item["id"], row["entry"] == entry["id"],
+               client.accountStatus(current) != .active {
+                label = client.accountLabel(row) + " · " + client.accountStatus(current).label(issue: client.credentialIssue(current))
+            } else {
+                label = L10n.text("Unavailable")
             }
-            ForEach(choices, id: \.fieldID) { item in
-                let name = titleForRow(item)
-                let source = key == "connector" ? client.bindingSource(item, workspace: workspace) :
-                    (key == "connection" ? (ComponentMailProfile.account(item)?.title ?? item.accountDetail) : "")
-                let matches = groups[name] ?? []
-                let prefix = String(item.fieldID.prefix(8))
-                let suffix = matches.filter { $0.fieldID.hasPrefix(prefix) }.count == 1 ? prefix : item.fieldID
-                let identity = matches.count > 1 && !name.hasSuffix(" · " + suffix) ? suffix : ""
-                Text(verbatim: [name, source, identity].filter { !$0.isEmpty }.joined(separator: " · ")).tag(item.fieldID)
-            }
-        }.desktopSelectionControl()
+            options.append(.init(current, label, disabled: true))
+        }
+        for item in choices {
+            let name = titleForRow(item)
+            let source = key == "connector" ? client.bindingSource(item, workspace: workspace) :
+                (key == "connection" ? (ComponentMailProfile.account(item)?.title ?? item.accountDetail) : "")
+            let matches = groups[name] ?? []
+            let prefix = String(item.fieldID.prefix(8))
+            let suffix = matches.filter { $0.fieldID.hasPrefix(prefix) }.count == 1 ? prefix : item.fieldID
+            let identity = matches.count > 1 && !name.hasSuffix(" · " + suffix) ? suffix : ""
+            options.append(.init(item.fieldID, [name, source, identity].filter { !$0.isEmpty }.joined(separator: " · ")))
+        }
+        return DesktopPicker(title, selection: string(key, optional: true), options: options)
     }
 
     private func put(_ key: String, _ value: ComponentJSON?) { draft.value = draft.value.updating(key, value) }

@@ -119,40 +119,47 @@ struct ComponentNotionResources: View {
     }
 
     var body: some View {
-        Picker(L10n.text("Notion resource"), selection: Binding(get: { target.kind }, set: { next in
-            guard next != target.kind else { return }
-            target.select(next)
-            draft.selectNotionTarget(target)
-        })) {
-            Text(L10n.text("Notion page")).tag(NotionTarget.Kind.page)
-            Text(L10n.text("Notion data source")).tag(NotionTarget.Kind.source)
-        }.desktopSelectionControl()
-        Text(target.kind == .page ?
-            L10n.text("Only this page and its blocks. Parent and child pages are excluded.") :
-            L10n.text("Only this data source and its records. Choose Query records to use the widget."))
-            .desktopUIFont(.callout)
+        VStack(alignment: .leading, spacing: 6) {
+            DesktopPicker(L10n.text("Notion resource"), selection: Binding(get: { target.kind }, set: { next in
+                guard next != target.kind else { return }
+                target.select(next)
+                draft.selectNotionTarget(target)
+            }), options: [
+                .init(.page, L10n.text("Notion page")),
+                .init(.source, L10n.text("Notion data source"))
+            ])
+            Text(target.kind == .page ?
+                L10n.text("Only this page and its blocks. Parent and child pages are excluded.") :
+                L10n.text("Only this data source and its records. Choose Query records to use the widget."))
+                .desktopUIFont(.callout)
+        }
         field(\.workspace, L10n.text("Notion workspace ID"))
         if target.kind == .source { field(\.database, L10n.text("Notion database ID")) }
-        field(\.item, target.kind == .page ? L10n.text("Notion page ID") : L10n.text("Notion data source ID"))
-        if let selector = target.selector {
-            Text(verbatim: selector).textSelection(.enabled).desktopUIFont(.caption)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            Text(L10n.text("Re-enter the workspace ID used for this connection and one target. Use lowercase UUIDs with hyphens."))
-                .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
-            ForEach(draft.value.strings("resources"), id: \.self) { prior in
-                Text(verbatim: prior).textSelection(.enabled).desktopUIFont(.caption)
+        VStack(alignment: .leading, spacing: 6) {
+            field(\.item, target.kind == .page ? L10n.text("Notion page ID") : L10n.text("Notion data source ID"))
+            if let selector = target.selector {
+                Text(verbatim: selector).textSelection(.enabled).desktopUIFont(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(L10n.text("Re-enter the workspace ID used for this connection and one target. Use lowercase UUIDs with hyphens."))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                ForEach(draft.value.strings("resources"), id: \.self) { prior in
+                    Text(verbatim: prior).textSelection(.enabled).desktopUIFont(.caption)
+                }
             }
+            Text(L10n.text("Changing the account or resource clears operation and cloud approval choices."))
+                .desktopUIFont(.caption).foregroundStyle(.secondary)
         }
-        Text(L10n.text("Changing the account or resource clears operation and cloud approval choices."))
-            .desktopUIFont(.caption).foregroundStyle(.secondary)
     }
 
     private func field(_ key: WritableKeyPath<NotionTarget, String>, _ label: String) -> some View {
-        TextField("", text: Binding(get: { target[keyPath: key] }, set: { next in
+        let input = Binding<String>(get: { target[keyPath: key] }, set: { next in
             guard target[keyPath: key] != next else { return }
             target.edit(key, next)
             draft.selectNotionTarget(target)
-        })).desktopInput(label: label)
+        })
+        return DesktopEditableField(label, text: input, onRevert: { [old = draft, previous = target] in
+            if draft.revertResourceEdit(to: old) { target = previous }
+        })
     }
 }

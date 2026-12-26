@@ -109,7 +109,9 @@ struct ComponentGitPicker: View {
         if draft.value.flag("revokeDirectory") {
             Text(L10n.text("Saving revokes repository access and clears all operations.")).desktopUIFont(.callout)
         } else {
-            TextField("", text: $draft.repositoryAlias).desktopInput(label: L10n.text("Repository alias"))
+            DesktopEditableField(L10n.text("Repository alias"), text: $draft.repositoryAlias, onRevert: { [old = draft] in
+                draft.revertResourceEdit(to: old)
+            })
                 .disabled(directory == nil && remote == nil && draft.value.text("directoryName").isEmpty)
                 .accessibilityIdentifier("git-alias")
             if !draft.repositoryAlias.isEmpty && !FileAction.leaf(draft.repositoryAlias.trimmed) {
