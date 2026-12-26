@@ -328,11 +328,21 @@ private struct ChatCardSummary: View {
         let row = card.rows[index]
         return VStack(alignment:.leading,spacing:6) {
             if card.layout == "table" {
-                Grid(alignment:.leading,horizontalSpacing:10,verticalSpacing:4) {
-                    ForEach(fields,id:\.key) { field in
-                        GridRow {
-                            Text(verbatim:field.label).foregroundStyle(.secondary)
-                            Text(verbatim:field.display(row[field.key])).monospacedDigit()
+                ViewThatFits(in:.horizontal) {
+                    Grid(alignment:.topLeading,horizontalSpacing:10,verticalSpacing:4) {
+                        ForEach(fields,id:\.key) { field in
+                            GridRow {
+                                Text(verbatim:field.label).foregroundStyle(.secondary)
+                                Text(verbatim:field.display(row[field.key])).monospacedDigit()
+                            }
+                        }
+                    }.fixedSize()
+                    VStack(alignment:.leading,spacing:8) {
+                        ForEach(fields,id:\.key) { field in
+                            VStack(alignment:.leading,spacing:2) {
+                                Text(verbatim:field.label).desktopUIFont(.caption).foregroundStyle(.secondary)
+                                Text(verbatim:field.display(row[field.key])).monospacedDigit()
+                            }.fixedSize(horizontal:false,vertical:true)
                         }
                     }
                 }
