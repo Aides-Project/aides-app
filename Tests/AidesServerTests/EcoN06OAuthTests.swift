@@ -48,9 +48,10 @@ struct EcoN06OAuthTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_TODOIST_ARCHIVE"] != nil))
-    func packagedContractAgainstNativeReview() throws {
+    func packagedContractAgainstNativeReview() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_TODOIST_ARCHIVE"])
-        let batch = try ComponentArchive.unpack(Data(contentsOf:URL(filePath:path)))
+        let zip = try Data(contentsOf:URL(filePath:path))
+        let batch = try ComponentArchive.unpack(zip)
         let (manifest,definitions) = try PackageContract(files:batch.files).validate()
         let reviewed = try profile()
         let package = InstalledComponent(manifest:manifest,source:batch.source,hashes:[:],definitions:definitions)
@@ -66,6 +67,34 @@ struct EcoN06OAuthTests {
             #expect(reviewed.permits(["read","add"],for:op) == (route.action == "read" || route.operation == "create"))
             #expect(!HostContract.permits(op,"automation"))
         }
+        let fixture = try await OperationFixture()
+        defer { fixture.cleanup() }
+        let service = fixture.service
+        let registry = ComponentRegistry(workspace:service.host.directory,testImports:true)
+        let gateway = OperationGateway(registry:registry)
+        func manage(_ fields: [String:CJ], device: UUID) async throws -> CJ {
+            var request = fields
+            request["revision"] = .int(await service.store.snapshot().contextRevision ?? 0)
+            return try await gateway.manage(.object(request),device:device,service:service)
+        }
+        var install = ["action":CJ.string("install"),"zip":.string(zip.base64EncodedString()),
+                       "hostCapabilities":HostCapability.advertisement]
+        let reply = try await manage(install,device:fixture.owner)
+        let key = try reply.field("installation")
+        let installed = await service.store.snapshot()
+        let record = try #require(installed.installed?[key])
+        #expect(record.github == nil)
+        #expect(!reviewed.matches(record))
+        try registry.verifyContents(record)
+        install["installation"] = .string(key)
+        install["hostCapabilities"] = HostCapability.capabilities(for:"0.8.2")
+        let oldClient = install
+        await #expect(throws: StorageError.self) { try await manage(oldClient,device:fixture.peer) }
+        let unchanged = await service.store.snapshot()
+        #expect(unchanged.installed?[key]?.generation == record.generation)
+        _ = try await manage(["action":.string("uninstall"),"installation":.string(key)],device:fixture.peer)
+        let removed = await service.store.snapshot()
+        #expect(removed.installed?[key] == nil)
     }
 }
 #endif
