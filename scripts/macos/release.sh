@@ -35,7 +35,7 @@ if [[ "$AIDES_UPDATE_PUBLIC_KEY" != coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss=
     echo 'Production requires Developer ID and notarization. All releases require the original Sparkle public key.' >&2
     exit 1
 fi
-if [[ ! -d "$4" || ! -x "$4/AidesServer" ]]; then
+if [[ ! -d "$4" || ! -x "$4/AidesServer" || ! -x "$4/AidesCanvasRunner" || -L "$4/AidesCanvasRunner" ]]; then
     echo 'Missing tested release products.' >&2
     exit 1
 fi

@@ -20,6 +20,7 @@ if [[ -z "$products" ]]; then
     if [[ "${AIDES_CONTEXT_PREVIEW:-0}" == 1 ]]; then
         swift build "${args[@]}" --product AidesServer
         swift build "${args[@]}" --product AidesComponentRunner
+        swift build "${args[@]}" --product AidesCanvasRunner
     fi
     products="$(swift build "${args[@]}" --show-bin-path)"
 fi
@@ -52,6 +53,9 @@ if [[ "${AIDES_CONTEXT_PREVIEW:-0}" == 1 ]]; then
     mkdir -p "$contents/Helpers"
     install -m 755 "$products/AidesComponentRunner" "$contents/Helpers/AidesComponentRunner"
     codesign --force --sign - "$contents/Helpers/AidesComponentRunner"
+    bash "$script_dir/canvas-runner.sh" sign "$contents" "$products/AidesCanvasRunner" --sign -
+    install -d "$contents/Resources/Licenses/quickjs"
+    install -m 644 "$repo/Vendor/quickjs/LICENSE" "$contents/Resources/Licenses/quickjs/LICENSE"
     install -m 755 "$products/AidesServer" "$contents/Helpers/AidesServer"
     codesign --force --sign - "$contents/Helpers/AidesServer"
     plutil -insert AidesContextPreview -bool YES "$contents/Info.plist"
@@ -64,6 +68,9 @@ if [[ "${AIDES_ENABLE_LINUX_VM:-0}" == 1 && "${AIDES_CONTEXT_PREVIEW:-0}" == 1 ]
 fi
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
+if [[ "${AIDES_CONTEXT_PREVIEW:-0}" == 1 ]]; then
+    bash "$script_dir/canvas-runner.sh" verify "$contents"
+fi
 if [[ -x "$contents/Helpers/AidesLinuxVM" ]]; then
     bash "$script_dir/verify-linux-vm.sh" "$contents"
 fi

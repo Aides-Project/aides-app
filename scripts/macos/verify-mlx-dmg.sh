@@ -30,10 +30,11 @@ test "$("$helper_dir/AidesServer" --version)" = "$(plutil -extract CFBundleShort
 test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$app/Contents/Info.plist")" = aides
 test -s "$helper_dir/../Resources/Licenses/AidesOffice/OpenXML-LICENSE.txt"
 test -s "$helper_dir/../Resources/Licenses/AidesOffice/LICENSE.TXT"
-for helper in AidesServer AidesComponentRunner AidesFormatRunner AidesOffice; do
+for helper in AidesServer AidesComponentRunner AidesCanvasRunner AidesFormatRunner AidesOffice; do
     codesign --verify --strict "$helper_dir/$helper"
     test "$(lipo -archs "$helper_dir/$helper")" = arm64
 done
+bash "$(dirname "$0")/canvas-runner.sh" verify "$app/Contents"
 python3 "$(dirname "$0")/test-office.py" "$helper_dir/AidesOffice"
 if [[ -x "$helper_dir/AidesLinuxVM" || "${AIDES_ENABLE_LINUX_VM:-0}" == 1 ]]; then
     bash "$(dirname "$0")/verify-linux-vm.sh" "$app/Contents"

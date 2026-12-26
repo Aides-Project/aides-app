@@ -69,6 +69,7 @@ if [[ -z "$bin_dir" ]]; then
     swift build "${build_args[@]}" --product AidesDesktop
     swift build "${build_args[@]}" --product AidesServer
     swift build "${build_args[@]}" --product AidesComponentRunner
+    swift build "${build_args[@]}" --product AidesCanvasRunner
     swift build "${build_args[@]}" --product AidesFormatRunner
     bin_dir="$(swift build "${build_args[@]}" --show-bin-path)"
 fi
@@ -159,6 +160,7 @@ while IFS= read -r -d '' library; do
     "${sign[@]}" "$library"
 done < <(find "$contents/Frameworks" -maxdepth 1 -type f -name '*.dylib' -print0)
 "${sign[@]}" "$contents/Helpers/AidesComponentRunner"
+bash "$script_dir/canvas-runner.sh" sign "$contents" "$bin_dir/AidesCanvasRunner" "${sign[@]:2}"
 "${sign[@]}" "$contents/Helpers/AidesFormatRunner"
 "${sign[@]}" --entitlements "$repo/Helpers/AidesOffice/entitlements.plist" "$contents/Helpers/AidesOffice"
 "${sign[@]}" "$contents/Helpers/AidesServer"
@@ -178,6 +180,7 @@ if [[ -n "$framework" ]]; then
 fi
 "${sign[@]}" --entitlements "$stage/desktop.plist" "$app"
 python3 -I "$script_dir/privacy.py" verify-configured "$app"
+bash "$script_dir/canvas-runner.sh" verify "$contents"
 if [[ -x "$contents/Helpers/AidesLinuxVM" ]]; then
     bash "$script_dir/verify-linux-vm.sh" "$contents"
 fi

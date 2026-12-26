@@ -248,7 +248,7 @@ def verify(app, *, configured=False):
                 and {k: info[k] for k in SERVICE_KEYS.intersection(info)} == claims,
                 "Signed Apple service configuration mismatch")
     require(entitlements(app) == expected, "Unexpected desktop entitlements")
-    for helper in ("AidesServer", "AidesComponentRunner", "AidesFormatRunner", "AidesOffice", "AidesLinuxVM"):
+    for helper in ("AidesServer", "AidesComponentRunner", "AidesCanvasRunner", "AidesFormatRunner", "AidesOffice", "AidesLinuxVM"):
         path = contents / "Helpers" / helper
         if helper == "AidesLinuxVM" and not path.exists():
             continue

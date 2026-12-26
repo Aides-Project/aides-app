@@ -64,7 +64,7 @@ if [[ "$channel" == production ]]; then
 else
     team=adhoc
 fi
-for product in "$dmg" "$app" "$contents/Helpers/AidesServer" "$contents/Helpers/AidesComponentRunner" "$contents/Helpers/AidesFormatRunner" "$contents/Helpers/AidesOffice" \
+for product in "$dmg" "$app" "$contents/Helpers/AidesServer" "$contents/Helpers/AidesComponentRunner" "$contents/Helpers/AidesCanvasRunner" "$contents/Helpers/AidesFormatRunner" "$contents/Helpers/AidesOffice" \
                "$framework" "$framework/Versions/Current/Autoupdate" "$framework/Versions/Current/Updater.app" \
                "$framework/Versions/Current/XPCServices/"*.xpc; do
     # GitHub DMGs are authenticated by Sparkle. Check the ad hoc signature on every bundled product.
@@ -80,13 +80,14 @@ for product in "$dmg" "$app" "$contents/Helpers/AidesServer" "$contents/Helpers/
     grep -q '^Timestamp=' <<< "$info"
 done
 required_arch=arm64
-for binary in "$contents/MacOS/AidesDesktop" "$contents/Helpers/AidesServer" "$contents/Helpers/AidesComponentRunner" "$contents/Helpers/AidesFormatRunner" "$contents/Helpers/AidesOffice"; do
+for binary in "$contents/MacOS/AidesDesktop" "$contents/Helpers/AidesServer" "$contents/Helpers/AidesComponentRunner" "$contents/Helpers/AidesCanvasRunner" "$contents/Helpers/AidesFormatRunner" "$contents/Helpers/AidesOffice"; do
     architecture="$(lipo -archs "$binary")"
     [[ "$architecture" == "$required_arch" ]] || fail "Unexpected architecture for $binary."
 done
 server_version="$("$contents/Helpers/AidesServer" --version)"
 [[ "$server_version" == "${2#v}" ]] || fail "Unexpected App Server version."
 [[ -s "$contents/Resources/mlx.metallib" && -d "$contents/Resources/swift-transformers_Hub.bundle" ]] || fail "Missing MLX resources."
+bash "$script_dir/canvas-runner.sh" verify "$contents"
 bash "$script_dir/verify-desktop-resources.sh" "$contents/Resources/Aides_AidesDesktop.bundle"
 for notice in Aides.txt AidesOffice/OpenXML-LICENSE.txt AidesOffice/LICENSE.TXT quickjs/LICENSE mlx-swift-lm/LICENSE Sparkle/LICENSE; do
     [[ -s "$contents/Resources/Licenses/$notice" ]] || fail "Missing license: $notice."

@@ -49,6 +49,8 @@ test('only stalled test images retry, with a new output path and a strict limit'
   assert.deepEqual(readFileSync(attempts,'utf8').trim().split('\n').slice(2),['failed','stalled','stalled'])
 })
 
+const canvas = '#!/bin/bash\necho OK\n'
+
 function image(t) {
   const scratch = fixture(t)
   const {dir,write,stub} = scratch
@@ -64,8 +66,10 @@ function image(t) {
     echo "TeamIdentifier=$TEAM"
     echo "Timestamp=fixture"
     echo "Signature=adhoc"
+    echo "CDHash=${'1'.repeat(40)}"
   fi`)
   stub('lipo','echo "$ARCH"')
+  write(contents+'/Helpers/AidesCanvasRunner',canvas,0o755)
   write(contents+'/Helpers/AidesServer','#!/bin/bash\necho "$VERSION"\n',0o755)
   for (const file of ['MacOS/AidesDesktop','Helpers/AidesComponentRunner','Helpers/AidesFormatRunner',
     'Frameworks/Sparkle.framework/stub','Resources/mlx.metallib','Resources/swift-transformers_Hub.bundle/stub']) {
@@ -104,6 +108,7 @@ test('release verification stops before recording any mismatched mounted inputs'
   const dmg = 'Aides-0.8.2-arm64.dmg'
   write(dmg)
   const plist = {
+    AidesCanvasRunnerSHA256:sha(canvas),AidesCanvasRunnerCDHash:'1'.repeat(40),
     CFBundleIdentifier:'org.typogalaxy.aides',CFBundleExecutable:'AidesDesktop',
     CFBundleShortVersionString:'0.8.2',CFBundleVersion:'20',LSMinimumSystemVersion:'15.0',
     CFBundleURLTypes:[{CFBundleURLSchemes:['aides']}],SUFeedURL:'https://download.aides.dev/macos/appcast.xml',
@@ -183,10 +188,10 @@ test('CI restore requests a rebuild instead of reusing mismatched or stale produ
       expired:false,workflow_run:{id:42,head_sha:commit}}]}))
   }
   function restore(version='0.8.2',server='0.8.2') {
-    write(contents+'/Info.plist',JSON.stringify({CFBundleShortVersionString:version}))
+    write(contents+'/Info.plist',JSON.stringify({CFBundleShortVersionString:version,AidesCanvasRunnerSHA256:sha(canvas),AidesCanvasRunnerCDHash:'1'.repeat(40)}))
     return run('restore-ci-products.sh',[destination],{RUNNER_TEMP:dir,DEFAULT_BRANCH:'main',
       GITHUB_SHA:commit,GITHUB_REPOSITORY_ID:String(repository.id),GITHUB_REF_NAME:'v0.8.2',
-      GITHUB_REPOSITORY:'Aides-Project/aides-app',VERSION:server,ARCH:'arm64'})
+      GITHUB_REPOSITORY:'Aides-Project/aides-app',VERSION:server,ARCH:'arm64',TEAM:'0123456789'})
   }
   function reject(...versions) {
     const result = restore(...versions)
@@ -201,9 +206,16 @@ test('CI restore requests a rebuild instead of reusing mismatched or stale produ
   write(contents+'/Resources/mlx.metallib','')
   reject()
   write(contents+'/Resources/mlx.metallib')
+  const helper = contents+'/Helpers/AidesCanvasRunner'
+  write(helper,'#!/bin/bash\necho changed\n')
+  reject()
+  rmSync(join(dir,helper))
+  reject()
+  write(helper,canvas,0o755)
   const valid = restore()
   assert.equal(valid.status,0,valid.stderr)
   assert.equal(existsSync(join(destination,'AidesServer')),true)
+  assert.equal(readFileSync(join(destination,'AidesCanvasRunner'),'utf8'),canvas)
   assert.equal(restore().status,1)
   assert.equal(existsSync(join(destination,'products')),false)
 })

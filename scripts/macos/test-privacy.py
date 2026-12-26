@@ -154,7 +154,7 @@ class ServiceConfiguration(unittest.TestCase):
             scripts = root / "scripts" / "macos"
             scripts.mkdir(parents=True)
             shutil.copy(here / "release.sh", scripts)
-            for name in ("security", "AidesServer"):
+            for name in ("security", "AidesServer", "AidesCanvasRunner"):
                 (root / name).write_text("#!/bin/sh\nexit 88\n")
                 (root / name).chmod(0o700)
             # End before any keychain, signing or package operation.
@@ -262,7 +262,7 @@ class DesktopSignature(unittest.TestCase):
                 return subprocess.check_output([path, "-AppleLanguages", "(" + language + ")", *args],
                                                text=True).splitlines()
 
-            for helper in ("AidesServer", "AidesComponentRunner", "AidesFormatRunner", "AidesOffice"):
+            for helper in ("AidesServer", "AidesComponentRunner", "AidesCanvasRunner", "AidesFormatRunner", "AidesOffice"):
                 helper_path = contents / "Helpers" / helper
                 shutil.copy(exe, helper_path)
                 sign(helper_path, False)

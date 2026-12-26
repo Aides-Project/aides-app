@@ -117,3 +117,58 @@ test('the updater must be linked even when CI contains a Sparkle framework', {
   assert.match(check('unlinked').stderr,/must link Sparkle/)
   assert.notEqual(check('absent').status,0)
 })
+
+test('the signed canvas helper is pinned, unentitled and self-tested without the packaging environment', {
+  skip: process.platform !== 'darwin'
+}, t=>{
+  const dir=mkdtempSync(join(tmpdir(),'aides-canvas-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const env={PATH:path,TMPDIR:dir,AIDES_CANVAS_TEST_TOKEN:'fixture'}
+  const contents=join(dir,'Aides Preview.app/Contents')
+  const plist=join(contents,'Info.plist')
+  const runner=join(contents,'Helpers/AidesCanvasRunner')
+  const identifier='org.typogalaxy.aides.canvas-runner'
+  const source=join(dir,'runner')
+  const compile=(output,result)=>execFileSync('xcrun',['clang','-x','c','-o',output,'-'],{env,cwd:dir,input:`
+    #include <stdio.h>
+    #include <stdlib.h>
+    #include <string.h>
+    int main(int argc, char **argv) {
+      if (argc != 2 || strcmp(argv[1], "--self-test") || getenv("AIDES_CANVAS_TEST_TOKEN")) return 1;
+      puts("OK"); return ${result};
+    }`})
+  mkdirSync(contents,{recursive:true})
+  execFileSync('plutil',['-create','xml1',plist],{env})
+  compile(source,0)
+  const sign=()=>run('canvas-runner.sh',['sign',contents,source,'--sign','-'],env,dir)
+  const check=()=>run('canvas-runner.sh',['verify',contents],env,dir)
+  const resign=(name,...args)=>execFileSync('codesign',['-fs','-','-i',name,...args,runner],{env,stdio:'pipe'})
+  const pin=()=>{
+    const info=spawnSync('codesign',['-dv','--verbose=4',runner],{env,encoding:'utf8'})
+    const hash=info.stderr.match(/^CDHash=([0-9a-f]{40})$/m)[1]
+    execFileSync('plutil',['-replace','AidesCanvasRunnerCDHash','-string',hash,plist],{env})
+    execFileSync('plutil',['-replace','AidesCanvasRunnerSHA256','-string',sha(readFileSync(runner)),plist],{env})
+  }
+  assert.notEqual(check().status,0)
+  const signed=sign()
+  assert.equal(signed.status,0,signed.stderr)
+  const valid=check()
+  assert.equal(valid.status,0,valid.stderr)
+  assert.notEqual(sign().status,0)
+  resign('org.typogalaxy.aides.different')
+  pin()
+  assert.notEqual(check().status,0)
+  const grants=join(dir,'entitlements.plist')
+  execFileSync('plutil',['-create','xml1',grants],{env})
+  execFileSync('plutil',['-insert','fixture','-bool','YES',grants],{env})
+  resign(identifier,'--entitlements',grants)
+  pin()
+  assert.match(check().stderr,/must not have entitlements/)
+  compile(runner,1)
+  resign(identifier)
+  assert.match(check().stderr,/CDHash mismatch/)
+  pin()
+  assert.match(check().stderr,/isolation check failed/)
+  rmSync(runner)
+  assert.notEqual(check().status,0)
+})
