@@ -24,7 +24,7 @@ func registerFileLocationRoutes(_ api: RoutesBuilder, service: AidesService) {
     }
 }
 
-extension AidesService {
+extension FileLocationServing {
     func fileLocation(_ call: FileLocationRequest, device: UUID,
                       delivery: ComponentDelivery = .init()) async throws -> FileLocationReply {
         guard call.query.utf8.count <= 256, call.query.rangeOfCharacter(from:.controlCharacters) == nil,

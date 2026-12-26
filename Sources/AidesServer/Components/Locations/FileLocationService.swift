@@ -2,7 +2,16 @@ import AidesCore
 import Foundation
 import Vapor
 
-extension AidesService {
+/// A workspace reader already has a verified host/store pair. Share the same
+/// file-location resolver and ticket checks without opening another database.
+protocol FileLocationServing: Sendable {
+    var host: Host { get }
+    var store: StateStore<ServerState> { get }
+}
+
+extension AidesService: FileLocationServing {}
+
+extension FileLocationServing {
     func resolveFileLocation(_ reference: FileLocationReference, item: String?, device: UUID) async throws -> ResolvedFileLocation {
         try Task.checkCancellation()
         let desktops = await AppleBroker.shared.devices(in:store)
