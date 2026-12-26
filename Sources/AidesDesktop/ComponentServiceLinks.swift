@@ -17,7 +17,9 @@ struct ComponentServiceLinks {
               let key = approval?.stringValue, UUID(uuidString: key) != nil,
               action.fieldID == action.text("operation"),
               let op = client.nativeHostOperation(action, page: binding),
-              let links = ServiceLinks(operation: op, result: result) else { return nil }
+              let connector = client.bindings.first(where: { $0["id"] == binding["connector"] }),
+              let links = ServiceLinks(operation: op, result: result, resources: connector.strings("resources"))
+        else { return nil }
         self.links = links
         self.approval = key
         let epoch = client.epoch, project = client.chatProject
@@ -40,7 +42,7 @@ struct ComponentServiceLinks {
 
     func destination(column: String, item: ComponentJSON, index: Int) -> ComponentDestination? {
         switch links.source {
-        case .zoom, .canva, .googleOffice:
+        case .zoom, .canva, .googleOffice, .googleCalendar, .toggl:
             guard column == "link", links.destinations.indices.contains(index) else { return nil }
             return links.destinations[index]
         case .sec:
@@ -87,10 +89,22 @@ struct ServiceLinkButton: View {
 
     private var label: String {
         switch context.links.source {
+        case .googleCalendar: L10n.text("Open event in Google Calendar…")
+        case .toggl: L10n.text("Go to my Toggl timer…")
         case .zoom: L10n.text("Open Zoom meeting…")
         case .canva: L10n.text("Open in Canva…")
         case .googleOffice: L10n.text("Open selected Google file…")
         case .sec, .worldBank, .books: target.url.absoluteString
+        }
+    }
+
+    private var notice: String {
+        switch context.links.source {
+        case .toggl:
+            L10n.text("This opens the timer for the account signed in to Toggl in your browser. Check that account before making changes.")
+        case .googleCalendar:
+            L10n.text("Check the account signed in to your browser before viewing this calendar event.")
+        default: L10n.text("The site may track your visit.")
         }
     }
 
@@ -113,7 +127,7 @@ struct ServiceLinkButton: View {
             Button(L10n.text("Cancel"), role: .cancel) {}
             Button(L10n.text("Open in Browser"), action: confirm)
         } message: {
-            Text(verbatim: target.url.absoluteString + "\n" + L10n.text("The site may track your visit."))
+            Text(verbatim: target.url.absoluteString + "\n" + notice)
         }
         .onDisappear { reviewing = false; opening?.cancel() }
     }

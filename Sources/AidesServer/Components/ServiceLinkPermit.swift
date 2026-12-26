@@ -21,7 +21,9 @@ extension ServerState {
               row["binding"] == .id(display.bindingID), row["operation"] == display.operation["id"],
               row["chatGesture"] == nil, row["pageGrant"] != nil, row["page"]?.uuid != nil,
               let origin = row["device"]?.uuid, let actor = row["approver"]?.uuid,
-              let links = ServiceLinks(operation: display.operation, result: result),
+              let settings = components.settings[display.bindingID],
+              let links = ServiceLinks(operation: display.operation, result: result,
+                                       resources: AppleSourceGrant.ordinaryResources(settings)),
               links.matches(resource: display.resource),
               display.valid(in: self), until > .now,
               (try? requirePairedDevice(origin)) != nil, (try? requirePairedDevice(actor)) != nil

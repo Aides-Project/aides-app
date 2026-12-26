@@ -3,9 +3,10 @@ import Foundation
 /// Derived twice, once from the host adapter's actual reply and once by the
 /// native page. Never interpret a package field, title or markdown as a URL.
 package struct ServiceLinks: Sendable {
-    package enum Source: Sendable { case zoom, sec, worldBank, canva, books, googleOffice }
+    package enum Source: Sendable { case zoom, sec, worldBank, canva, books, googleOffice, googleCalendar, toggl }
     package let source: Source
     package let destinations: [ComponentDestination]
+    private var selectedResource: String?
 
     /// Private URLs are consumed by native controls before a page's editor,
     /// field expressions, selection or clipboard can see the result.
@@ -15,13 +16,13 @@ package struct ServiceLinks: Sendable {
         else { return false }
         switch execution["profile"]?["id"]?.stringValue {
         case "zoom": return id == "join"
-        case "googledocs", "googlesheets", "googleslides": return id == "open"
+        case "googledocs", "googlesheets", "googleslides", "googlecalendar", "toggl": return id == "open"
         case "canva": return ["inspect", "generate", "copy", "commit", "create"].contains(id)
         default: return false
         }
     }
 
-    package init?(operation: ComponentJSON, result: ComponentJSON) {
+    package init?(operation: ComponentJSON, result: ComponentJSON, resources: [String] = []) {
         guard let id = operation["id"]?.stringValue,
               let execution = operation["execution"], execution["adapter"] == .string("host"),
               execution["version"]?.intValue == 1, execution["capability"] == .string("service"),
@@ -29,6 +30,20 @@ package struct ServiceLinks: Sendable {
               let action = execution["action"]?.stringValue else { return nil }
         let raw: [String]
         switch (profile, id, action) {
+        case ("googlecalendar", "open", "read"), ("toggl", "open", "read"):
+            guard operation["connection"] == .string(profile), operation["availability"] == .array([.string("view")]),
+                  operation["resources"]?.arrayValue?.count == 1, resources.count == 1,
+                  let selection = resources.first, result.objectValue?.count == 2,
+                  let item = result["id"]?.stringValue, let link = result["link"]?.stringValue else { return nil }
+            if profile == "googlecalendar" {
+                guard Self.googleEvent(item, calendar: selection, link: link) else { return nil }
+                source = .googleCalendar
+            } else {
+                guard item == selection, Self.timerSelection(item), link == "https://track.toggl.com/timer" else { return nil }
+                source = .toggl
+            }
+            selectedResource = selection
+            raw = [link]
         case ("zoom", "join", "read"):
             guard result.objectValue?.count == 2, let number = result["id"]?.stringValue,
                   number.wholeMatch(of: /[1-9][0-9]{8,10}/) != nil else { return nil }
@@ -78,12 +93,32 @@ package struct ServiceLinks: Sendable {
 
     package func matches(resource: String?) -> Bool {
         switch source {
+        case .googleCalendar, .toggl:
+            // A missing request selector can only resolve to the one selected
+            // root verified above, as in HostRequest.hostSelector.
+            return resource == nil || resource == selectedResource
         case .zoom: return resource == "me"
         case .googleOffice:
             guard let resource, GoogleOfficeFile.valid(resource) else { return false }
             return destinations.first?.url.pathComponents.dropLast().last == resource
         default: return true
         }
+    }
+
+    private static func googleEvent(_ event: String, calendar: String, link: String) -> Bool {
+        guard event.wholeMatch(of: /[A-Za-z0-9_-]{1,512}/) != nil, calendar.utf8.count <= 256,
+              calendar.wholeMatch(of: /[a-zA-Z0-9._+#'-]+@[a-zA-Z0-9._-]+/) != nil else { return false }
+        let eid = Data((event + " " + calendar).utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return link == "https://www.google.com/calendar/event?eid=" + eid ||
+            link == "https://calendar.google.com/calendar/event?eid=" + eid
+    }
+
+    private static func timerSelection(_ item: String) -> Bool {
+        guard let pair = item.wholeMatch(of: /([1-9][0-9]{0,15})-(0|[1-9][0-9]{0,15})/),
+              let workspace = Int(pair.1), let project = Int(pair.2) else { return false }
+        return max(workspace, project) <= 9_007_199_254_740_991
     }
 
     private static func book(_ item: ComponentJSON, openLibrary: Bool) -> String? {
