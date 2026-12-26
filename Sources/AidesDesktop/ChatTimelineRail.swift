@@ -126,7 +126,6 @@ struct ChatTimelineRail: View {
     let scrub: (CGFloat) -> Void
     let toggleBookmark: (UUID) -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.desktopTypography) private var typography
     @Environment(\.chatTimelineWindowHeight) private var windowHeight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -241,7 +240,8 @@ struct ChatTimelineRail: View {
         .overlay {
             ZStack {
                 ChatTimelineTicks(scale: scale, range: first...last, offset: offset,
-                                  visible: visibleTicks, bookmarks: bookmarkedTicks, marker: palette.focus)
+                                  visible: visibleTicks, bookmarks: bookmarkedTicks, marker: palette.focus,
+                                  ink: palette.text.color)
                     .equatable()
                 if let focus {
                     ChatTimelineFocus(scale: scale, offset: offset, focus: focus, visible: visibleTicks)
@@ -365,7 +365,7 @@ struct ChatTimelineRail: View {
                     toggleBookmark(message.id)
                 } label: {
                     Image(systemName: saved ? "bookmark.fill" : "bookmark")
-                        .foregroundStyle(saved ? palette.focus : Color.secondary)
+                        .foregroundStyle(saved ? palette.focus : palette.secondary.color)
                         .frame(width: 26, height: 24)
                 }
                 .buttonStyle(.plain)
@@ -388,12 +388,12 @@ struct ChatTimelineRail: View {
         .padding(10)
         .background {
             RoundedRectangle(cornerRadius: 12)
-                .fill(DesktopSurface.content(in: colorScheme))
+                .fill(palette.surface.color)
                 .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
         }
         .overlay {
             RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(.quaternary)
+                .strokeBorder(palette.edge.color)
                 .allowsHitTesting(false)
         }
     }
@@ -406,6 +406,7 @@ private struct ChatTimelineTicks: View, Equatable {
     let visible: Set<Int>
     let bookmarks: Set<Int>
     let marker: Color
+    let ink: Color
 
     var body: some View {
         Canvas { context, _ in
@@ -424,14 +425,15 @@ private struct ChatTimelineTicks: View, Equatable {
                     saved.addEllipse(in: CGRect(x: 35, y: y - 1.5, width: 3, height: 3))
                 }
             }
-            context.fill(regular, with: .color(.primary.opacity(0.25)))
-            context.fill(inView, with: .color(.primary.opacity(0.58)))
+            context.fill(regular, with: .color(ink.opacity(0.25)))
+            context.fill(inView, with: .color(ink.opacity(0.58)))
             context.fill(saved, with: .color(marker))
         }
     }
 }
 
 private struct ChatTimelineFocus: View {
+    @Environment(\.desktopPalette) private var palette
     let scale: ChatTimelineScale
     let offset: CGFloat
     let focus: Int
@@ -455,7 +457,7 @@ private struct ChatTimelineFocus: View {
                 let x: CGFloat = distance == 0 ? 10 : 17
                 let bar = CGRect(x: x, y: y - thickness / 2, width: width - (x - 10), height: thickness)
                 let opacity = distance == 0 ? 1.0 : visible.contains(tick) ? 0.58 : 0.25
-                context.fill(Path(bar), with: .color(.primary.opacity(opacity)))
+                context.fill(Path(bar), with: .color(palette.text.color.opacity(opacity)))
             }
         }
     }

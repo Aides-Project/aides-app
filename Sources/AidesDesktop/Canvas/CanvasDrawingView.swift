@@ -49,6 +49,7 @@ final class CanvasDrawingController {
 }
 
 struct CanvasDrawingView: View {
+    @Environment(\.desktopPalette) private var palette
     let drawing: ComponentJSON
     let paused: Bool
     let controller: CanvasDrawingController
@@ -75,7 +76,7 @@ struct CanvasDrawingView: View {
                 .aspectRatio(renderer.size, contentMode: .fit)
                 .frame(maxHeight: 520)
                 .clipShape(.rect(cornerRadius: 6))
-                .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.separator).allowsHitTesting(false) }
+                .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(palette.edge.color).allowsHitTesting(false) }
                 ViewThatFits(in: .horizontal) {
                     HStack { timeline(renderer); Spacer(minLength: 6); zoomControls }.fixedSize()
                     VStack { timeline(renderer); zoomControls }

@@ -117,6 +117,7 @@ struct ChatGalleryBlock: View {
 }
 
 private struct ChatGallerySlide: View {
+    @Environment(\.desktopPalette) private var palette
     let context: ChatBlockContext
     @ViewState private var image: ChatGalleryImage?
     @ViewState private var zoom: CGFloat?
@@ -140,7 +141,7 @@ private struct ChatGallerySlide: View {
                 }
             }
             .frame(height: context.isExpanded ? 460 : 220)
-            .background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 10))
+            .background(palette.shade.color, in: .rect(cornerRadius: 10))
             .clipShape(.rect(cornerRadius: 10))
             HStack(spacing: 6) {
                 Text(verbatim: context.block.fallback)

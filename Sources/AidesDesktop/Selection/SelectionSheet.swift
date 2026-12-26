@@ -2,6 +2,7 @@ import AidesCore
 import SwiftUI
 
 struct SelectionSheet: View {
+    @Environment(\.desktopPalette) private var palette
     let request: SelectionRequest
     @Environment(\.dismiss) private var dismiss
     @ViewState private var destination: SelectionDestination?
@@ -103,7 +104,7 @@ struct SelectionSheet: View {
         Text(verbatim:request.excerpt.text).desktopContentFont()
             .fixedSize(horizontal:false,vertical:true)
             .frame(maxWidth:.infinity,alignment:.leading).padding(10)
-            .background(.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:8))
+            .background(palette.shade.color,in:RoundedRectangle(cornerRadius:8))
     }
 
     @ViewBuilder private var definition: some View {

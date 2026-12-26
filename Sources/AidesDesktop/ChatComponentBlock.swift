@@ -92,6 +92,7 @@ private struct PrivateCardList: View {
 }
 
 private struct ChatComponentResult: View {
+    @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
     let task: UUID
     let locator: UUID
@@ -129,8 +130,8 @@ private struct ChatComponentResult: View {
         }
         .desktopUIFont(.body)
         .padding(13).frame(maxWidth:.infinity,alignment:.leading)
-        .background(.primary.opacity(0.035),in:.rect(cornerRadius:12))
-        .overlay { RoundedRectangle(cornerRadius:12).strokeBorder(.quaternary) }
+        .background(palette.shade.color,in:.rect(cornerRadius:12))
+        .overlay { RoundedRectangle(cornerRadius:12).strokeBorder(palette.edge.color) }
         .privacySensitive()
         .accessibilityElement(children:.contain)
         .accessibilityIdentifier("chat-component-result")

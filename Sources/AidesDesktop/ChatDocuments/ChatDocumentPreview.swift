@@ -14,6 +14,7 @@ final class DocumentBookmark {
 /// Read-only projections. No automatic links, selection menu, execution,
 /// web view or system document opener (including for linked Office objects).
 struct ChatDocumentPreview: View {
+    @Environment(\.desktopPalette) private var palette
     let document: ChatDocument
 
     let bookmark: DocumentBookmark
@@ -152,7 +153,7 @@ struct ChatDocumentPreview: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(width: 140, alignment: .leading)
                                 .padding(6)
-                                .background(.primary.opacity(row == 0 ? 0.09 : 0.04))
+                                .background(row == 0 ? palette.hover.background : palette.shade.color)
                         }
                     }
                 }

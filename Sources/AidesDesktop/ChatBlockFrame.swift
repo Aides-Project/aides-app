@@ -11,6 +11,7 @@ struct ChatOpenBlockKey: PreferenceKey {
 }
 
 struct ChatBlockFrame<Content: View>: View {
+    @Environment(\.desktopPalette) private var palette
     let context: ChatBlockContext
     let content: (ChatBlockContext) -> Content
 
@@ -43,9 +44,9 @@ struct ChatBlockFrame<Content: View>: View {
             }
             .buttonStyle(.plain)
             .onHover { hovered = $0 }
-            .background(.primary.opacity(hovered || buttonFocused ? 0.08 : 0), in: .rect(cornerRadius: 6))
+            .background(hovered || buttonFocused ? palette.hover.background : .clear, in: .rect(cornerRadius: 6))
             .keyboardShortcut(open ? KeyboardShortcut.cancelAction : nil)
-            .foregroundStyle(open || hovered || buttonFocused ? Color.primary : Color.secondary)
+            .foregroundStyle(open || hovered || buttonFocused ? palette.text.color : palette.secondary.color)
             .help(open ? L10n.text("Back to chat") : L10n.text("Expand result"))
             .focused($buttonFocused)
             .accessibilityFocused($readerFocused)

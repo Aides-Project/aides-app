@@ -143,7 +143,10 @@ struct ChatChartGraphic: View {
         let context = ChatChartContext(chart: data.chart, visibleIndices: indices,
                                        selection: .constant(nil), zoom: .constant(1),
                                        resetID: 0, isExpanded: true, chinese: chinese)
-        let palette = DesktopPalette(accent: scheme == .dark ? accent.dark : accent.light, dark: scheme == .dark)
+        var environment = EnvironmentValues()
+        environment.colorScheme = scheme
+        environment.desktopAccent = accent
+        let palette = environment.desktopPalette
         let graphic = ChatChartGraphic(data: data, context: context, hidden: hidden)
             .padding(32).frame(width: 960).background(palette.surface.color)
             .foregroundStyle(palette.text.color)

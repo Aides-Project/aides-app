@@ -28,6 +28,28 @@ struct ChatAppearanceTests {
         #expect(files[1].keepSnapshot == nil)
     }
 
+    @Test func standaloneDiagramAndChartExportsUseTheSelectedThemeSurface() throws {
+        let layout = MermaidLayout(try MermaidDiagram.parse("graph LR;A-->B-->C"))
+        let points = [ChatChart.Point(series: "x", x: 0, y: 0), ChatChart.Point(series: "x", x: 1, y: 1)]
+        let chart = try ChatChartData(chart: ChatChart(kind: .function, title: "x", sample: true, points: points),
+                                      sha256: "fixture")
+        for dark in [false, true] {
+            let scheme: ColorScheme = dark ? .dark : .light
+            let accent = DesktopAccent(theme: .study)
+            let paper = DesktopTheme.study.palette(dark: dark).surface
+            let diagram = try #require(MermaidGraphic.png(layout, scheme: scheme, accent: accent))
+            let plot = try #require(ChatChartGraphic.png(data: chart, hidden: [], chinese: false,
+                                                        typography: .init(), scheme: scheme, accent: accent))
+            for data in [diagram, plot] {
+                let bitmap = try #require(NSBitmapImageRep(data: data))
+                let pixel = try #require(bitmap.colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB))
+                #expect(abs(pixel.redComponent - paper.r) < 0.01)
+                #expect(abs(pixel.greenComponent - paper.g) < 0.01)
+                #expect(abs(pixel.blueComponent - paper.b) < 0.01)
+            }
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_COMPOSER_RENDER"] != nil))
     func composerRecolorsExistingAndNewTextWithoutInterruptingComposition() throws {
         _ = NSApplication.shared

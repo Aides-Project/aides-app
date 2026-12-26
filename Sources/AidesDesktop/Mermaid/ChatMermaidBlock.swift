@@ -25,6 +25,8 @@ struct ChatMermaidView: View {
     @Environment(\.desktopTypography) private var typography
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.desktopPalette) private var palette
+    @Environment(\.desktopAccent) private var accent
     @ViewState private var result: Result<MermaidLayout, MermaidDiagram.Failure>?
     @ViewState private var showSource = false
     @ViewState private var camera = MermaidCamera()
@@ -63,7 +65,7 @@ struct ChatMermaidView: View {
             }
         }
         .padding(10)
-        .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 12))
+        .background(palette.shade.color, in: .rect(cornerRadius: 12))
         .task(id: source) {
             cancel()
             result = nil
@@ -206,7 +208,9 @@ struct ChatMermaidView: View {
             guard panel === picker else { return }
             panel = nil
             guard response == .OK, let url = picker.url else { return }
-            guard parent.isVisible, choice.accepts(url), canExport(), let png = MermaidGraphic.png(layout, scheme: scheme) else { failed = true; return }
+            guard parent.isVisible, choice.accepts(url), canExport(),
+                  let png = MermaidGraphic.png(layout, scheme: scheme, accent: accent)
+            else { failed = true; return }
             do { try PlotExport.write(png, to: url) }
             catch { failed = true }
         }

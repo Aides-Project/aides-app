@@ -2,6 +2,7 @@ import AidesCore
 import SwiftUI
 
 struct ChatProjectEditReview: View {
+    @Environment(\.desktopPalette) private var palette
     let plan: ProjectEditPlan
     let device: String
     let undoable: Bool
@@ -81,14 +82,14 @@ struct ChatProjectEditReview: View {
         .sheet(item: $expanded) { item in
             if let diff = diffs[item.id] {
                 ProjectEditDifference(item: item, diff: diff)
-                    .background(Color(nsColor: .windowBackgroundColor))
+                    .background(palette.surface.color)
                     .managementSheetSize(ManagementLayout.preferred(presenter.window))
             }
         }
         .sheet(isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })) {
             if let confirming {
                 confirmation(confirming)
-                    .background(Color(nsColor: .windowBackgroundColor))
+                    .background(palette.surface.color)
                     .reviewSheetSize(width: 600, height: 500, presenter: presenter)
             }
         }

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// The only address used for retrieval is the host reference on this block.
 /// In older chats a filename alone remains a label, never a locator.
 struct ChatFileBlock: View {
+    @Environment(\.desktopPalette) private var palette
     let context: ChatBlockContext
     @ViewState private var loaded: Loaded?
     @ViewState private var preview = false
@@ -68,7 +69,7 @@ struct ChatFileBlock: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .desktopUIFont(.body)
             .padding(10)
-            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(palette.shade.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .privacySensitive()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat-file-card")
