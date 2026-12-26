@@ -128,14 +128,19 @@ extension ServerState {
     func canClarifyChartLocally(_ policy: DispatchPolicy) -> Bool {
         let plan = policy.plan
         let id = policy.claim.run.id
-        return plan.chartClarification != nil && plan.purpose == .reply && plan.presentationOffer == nil &&
-            !plan.trace.restricted && plan.trace.sources.isEmpty && plan.trace.omissions.isEmpty &&
-            plan.input.history.isEmpty && plan.input.attachments.isEmpty && plan.input.excerpts.isEmpty &&
-            plan.input.blocks.allSatisfy { $0.citation == DeviceTurn.citation && $0.kind == .progress } &&
-            !plan.dependencies.mail && !plan.dependencies.deviceOperation && plan.dependencies.uses.isEmpty &&
-            context.requests[id]?.selection == nil && context.requests[id]?.projectWork == nil &&
-            context.mail[id] == nil && pendingChatAttachments?[id] == nil &&
-            !context.calls.values.contains { $0.attemptID == policy.claim.owner.attemptID } &&
+        guard plan.chartClarification != nil, plan.purpose == .reply, plan.presentationOffer == nil,
+              !plan.trace.restricted, plan.trace.sources.isEmpty, plan.coverage.missing == 0,
+              plan.input.history.isEmpty, plan.input.attachments.isEmpty, plan.input.excerpts.isEmpty,
+              plan.input.blocks.allSatisfy({ $0.citation == DeviceTurn.citation && $0.kind == .progress }),
+              !plan.dependencies.mail, !plan.dependencies.deviceOperation, plan.dependencies.uses.isEmpty
+        else { return false }
+        // A withheld local preference also records an omission. Check the
+        // actual first message rather than inferring lost history from it.
+        guard let chat = app.chats.first(where: { $0.id == policy.claim.chatID }),
+              chat.messages.first?.id == policy.claim.origin,
+              context.requests[id]?.selection == nil, context.requests[id]?.projectWork == nil,
+              context.mail[id] == nil, pendingChatAttachments?[id] == nil else { return false }
+        return !context.calls.values.contains { $0.attemptID == policy.claim.owner.attemptID } &&
             !components.receipts.values.contains { $0["task"]?.uuid == id }
     }
 
