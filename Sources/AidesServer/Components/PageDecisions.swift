@@ -111,6 +111,7 @@ extension ServerState {
             offerComparisonExport(result, id: id, display: serviceView)
             if let origin = components.receipts[id]?["device"], origin == components.receipts[id]?["approver"] {
                 offerServiceLinks(result, id: id, display: serviceView, until: serviceView.grant.expiresAt)
+                offerMetImage(result, id: id, display: serviceView, until: serviceView.grant.expiresAt)
             }
         }
         guard let row = components.receipts[id], row["status"] == .string("ok"),
@@ -148,6 +149,7 @@ extension AidesService {
             else { return .object(["status":status]) }
             if let display = result.serviceView {
                 state.offerServiceLinks(result.data, id: key, display: display, until: result.expires)
+                state.offerMetImage(result.data, id: key, display: display, until: result.expires)
             }
             return .object(["status":status,"data":result.data])
         }

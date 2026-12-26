@@ -332,6 +332,8 @@ extension OperationGateway {
             return try await dropboxChoices(p,device:device,service:service)
         case "googleDriveChoices":
             return try await googleDriveChoices(p,device:device,service:service)
+        case "metImage":
+            return try await metImage(p, device: device, service: service)
         case "appleSelect", "applePoll", "appleCancel", "appleGrants":
             return try await appleSelection(p, device: device, service: service)
         case "googleDrivePickerStart","googleDrivePickerFinish","googleDrivePickerCancel",
