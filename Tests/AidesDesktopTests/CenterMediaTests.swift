@@ -120,6 +120,48 @@ import Testing
 }
 
 @MainActor struct CenterMediaTests {
+    @Test(arguments: [false, true])
+    func packagedArtSurvivesPNGOnlyAndUnavailableMappings(modern: Bool) async throws {
+        let f = MediaFixture()
+        let loaded = await CenterSeed.load(locale: "en")
+        let seed = try #require(loaded)
+        f.index = seed.index
+        f.stamp = ISO8601DateFormatter().string(from: Date())
+        let entries = seed.index.items("entries").map { $0.updating("repository", .string("Aides-Project/comp-" + $0.fieldID)) }
+        guard !entries.isEmpty else { return } // All recommendations may be withdrawn.
+        let catalog = f.catalog.updating("entries", .array(entries)).updating("artworkVersion", modern ? .number(1) : nil)
+        let pipeline = ImagePipeline(store: ImageStore(directory: nil))
+        let media = CenterMedia(pipeline: pipeline)
+        await media.prepare(locale: "en")
+        await media.bind(client: f.client, catalog: catalog, locale: "en", scale: 1)
+        #expect(f.requests.isEmpty)
+        var visible = seed.index.items("topics").prefix(4).map { ($0.text("imageID"), "illustration") }
+        if let feature = seed.index.items("features").first { visible.append((feature.fieldID, "banner")) }
+        var cold = [ImageReference]()
+        for (id, kind) in visible where !id.isEmpty {
+            let entry = try #require(entries.first { $0.fieldID == id })
+            let file = try #require(media.references(for: entry, kind: kind, scale: 1).first)
+            let derived = seed.artwork?.file(png: file.original, kind: kind, scale: 1)
+            #expect(file.format == (derived == nil ? .png : .webp))
+            #expect(pipeline.peek(file, from: media) != nil)
+            cold.append(file)
+        }
+        await media.refresh() // Fixture rejects artworkIndex when advertised.
+        for file in cold {
+            #expect(pipeline.peek(file, from: media) != nil)
+            if file.format == .webp { #expect(await media.fetch(file) == nil) }
+        }
+        media.reset()
+        await media.load(client: f.client, catalog: catalog, locale: "en")
+        for file in cold {
+            let entry = entries.first { $0.fieldID == file.resource }
+            let next = try #require(media.references(for: entry, kind: file.kind, scale: 1).first)
+            #expect(next.scope != file.scope && next.cacheKey == file.cacheKey)
+            #expect(pipeline.peek(next, from: media) != nil)
+        }
+        #expect(f.requests.compactMap { $0["kind"]?.stringValue } == (modern ? ["index", "artworkIndex"] : ["index"]))
+    }
+
     @Test func legacyHostAndMismatchedEntriesDoNotRequestResources() async {
         let f = MediaFixture()
         await f.load(f.catalog.updating("centerVersion", nil))
@@ -390,6 +432,21 @@ import Testing
             "scale": .number(1), "width": .number(128), "height": .number(128), "sha256": .string(digest)])
         f.artwork = .object(["schemaVersion": .number(1), "entries": .array([webp]),
                              "center": .object(["en": .string(png), "zh": .string(png)])])
+        let mapping = try CenterArtworkIndex(#require(f.artwork))
+        func formats(_ bundled: [ComponentJSON]) async -> [ImageFormat] {
+            let seed = CenterSeed(index: f.index.updating("entries", .array(bundled)), artwork: mapping)
+            let projection = await CenterProjection.make(f.index, catalog: f.catalog, locale: "en",
+                artwork: nil, seed: seed, scope: UUID(), expiry: nil)
+            return projection?.candidates("calendar", kind: "illustration", scale: 1).map(\.format) ?? []
+        }
+        #expect(await formats([record]) == [.webp, .png, .png])
+        #expect(await formats([record, record]) == [.png, .png])
+        for key in ["id", "ownerID", "repositoryID", "commit", "digest", "version", "minAidesVersion"] {
+            #expect(await formats([record.updating(key, .string("changed"))]) == [.png, .png])
+        }
+        let different = file.updating("bytes", .number(1))
+        let stale = record.updating("assets", .object(["illustration": .array([different])]))
+        #expect(await formats([stale]) == [.png, .png])
         await f.load()
         #expect(f.requests.count == 1)
         #expect(f.media.references(for: f.signed, kind: "illustration", scale: 1).allSatisfy { $0.format == .png })

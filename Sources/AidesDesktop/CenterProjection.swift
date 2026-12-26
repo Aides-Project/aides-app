@@ -9,7 +9,7 @@ struct CenterProjection: Sendable {
     let files: [String: [ImageReference]]
 
     @concurrent static func make(_ content: ComponentJSON, catalog: ComponentJSON, locale: String,
-                                 artwork: CenterArtworkIndex?, scope: UUID, expiry: Date?) async -> Self? {
+                                 artwork: CenterArtworkIndex?, seed: CenterSeed?, scope: UUID, expiry: Date?) async -> Self? {
         guard content["schemaVersion"]?.intValue == 1, content.text("locale") == locale,
               let list = content["entries"]?.arrayValue else { return nil }
         let official = Dictionary(grouping: catalog.items("entries"), by: \.fieldID)
@@ -33,10 +33,16 @@ struct CenterProjection: Sendable {
         }
         let index = content.updating("entries", .array(matched)).updating("daily", .array(daily))
             .updating("features", .array(features)).updating("topics", .array(topics))
+        let remote = catalog["artworkVersion"]?.intValue == 1 ? artwork : nil
+        // Packaged derivatives are local candidates even on PNG-only hosts.
+        // Rejoin on each projection, including a fresh or cached host index.
+        let bundled = Dictionary(grouping: seed?.index.items("entries") ?? [], by: \.fieldID)
         var files = [String: [ImageReference]]()
         for record in matched {
             guard !Task.isCancelled else { return nil }
             let id = record.fieldID
+            let local = bundled[id]?.count == 1 ? bundled[id]?.first : nil
+            let assets = local.flatMap { CenterMedia.matches($0, entry: record) ? $0["assets"] : nil }
             for kind in CenterArtwork.artwork.keys {
                 guard let rows = record["assets"]?[kind]?.arrayValue, rows.count <= 2 else { continue }
                 for row in rows {
@@ -50,9 +56,12 @@ struct CenterProjection: Sendable {
                             files[id, default: []].append(file)
                         }
                     }
-                    if catalog["artworkVersion"]?.intValue == 1,
-                       let file = artwork?.file(png: png.digest, kind: kind, scale: png.scale),
-                       let bytes = file["bytes"]?.intValue {
+                    var derived = remote?.file(png: png.digest, kind: kind, scale: png.scale)
+                    if derived == nil, let originals = assets?[kind]?.arrayValue, originals.count <= 2,
+                       originals.filter({ $0["scale"] == row["scale"] }) == [row] {
+                        derived = seed?.artwork?.file(png: png.digest, kind: kind, scale: png.scale)
+                    }
+                    if let file = derived, let bytes = file["bytes"]?.intValue {
                         append(.webp, digest: file.text("sha256"), bytes: bytes)
                     }
                     append(.png, digest: png.digest, bytes: png.bytes)

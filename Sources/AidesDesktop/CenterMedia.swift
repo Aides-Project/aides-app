@@ -187,7 +187,7 @@ final class CenterMedia: ImageSource {
             let content = previous?.content ?? seed?.index
             if let content {
                 let current = await CenterProjection.make(content, catalog: catalog, locale: locale,
-                    artwork: previous == nil ? seed?.artwork : previous?.artwork, scope: session, expiry: expiry)
+                    artwork: previous?.artwork, seed: seed, scope: session, expiry: expiry)
                 guard id == binding, valid, !Task.isCancelled else { return }
                 if let current, !current.records.isEmpty, copy == nil {
                     publish(current)
@@ -282,7 +282,7 @@ final class CenterMedia: ImageSource {
         }
         guard token == session, valid, !Task.isCancelled,
               let next = await CenterProjection.make(content, catalog: catalog, locale: locale,
-                                                      artwork: artwork, scope: token, expiry: expiry),
+                                                      artwork: artwork, seed: seeds[locale], scope: token, expiry: expiry),
               token == session, valid, !Task.isCancelled else { return }
         // A missing local translation can arrive over the network. Replace an
         // existing layout, but never insert a late layout into a cold first visit.
@@ -439,7 +439,11 @@ final class CenterMedia: ImageSource {
             "scale": .number(Double(reference.scale)), "sha256": .string(reference.digest)
         ]
         if reference.format == .webp {
-            guard copy.location.modern else { return nil }
+            // Only a host-provided mapping may authorize a WebP transfer.
+            // Bundle hints may use verified local pixels but never extend the wire protocol.
+            guard copy.location.modern,
+                  let file = copy.artwork?.file(png: reference.original, kind: reference.kind, scale: reference.scale),
+                  file.text("sha256") == reference.digest, file["bytes"]?.intValue == reference.bytes else { return nil }
             payload["kind"] = .string("artworkAsset")
             payload["png"] = .string(reference.original)
         }
