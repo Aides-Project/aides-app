@@ -103,7 +103,7 @@ private struct RSSGroupPicker: View {
                 let groups = Dictionary(grouping: index.entries, by: \.group)
                 ForEach(groups.keys.sorted(), id: \.self) { name in
                     Text(verbatim: name.isEmpty ? L10n.text("Ungrouped feeds") : name)
-                        .desktopUIFont(.headline).foregroundStyle(.secondary)
+                        .desktopUIFont(.headline).foregroundStyle(DesktopSecondary())
                     ForEach(groups[name] ?? []) { entry in
                         Button {
                             guard selection == nil else { return }

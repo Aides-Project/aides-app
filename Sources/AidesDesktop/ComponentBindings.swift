@@ -34,10 +34,10 @@ struct ComponentEntrySettings: View {
                 .fixedSize(horizontal: false, vertical: true)
             if !entry.text("description").isEmpty {
                 Text(verbatim: item.componentCopy.message(kind + "." + entry.fieldID + ".description") ?? entry.text("description"))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             }
             if VercelBinding.previewOnly(item, kind: kind) {
-                Text(VercelAccess.purpose).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(VercelAccess.purpose).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(bound, id: \.fieldID) { binding in
@@ -54,13 +54,13 @@ struct ComponentEntrySettings: View {
                         }
                         if rows.isEmpty {
                             Text(ccText("No account connected for this source.", "此来源尚未连接账户。"))
-                                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         } else {
                             ForEach(rows, id: \.fieldID) { row in
                                 let status = client.accountStatus(row.fieldID).label(issue: client.credentialIssue(row.fieldID))
                                 Text(verbatim: [row.fieldName, String(row.fieldID.prefix(8)), status,
                                                 ccText("Not linked in this Area", "未绑定到当前领域")].joined(separator: " · "))
-                                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -109,11 +109,11 @@ struct ComponentEntrySettings: View {
             if let issue = client.accountIssue(for: binding) {
                 AccountAccessNotice(workspace: workspace, issue: issue)
             } else if !source.isEmpty {
-                Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
             }
             if bound.count > 1 {
-                Text(verbatim: String(binding.fieldID.prefix(8))).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(verbatim: String(binding.fieldID.prefix(8))).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             if let connector {
                 let enabled = Set(binding.strings("operations"))
@@ -658,7 +658,7 @@ struct ComponentBindingEditor: View {
                     VStack(alignment: .leading, spacing: 6) {
                         let area = workspace.state.areas.first { $0.id == client.area }?.name
                         Text(verbatim: [area, item.settingsLabel].compactMap { $0 }.joined(separator: " · "))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                         if let error { Text(verbatim: error).foregroundStyle(DesktopWarning()).textSelection(.enabled) }
                         if staleScope {
                             Text(L10n.text("The selection expired or changed. Review the resource and choose again."))
@@ -819,7 +819,7 @@ struct ComponentBindingEditor: View {
             if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
             if vercelRequest != nil || VercelBinding.previewOnly(item,kind:kind) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(VercelAccess.purpose).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    Text(VercelAccess.purpose).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         .fixedSize(horizontal:false,vertical:true)
                     if let vercelIssue {
                         Text(vercelIssue).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
@@ -878,7 +878,7 @@ struct ComponentBindingEditor: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(verbatim: standard.origin + " · " + standard.entry).desktopUIFont(.callout).textSelection(.enabled)
                         Text(L10n.text("Only the selected account’s read operation is available in this view."))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary)
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     }
                 }
                 if notion, let selectedAccount {
@@ -893,7 +893,7 @@ struct ComponentBindingEditor: View {
                         Text(ExternalServiceState.offline.message).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     } else {
                         Text(L10n.text("Choose an active Google Drive connection for this Area."))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary)
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     }
                 } else if let storage {
                     ComponentStorageResources(profile:storage,account:selectedAccount,draft:$draft,files:$fileChoices,
@@ -902,7 +902,7 @@ struct ComponentBindingEditor: View {
                 if mail != nil || oauthMail != nil || gmail {
                     if let mail { Text(mail.title).desktopUIFont(.headline) }
                     Text(L10n.text("Changing accounts clears operation, file and cloud approval choices for this binding."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
                 if vercel {
                     if vercelGrant != nil && selectedAccount == nil {
@@ -919,7 +919,7 @@ struct ComponentBindingEditor: View {
                         Text(L10n.text("No eligible connection. Check this component’s access in Settings → Accounts.")).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     } else if selectedAccount != nil {
                         Text(L10n.text("Changing accounts clears resource and permission choices for this source."))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary)
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     }
                 } else if !gitHub && storage != .googledrive && standard == nil && invalidAccountSelection && (selectedAccount == nil || storage?.acceptsResources(draft.value.strings("resources")) != false) {
                     Text(L10n.text("Select the matching account and turn off operations outside its permissions."))
@@ -951,14 +951,14 @@ struct ComponentBindingEditor: View {
                     if officeOutput, storageRoles == ["output"] {
                         Text(ccText("To export a copy, choose an output folder and enable export. After setup, allow storage under Source data use.",
                                     "如需导出副本，请选择输出文件夹并启用导出。设置完成后，在来源数据用途里允许保存副本。"))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
                     }
                     if serviceResources?.profile == "immich", storageRoles?.isEmpty == false {
                         Text(L10n.text("For uploads, allow reading the source and listing its folder. For downloads, choose an output folder and allow listing. Each download creates a new JPEG."))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
                     } else if storageRoles == ["source"], serviceResources?.uploadSource == true {
                         Text(L10n.text("Allow reading for a selected file. For a folder, also allow listing. Review each upload separately."))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
                     }
                     ComponentFilePicker(workspace:workspace, binding:fileBinding, metricOnly:metricOnly,
                                         current: storage == .googledrive && checkedDriveItem == nil ? .object([:]) :
@@ -1029,7 +1029,7 @@ struct ComponentBindingEditor: View {
                                        "保存后打开列表查找标识，再回到这里授权该资源的报表。")
                             }
                             Text(guidance)
-                                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -1107,7 +1107,7 @@ struct ComponentBindingEditor: View {
             if gitHub {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L10n.text("To list pull requests, allow both list and page reads. To inspect details, allow inspection and either checks or comments. Posting requires separate approval."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
                     if gitHubApp && invalidAccountSelection {
                         Text(L10n.text("Select an accessible repository and review its allowed operations."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
@@ -1116,23 +1116,23 @@ struct ComponentBindingEditor: View {
             }
             if driveAgent {
                 Text(L10n.text("Allow search first. Select this source explicitly for each local task. Cloud models cannot access these files."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             }
             if gmailView {
                 Text(verbatim:MailConsent.gmail.notice)
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             }
             if gmailAgent {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim:MailConsent.gmailagent.notice)
-                        .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
                     Text(L10n.text("Enable each Gmail action separately. Sending uses a draft from this task. Replies and forwards also require the original message from this task."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
                 }
             }
             if allowed != nil && !MailWidgetCounter.offered(by:connector,provider:entry.fieldID).isEmpty {
                 Text(L10n.text("Select background refresh and each count separately. Add a schedule in Automations, then bind each widget to this connector."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             let operations = connector.items("operations").filter {
                 !vercel || allowed?.contains($0.fieldID) == true || draft.value.strings("operations").contains($0.fieldID)

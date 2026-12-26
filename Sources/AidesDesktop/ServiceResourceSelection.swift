@@ -347,14 +347,14 @@ struct ServiceResourceEditor: View {
                         .accessibilityHint(Text(verbatim:tenant))
                 }
             }
-            Text(verbatim:service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:service.help).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true)
         } else if service.profile == "immich" {
             DesktopEditableField(L10n.text("Immich user and album IDs"), text: Binding(
                 get: { selection.joined(separator: ", ") }, set: { update([$0]) }
             ), kind: .multiline, lines: 2...5, onRevert: revertResources)
             .accessibilityIdentifier("immich-album")
-            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         } else if service.uploadSource {
             let paperless = service.profile == "paperless"
@@ -363,32 +363,32 @@ struct ServiceResourceEditor: View {
                 get: { selection.joined(separator: ", ") }, set: { update([$0]) }
             ), onRevert: revertResources)
             .accessibilityIdentifier(paperless ? "paperless-tag" : "wordpress-user")
-            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         } else if let fixed = service.fixed {
             Toggle(isOn:Binding(get:{ selection == [fixed] },set:{ update($0 ? [fixed] : []) })) {
                 Text(fixed == "library" ? L10n.text("Use this account’s library") : L10n.text("Use this service with the selected account"))
-                Text(verbatim:fixed).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(verbatim:fixed).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }.toggleStyle(.switch)
         } else if service.singleResource && !service.isAirtable {
             DesktopEditableField(ccText("Resource identifier", "资源标识"), text: Binding(
                 get: { selection.joined(separator: " ") }, set: { update($0.isEmpty ? [] : [$0]) }
             ), onRevert: revertResources)
             .accessibilityIdentifier("service-resource-" + service.entry)
-            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         } else if service.isAirtable {
             DesktopEditableField(L10n.text("Airtable view and fields"), text: Binding(
                 get: { selection.joined(separator: " ") }, set: { update($0.isEmpty ? [] : [$0]) }
             ), placeholder: "app…/tbl…/viw…/fld…", onRevert: revertResources)
-            Text(verbatim:service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:service.help).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true)
         } else {
             DesktopEditableField(L10n.text("Resource identifiers, one per line"), text: Binding(
                 get: { selection.joined(separator: "\n") },
                 set: { update($0.isEmpty ? [] : $0.components(separatedBy: "\n")) }
             ), kind: .multiline, lines: 2...6, onRevert: revertResources)
-            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         }
     }

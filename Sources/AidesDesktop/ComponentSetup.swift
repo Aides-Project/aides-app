@@ -192,7 +192,7 @@ struct ComponentSetupFlow: View {
                         Text(L10n.text("Choose an Area")).desktopUIFont(.title3, weight: .semibold)
                         Text(ccText("Choose where to use this component. Review actions and data before enabling it.",
                                     "选择使用此组件的领域，启用前可核对操作和数据。"))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         ForEach(workspace.state.areas.sorted { $0.sortOrder < $1.sortOrder }) { item in
                             Button { areaID = item.id } label: {
                                 HStack(spacing: 10) {

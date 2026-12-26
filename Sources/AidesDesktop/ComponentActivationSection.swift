@@ -5,7 +5,7 @@ struct LegacyActivationNotice: View {
     var body: some View {
         Text(ccText("Update the App Server to add and enable in one step. Manual setup is still available.",
                     "更新 App Server 后即可一次加入并启用。仍可使用手动设置。"))
-            .desktopUIFont(.callout).foregroundStyle(.secondary)
+            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
     }
 }
 
@@ -226,7 +226,7 @@ struct ComponentActivationSection: View {
         if item.serviceEntries.count > 1 {
             Text(ccText("Set up one source at a time. You can connect the others later. Turning off a source here affects only this Area.",
                         "可先设置一个来源，稍后再连接其他来源。在这里关闭来源只影响当前领域。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         if !effects.isEmpty {
             Text(verbatim: ccText("Requested actions", "请求的操作") + " · " + effects)
@@ -235,7 +235,7 @@ struct ComponentActivationSection: View {
         if rows.contains(where: { $0.text("history") == "legacy" && !$0.flag("unchanged") }) {
             Text(ccText("Recommended repairs are shown below. Review new permissions before saving.",
                         "下方列出推荐补齐项。请在保存前核对新增权限。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         ForEach(rows, id: \.activationKey) { row in
             rowSummary(row)
@@ -249,7 +249,7 @@ struct ComponentActivationSection: View {
         if needsSave {
             Text(ccText("This saves only the available features. Actions still require the original approvals. No automation or cloud sharing is started.",
                         "仅保存可用功能。执行操作仍需原有审批，不会启动自动化或开启云端共享。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if !pinned {
                 Button(action) { confirm(review) }
                     .buttonStyle(.desktopFlatProminent)
@@ -266,7 +266,7 @@ struct ComponentActivationSection: View {
             Text(verbatim: name + " · " + ComponentActivationCopy.status(row))
             if let binding = client.bindings.first(where: { $0["id"] == row["binding"] }) {
                 let detail = client.bindingSource(binding, workspace: workspace)
-                if !detail.isEmpty { Text(verbatim: detail).desktopUIFont(.callout).foregroundStyle(.secondary) }
+                if !detail.isEmpty { Text(verbatim: detail).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()) }
                 let prior = Set(binding.strings("operations"))
                 let current = Set(row.strings("operations"))
                 if row.text("kind") == "connector", row.text("status") == "ready" || row.flag("shouldDisable") {
@@ -278,15 +278,15 @@ struct ComponentActivationSection: View {
             }
             if !row.items("pendingOperations").isEmpty {
                 Text(verbatim: ccText("Pending connection", "待连接") + " · " + ComponentActivationCopy.reason(row.text("reason")))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             let unavailable = ComponentActivationCopy.unavailable(row, item: item)
             if !unavailable.isEmpty {
-                Text(verbatim: unavailable).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(verbatim: unavailable).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if !row.strings("limited").isEmpty {
                 Text(verbatim: ccText("Unavailable actions", "不可用操作") + " · " + row.strings("limited").joined(separator: ", "))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             ForEach(row.items("resources"), id: \.activationResourceKey) { resource in
                 resourcePicker(row, resource: resource)
@@ -323,7 +323,7 @@ struct ComponentActivationSection: View {
             } else {
                 Text(ccText("To turn this source back on, edit its binding under Connectors.",
                             "如需重新开启，请在下方「连接器」中编辑此来源的绑定。"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
         }
     }
@@ -333,7 +333,7 @@ struct ComponentActivationSection: View {
             row.items("options").first { $0.fieldID == id }.map { item.componentCopy.resolve($0.fieldName) } ?? id
         }
         return Text(verbatim: prefix + " · " + names.joined(separator: ", "))
-            .desktopUIFont(.callout).foregroundStyle(.secondary)
+            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
     }
 
     @ViewBuilder private func sourceActions(_ row: ComponentJSON) -> some View {
@@ -386,11 +386,11 @@ struct ComponentActivationSection: View {
                     })).toggleStyle(.switch).disabled(!editable)
                     .accessibilityIdentifier("activation-" + row.activationKey + "-" + option.fieldID)
                 if let reason = option["reason"]?.stringValue {
-                    Text(ComponentActivationCopy.reason(reason)).desktopUIFont(.caption).foregroundStyle(.secondary)
+                    Text(ComponentActivationCopy.reason(reason)).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
                 if !option.strings("availability").isEmpty {
                     let callers = option.strings("availability").map { L10n.lookup($0 == "view" ? "Page" : $0.capitalized) }
-                    Text(verbatim: callers.joined(separator: " · ")).desktopUIFont(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: callers.joined(separator: " · ")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
             }
         } else if row.text("kind") != "connector" {
@@ -456,11 +456,11 @@ struct ComponentActivationSection: View {
         let selected = intent["datasets"]?[entry]?[slot]
         let change = resource.flag("create") ? ccText("New empty collection", "新建空集合") : ccText("Use", "使用")
         let access = resource.strings("permissions").contains("manage") ? ccText("Read and manage", "读取和管理") : ccText("Read only", "只读")
-        Text(verbatim: [change, resource.fieldName, access].joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
+        Text(verbatim: [change, resource.fieldName, access].joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         if resource.flag("ordinaryRecordLookup") {
             Text(ccText("The host can search ordinary records. Use depends on the selected model and this turn’s permissions.",
                         "主机可检索普通记录，使用范围取决于所选模型和本轮许可。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         if let projection = resource["fields"]?.objectValue {
             DisclosureGroup(L10n.text("Read-only fields")) {

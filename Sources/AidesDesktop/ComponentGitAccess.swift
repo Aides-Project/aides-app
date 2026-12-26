@@ -119,7 +119,7 @@ struct ComponentGitPicker: View {
                     Text(L10n.text("Enter a single name without a path.")).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 }
                 Text(L10n.text("Give this repository a short alias. Chat requires a local model. Staging and committing each require approval."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             }
         }
     }

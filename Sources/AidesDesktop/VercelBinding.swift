@@ -134,11 +134,11 @@ struct VercelResourcePicker: View {
             VStack(alignment: .leading, spacing: 6) {
                 field(\.domain, L10n.text("Exact domain (optional)"), "app.example.com")
                 Text(L10n.text("To check a domain, enter its lowercase name without a URL or wildcard, then allow the domain check below."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             }
         }
         Text(L10n.text("Changing the account or target clears your operation choices. The host checks access on every read."))
-            .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
         if let resource = target.resource {
             Text(verbatim:resource).desktopUIFont(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
         } else {

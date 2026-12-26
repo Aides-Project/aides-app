@@ -148,7 +148,7 @@ struct ComponentNotionResources: View {
                 }
             }
             Text(L10n.text("Changing the account or resource clears operation and cloud approval choices."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
     }
 

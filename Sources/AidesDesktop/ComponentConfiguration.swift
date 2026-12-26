@@ -19,7 +19,7 @@ struct ComponentConfiguration: View {
                             control(key, field)
                                 .accessibilityIdentifier("component-configuration-" + key)
                             if let help = field["description"]?.stringValue {
-                                Text(copy.resolve(help)).desktopUIFont(.callout).foregroundStyle(.secondary)
+                                Text(copy.resolve(help)).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -195,7 +195,7 @@ struct ComponentConfiguration: View {
                 DesktopEditableField(title, text: text, onRevert: { [old = value[key]] in
                     value = value.updating(key, old)
                 })
-            default: Text(title + " · " + L10n.text("Unavailable")).foregroundStyle(.secondary)
+            default: Text(title + " · " + L10n.text("Unavailable")).foregroundStyle(DesktopSecondary())
             }
         }
     }

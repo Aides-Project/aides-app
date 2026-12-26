@@ -97,7 +97,7 @@ struct VercelConsent: View {
             DesktopEditableField(L10n.text("Account name"), text: $draft.name)
             Text(L10n.text("Sign in at vercel.com. Vercel verifies your identity and lets the workspace host renew access. Choose a team and project separately in your Area."))
                 .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
-            Text(VercelAccess.purpose).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(VercelAccess.purpose).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true)
         }
         Label(VercelAccess.label(VercelAccess.required),systemImage:"checkmark")

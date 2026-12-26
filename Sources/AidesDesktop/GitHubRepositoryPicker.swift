@@ -215,7 +215,7 @@ struct GitHubRepositoryPicker: View {
                     let granted = Set(account.strings("scopes")).intersection(selection.raw.strings("scopes"))
                     Text(granted.isEmpty ? L10n.text("The account and installation have no permissions in common.") :
                             granted.sorted().map(GitHubPermissions.title).joined(separator:" · "))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
             }
         }

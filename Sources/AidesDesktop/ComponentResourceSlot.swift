@@ -68,7 +68,7 @@ struct ComponentResourceSlot: View {
                         set:{ set(defaults(selected,manage:$0)) })).toggleStyle(.switch)
                 }
                 if !manager {
-                    Text(L10n.text("Read-only fields")).desktopUIFont(.caption).foregroundStyle(.secondary)
+                    Text(L10n.text("Read-only fields")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     ForEach(spec.items("collections"),id:\.fieldID) { collection in
                         projection(collection,selected)
                     }

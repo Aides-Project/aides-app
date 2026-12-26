@@ -84,7 +84,7 @@ struct ComponentSystemPicker: View {
             .accessibilityIdentifier("system-monitor-device")
             if !available {
                 Text(L10n.text("Open Settings → Devices, select the Mac to monitor and allow system monitoring. Then select it here."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             }
         }
         VStack(alignment: .leading, spacing: 5) {
@@ -96,7 +96,7 @@ struct ComponentSystemPicker: View {
             .disabled(!available && draft.systemSelection?.cloud != true)
             .accessibilityIdentifier("system-monitor-cloud")
             Text(L10n.text("Cloud models can receive CPU, memory and startup disk usage only when you explicitly reference this connector in chat. Changing the device turns sharing off."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
         }
     }
 
