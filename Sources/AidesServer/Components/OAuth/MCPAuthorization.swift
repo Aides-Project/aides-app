@@ -37,6 +37,7 @@ struct MCPAuthorization: Sendable, Equatable {
     var token: String { pins.token }
     var revoke: String? { pins.revoke }
     var client: Client { pins.client }
+    var hasInstallerReview: Bool { pins.review != nil }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.pins == rhs.pins }
     func digest() throws -> String { try TaskBasis.fingerprint(pins) }

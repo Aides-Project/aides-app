@@ -27,7 +27,7 @@ extension OAuthProvider {
     /// Services with additional protocol or eligibility checks remain host
     /// adapters. A signed standard profile cannot override their identity.
     // Test-scoped registrations must not become process-wide defaults.
-    static var installed: [OAuthProvider] { builtins + [
+    static var installed: [OAuthProvider] { builtins + EcosystemOAuthReview.installed + MCPAuthorization.installed + [
         try? GitHubAppOAuth.profile(),
         try? GmailAgentOAuth.profile(GmailAgentReview.installed),
         try? GoogleDriveOAuth.profile(GoogleDriveOAuth.reviewed),
@@ -67,6 +67,8 @@ extension OAuthProvider {
 
     func requireCurrent(for account: HostAccount, in state: ServerState) throws {
         try account.validateOwner(in:state)
+        if let review = ecosystem { try review.requireCurrent(self,account:account,in:state) }
+        if let mcp { try mcp.requireCurrent(self,account:account,in:state) }
         if id == "cloudflare" || ComponentOAuthService(rawValue:id) != nil {
             guard account.method == "oauth", account.entry == id, account.declaration == declaration,
                   account.origin == origin else { throw ComponentAdapterError.denied }
