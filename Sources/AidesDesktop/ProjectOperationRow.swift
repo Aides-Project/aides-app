@@ -153,7 +153,11 @@ struct ProjectOperationRow: View {
     }
 
     @ViewBuilder private func entries(_ details: OperationDetails) -> some View {
-        if let row = details.componentReview, row.text("status") == "unknown" {
+        let pause = details.pauseRuleConfirmation { respond(details, approve: true) }
+        if let pause {
+            Text(verbatim: pause.title).desktopUIFont(.headline)
+            Text(verbatim: pause.summary).textSelection(.enabled)
+        } else if let row = details.componentReview, row.text("status") == "unknown" {
             Text(L10n.text("The component result is unknown. Verify it with the service before starting another request."))
             Text(verbatim: row.text("operationID")).desktopCodeFont().textSelection(.enabled)
         } else if let row = details.componentReview,
@@ -223,7 +227,7 @@ struct ProjectOperationRow: View {
         }
         if task.status == .waiting && !archived && details.componentReview?.text("status") != "unknown" {
             TimelineView(.periodic(from: .now, by: 1)) { tick in
-                controls(details, at: tick.date)
+                controls(details, at: tick.date, pause: pause)
             }
             .disabled(workspace.isWorking || workspace.isConnectionBusy)
         } else if task.status == .failed && !details.entries.isEmpty {
@@ -231,13 +235,28 @@ struct ProjectOperationRow: View {
         }
     }
 
-    @ViewBuilder private func controls(_ details: OperationDetails, at date: Date) -> some View {
+    @ViewBuilder private func controls(_ details: OperationDetails, at date: Date, pause: ComponentConfirmation?) -> some View {
         let control = details.control(at: date)
         switch control {
         case .review:
             HStack {
-                Button(L10n.text("Approve once")) { respond(details, approve: true) }
+                if let pause {
+                    Button(pause.button) {
+                        Task {
+                            do { try await pause.perform() }
+                            catch {
+                                guard opened == key, loaded?.key == key else { return }
+                                loaded?.details = nil
+                                loaded?.failure = L10n.error(error.localizedDescription)
+                            }
+                        }
+                    }
                     .buttonStyle(.desktopFlatProminent)
+                    .accessibilityIdentifier("review-pause-automation")
+                } else {
+                    Button(L10n.text("Approve once")) { respond(details, approve: true) }
+                        .buttonStyle(.desktopFlatProminent)
+                }
                 Button(L10n.text("Deny")) { respond(details, approve: false) }
             }
         case .resume, .verify:
@@ -261,5 +280,20 @@ struct ProjectOperationRow: View {
             await workspace.respondToOperation(task.id, details: details, approve: approve)
             refresh += 1
         }
+    }
+}
+
+extension OperationDetails {
+    /// Display the host-issued configuration change in place of the generic
+    /// tool review. The Pause button is the one decision, never a second edit.
+    func pauseRuleConfirmation(perform: @escaping @MainActor () async -> Void) -> ComponentConfirmation? {
+        guard let row = componentReview, let detail = row["review"],
+              detail["management"] == .string("pauseRule"),
+              let review = OperationReview(summary: row.text("summary"), detail: detail),
+              review.operation == "Pause automation", review.effects == ["update"],
+              review.arguments == "enabled = false", review.account.isEmpty,
+              review.resources.count == 1, let name = review.resources.first, !name.isEmpty else { return nil }
+        return .automation(name: name, detail: review.destination + " · " + L10n.text("Pause"),
+                           button: L10n.text("Pause"), perform: perform)
     }
 }
