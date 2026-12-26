@@ -10,11 +10,14 @@ extension DropboxDrive {
         guard r.caller == "view", ["upload","replace","download"].contains(operation),
               r.action == (operation == "replace" ? "update" : "create"),
               r.input["resource"] == .string(resource) else { throw ComponentAdapterError.denied }
+        try EcoN09.requirePurposes(r.purposeGrant, for: operation)
         return HostRequest(input:args,operation:r.operation,execution:r.execution,settings:r.settings,
             action:"create",capability:"file",caller:r.caller,profile:nil,binding:r.binding,device:r.device,
             id:r.id,target:r.target,directory:nil,host:r.host,store:r.store,selector:r.selector,
-            localModel:nil,conditional:nil,check: { try await session.check() },
-            credential:{ throw ComponentAdapterError.denied })
+            localModel:nil,conditional:nil,check: {
+                try await session.check()
+                try EcoN09.requirePurposes(r.purposeGrant, for: operation)
+            }, credential:{ throw ComponentAdapterError.denied }, purposeGrant:r.purposeGrant)
     }
 
     func sourceFile() async throws -> HostFile {
@@ -32,6 +35,8 @@ extension DropboxDrive {
     }
 
     func destination() async throws -> ComponentFilePin {
+        guard operation == "download" else { throw ComponentAdapterError.denied }
+        try await session.check()
         let request = try local(), scope = try await HostFiles.scope(request)
         let directory = try input.field("directory"), name = try DropboxItem.leaf(input.field("name"))
         try ComponentFilePin.validate(name)

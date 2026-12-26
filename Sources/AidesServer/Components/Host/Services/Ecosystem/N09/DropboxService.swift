@@ -2,12 +2,27 @@ import AidesCore
 import Foundation
 
 extension EcoN09: ServiceAdapter {
+    /// Dropbox files.content.read also permits an inline preview. Only a dedicated
+    /// download may stage a persistent copy on this host or through Files.
+    private static func purposes(for operation: String) -> Set<DataPurpose> {
+        switch operation {
+        case "download": [.display, .storage]
+        case "refresh": [.display, .storage, .automation]
+        default: [.display]
+        }
+    }
+
+    static func requirePurposes(_ grant: DataPurposeGrant?, for operation: String, now: Date = .now) throws {
+        guard let grant, grant.expiresAt > now, purposes(for: operation).isSubset(of: grant.allowed)
+        else { throw ComponentAdapterError.denied }
+    }
+
     private static func route(_ operation: String, _ keys: Set<String>, action: String = "read",
                               extra: Set<String> = []) -> ServiceRoute {
         .init(profile:"dropbox",operation:operation,action:action,origin:origin,endpoint:.official(origin),
               methods:["oauth"],scopes:metadata.union(extra),
               callers:action == "refresh" ? ["automation"] : operation == "recent" ? ["view","widget"] : ["view"],
-              inputs:keys.union(["resource"]),uses:action == "refresh" ? [.display,.storage,.automation] : [.display])
+              inputs:keys.union(["resource"]),uses:purposes(for: operation))
     }
 
     private static let selected: Set<String> = ["folder","id","version"]
@@ -88,9 +103,9 @@ struct DropboxDrive: Sendable {
               request.input["resource"] == .string(selector) ||
                 request.input["resource"] == nil && ["refresh","read"].contains(request.action),
               request.input["folder"] == nil || request.input["folder"]?.stringValue != nil,
-              let grant = request.purposeGrant, grant.expiresAt > .now, grant.allowed.contains(.display),
-              request.action != "refresh" || grant.allowed.isSuperset(of:[.storage,.automation])
+              request.operation["id"] == .string(session.route.operation)
         else { throw ComponentAdapterError.denied }
+        try EcoN09.requirePurposes(request.purposeGrant, for: session.route.operation)
         let root = try DropboxRoot(selector,subject:account.subject)
         _ = try root.chain(request.input["folder"]?.stringValue ?? "")
         let scope = try TaskBasis.fingerprint([account.id.uuidString,account.generation.uuidString,
