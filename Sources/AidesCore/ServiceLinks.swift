@@ -7,6 +7,19 @@ package struct ServiceLinks: Sendable {
     package let source: Source
     package let destinations: [ComponentDestination]
 
+    /// Private URLs are consumed by native controls before a page's editor,
+    /// field expressions, selection or clipboard can see the result.
+    package static func privateOutput(_ operation: ComponentJSON) -> Bool {
+        guard let execution = operation["execution"], execution["adapter"] == .string("host"),
+              execution["capability"] == .string("service"), let id = operation["id"]?.stringValue
+        else { return false }
+        switch execution["profile"]?["id"]?.stringValue {
+        case "zoom": return id == "join"
+        case "canva": return ["inspect", "generate", "copy", "commit", "create"].contains(id)
+        default: return false
+        }
+    }
+
     package init?(operation: ComponentJSON, result: ComponentJSON) {
         guard let id = operation["id"]?.stringValue,
               let execution = operation["execution"], execution["adapter"] == .string("host"),
@@ -40,11 +53,12 @@ package struct ServiceLinks: Sendable {
         case ("canva", "generate", "create"):
             guard let items = result["items"]?.arrayValue, items.count <= 32 else { return nil }
             source = .canva
-            raw = items.compactMap { $0["link"]?.stringValue }.filter { Self.canva($0, design: nil) }
+            raw = items.compactMap { $0["link"]?.stringValue }
+            guard raw.count == items.count, raw.allSatisfy({ Self.canva($0, design: nil) }) else { return nil }
         default: return nil
         }
         let links = raw.compactMap(ComponentDestination.init)
-        guard !links.isEmpty, links.count <= 64 else { return nil }
+        guard !links.isEmpty, links.count == raw.count, links.count <= 64 else { return nil }
         destinations = links
     }
 

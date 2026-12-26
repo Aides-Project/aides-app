@@ -12,6 +12,19 @@ struct EcoLinkPolicyTests {
         return ServiceLinks(operation: operation, result: result)?.destinations.map { $0.url.absoluteString } ?? []
     }
 
+    @Test func manualOnlyPolicyDoesNotBlockOrdinaryReads() {
+        func manual(_ profile: String, _ id: String) -> Bool {
+            ServiceLinks.privateOutput(.object(["id": .string(id), "execution": .object([
+                "adapter": .string("host"), "capability": .string("service"), "profile": .object(["id": .string(profile)])])]))
+        }
+        #expect(manual("zoom", "join"))
+        #expect(manual("canva", "inspect"))
+        #expect(!manual("zoom", "agenda"))
+        #expect(!manual("canva", "search"))
+        #expect(!manual("sec", "filings"))
+        #expect(!manual("worldbank", "compare"))
+    }
+
     @Test func zoomRequiresAnExactSecretFreeEntryAndMeetingMatch() {
         func join(_ url: String, _ id: String = "123456789") -> CJ {
             .object(["id": .string(id), "link": .string(url)])
@@ -42,7 +55,8 @@ struct EcoLinkPolicyTests {
         func row(_ url: String) -> CJ { .object(["id":.string(id), "link":.string(url)]) }
         #expect(links("canva", "inspect", row(direct)) == [direct])
         #expect(links("canva", "commit", row(short), action:"update") == [short])
-        #expect(links("canva", "generate", .object(["items":.array([row(short), row(direct)])]), action:"create") == [short])
+        #expect(links("canva", "generate", .object(["items":.array([row(short)])]), action:"create") == [short])
+        #expect(links("canva", "generate", .object(["items":.array([row(short), row(direct)])]), action:"create").isEmpty)
         #expect(links("canva", "export", row(direct), action:"create").isEmpty)
         for bad in [direct + "?key=x", short + "#id", short + "/..", direct.replacingOccurrences(of:id,with:"DEXAMPLE321")] {
             #expect(links("canva", "copy", row(bad), action:"create").isEmpty)
