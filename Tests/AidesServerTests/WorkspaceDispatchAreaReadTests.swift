@@ -40,7 +40,7 @@ struct WorkspaceDispatchAreaReadTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["desktop", "peer", "home", "sameArea", "noLookup", "revoke", "retry"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["desktop", "peer", "home", "sameArea", "noLookup", "revoke", "changedModel", "retry"])
     func crossAreaLookupAtTheTransportBoundary(_ mode: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -112,7 +112,14 @@ struct WorkspaceDispatchAreaReadTests {
         let modelHTTP = Model()
         let transport = ModelClient(exchange: { request in
             let (count, payload) = try await modelHTTP.receive(request, mode: mode)
-            if mode == "revoke" && count == 2 {
+            if mode == "changedModel" && count == 2 {
+                try await service.store.update { state in
+                    let index = try #require(state.app.models.firstIndex { $0.id == model.id })
+                    state.app.models[index] = ModelProfile(id: model.id, name: model.name, kind: model.kind,
+                        endpoint: model.endpoint, model: "other-receiver", hasCredential: true, connectionID: connection)
+                    state.revise()
+                }
+            } else if mode == "revoke" && count == 2 {
                 try await service.store.update { state in
                     try state.editMemory(.init(revision, .forget(used.id)), device: c.deviceID)
                 }
@@ -156,7 +163,7 @@ struct WorkspaceDispatchAreaReadTests {
         #expect(lookupBodies.count == (mode == "noLookup" ? 0 : 2))
         let leakedBeforeRead = bodies.prefix(2).contains { $0.contains("Lena") }
         #expect(!leakedBeforeRead)
-        if mode == "revoke" {
+        if mode == "revoke" || mode == "changedModel" {
             #expect(outcome == .waiting)
             #expect(bodies.count == 2 && final.app.chats[0].messages.count == 1)
             await #expect(throws: (any Error).self) { try await current.resumeTask(task, deviceID: peer) }
