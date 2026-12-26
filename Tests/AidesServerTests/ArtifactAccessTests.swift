@@ -38,19 +38,25 @@ struct ArtifactAccessTests {
                 .init(workspaceID: host ?? workspace, areaID: area ?? f.chat.areaID, chatID: f.chat.id,
                       messageID: owner ?? message, reference: .init(id: ref.id, revision: revision), purpose: purpose)
             }
-            func post(_ body: ArtifactAccess, _ token: String, negotiated: Bool = true) async throws -> Response {
+            func post(_ body: ArtifactAccess, _ token: String, negotiated: Bool = true,
+                      extra: String = "") async throws -> Response {
                 var headers = HTTPHeaders()
                 headers.bearerAuthorization = .init(token: token)
                 if negotiated {
                     headers.add(name: ChatPresentationProtocol.header, value: ChatPresentationProtocol.version)
                 }
+                let encoded = try JSONEncoder().encode(body)
+                let wire = Data(("{"+extra).utf8) + encoded.dropFirst()
                 let request = Request(application: app, method: .POST, url: "/api/v1/chat/artifacts",
-                                      headers: headers, collectedBody: ByteBuffer(bytes: try JSONEncoder().encode(body)),
+                                      headers: headers, collectedBody: ByteBuffer(bytes: wire),
                                       on: app.eventLoopGroup.next())
                 return try await app.responder.current.respond(to: request).get()
             }
             #expect(try await post(access(), Host.token()).status == .unauthorized)
             #expect(try await post(access(), author.token, negotiated: false).status == .forbidden)
+            for extra in [#""purpose":"export","#, #""path":"outside","#, #""deviceID":"unverified","#] {
+                #expect(try await post(access(), author.token, extra: extra).status == .badRequest)
+            }
             for attempt in [access(area: other.id), access(revision: 2), access(host: UUID()),
                             access(owner: UUID()), access(.edit)] {
                 #expect(try await post(attempt, viewer.token).status == .notFound)

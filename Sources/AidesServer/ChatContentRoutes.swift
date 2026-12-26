@@ -11,8 +11,14 @@ func registerChatContentRoutes(_ api: RoutesBuilder, service: AidesService) {
     registerCanvasSessionRoutes(api, service: service)
     chat.on(.POST, "artifacts", body: .collect(maxSize: "2kb")) { request in
         let device = try await service.authenticatedDevice(request)
-        let access = try decode(ArtifactAccess.self, request)
-        guard ChatProjection.enabled, access.purpose.allowsClientDownload else { throw Abort(.forbidden) }
+        guard ChatProjection.enabled else { throw Abort(.forbidden) }
+        guard let body = request.body.data, body.readableBytes <= 2048 else { throw Abort(.badRequest) }
+        let data = Data(body.readableBytesView)
+        guard let object = try? ComponentJSONDocument.decode(data, path: "artifact", maxDepth: 2,
+                                                             unsignedNumberKeys: ["revision"]),
+              let access = try? JSONDecoder().decode(ArtifactAccess.self, from: data),
+              (try? ComponentJSON.encoding(access)) == object else { throw Abort(.badRequest) }
+        guard access.purpose.allowsClientDownload else { throw Abort(.forbidden) }
         let download: ArtifactDownload
         do {
             download = try await service.authorizedArtifact(access, deviceID: device)
