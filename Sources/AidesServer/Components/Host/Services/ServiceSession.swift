@@ -75,8 +75,13 @@ struct ServiceSession: Sendable {
 
     func send(_ command: ServiceCommand, path: [String], query: [URLQueryItem] = [],
               headers: [String: String] = [:], limit: Int = 2_097_152,
-              trailingSlash: Bool = false) async throws -> ServiceResponse {
+              trailingSlash: Bool = false, wikipediaLanguage: String? = nil) async throws -> ServiceResponse {
         var endpoint = try endpoint()
+        if let language = wikipediaLanguage {
+            guard route.profile == "wikipedia", case .publicAPI = route.endpoint,
+                  request.input["language"] == .string(language) else { throw ComponentAdapterError.denied }
+            endpoint = try PublicCatalog.wikipedia(language, base: endpoint)
+        }
         if route.profile == "trakt" {
             guard case .official(TraktHTTP.api) = route.endpoint, route.origin == TraktHTTP.api,
                   try principal().method == "oauth", !trailingSlash else { throw ComponentAdapterError.denied }
@@ -126,12 +131,19 @@ struct ServiceSession: Sendable {
               (plan.body?.count ?? 0) <= ServiceTransport.maximum else { throw ComponentAdapterError.limit }
         let endpoint = try destinationEndpoint ?? endpoint()
         if case .publicAPI = route.endpoint {
-            let expected = try route.publicEndpoint(for: request.operation)
+            if PublicCatalog.hosts[endpoint.authority] != nil {
+                try route.requirePurposes(request.purposeGrant)
+            }
+            var expected = try route.publicEndpoint(for: request.operation)
+            if route.profile == "wikipedia" {
+                guard let language = request.input["language"]?.stringValue else { throw ComponentAdapterError.denied }
+                expected = try PublicCatalog.wikipedia(language, base: expected)
+            }
             guard account == nil, try expected.url() == endpoint.url() else { throw ComponentAdapterError.denied }
             try PublicServiceAPI.check(plan, endpoint: endpoint, url: url, limit: limit)
             try await check()
-            let result = try await transport.send(endpoint, url: url, method: "GET", headers: plan.headers,
-                                                  limit: limit, timeout: 15, beforeWrite: { try await check() })
+            let result = try await transport.send(endpoint, url: url, method: plan.method, headers: plan.headers,
+                                                  body: plan.body, limit: limit, timeout: 15, beforeWrite: { try await check() })
             try await check()
             return result
         }

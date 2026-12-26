@@ -21,9 +21,12 @@ enum PublicServiceAPI {
         "api.worldbank.org": "worldbank", "www.sec.gov": "sec", "data.sec.gov": "sec",
         "api.zotero.org": "zotero", "api.openalex.org": "openalex", "api.crossref.org": "crossref",
         "eutils.ncbi.nlm.nih.gov": "pubmed", "openlibrary.org": "openlibrary", "books.googleapis.com": "googlebooks"
-    ]
+    ].merging(PublicCatalog.hosts) { previous, _ in previous }
 
     static func check(_ plan: ServicePlan, endpoint: ServiceEndpoint, url: URL, limit: Int) throws {
+        if PublicCatalog.hosts[endpoint.authority] != nil {
+            return try PublicCatalog.check(plan, endpoint: endpoint, url: url, limit: limit)
+        }
         let denied = ComponentAdapterError.denied
         let parts = URLComponents(url: try endpoint.validate(url.absoluteString), resolvingAgainstBaseURL: false)
         let blocked = ["api_key", "apikey", "key", "access_token", "token", "_method", "method", "callback"]

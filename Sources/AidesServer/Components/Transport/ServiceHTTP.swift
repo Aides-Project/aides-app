@@ -93,6 +93,10 @@ extension ServiceTransport {
         guard WorkspaceMCPClient.reserves(host:endpoint.host) == (drivePermit != nil)
         else { throw ServiceTransportError.request }
         let checked = try endpoint.validate(url.absoluteString)
+        if PublicCatalog.hosts[endpoint.authority] != nil {
+            let plan = ServicePlan(method: method, headers: headers, body: body, mutating: false)
+            try PublicCatalog.check(plan, endpoint: endpoint, url: checked, limit: limit)
+        }
         let path = checked.path(percentEncoded: true)
         let uri = (path.isEmpty ? "/" : path) + (checked.query(percentEncoded: true).map { "?" + $0 } ?? "")
         let fields = try Self.fields(endpoint, url: checked, method: method, headers: headers, size: body?.count)
@@ -158,6 +162,15 @@ extension ServiceTransport {
             "range", "content-range", "prefer", "consistencylevel", "notion-version", "depth", "destination",
             "overwrite", "mcp-protocol-version", "mcp-session-id", "idempotency-key"
         ]
+        if let profile = PublicCatalog.hosts[endpoint.authority] {
+            guard endpoint.scheme == "https", !endpoint.privateNetwork else { throw ServiceTransportError.request }
+            if profile == "anilist" {
+                guard method == "POST", headers == AniListRead.headers, size != nil else { throw ServiceTransportError.request }
+            } else {
+                guard method == "GET", headers == PublicCatalog.headers, size == nil else { throw ServiceTransportError.request }
+                allowed.insert("user-agent")
+            }
+        }
         if endpoint.authority == "content.dropboxapi.com", method == "POST", !endpoint.privateNetwork,
            ["/2/files/download", "/2/files/upload"].contains(url.path) { allowed.insert("dropbox-api-arg") }
         allowed.insert("x-api-key") // Immich instance or USDA, injected only by the host.

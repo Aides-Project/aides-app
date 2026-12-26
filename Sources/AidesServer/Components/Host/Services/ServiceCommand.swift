@@ -17,6 +17,7 @@ enum ServiceCommand: Sendable {
     case paperlessUpload(name: String, mime: String, data: Data, tag: Int)
     case dropboxDownload(CJ), dropboxUpload(CJ, data: Data)
     case post(CJ), patch(CJ), put(Data), delete, mkcol
+    case aniListSearch(keyword: String, page: Int, perPage: Int), aniListMedia(id: Int)
     case googleBooksVolume
     case oneNoteCreate(title: String, text: String), oneNotePatch(target: String, text: String)
     case wordpressUpload(name: String, mime: String, data: Data, alt: String)
@@ -27,6 +28,17 @@ enum ServiceCommand: Sendable {
     func prepare(on endpoint: ServiceEndpoint, path: [String], action: String,
                  headers: [String: String], profile: String = "") throws -> ServicePlan {
         let denied = ComponentAdapterError.denied
+        if let catalog = PublicCatalog.hosts[endpoint.authority] {
+            guard profile == catalog, endpoint.scheme == "https", !endpoint.privateNetwork,
+                  action == "read", headers.isEmpty else { throw denied }
+            if catalog == "anilist" {
+                guard path.isEmpty, try endpoint.url().path.isEmpty else { throw denied }
+                return try AniListRead.plan(self)
+            }
+            guard case .get = self else { throw denied }
+            return ServicePlan(method: "GET", headers: PublicCatalog.headers, body: nil, mutating: false)
+        }
+        guard !PublicCatalog.hosts.values.contains(profile) else { throw denied }
         if profile == "immich" {
             guard endpoint.scheme == "https" else { throw denied }
             switch self {
@@ -95,6 +107,7 @@ enum ServiceCommand: Sendable {
             return try JSONEncoder().encode(value)
         }
         switch self {
+        case .aniListSearch, .aniListMedia: throw denied
         case .get: return try plan("GET")
         case .head: return try plan("HEAD")
         case .options: return try plan("OPTIONS")
