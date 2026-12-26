@@ -80,7 +80,9 @@ struct OfficialInstallSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 13) {
-                        CenterArt(entry: review?.entry, kind: "color", size: 32, fallback: review?.entry?.componentSymbol)
+                        CenterArt(entry: current ? review?.artworkEntry(in: client.catalog) : nil,
+                                  kind: "color", size: 32, fallback: review?.entry?.componentSymbol)
+                            .environment(\.componentArtworkPending, loading)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: heading).desktopUIFont(.title3, weight: .semibold).accessibilityAddTraits(.isHeader)
@@ -334,6 +336,26 @@ struct OfficialInstallSheet: View {
 }
 
 extension OfficialReview {
+    /// Presentation only. Keep the ticket, the install payload and confirmation
+    /// process independent from artwork availability and media timing.
+    func artworkEntry(in catalog: ComponentJSON?) -> ComponentJSON? {
+        guard let catalog, let entry, catalog["workspaceID"] == index["workspaceID"],
+              catalog["revision"]?.intValue == revision else { return nil }
+        if status == "installed" {
+            guard let receipt = index["selections"]?[entry.fieldID],
+                  verifiedInstallation(receipt, catalog: catalog) != nil else { return nil }
+        } else {
+            guard status == "installable" || status == "available", request?["catalogEntry"] == entry else { return nil }
+            if status == "available" {
+                let rows = catalog.items("installations").filter { $0["id"] == request?["installation"] }
+                guard rows.count == 1, let row = rows.first, row.isOfficial, !row.flag("invalid"),
+                      row["generation"] == request?["generation"],
+                      row["repositoryID"] == entry["repositoryID"] else { return nil }
+            }
+        }
+        return entry
+    }
+
     var actionLabel: String {
         switch status {
         case "repair": L10n.text("Repair")

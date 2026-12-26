@@ -19,6 +19,7 @@ struct ComponentSetupTarget: Identifiable, Equatable {
     let name: String
     let source: String
     let icon: String
+    let official: Bool
 
     init?(_ item: ComponentJSON, device: UUID?, reset: Int) {
         guard let device, item.canJoinArea, let manifest = item["manifest"],
@@ -31,6 +32,7 @@ struct ComponentSetupTarget: Identifiable, Equatable {
         name = item.componentCopy.message("component.name") ?? manifest.fieldName
         source = item.sourceLabel
         icon = item.componentSymbol
+        official = OfficialInstallRequest.installed(item) != nil
     }
 
     func matches(_ item: ComponentJSON) -> Bool {
@@ -63,6 +65,11 @@ struct ComponentSetupFlow: View {
 
     private var area: Area? { workspace.state.areas.first { $0.id == areaID } }
 
+    private var artworkEntry: ComponentJSON? {
+        guard target.official, target.valid(in: workspace) else { return nil }
+        return media?.entry(forInstallation: target.id.uuidString, generation: target.generation.uuidString)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
@@ -72,8 +79,7 @@ struct ComponentSetupFlow: View {
                         .accessibilityLabel(L10n.text("Choose an Area"))
                         .help(L10n.text("Choose an Area"))
                 }
-                CenterArt(entry: media?.entry(forInstallation: target.id.uuidString, generation: target.generation.uuidString),
-                          kind: "color", size: 24, fallback: target.icon)
+                CenterArt(entry: artworkEntry, kind: "color", size: 24, fallback: target.icon)
                 PageHeading(target.name, description: [area?.name, target.source].compactMap { $0 }.joined(separator: " · "))
             }.padding(20)
             Divider()

@@ -31,6 +31,16 @@ struct ComponentSetupTests {
         #expect(ComponentSetupTarget.resolve(receipt, in: candidates, device: nil, reset: 2) == nil)
     }
 
+    @Test func setupArtworkRequiresAnOfficialInstallation() throws {
+        let package = row(instance, generation).updating("source", .string("github"))
+            .updating("official", .bool(true)).updating("ownerID", .number(368857922))
+            .updating("repositoryID", .number(42))
+        let official = try #require(ComponentSetupTarget(package, device: device, reset: 0))
+        let fork = try #require(ComponentSetupTarget(package.updating("official", .bool(false)), device: device, reset: 0))
+        #expect(official.official)
+        #expect(!fork.official)
+    }
+
     @MainActor @Test func changingDeviceOrLosingConnectionInvalidatesSetup() throws {
         let workspace = Workspace(preview: true)
         workspace.deviceID = device
