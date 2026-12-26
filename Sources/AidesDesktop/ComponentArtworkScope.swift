@@ -45,7 +45,7 @@ struct ComponentArtworkRequest: Equatable {
         guard let index, index.text("deviceID") == host.device.uuidString,
               index.text("workspaceID") == workspaceID.uuidString,
               index["revision"]?.intValue == revision else { media.reset(); return }
-        await media.bind(client: client, catalog: index, locale: locale, scale: scale)
+        await media.bind(client: client, catalog: index, locale: locale, scale: scale, preloadDiscovery: false)
         guard !Task.isCancelled, self == Self(client: client, host: current()) else { return }
         await media.refresh()
     }
