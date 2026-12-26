@@ -18,6 +18,17 @@ struct BloggerPanel: View {
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             Text(verbatim:access.account).desktopUIFont(.callout).foregroundStyle(.secondary)
+            if let queue = editor.queue, queue["resource"] == form.fields["resource"],
+               access.allowed.contains("queue") {
+                let lower = queue.text("status") == "partial" ? " ≥ " : " "
+                Text(verbatim: text("Drafts","草稿") + lower + (queue["drafts"]?.printable ?? "") +
+                     " · " + text("Scheduled","定时") + lower + (queue["scheduled"]?.printable ?? ""))
+                    .desktopUIFont(.headline)
+                Text(verbatim:"Blogger · #" + queue.text("resource") + " · " + queue.text("asOf"))
+                if queue.text("status") == "partial" {
+                    Text(text("Partial count. More posts may be available.","仅为部分统计，实际篇数可能更多。"))
+                }
+            }
             choices
             if let current = editor.target, current != target {
                 Text(text("Your draft is still attached to blog and post", "本地草稿仍绑定以下博客与文章") +
@@ -86,6 +97,12 @@ struct BloggerPanel: View {
                     }
                 }
             } else if action == "posts", output["resource"] == form.fields["resource"] {
+                if output.text("status") == "partial" {
+                    Text(text("Page limit reached. Use a label to narrow the results.",
+                              "已达到分页上限，请按标签缩小范围。")).foregroundStyle(DesktopWarning())
+                } else if let next = output["next"]?.stringValue {
+                    Text(text("Next page","下一页") + " · " + next)
+                }
                 let rows = output.items("items").filter { BloggerAccess.valid($0.fieldID) }
                 if !rows.isEmpty {
                     Menu(text("Choose a post for details","选择文章以查看详情")) {
@@ -104,7 +121,7 @@ struct BloggerPanel: View {
     }
 
     @ViewBuilder private func compose(_ target: BloggerEditor.Target) -> some View {
-        Text(newDraft + " · " + target.blog + (target.post.isEmpty ? "" : " / " + target.post))
+        Text(text("Local draft","本地草稿") + " · " + target.blog + (target.post.isEmpty ? "" : " / " + target.post))
             .desktopUIFont(.headline)
         Text(text("In memory only. Leaving this page or losing access clears this copy.",
                   "本地副本仅在内存中保留，离开页面或失去授权时清除。")).foregroundStyle(.secondary)

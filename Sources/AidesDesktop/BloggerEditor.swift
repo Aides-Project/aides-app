@@ -82,12 +82,13 @@ struct BloggerEditor {
 
     private(set) var target: Target?
     var draft = TextDraft() { didSet { invalidate() } }
-    var zone = TimeZone.current.identifier { didSet { invalidate() } }
+    var zone = "UTC" { didSet { invalidate() } }
     var scheduled = false { didSet { invalidate() } }
     var date = Date.now.addingTimeInterval(3600) { didSet { invalidate() } }
     var confirmed = false
     private(set) var review: Review?
     private(set) var receipt: J?
+    private(set) var queue: J?
     private var pending: ContinuousClock.Instant?
     private(set) var revision = UUID()
     private(set) var expired = false
@@ -95,6 +96,7 @@ struct BloggerEditor {
     mutating func invalidate() {
         review = nil
         receipt = nil
+        queue = nil
         pending = nil
         confirmed = false
         expired = false
@@ -109,6 +111,7 @@ struct BloggerEditor {
 
     mutating func start(_ selected: Target, row: J? = nil) {
         target = selected
+        zone = TimeZone.knownTimeZoneIdentifiers.contains(TimeZone.current.identifier) ? TimeZone.current.identifier : "UTC"
         draft = TextDraft(title:row?.text("title") ?? "",body:row?.text("body") ?? "",labels:row?.text("labels") ?? "")
         scheduled = false
     }
@@ -187,5 +190,59 @@ struct BloggerEditor {
         self.target = selected
         receipt = row
         return selected
+    }
+}
+
+extension BloggerEditor {
+    /// A menu selection is a user edit, so the shared refusal path can
+    /// preserve these two visible IDs without retaining any service result.
+    static func select(_ target: Target, form: inout ComponentActionForm) {
+        form.clearSubmission()
+        for key in ["resource","id"] {
+            form.fields = form.fields.updating(key,target.fields[key])
+            form.userEdited(.object(["type":.string("input"),"id":.string(key)]))
+        }
+    }
+
+    enum Outcome { case ready, readOnly, unknown }
+
+    mutating func receive(_ data: J, form: inout ComponentActionForm, approved: Bool) -> Outcome {
+        guard let name = form.actionID, let input = form.submittedRow,
+              form.fields == form.submittedFields, data.text("source") == "blogger",
+              name == "blogs" || data["resource"] == form.fields["resource"] else {
+            form.clearSubmission()
+            invalidate()
+            return .unknown
+        }
+        if name == "queue" {
+            form.clearSubmission()
+            guard ["ok","partial"].contains(data.text("status")), data["items"] == nil || data["items"] == .array([]),
+                  let drafts = data["drafts"]?.intValue, drafts >= 0,
+                  let scheduled = data["scheduled"]?.intValue, scheduled >= 0 else { return .unknown }
+            queue = data
+            return .ready
+        }
+        if BloggerAccess.reads.contains(name) {
+            form.result = data
+            return .ready
+        }
+        if name == "compare" {
+            compared(data,fields:form.fields)
+            // A ticket and an unsent draft must not become page references.
+            if review == nil {
+                if data.items("items").isEmpty { form.clearSubmission() }
+                else { form.result = .object(["items":.array(data.items("items"))]) }
+                return .readOnly
+            }
+            form.clearSubmission()
+            return .ready
+        }
+        form.clearSubmission()
+        guard approved, let selected = accept(data,name:name,input:input,fields:form.fields) else {
+            invalidate()
+            return .unknown
+        }
+        Self.select(selected,form:&form)
+        return .ready
     }
 }

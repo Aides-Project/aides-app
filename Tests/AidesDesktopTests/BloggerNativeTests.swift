@@ -141,3 +141,94 @@ struct BloggerNativeTests {
         #expect(editor.receipt?.text("state") == "SCHEDULED")
     }
 }
+
+extension BloggerNativeTests {
+    private func action(_ name: String) throws -> J {
+        let keys = try #require(BloggerAccess.keys[name])
+        let input = Dictionary(uniqueKeysWithValues:keys.map { ($0,J.string("$state." + $0)) })
+        return .object(["id":.string(name),"operation":.string(name),"input":.object(input)])
+    }
+
+    private func begin(_ name: String, editor: inout BloggerEditor, form: inout ComponentActionForm) throws -> J {
+        let claim = editor.claim(name,fields:form.fields)
+        let requested = try #require(claim)
+        let action = try action(name)
+        let selected = try #require(ProjectNativeAction.selected(action,row:requested,fields:form.fields))
+        let sent = try form.begin(selected,row:requested,data:[:])
+        #expect(sent == requested && sent.text("body").utf8.elementsEqual(draft.body.utf8))
+        #expect(form.fields["version"] == nil && form.fields["body"] == nil)
+        return sent
+    }
+
+    @Test(arguments:[false,true])
+    func denialKeepsLocalDraftWithFreshComparisonRequired(paired: Bool) async throws {
+        let area = UUID()
+        let account = J.string(UUID().uuidString)
+        let binding = J.object(["id":.string("view"),"kind":.string("view"),"entry":.string("blogger"),
+            "enabled":.bool(true),"area":.string(area.uuidString),"installation":.string("i"),
+            "version":.number(1),"connector":.string("connector"),"connectorVersion":.number(1)])
+        let op = J.object(["id":.string("publish"),"availability":.array([.string("view")]),
+            "execution":.object(["adapter":.string("host"),"version":.number(1),"capability":.string("service"),
+                                 "action":.string("update"),"profile":.object(["id":.string("blogger")])])])
+        let uses = J.array([.string("display")]), names = J.array([.string("publish")])
+        let connector = J.object(["id":.string("connector"),"kind":.string("connector"),"entry":.string("blogger"),
+            "area":.string(area.uuidString),"installation":.string("i"),"operations":names,"connection":account,
+            "enabled":.bool(true),"version":.number(1),"resources":.array([.string("12")])])
+        let definition = J.object(["operations":.array([op]),"purposeUses":.object(["publish":uses])])
+        let item = J.object(["id":.string("i"),"generation":.string("g"),"connectors":.object(["blogger":definition])])
+        let catalog = J.object(["workspaceID":.string(UUID().uuidString),"revision":.number(1),
+            "bindings":.array([binding,connector]),"installations":.array([item]),
+            "connections":.array([.object(["id":account,"installation":.string("i"),"entry":.string("blogger"),"serviceOperations":names])])])
+        let approval = J.string(UUID().uuidString)
+        var calls = [J]()
+        let client = ComponentClient(area:area) { payload in
+            if payload["action"] == .string("catalog") { return catalog }
+            calls.append(.object(payload))
+            guard payload["action"] == .string("approve"), payload["approval"] == approval,
+                  payload["allow"] != .bool(true), payload["input"] == nil else { throw ServerError.invalidResponse }
+            return .object(["status":.string("denied")])
+        }
+        await client.refresh()
+        defer { client.invalidate() }
+        let page = try ComponentPage(.object(["title":.string("Blogger"),
+            "layout":.array([.object(["type":.string("input"),"id":.string("id")])]),
+            "actions":.array([try action("compare"),try action("publish")])]))
+        let lease = try #require(ComponentServiceDraft(client,binding:binding,page:page))
+        var form = ComponentActionForm(), editor = BloggerEditor()
+        let selected = try #require(BloggerEditor.Target(fields))
+        BloggerEditor.select(selected,form:&form)
+        editor.start(selected)
+        editor.draft = draft
+        editor.zone = "UTC"
+        _ = try begin("compare",editor:&editor,form:&form)
+        let result = editor.receive(reply,form:&form,approved:true)
+        #expect(result == .ready && form.result == nil && form.submittedRow == nil)
+        editor.confirmed = true
+        _ = try begin("publish",editor:&editor,form:&form)
+        let response: J
+        if paired {
+            let waiting = J.object(["pickup":.bool(true),"approval":approval])
+            let acquired = await client.pickup(waiting,binding:binding,visible:{ true },interval:.milliseconds(1))
+            response = try #require(acquired)
+        } else {
+            response = try await client.pageRequest("approve",binding:binding,fields:["approval":approval,"allow":.bool(false)])
+        }
+        var state = [String:J]()
+        let kept = lease.rejecting(response,client:client,binding:binding,page:page,online:true,form:&form,data:&state)
+        #expect(kept && calls.count == 1 && calls.first?.flag("pickup") == paired)
+        editor.invalidate()
+        #expect(editor.target == selected && editor.draft.body == draft.body)
+        #expect(form.fields == fields && form.submittedRow == nil && editor.review == nil)
+        #expect(editor.claim("publish",fields:fields) == nil)
+        let again = reply.updating("version",.string(String(repeating:"f",count:64)))
+        _ = try begin("compare",editor:&editor,form:&form)
+        _ = editor.receive(again,form:&form,approved:true)
+        editor.confirmed = true
+        let retry = try begin("publish",editor:&editor,form:&form)
+        #expect(retry["version"] == again["version"] && retry["version"] != reply["version"])
+        let live = again.updating("items",.array([row.updating("state",.string("LIVE"))]))
+        let final = editor.receive(live,form:&form,approved:true)
+        #expect(final == .ready && editor.receipt?.text("state") == "LIVE" && form.submittedRow == nil)
+        #expect(calls.count == 1)
+    }
+}
