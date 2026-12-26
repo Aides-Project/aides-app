@@ -191,6 +191,7 @@ struct ServerClient: Sendable {
     private func send<Response: Decodable & Sendable>(
         _ method: String, route: [String], query: [URLQueryItem], body: Data?, session: URLSession
     ) async throws -> Response {
+        guard ChatPresentationMode.allows(route) else { throw CancellationError() }
         let url = (["api", "v1"] + route).reduce(endpoint.url) {
             $0.appendingPathComponent($1)
         }
@@ -206,15 +207,18 @@ struct ServerClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
-        if let credential {
+        let offersPresentation = credential != nil && ChatPresentationMode.enabled
+        if offersPresentation {
             request.setValue(ChatPresentationProtocol.version, forHTTPHeaderField: ChatPresentationProtocol.header)
+        }
+        if let credential {
             request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
         }
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ServerError.invalidResponse }
         let decoder = JSONDecoder()
-        if credential == nil || http.value(forHTTPHeaderField: ChatPresentationProtocol.header) != ChatPresentationProtocol.version {
+        if !offersPresentation || http.value(forHTTPHeaderField: ChatPresentationProtocol.header) != ChatPresentationProtocol.version {
             decoder.userInfo[.legacyChatProjection] = true
         }
         decoder.dateDecodingStrategy = .custom { decoder in

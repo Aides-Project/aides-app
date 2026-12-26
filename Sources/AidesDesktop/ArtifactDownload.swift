@@ -16,7 +16,7 @@ extension Workspace {
 
 extension ServerClient {
     @MainActor func artifact(_ access: ArtifactAccess) async throws -> ArtifactDownload {
-        guard let requests, let credential, access.reference.revision > 0,
+        guard ChatPresentationMode.enabled, let requests, let credential, access.reference.revision > 0,
               access.purpose.allowsClientDownload else { throw CancellationError() }
         return try await requests.run {
             var request = URLRequest(url: endpoint.url.appending(path: "api/v1/chat/artifacts"))

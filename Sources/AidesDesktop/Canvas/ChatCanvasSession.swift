@@ -108,7 +108,8 @@ extension ServerClient {
     /// never become a script error message in the chat.
     @MainActor func canvasFrame(_ path: String, body: some Encodable & Sendable,
                                 work: CanvasWork) async throws -> (CanvasSessionReceipt, CanvasFrame) {
-        guard let requests, let credential, path == "start" || path == "event" else { throw CancellationError() }
+        guard ChatPresentationMode.enabled, let requests, let credential,
+              path == "start" || path == "event" else { throw CancellationError() }
         return try await requests.run {
             let request = try canvasRequest(path, body: body, credential: credential)
             let (bytes, response) = try await Self.session().bytes(for: request)
