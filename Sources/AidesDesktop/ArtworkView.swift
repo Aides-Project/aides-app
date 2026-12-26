@@ -11,7 +11,9 @@ struct ArtworkView<Fallback: View>: View {
     var mode: ContentMode = .fit
     var alignment: Alignment = .center
     var template = false
+    var interpolation: Image.Interpolation? = .high
     var retryID: UUID? = nil
+    var pipeline = ImagePipeline.shared
     @ViewBuilder let fallback: () -> Fallback
 
     private struct Request: Equatable {
@@ -41,9 +43,9 @@ struct ArtworkView<Fallback: View>: View {
             .frame(width: size?.width, height: size?.height)
             .overlay(alignment: alignment) {
                 if let frame {
-                    Image(decorative: frame.image, scale: CGFloat(frame.reference.scale))
-                        .renderingMode(template ? .template : .original)
-                        .resizable().interpolation(.high).aspectRatio(contentMode: mode)
+                    let image = Image(decorative: frame.image, scale: CGFloat(frame.reference.scale))
+                        .renderingMode(template ? .template : .original).resizable()
+                    (interpolation.map { image.interpolation($0) } ?? image).aspectRatio(contentMode: mode)
                 } else if candidates.isEmpty || failed == request {
                     fallback()
                 }
@@ -72,7 +74,7 @@ struct ArtworkView<Fallback: View>: View {
     private func current(_ candidates: [ImageReference]) -> Frame? {
         for candidate in candidates {
             if loaded?.reference == candidate { return loaded }
-            if let image = ImagePipeline.shared.peek(candidate, from: source) {
+            if let image = pipeline.peek(candidate, from: source) {
                 return Frame(reference: candidate, image: image)
             }
         }
@@ -84,8 +86,9 @@ struct ArtworkView<Fallback: View>: View {
         while let first = candidates.first {
             // PNG and its WebP derivative satisfy the same pixel request. Check
             // both local representations before asking the source to transfer one.
-            let group = candidates.prefix {
-                $0.original == first.original && $0.scale == first.scale && $0.variant == first.variant
+            let group = candidates.prefix(2).prefix {
+                $0.original == first.original && $0.scale == first.scale && $0.variant == first.variant &&
+                    ($0 == first || $0.format != first.format)
             }
             if let preview, group.contains(preview.reference), source.permits(preview.reference) {
                 if loaded?.reference != preview.reference { loaded = preview }
@@ -94,7 +97,7 @@ struct ArtworkView<Fallback: View>: View {
             for localOnly in group.count > 1 ? [true, false] : [false] {
                 for candidate in group {
                     guard !Task.isCancelled else { return }
-                    guard let image = await ImagePipeline.shared.load(candidate, from: source,
+                    guard let image = await pipeline.load(candidate, from: source,
                         priority: priority, localOnly: localOnly) else { continue }
                     guard !Task.isCancelled, source.permits(candidate) else { return }
                     loaded = Frame(reference: candidate, image: image)

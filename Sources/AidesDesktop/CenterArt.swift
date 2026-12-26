@@ -25,65 +25,44 @@ struct CenterAsset: Equatable, Sendable {
         width = spec.width * scale
         height = spec.height * scale
     }
-
-    var payload: ComponentClient.Payload {
-        ["kind": .string("asset"), "component": .string(component), "asset": .string(kind),
-         "scale": .number(Double(scale)), "sha256": .string(digest)]
-    }
-
-    @concurrent func decode(_ encoded: String) async -> CGImage? {
-        guard !Task.isCancelled, encoded.utf8.count == ((bytes + 2) / 3) * 4,
-              let data = Data(base64Encoded: encoded), data.count == bytes,
-              LocalImport.digest(data) == digest, !Task.isCancelled else { return nil }
-        return try? CenterArtwork.checkPNG(data, width: width, height: height)
-    }
 }
 
-/// The frame and accessibility tree do not change as the image arrives. Couple
-/// the displayed pixels to their request so reused rows never show the last icon.
+/// The source owns authorization and candidate ordering. The shared view keeps
+/// the first frame, fallbacks and display-scale changes in a single fixed slot.
 struct CenterArt: View {
     let entry: ComponentJSON?
     let kind: String
     let size: CGFloat
     var fallback: String?
     @Environment(CenterMedia.self) private var media: CenterMedia?
+    @Environment(\.componentArtworkPending) private var pending
     @Environment(\.displayScale) private var displayScale
-    @ViewState private var loaded: (CenterAsset, CGImage)?
 
     var body: some View {
-        let asset = media?.asset(for: entry, kind: kind, scale: displayScale > 1 ? 2 : 1)
-        let image = loaded?.0 == asset ? loaded?.1 : nil
+        let banner = kind == "banner"
+        let frame = banner ? nil : CGSize(width: size, height: size)
         Group {
-            if kind == "banner" {
-                Color(red: 0.960, green: 0.948, blue: 0.913)
-                    .overlay(alignment: .trailing) {
-                        if let image {
-                            Image(decorative: image, scale: 1).resizable().scaledToFill()
-                        }
-                    }.clipped()
+            if let media {
+                let files = media.references(for: entry, kind: kind, scale: displayScale > 1 ? 2 : 1)
+                ArtworkView(references: files, source: media, size: frame, mode: banner ? .fill : .fit,
+                            alignment: banner ? .trailing : .center, template: kind == "mono",
+                            retryID: media.retryID, pipeline: media.pipeline) {
+                    if !banner, !files.isEmpty || (!pending && !media.loading) { symbol }
+                }
             } else {
-                icon(image).frame(width: size, height: size)
+                Color.clear.frame(width: frame?.width, height: frame?.height)
+                    .overlay { if !banner && !pending { symbol } }
             }
         }
+        .background(banner ? Color(red: 0.960, green: 0.948, blue: 0.913) : Color.clear)
+        .shadow(color: .black.opacity(kind == "color" ? 0.11 : 0), radius: 1, y: 1)
         .accessibilityHidden(true)
-        .task(id: asset) {
-            guard let asset, let media else { loaded = nil; return }
-            guard let image = await media.image(for: asset), !Task.isCancelled else { return }
-            loaded = (asset, image)
-        }
     }
 
-    @ViewBuilder private func icon(_ image: CGImage?) -> some View {
-        if let image {
-            Image(decorative: image, scale: 1)
-                .renderingMode(kind == "mono" ? .template : .original)
-                .resizable().interpolation(.high).scaledToFit()
-                .shadow(color: .black.opacity(kind == "color" ? 0.11 : 0), radius: 1, y: 1)
-        } else {
-            Image(systemName: ComponentSymbol.resolve(fallback ?? entry?.componentSymbol))
-                .symbolRenderingMode(.monochrome)
-                .font(.system(size: size * (kind == "mono" ? 0.9 : 0.68), weight: .regular))
-        }
+    private var symbol: some View {
+        Image(systemName: ComponentSymbol.resolve(fallback ?? entry?.componentSymbol))
+            .symbolRenderingMode(.monochrome)
+            .font(.system(size: size * (kind == "mono" ? 0.9 : 0.68), weight: .regular))
     }
 }
 
@@ -108,34 +87,5 @@ struct ComponentLabel: View {
         } icon: {
             InstalledComponentIcon(item: item, size: 16)
         }
-    }
-}
-
-extension View {
-    /// Only component management surfaces opt in. Routine chat subscriptions and
-    /// the existing component catalog/locale refresh never initiate a media load.
-    func componentArtwork(client: ComponentClient) -> some View {
-        modifier(ComponentArtworkScope(client: client))
-    }
-}
-
-private struct ComponentArtworkScope: ViewModifier {
-    let client: ComponentClient
-    @Environment(CenterMedia.self) private var inherited: CenterMedia?
-    @ViewState private var local = CenterMedia()
-
-    func body(content: Content) -> some View {
-        content.environment(inherited ?? local)
-            .task(id: client.epoch) {
-                guard inherited == nil, !Task.isCancelled else { return }
-                local.reset()
-                guard let snapshot = client.catalog, client.installations.contains(where: \.isOfficial),
-                      let signed = try? await client.request("index"),
-                      signed["workspaceID"] == snapshot["workspaceID"], signed["revision"] == snapshot["revision"]
-                else { return }
-                let locale = DesktopLocalization.shared.language.resolved == .simplifiedChinese ? "zh" : "en"
-                await local.load(client: client, catalog: signed, locale: locale)
-            }
-            .onDisappear { local.reset() }
     }
 }
