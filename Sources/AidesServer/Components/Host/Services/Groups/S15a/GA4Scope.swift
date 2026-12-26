@@ -84,6 +84,16 @@ struct GA4Days {
         return day
     }
 
+    /// Relative dates are evaluated by Google when it receives the first
+    /// request. Reject a read spanning local midnight instead of labelling
+    /// traffic from another day with a stale window.
+    static func verifyWindow(_ scope: GA4Scope, result: CJ, finished: Date) throws {
+        guard scope.endDate == nil, let end = result["currentEnd"] else { return }
+        guard let id = result["timeZone"]?.stringValue, let zone = TimeZone(identifier: id),
+              try end == .string(GA4Days(scope, now: finished, zone: zone).end)
+        else { throw ComponentAdapterError.conflict }
+    }
+
     init(_ scope: GA4Scope, now: Date, zone: TimeZone) throws {
         var local = Self.calendar
         local.timeZone = zone

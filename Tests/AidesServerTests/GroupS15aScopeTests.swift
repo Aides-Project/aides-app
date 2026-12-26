@@ -38,6 +38,11 @@ struct GroupS15aScopeTests {
         let dates = try GA4Days(scope(), now: now, zone: zone)
         #expect([dates.start, dates.previousEnd, dates.middle, dates.end] ==
                 ["2026-02-26", "2026-03-04", "2026-03-05", "2026-03-11"])
+        let window = CJ.object(["timeZone": .string(zone.identifier), "currentEnd": .string(dates.end)])
+        try GA4Days.verifyWindow(scope(), result: window, finished: now)
+        #expect(throws: ComponentAdapterError.conflict) {
+            try GA4Days.verifyWindow(scope(), result: window, finished: now.addingTimeInterval(8 * 3600))
+        }
         let prior = try scope(["endDate": .string("2025-11-05"), "days": .int(14)])
         #expect(try GA4Days(prior, now: now, zone: zone).start == "2025-10-09")
         for day in ["2026-02-29", "2026-03-12", "2026-03-13", "2025-03-01", "yesterday", ""] {

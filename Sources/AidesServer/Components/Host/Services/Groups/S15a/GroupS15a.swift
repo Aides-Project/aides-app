@@ -32,6 +32,7 @@ enum GroupS15a: ServiceAdapter {
         let result = try await api.execute()
         try await session.check()
         try route.requirePurposes(request.purposeGrant)
+        try GA4Days.verifyWindow(scope, result: result, finished: .now)
         return result
     }
 }

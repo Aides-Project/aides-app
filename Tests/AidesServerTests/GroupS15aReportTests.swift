@@ -150,3 +150,20 @@ struct GroupS15aReportTests {
         }
     }
 }
+
+extension GroupS15aReportTests {
+    @Test func metricRestrictionsAreNotMissingData() async throws {
+        let api = try GA4Sample.api("compare") { read in
+            if case .accounts = read { return GA4Sample.response(GA4Sample.account) }
+            let active = #","schemaRestrictionResponse":{"activeMetricRestrictions":[{"metricName":"sessions"}]}"#
+            return GA4Sample.response(GA4Sample.summary("0", extra: active))
+        }
+        await #expect(throws: ComponentAdapterError.denied) { try await api.execute() }
+        let alternate = try GA4Sample.api("compare") { read in
+            if case .accounts = read { return GA4Sample.response(GA4Sample.account) }
+            return GA4Sample.response(GA4Sample.summary("1").replacingOccurrences(of: "America/Los_Angeles", with: "Asia/Kolkata"))
+        }
+        let reply = try await alternate.execute()
+        #expect(reply["currentEnd"] == .string("2026-03-12"))
+    }
+}
