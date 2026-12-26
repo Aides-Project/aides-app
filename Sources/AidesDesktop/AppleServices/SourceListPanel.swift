@@ -27,19 +27,14 @@ struct SourceListForm: View {
         SourceForm {
             Text(verbatim: list.explanation).fixedSize(horizontal: false, vertical: true)
             if !list.locked {
-                Picker(list.title, selection: $selection) {
-                    Text(verbatim: list.title).tag(-1)
-                    ForEach(list.options.indices, id: \.self) { i in
-                        Text(verbatim: list.options[i]).tag(i)
-                    }
-                }
-                .labelsHidden()
-                .desktopSelectionControl()
-                .accessibilityLabel(list.title)
-                .accessibilityIdentifier("source-list-picker")
+                DesktopPicker(list.title, selection: $selection,
+                              options: [.init(-1, list.title)] + list.options.indices.map {
+                                  DesktopOption($0, list.options[$0])
+                              }, showsLabel: false)
+                    .accessibilityIdentifier("source-list-picker")
             }
             if list.options.indices.contains(index) {
-                Text(verbatim: list.options[index]).desktopUIFont(.body, weight: .medium)
+                Text(verbatim: list.options[index]).desktopUIFont(.body)
                     .fixedSize(horizontal: false, vertical: true)
                 if !list.unique(index) {
                     Text(L10n.text("These sources look identical. Rename one in the original app and try again."))

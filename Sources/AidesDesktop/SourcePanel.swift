@@ -40,7 +40,6 @@ struct SourceForm<Fields: View, Actions: View>: View {
     var height: CGFloat = 320
     @ViewBuilder var fields: () -> Fields
     @ViewBuilder var actions: () -> Actions
-    @AppStorage(DesktopTypography.uiKey) private var size = DesktopTypography.defaultUISize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -56,9 +55,7 @@ struct SourceForm<Fields: View, Actions: View>: View {
         .padding(18)
         .frame(minWidth: 300, idealWidth: 480, maxWidth: .infinity,
                minHeight: 245, idealHeight: height, maxHeight: .infinity)
-        .desktopUIFont(.body)
-        .environment(\.desktopTypography, DesktopTypography(ui: size))
-        .desktopColors()
+        .desktopWindowStyle()
         .privacySensitive()
     }
 }

@@ -107,7 +107,6 @@ final class AppleTranslationWindow: NSObject, NSWindowDelegate {
 
 private struct TranslationProgress: View {
     let owner: AppleTranslationWindow
-    @AppStorage(DesktopTypography.uiKey) private var uiSize = DesktopTypography.defaultUISize
 
     var body: some View {
         VStack(spacing: 16) {
@@ -134,7 +133,7 @@ private struct TranslationProgress: View {
         .frame(idealWidth: 360, maxWidth: 440)
         .fixedSize(horizontal: false, vertical: true)
         .padding(24)
-        .environment(\.desktopTypography, DesktopTypography(ui: uiSize))
+        .desktopWindowStyle()
         .translationTask(source: owner.pair.from, target: owner.pair.to, action: owner.perform)
         .onDisappear { owner.cancel() }
     }

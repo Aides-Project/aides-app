@@ -154,7 +154,7 @@ final class SystemPhotosChooser: PhotosChooser {
             guard let window = alert?.window, window.sheetParent != nil else { return }
             choice = item
             window.sheetParent?.endSheet(window, returnCode: item == nil ? .cancel : .OK)
-        })
+        }.desktopWindowStyle(accessory: true))
         container.setFrameSize(container.fittingSize)
         alert.accessoryView = container
         guard try await present(alert, expires: request.expires) == .OK, let choice else { throw AppleFailure.cancelled }
