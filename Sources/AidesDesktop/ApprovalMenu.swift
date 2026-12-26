@@ -26,18 +26,24 @@ struct ApprovalModeTarget {
     let chat: Chat
     let session: ChatSession
     let saved: Bool
+    let workspaceID: UUID?
+    let mode: ApprovalMode
 
     init?(_ chat: Chat, workspace: Workspace) {
         guard let session = ChatSession(workspace) else { return nil }
         self.chat = chat
         self.session = session
+        workspaceID = workspace.currentWorkspaceID
+        mode = workspace.approvalMode(for: chat)
         saved = workspace.state.chats.contains { $0.id == chat.id }
     }
 
     func available(in workspace: Workspace) -> Bool {
-        guard ChatSession(workspace) == session else { return false }
-        let live = workspace.state.chats.first { $0.id == chat.id }
-        return (live != nil) == saved && live?.archivedAt == nil && live?.approval?.version == chat.approval?.version
+        guard ChatSession(workspace) == session, workspaceID == workspace.currentWorkspaceID,
+              workspace.approvalMode(for: chat) == mode, chat.archivedAt == nil else { return false }
+        guard let live = workspace.state.chats.first(where: { $0.id == chat.id }) else { return !saved }
+        return saved && live.archivedAt == nil && live.areaID == chat.areaID && live.projectID == chat.projectID
+            && live.approval?.version == chat.approval?.version
     }
 }
 
@@ -47,7 +53,7 @@ struct ApprovalMenu: View {
     let model: ModelProfile?
     @ViewState private var choosing = false
     @ViewState private var prompt: ApprovalModeTarget?
-    @ViewState private var proposal: ProjectSelection?
+    @ViewState private var proposal: ProjectCheckReview?
 
     var body: some View {
         let mode = workspace.approvalMode(for: chat)
@@ -94,12 +100,10 @@ struct ApprovalMenu: View {
                         Text(L10n.text("Choose a check folder in Project Settings."))
                     } else if model?.kind.isLocal != true {
                         Text(L10n.text("Choose a local model for a project check."))
-                    } else if let project = workspace.project(for: chat), let area = chat.areaID,
-                              let binding = project.checkBinding, let model {
+                    } else if let model {
                         Button(L10n.text("Project check for next message…")) {
                             choosing = false
-                            proposal = ProjectSelection(modelID: model.id, projectID: project.id, areaID: area,
-                                binding: binding, mode: mode, policy: current.approval?.version, runCheck: false, report: nil)
+                            proposal = ProjectCheckReview(workspace: workspace, chat: current, model: model)
                         }
                     }
                 }
@@ -109,25 +113,29 @@ struct ApprovalMenu: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         .alert(L10n.text("Allow full access for this chat?"), isPresented: Binding(
-            get: { prompt?.available(in: workspace) == true }, set: { if !$0 { prompt = nil } }
+            get: { prompt?.chat.id == chat.id && prompt?.available(in: workspace) == true }, set: { if !$0 { prompt = nil } }
         ), presenting: prompt) { original in
             Button(L10n.text("Allow full access"), role: .destructive) {
                 Task {
-                    guard original.available(in: workspace) else { return }
+                    guard original.chat.id == chat.id, !workspace.isWorking, original.available(in: workspace) else { return }
                     await workspace.chooseApproval(.full, for: original.chat, confirmed: true)
                 }
             }
-            Button(L10n.text("Cancel"), role: .cancel) {}
-        } message: { _ in
-            Text(L10n.text("This chat’s approval mode applies on every workspace device.") + "\n" + workspace.executionDevice + "\n" + L10n.text("Aides can run eligible steps without asking each time. Access stays within this chat’s authorized scope. Area limits, denials, outbound checks, isolation and required human approvals still apply."))
+            Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.cancelAction)
+        } message: { original in
+            Text(chatTitle(original.chat) + "\n" + L10n.text("This chat’s approval mode applies on every workspace device.") + "\n" + workspace.executionDevice + "\n" + L10n.text("Aides can run eligible steps without asking each time. Access stays within this chat’s authorized scope. Area limits, denials, outbound checks, isolation and required human approvals still apply."))
         }
-        .sheet(item: $proposal) { selection in
-            if workspace.canUse(selection, for: chat, model: model), let project = workspace.project(for: chat) {
-                ProjectCheckForm(workspace: workspace, chatID: chat.id, projectName: project.name, selection: selection)
+        .onChange(of: prompt?.available(in: workspace)) { _, valid in
+            if valid == false { prompt = nil }
+        }
+        .managementFocusRestore(coveredBy: prompt != nil || proposal != nil)
+        .sheet(item: $proposal) { review in
+            if review.available(in: workspace, chat: chat), let project = workspace.project(for: chat) {
+                ProjectCheckForm(workspace: workspace, chat: chat, projectName: project.name, review: review)
             } else {
                 VStack {
                     Text(L10n.text("Review the project check and select it again."))
-                    Button(L10n.text("Close")) { proposal = nil }
+                    Button(L10n.text("Close")) { proposal = nil }.keyboardShortcut(.cancelAction)
                 }.padding()
             }
         }
@@ -165,25 +173,69 @@ struct ReviewerNotice: View {
     }
 }
 
+@MainActor
+struct ProjectCheckReview: Identifiable {
+    let id = UUID()
+    let approval: ApprovalModeTarget
+    let selection: ProjectSelection
+    let route: ChatModelRoute
+    let host: UUID?
+
+    init?(workspace: Workspace, chat: Chat, model: ModelProfile) {
+        guard let approval = ApprovalModeTarget(chat, workspace: workspace),
+              let area = chat.areaID, let project = workspace.project(for: chat), let binding = project.checkBinding,
+              model.kind.isLocal, let route = ChatModelRoute(model, in: workspace.state) else { return nil }
+        self.approval = approval
+        self.route = route
+        host = workspace.files.board.host
+        selection = ProjectSelection(modelID: model.id, projectID: project.id, areaID: area,
+            binding: binding, mode: approval.mode, policy: chat.approval?.version, runCheck: false, report: nil)
+    }
+
+    func available(in workspace: Workspace, chat: Chat) -> Bool {
+        let live = workspace.state.chats.first { $0.id == chat.id } ?? chat
+        let model = workspace.state.chatModels.first { $0.id == live.modelID }
+        return approval.chat.id == chat.id && approval.available(in: workspace)
+            && route.available(in: workspace.state) && host == workspace.files.board.host
+            && workspace.canUse(selection, for: live, model: model)
+    }
+
+    func choice(run: Bool, report: String?) -> ProjectSelection? {
+        guard !run || selection.binding.platform != .untrustedMac,
+              report.map({ run && selection.binding.canReport && ProjectSelection.validName($0) }) ?? true else { return nil }
+        var choice = selection
+        choice.runCheck = run
+        choice.report = report
+        return choice
+    }
+}
+
 private struct ProjectCheckForm: View {
     let workspace: Workspace
-    let chatID: UUID
+    let chat: Chat
     let projectName: String
-    let selection: ProjectSelection
-    private var binding: CheckBinding { selection.binding }
+    let review: ProjectCheckReview
+    private var binding: CheckBinding { review.selection.binding }
     @Environment(\.dismiss) private var dismiss
     @ViewState private var runCheck = false
     @ViewState private var write = false
     @ViewState private var report = "report.md"
 
+    private var choice: ProjectSelection? {
+        review.choice(run: runCheck, report: runCheck && write ? report : nil)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(projectName).desktopUIFont(.headline)
-            Text(workspace.executionDevice)
+        ChatEditSheet(title: L10n.text("Project checks"), action: L10n.text("Add to next message"),
+                      dirty: runCheck || write || report != "report.md", busy: false,
+                      canSubmit: choice != nil && !workspace.isWorking, submit: add) {
+            SettingsDetail(L10n.text("Chat"), value: chatTitle(chat))
+            Text(verbatim: projectName).desktopUIFont(.body, weight: .semibold)
+            Text(workspace.workspaceHostLabel).desktopUIFont(.callout)
             Text(L10n.text("Inspect check.sh in the selected project folder for this message only."))
             Text(L10n.text(binding.platform.label)).foregroundStyle(.secondary)
             if binding.platform != .untrustedMac {
-                Toggle(L10n.text("Run check.sh"), isOn: $runCheck)
+                Toggle(L10n.text("Run check.sh"), isOn: $runCheck).toggleStyle(.switch)
                 if runCheck {
                     if binding.platform == .linux {
                         LinuxPreparationNote()
@@ -191,27 +243,22 @@ private struct ProjectCheckForm: View {
                         Text(L10n.text("An isolated copy runs with /bin/sh -eu. Shell built-ins only. No network access."))
                     }
                     if binding.canReport {
-                        Toggle(L10n.text("Create and verify a Markdown report"), isOn: $write)
+                        Toggle(L10n.text("Create and verify a Markdown report"), isOn: $write).toggleStyle(.switch)
                         if write {
-                            TextField(L10n.text("Filename"), text: $report).desktopInput()
+                            TextField("", text: $report).desktopInput(label: L10n.text("Filename"))
+                                .accessibilityIdentifier("project-check-report-name")
                             Text(L10n.text("Use 1–77 letters (A–Z, a–z), digits, underscores or hyphens, starting with a letter or digit. End with .md. Existing files stay unchanged."))
                                 .desktopUIFont(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
             }
-            HStack {
-                Spacer()
-                Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(L10n.text("Add to next message")) {
-                    var choice = selection
-                    choice.runCheck = runCheck
-                    choice.report = runCheck && write && binding.canReport ? report : nil
-                    workspace.projectSelections[chatID] = choice
-                    dismiss()
-                }
-                .disabled(workspace.isWorking || (runCheck && write && !ProjectSelection.validName(report)))
-            }
-        }.padding(20).frame(width: 440).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func add() {
+        guard !workspace.isWorking, review.available(in: workspace, chat: chat), let choice else { return }
+        workspace.projectSelections[chat.id] = choice
+        dismiss()
     }
 }
