@@ -219,6 +219,11 @@ struct ComponentRenderer: View {
         guard node["visibleWhen"] == nil || state.flag(node.text("visibleWhen")),
               github?.shows(node) != false,
               driveActions?.shows(node,page:page,row:row,data:data,fields:state) != false else { return false }
+        if node.text("type") == "button", let files = storage?.nextcloud,
+           let id = page.action(node.text("action"))?.text("operation"),
+           ["download","versions","previewfile"].contains(id) {
+            return files.permits(id,row:row,listing:data["browse"],fields:state)
+        }
         if node.text("type") == "button", let storage, storage.profile == .webdav,
            page.action(node.text("action"))?.text("operation") == "previewfile" {
             return storage.canPreviewWebDAV(row,listing:data["browse"],fields:state)
@@ -496,7 +501,7 @@ struct ComponentRenderer: View {
                 reference:useReference(node), highlightedRecord:highlightedRecord?.source == node.text("source") ? highlightedRecord?.record : nil,
                 openRow:openDay, scroll:scroll, reset:{ item in
                     if node.text("source") == "inbox" { resetReceived?() }
-                    if drive != nil { clearReceipt?() }
+                    if drive != nil || storage?.nextcloud != nil { clearReceipt?() }
                     if page.editor == nil || submittedRow != .null { submittedRow = nil }
                     state = ComponentPage.reset(children, in:state, defaults:page.content["state"],row:item)
                 }, editor:{ item in
@@ -605,6 +610,7 @@ struct ComponentRenderer: View {
 
     private func buttonLocked(_ action: String, row: ComponentJSON) -> Bool {
         guard let entry = page.action(action) else { return false }
+        if let files = storage?.nextcloud { return !files.accepts(entry,readOnly:false) }
         return serviceDocuments?.allowed.contains(entry.text("operation")) == false ||
             serviceDocuments?.allowsImmichRow(entry.text("operation"),row:row) == false ||
             (serviceDocuments?.service == "paperless" && ["compare","update"].contains(entry.text("operation")) && !row.flag("editable")) ||
@@ -633,7 +639,10 @@ struct ComponentRenderer: View {
         let previousRow = submittedRow ?? (action == "send" ? stagedMailRow : nil)
         let repeatable = (serviceDocuments?.service == "paperless" && page.action(action)?.text("operation") == "task") ||
             incoming != nil || (github?.canInspect == true && action == "inspect")
-        return ready && valid(action) && (!review || previousRow == row) &&
+        // The selected Nextcloud row stages a file for controls outside the list.
+        let staged = storage?.nextcloud != nil && row == .null && ["save","preview"].contains(action) &&
+            (resultAction == "download" || resultAction == "preview") && result?["file"] != nil
+        return ready && valid(action) && (!review || previousRow == row || staged) &&
             !(row == .null && action == completedAppleWrite) &&
             !(!repeatable && row != .null && result != nil && resultAction == action && submittedRow == row)
     }
