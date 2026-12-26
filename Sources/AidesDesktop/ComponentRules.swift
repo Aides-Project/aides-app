@@ -209,10 +209,9 @@ struct ComponentRules: View {
         let id = rule.text("operation")
         guard let binding = client.bindings.first(where: { $0.fieldID == rule.text("binding") }),
               binding["version"] == rule["bindingVersion"],
-              let package = client.installations.first(where: { $0.fieldID == binding.text("installation") }),
-              let connector = package["connectors"]?[binding.text("entry")],
-              let operation = connector.items("operations").first(where: { $0.fieldID == id }) else { return id }
-        return compact ? operation.fieldName : operation.permissionLabel
+              let source = AreaRuleSource(binding: binding, installations: client.installations),
+              let operation = source.connector.items("operations").first(where: { $0.fieldID == id }) else { return id }
+        return source.label(operation, compact: compact)
     }
 
     private func details(_ rule: ComponentJSON, includeSource: Bool = true) -> String {
@@ -384,6 +383,30 @@ enum BackgroundReadDisclosure {
     }
 }
 
+/// An operation ID is unique only within its connector. Resolve the input
+/// schema and its translated labels from the same selected installation.
+struct AreaRuleSource {
+    let connector: ComponentJSON
+    let copy: ComponentCopy
+
+    init?(binding: ComponentJSON, installations: [ComponentJSON]) {
+        guard let item = installations.first(where: { $0.fieldID == binding.text("installation") }),
+              let connector = item["connectors"]?[binding.text("entry")] else { return nil }
+        self.connector = connector
+        self.copy = item.componentCopy
+    }
+
+    func label(_ operation: ComponentJSON, compact: Bool = false) -> String {
+        let title = copy.resolve(operation.fieldName)
+        // Keep the host's permission summary, including effects and URL.
+        return compact ? title : operation.updating("name", .string(title)).permissionLabel
+    }
+
+    @MainActor func configuration(_ schema: ComponentJSON, value: Binding<ComponentJSON>) -> ComponentConfiguration {
+        ComponentConfiguration(schema: schema, value: value, copy: copy)
+    }
+}
+
 struct ComponentRuleEditor: View {
     private var weekdayNames: [String] {
         var calendar = Calendar.current
@@ -424,10 +447,10 @@ struct ComponentRuleEditor: View {
 
     private var choices: [ComponentJSON] { AreaRulePolicy.sources(in: client) }
     private var binding: ComponentJSON? { choices.first { $0.fieldID == bindingID } }
-    private var connector: ComponentJSON? {
-        guard let binding else { return nil }
-        return client.installations.first { $0.fieldID == binding.text("installation") }?["connectors"]?[binding.text("entry")]
+    private var source: AreaRuleSource? {
+        binding.flatMap { AreaRuleSource(binding: $0, installations: client.installations) }
     }
+    private var connector: ComponentJSON? { source?.connector }
     private var operations: [ComponentJSON] {
         binding.map { AreaRulePolicy.operations($0, connector: connector) } ?? []
     }
@@ -478,8 +501,8 @@ struct ComponentRuleEditor: View {
                 sourceSection
                 if binding != nil, selected != nil {
                     triggerSection
-                    if trigger != "record", let schema = selected?["input"] {
-                        ComponentConfiguration(schema: schema, value: $input).id(operation)
+                    if trigger != "record", let source, let schema = selected?["input"] {
+                        source.configuration(schema, value: $input).id(operation)
                     }
                     accessSection
                 }
@@ -561,13 +584,13 @@ struct ComponentRuleEditor: View {
                     }
                 }
             }
-            if binding != nil {
-                if let templates = connector?.items("automations"), !templates.isEmpty {
-                    templatePicker(templates)
+            if let source {
+                if let templates = source.connector["automations"]?.arrayValue, !templates.isEmpty {
+                    templatePicker(templates, copy: source.copy)
                 }
                 DesktopPicker(L10n.text("Operation"), selection: $operation,
                               options: [DesktopOption("", L10n.text("None"))] + operations.map {
-                                  DesktopOption($0.fieldID, $0.permissionLabel)
+                                  DesktopOption($0.fieldID, source.label($0))
                               })
                 .accessibilityIdentifier("area-automation-operation")
                 .onChange(of: operation) {
@@ -586,7 +609,7 @@ struct ComponentRuleEditor: View {
 
     // Applying a template replaces the draft. Keep the prompt available
     // even when a user wants to reapply the same starting values.
-    private func templatePicker(_ templates: [ComponentJSON]) -> some View {
+    private func templatePicker(_ templates: [ComponentJSON], copy: ComponentCopy) -> some View {
         let allowed = Set(operations.map(\.fieldID))
         return DesktopPicker(L10n.text("Start from a template"), selection: Binding<String?>(
             get: { nil },
@@ -596,7 +619,7 @@ struct ComponentRuleEditor: View {
                 use(item)
             }
         ), options: templates.map {
-            DesktopOption(Optional($0.fieldID), $0.fieldName, disabled: !allowed.contains($0.text("operation")))
+            DesktopOption(Optional($0.fieldID), copy.resolve($0.fieldName), disabled: !allowed.contains($0.text("operation")))
         }, showsLabel: false)
     }
 
