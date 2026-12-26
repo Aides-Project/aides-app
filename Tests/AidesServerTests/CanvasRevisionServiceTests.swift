@@ -1,5 +1,5 @@
 import AidesCore
-import AidesExecution
+@testable import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
