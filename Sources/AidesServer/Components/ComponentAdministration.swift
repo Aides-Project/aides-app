@@ -481,6 +481,7 @@ extension ServerState {
         }
         try bind(b, reservedGeneration: reservedGeneration)
         components.settings[b.id] = .object(fields)
+        try recordBindingChoice(b.id)
         return b.id
     }
 
