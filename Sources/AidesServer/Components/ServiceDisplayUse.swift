@@ -80,6 +80,7 @@ extension ServerState {
         pruneKnowledgeFavorites()
         pruneMetImages()
         pruneBloggerTiles()
+        pruneHubSpotCounters()
         for (id, offer) in context.contactOffers where (try? offer.check(in: self)) == nil {
             context.contactOffers[id] = nil
         }

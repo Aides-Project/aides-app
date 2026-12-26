@@ -36,6 +36,7 @@ struct ContextRows: Sendable {
     var contactOffers = [UUID:CardEmailOffer]()
     var serviceLinks = [UUID:ServiceLinkPermit]()
     var knowledgeFavorites = [UUID:KnowledgeFavoriteOffer]()
+    var hubSpotCounters = HubSpotCounters()
     var bloggerTiles = [UUID:BloggerTile]()
     var metImages = [UUID:MetImagePermit]()
     var comparisonExports = [UUID:ComparisonExport]()

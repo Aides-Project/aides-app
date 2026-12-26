@@ -75,36 +75,41 @@ struct GroupS13ChannelTests {
         #expect(output["items"]?.list.first?["followup"] == .string("unknown"))
     }
 
-    @Test func boundCountExpiresAndDoesNotCarryTaskDetails() async throws {
-        let counters = HubSpotCounters()
-        let now = Date.now
-        let scope = try HubSpotScope(operation: "due", caller: "widget", subject: "11:20", selector: "11",
+    @Test func boundCountExpiresAndDoesNotCarryTaskDetails() throws {
+        var counters = HubSpotCounters()
+        let now = Date.now, deadline = now.addingTimeInterval(60)
+        let scope = try HubSpotScope(operation: "due", caller: "view", subject: "11:20", selector: "11",
             input: .object(["resource": .string("11")]), now: now)
-        let grant = DataPurposeGrant(source: "bound", expiresAt: now.addingTimeInterval(300), platform: [.display],
-            user: [.display], resource: [.display], selection: [.display], sensitivity: [.display])
         let account = UUID(), device = UUID(), epoch = UUID(), generation = UUID(), binding = UUID()
         func key(_ id: UUID, _ gen: UUID) -> HubSpotCounters.Key {
             .init(device: id, account: account, generation: gen, binding: binding, areaEpoch: epoch,
-                  portal: "11", sources: grant.sources)
+                  portal: "11", sources: ["bound"], connectionLease: account)
         }
         let k = key(device, generation)
         let malformed = try scope.result([.object(["count": .int(1), "id": .string("11")])])
-        let first = try #require(await counters.begin(k))
-        await counters.save(malformed, key: k, grant: grant, asOf: now, lease: first)
-        #expect(await counters.get(k, now: now) == nil)
+        let first = try counters.begin(k, deadline: deadline)
+        #expect(throws: ComponentAdapterError.invalid) {
+            try counters.finish(malformed, key: k, lease: first, scope: scope)
+        }
+        #expect(counters.get(k, now: now) == nil)
         let receipt = try scope.result([.object(["count": .int(3)])])
-        let older = try #require(await counters.begin(k))
-        let latest = try #require(await counters.begin(k))
-        await counters.save(receipt, key: k, grant: grant, asOf: now, lease: older)
-        #expect(await counters.get(k, now: now) == nil)
-        await counters.save(receipt, key: k, grant: grant, asOf: now, lease: latest)
-        #expect(await counters.get(key(UUID(), generation), now: now) == nil)
-        #expect(await counters.get(key(device, UUID()), now: now) == nil)
-        #expect(await counters.get(k, now: now) == receipt)
-        #expect(await counters.get(k, now: now.addingTimeInterval(60)) == nil)
-        let revoked = try #require(await counters.begin(k))
-        await counters.clear(account)
-        await counters.save(receipt, key: k, grant: grant, asOf: now, lease: revoked)
-        #expect(await counters.get(k, now: now) == nil)
+        let older = try counters.begin(k, deadline: deadline)
+        let latest = try counters.begin(k, deadline: deadline)
+        #expect(throws: ComponentAdapterError.denied) {
+            try counters.finish(receipt, key: k, lease: older, scope: scope)
+        }
+        counters.cancel(account, lease: older)
+        #expect(counters.get(k, now: now) == nil)
+        try counters.finish(receipt, key: k, lease: latest, scope: scope)
+        #expect(counters.get(key(UUID(), generation), now: now) == nil)
+        #expect(counters.get(key(device, UUID()), now: now) == nil)
+        #expect(counters.get(k, now: now) == receipt)
+        #expect(counters.get(k, now: deadline) == nil)
+        let revoked = try counters.begin(k, deadline: deadline)
+        counters.cancel(account, lease: nil)
+        #expect(throws: ComponentAdapterError.denied) {
+            try counters.finish(receipt, key: k, lease: revoked, scope: scope)
+        }
+        #expect(counters.isEmpty)
     }
 }
