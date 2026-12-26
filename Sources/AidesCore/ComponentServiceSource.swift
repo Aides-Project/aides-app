@@ -41,10 +41,17 @@ package struct ComponentServiceSource: Equatable, Sendable {
         sources.first { $0.id == id }
     }
 
+    /// WordPress.com REST needs a confidential exchange. The self-hosted
+    /// application-password flow must never send a secret to these hosts.
+    package static func isWordPressCom(_ host: String) -> Bool {
+        let name = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return name == "wordpress.com" || name.hasSuffix(".wordpress.com")
+    }
+
     package static func reserves(_ address: String?) -> Bool {
         guard let address, let host = URLComponents(string: address)?.host?.lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: ".")) else { return false }
-        return sources.contains { $0.origin == "https://" + host }
+        return isWordPressCom(host) || sources.contains { $0.origin == "https://" + host }
     }
 
     /// No account grouping based on this string. Most manual services do
