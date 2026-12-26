@@ -218,6 +218,7 @@ enum OfficialInstallError: Error {
 final class OfficialInstallTicket {
     let review: OfficialReview
     private var consumed = false
+    private(set) var verifiedReceipt: ComponentJSON?
 
     init(_ review: OfficialReview) { self.review = review }
 
@@ -246,6 +247,7 @@ final class OfficialInstallTicket {
         guard current() else { throw CancellationError() }
         guard let row = review.verifiedInstallation(receipt, catalog: client.catalog)
         else { throw OfficialInstallError.unverified }
+        verifiedReceipt = receipt
         return row
     }
 }

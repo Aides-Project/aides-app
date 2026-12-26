@@ -235,7 +235,11 @@ extension OfficialInstallTests {
             } else {
                 let result = try await ticket.submit(using:client) { true }
                 #expect(result == activeItem)
+                let receipt = try #require(ticket.verifiedReceipt)
+                let setup = try #require(ComponentSetupTarget.resolve(receipt, in: client.installations, device: device, reset: 2))
+                #expect(setup.id == installation && setup.generation == generation)
             }
+            #expect((ticket.verifiedReceipt == nil) == lost)
             await #expect(throws: OfficialInstallError.self) { try await ticket.submit(using:client) { true } }
             #expect(calls == ["catalog", "index", "install", "catalog"])
             #expect(client.installations == [activeItem])

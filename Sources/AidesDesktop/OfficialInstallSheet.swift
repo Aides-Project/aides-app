@@ -313,7 +313,15 @@ struct OfficialInstallSheet: View {
         do {
             let row = try await ticket.submit(using: client) { current && self.ticket === ticket }
             guard current, self.ticket === ticket, !Task.isCancelled else { return }
-            if let onInstalled {
+            if ticket.review.status == "installable" {
+                guard let receipt = ticket.verifiedReceipt,
+                      let result = ComponentSetupTarget.resolve(receipt, in: client.installations,
+                                                                device: host.device, reset: host.reset)
+                else { throw OfficialInstallError.unverified }
+                installed = result
+                setup = result
+                onInstalled?(row.fieldID)
+            } else if let onInstalled {
                 onInstalled(row.fieldID)
                 dismiss()
             } else {
