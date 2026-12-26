@@ -58,10 +58,11 @@ struct ModelGateway: Sendable {
                 #else
                 let requireComplete = purpose != .reply
                 #endif
-                let request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
+                var request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
                     context: input, maxOutputTokens: purpose.outputLimit, localModel: location,
                     requiresCompleteOutput: requireComplete,
                     prefersDirectLocalResponse: purpose == .reply && policy.plan.presentationOffer?.expectsJSON == true)
+                if purpose == .reply { request.localCanvasHeader = policy.plan.presentationOffer?.creationHeader }
                 return try await guarded.generateStreaming(request, onText: onText)
             }
         } else {

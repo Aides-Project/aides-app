@@ -35,6 +35,16 @@ public struct ModelMessage: Codable, Sendable {
     }
 }
 
+/// This per-offer header is created by the host, never parsed from a prompt
+/// or provider output. Only a canvas creation may seed the local assistant.
+package struct PresentationHeader: Sendable {
+    package static let marker = "AIDES-PRESENTATION/"
+    package let nonce = UUID().uuidString.lowercased()
+    package init() {}
+    package var line: String { Self.marker + "1 " + nonce }
+    package var canvasPrefix: String { line + "\n" + #"{"summary":""# }
+}
+
 public struct ModelRequest: Sendable {
     public let provider: ModelProvider
     public let endpoint: URL
@@ -52,6 +62,7 @@ public struct ModelRequest: Sendable {
     // Untrusted presentation proposals can fall back to a safe summary on
     // truncation. Unlike strict tasks they do not require a transport error.
     let prefersDirectLocalResponse: Bool
+    package var localCanvasHeader: PresentationHeader?
 
     public init(
         provider: ModelProvider, endpoint: URL, model: String, apiKey: String? = nil, context: ModelContext,
@@ -105,7 +116,13 @@ public struct ModelRequest: Sendable {
             guard images.count == 1, let image = images.first, !image.isEmpty,
                   image.count <= Self.maximumImageBytes else { throw ModelExecutionError.inputLimit }
         }
-        guard try context.inputBytes() <= Self.maximumInputBytes else { throw ModelExecutionError.inputLimit }
+        if localCanvasHeader != nil {
+            guard provider == .mlx, prefersDirectLocalResponse, context.attachments.isEmpty else {
+                throw ModelExecutionError.invalidConfiguration
+            }
+        }
+        let prefillBytes = localCanvasHeader?.canvasPrefix.utf8.count ?? 0
+        guard try context.inputBytes() <= Self.maximumInputBytes - prefillBytes else { throw ModelExecutionError.inputLimit }
     }
 
     func checkedAPIKey() throws -> String {

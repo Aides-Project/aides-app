@@ -198,11 +198,13 @@ public actor MLXRuntime {
         return try await model.perform { context in
             try Task.checkCancellation()
             let messages = try Self.chatMessages(for: request.context)
-            let input = try await context.processor.prepare(
+            let template = try await context.processor.prepare(
                 input: UserInput(chat: messages, additionalContext: Self.templateOptions(for: request))
             )
             try Task.checkCancellation()
-            // Count the rendered template and native image tokens before reserving a delivery.
+            let header = request.localCanvasHeader
+            let input = try Self.prefill(template, header: header, tokenizer: context.tokenizer)
+            // Count the rendered template, native images and assistant prefill before reserving a delivery.
             let promptTokens = input.text.tokens.size
             let outputLimit = try Self.generationLimit(promptTokens: promptTokens, contextLength: local.contextLength,
                                                        requested: request.maxOutputTokens)
@@ -221,8 +223,11 @@ public actor MLXRuntime {
                 tokenizer: context.tokenizer, iterator: iterator, reasoningPrimedInside: promptPrimesReasoning
             )
             return try await withTaskCancellationHandler {
-                var text = ""
-                var outputBytes = 0
+                // Start with precisely the tokens already supplied to the model.
+                // Never recognize, repair or wrap a model-generated fragment.
+                var text = header?.canvasPrefix ?? ""
+                var outputBytes = text.utf8.count
+                var hasContent = false
                 var completion: GenerateCompletionInfo?
                 var responseError: ModelExecutionError?
                 for await event in events {
@@ -235,6 +240,7 @@ public actor MLXRuntime {
                             responseError = .outputLimit
                             continue
                         }
+                        if !hasContent && chunk.contains(where: { !$0.isWhitespace }) { hasContent = true }
                         text += chunk
                         await onText(chunk)
                     case .info(let info):
@@ -247,7 +253,7 @@ public actor MLXRuntime {
                 await worker.value
                 try Task.checkCancellation()
                 if let responseError { throw responseError }
-                guard let completion, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                guard let completion, hasContent else {
                     throw ModelExecutionError.unexpectedResponse
                 }
                 if case .cancelled = completion.stopReason { throw ModelExecutionError.unexpectedResponse }
@@ -274,6 +280,25 @@ public actor MLXRuntime {
     }
 
     #if canImport(MLX)
+    /// The processor has already rendered the open assistant turn. Append
+    /// text tokens without a second BOS, EOS, role or chat-template pass.
+    nonisolated static func prefill(_ template: LMInput, header: PresentationHeader?,
+                                    tokenizer: any MLXLMCommon.Tokenizer) throws -> LMInput {
+        guard let header else { return template }
+        let prefix = header.canvasPrefix
+        let ids = tokenizer.encode(text: prefix, addSpecialTokens: false)
+        let tokens = template.text.tokens
+        guard !ids.isEmpty, tokenizer.decode(tokenIds: ids, skipSpecialTokens: false) == prefix,
+              template.image == nil, template.video == nil, template.audio == nil,
+              template.multimodalTokenTypes == nil, template.text.mask == nil,
+              tokens.ndim == 1 || (tokens.ndim == 2 && tokens.dim(0) == 1)
+        else { throw MLXRuntimeError.unsupportedModel }
+        // Text-only LLM inputs are [L], Qwen's VLM processor emits [1, L].
+        let suffix = MLXArray(ids).asType(tokens.dtype)
+        let tail = tokens.ndim == 1 ? suffix : suffix.expandedDimensions(axis: 0)
+        return LMInput(tokens: concatenated([tokens, tail], axis: -1))
+    }
+
     nonisolated static func chatMessages(for context: ModelContext) throws -> [Chat.Message] {
         var chat = [Chat.Message.system(context.applicationInstructions)]
         for message in context.history {

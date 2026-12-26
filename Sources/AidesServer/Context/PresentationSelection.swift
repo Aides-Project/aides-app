@@ -59,7 +59,9 @@ struct PresentationSelection {
                 guard !needsSource, !plan.trace.restricted, sources.isEmpty else { return missing }
             }
             let offer = PresentationOffer(kinds: kinds, sources: sources, chinese: chinese)
-            return Self(offer: offer, guidance: CanvasAuthoringGuidance.creation(for: intent, offer: offer, grant: plan.canvasInput))
+            return Self(offer: offer, guidance: CanvasAuthoringGuidance.creation(
+                for: intent, offer: offer, grant: plan.canvasInput, prefilling: model.kind == .mlx
+            ))
         } else {
             guard plan.canvasInput == nil else { return missing }
             if let chart = BuiltinVisualizationSkill.guidance(for: intent, chinese: chinese) {

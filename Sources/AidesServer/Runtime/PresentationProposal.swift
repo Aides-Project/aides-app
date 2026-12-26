@@ -1,10 +1,11 @@
 import AidesCore
+import AidesExecution
 import Foundation
 
 /// A per-reply syntax negotiation, never a grant. The header has no meaning
 /// outside the current final model call. Never store it in history or a trace.
 struct PresentationOffer: Sendable {
-    fileprivate static let marker = "AIDES-PRESENTATION/"
+    fileprivate static let marker = PresentationHeader.marker
     fileprivate static let inline: Set<String> = ["markdown", "code", "math", "mermaid"]
     fileprivate static let referenced: Set<String> = ["citation", "file", "gallery", "component"]
     fileprivate static let structured: Set<String> = ["chart", "table", "canvas"]
@@ -14,8 +15,11 @@ struct PresentationOffer: Sendable {
     let chinese: Bool
     let expectsJSON: Bool
     private let projectDrafts: Bool
-    private let nonce = UUID().uuidString.lowercased()
-    var header: String { Self.marker + "1 " + nonce }
+    private let token = PresentationHeader()
+    var header: String { token.line }
+    var creationHeader: PresentationHeader? {
+        expectsJSON && kinds == ["markdown", "canvas"] ? token : nil
+    }
 
     init(kinds: Set<String>, sources: Set<String> = [], chinese: Bool = false,
          projectDrafts: Bool = false, expectsJSON: Bool = true) {
@@ -227,7 +231,7 @@ struct PresentationProposal: Sendable {
 
 private extension PresentationOffer {
     func containsNonce(_ value: String) -> Bool {
-        value.range(of: nonce, options: .caseInsensitive) != nil
+        value.range(of: token.nonce, options: .caseInsensitive) != nil
     }
 
     // An edit includes exactly one inert reference, not an authorized

@@ -20,13 +20,16 @@ enum CanvasAuthoringGuidance {
 
     /// Creation needs one complete format example. A bare payload or an
     /// example markdown block encourages smaller models to omit the envelope.
-    static func creation(for request: String, offer: PresentationOffer, grant: CanvasInputGrant?) -> String {
+    static func creation(for request: String, offer: PresentationOffer, grant: CanvasInputGrant?, prefilling: Bool) -> String {
         let source = grant.map { #""source":"\#($0.key)","# } ?? ""
         let policy = grant.map { "Allowed source tokens: \($0.key).\n" + $0.guidance } ?? "Use only public examples or values in the request. No source field."
+        let opening = prefilling
+            ? "The header and opening of the JSON summary are already supplied. Continue inside the summary string, then finish the object. Do not restart or repeat the header. Full format:"
+            : "Copy the first line exactly, then output one JSON object:"
         let format = """
         Create ONE working canvas for the request. No tutorial, tools, Markdown fences or prose outside the answer. \
         Adapt the control, calculation, initial values and labels to the request. This is a format example only. \
-        Reply in the user's language. Copy the first line exactly, then output one JSON object:
+        Reply in the user's language. \(opening)
         \(offer.header)
         {"summary":"\(creationSummary)","blocks":[{"kind":"canvas",\(source)"fallback":"Light switch","payload":{"version":1,"title":"Lamp","purpose":"Demo","summary":"Switch the light","interaction":"Toggle","controls":[{"id":"lamp","kind":"toggle","label":"On"}],"initialState":{"lamp":false,"status":"off"},"script":"\(creationScript)"}}]}
         """

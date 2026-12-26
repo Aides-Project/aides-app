@@ -60,6 +60,6 @@ enum CanvasReplyIssue: Equatable, Sendable {
         case .structure(let field): reason = "The field \(field) was missing or invalid. Follow the exact schema and field types."
         case .unavailable: return nil
         }
-        return "Correction: \(reason) Regenerate one complete canvas for the original request. Repeat the exact protocol header above. No explanation or fences."
+        return "Correction: \(reason) Regenerate one complete canvas for the original request. Continue the prefilled summary without repeating the header. No explanation or fences."
     }
 }
