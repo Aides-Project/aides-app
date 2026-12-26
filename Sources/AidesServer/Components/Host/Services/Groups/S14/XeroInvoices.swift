@@ -67,7 +67,7 @@ private struct XeroInvoice: Decodable {
             return day
         }
         guard let value = dueDate,
-              let match = value.wholeMatch(of: #//Date\((-?[0-9]{1,14})(?:\+0000)?\)/#),
+              let match = value.wholeMatch(of: #//Date\((-?[0-9]{1,14})(?:\+0000)?\)//#),
               let ms = Double(match.1) else { throw ComponentAdapterError.invalid }
         return XeroScope.day(Date(timeIntervalSince1970: ms / 1000))
     }

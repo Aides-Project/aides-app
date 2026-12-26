@@ -135,3 +135,50 @@ struct GroupS14InvoiceTests {
         }
     }
 }
+
+extension GroupS14InvoiceTests {
+    @Test func sameNumberAndObjectInSeparateOrganisations() async throws {
+        let second = XeroSample.directory.replacingOccurrences(of: XeroSample.tenant, with: XeroSample.other)
+            .replacingOccurrences(of: XeroSample.connection, with: XeroSample.tenant)
+        let settings = CJ.object(["resources": .array([.string(XeroSample.tenant), .string(XeroSample.other)])])
+        for (tenant, amount) in [(XeroSample.tenant, "10.99"), (XeroSample.other, "2.01")] {
+            let scope = try XeroScope(operation: "invoices", caller: "view",
+                input: .object(["resource": .string(tenant)]), selector: tenant, settings: settings,
+                subject: String(repeating: "a", count: 32), scopes: ["invoices.read"], now: XeroScope.date("2024-02-29"))
+            let reader = XeroReader(scope: scope) { request in
+                if request.path == ["connections"] { return XeroSample.reply("[\(XeroSample.directory),\(second)]") }
+                let own = request.headers["xero-tenant-id"] == XeroSample.tenant
+                return XeroSample.bills([XeroSample.bill(1, due: own ? "10.99" : "2.01")], size: 25)
+            }
+            let value = try await reader.execute()
+            #expect(value["tenant"] == .string(tenant))
+            #expect(value["items"]?.list.first?["balance"] == .string(amount))
+        }
+    }
+
+    @Test func receivablesAndLegacyDate() async throws {
+        let scope = try XeroSample.scope(input: ["side": .string("receivable")])
+        let reader = XeroSample.api(scope) { request in
+            #expect(request.query.first?.value?.contains("ACCREC") == true)
+            let row = XeroSample.bill(1, due: "0", state: "PAID").replacingOccurrences(of: "ACCPAY", with: "ACCREC")
+                .replacingOccurrences(of: #""DueDateString":"2024-02-29T00:00:00""#,
+                                      with: #""DueDate":"/Date(1709164800000+0000)/""#)
+            return XeroSample.bills([row], size: 25)
+        }
+        let result = try await reader.execute()
+        #expect(result["side"] == .string("receivable"))
+        #expect(result["items"]?.list.first?["due"] == .string("2024-02-29"))
+    }
+
+    @Test func boundedWidgetDoesNotShowPartialAsZero() async throws {
+        let scope = try XeroSample.scope("week", caller: "widget")
+        let api = XeroSample.api(scope) { request in
+            let page = try #require(Int(request.query.last?.value ?? ""))
+            #expect(page <= 10)
+            return XeroSample.bills((1...100).map { XeroSample.bill($0 + 100 * page) }, page: page, total: 1001)
+        }
+        let result = try await api.execute()
+        #expect(result["status"] == .string("partial"))
+        #expect(result["count"] == nil && result["items"] == .array([]))
+    }
+}

@@ -71,10 +71,14 @@ struct XeroReader: Sendable {
         guard let root = try? ComponentJSONDocument.decode(data, path: "xero"), root.objectValue?.count == 1,
               let rows = root["connections"]?.arrayValue, rows.count <= 100 else { throw ComponentAdapterError.invalid }
         var ids = Set<String>(), tenants = Set<String>(), result = [Connection]()
-        for row in rows where row["tenantType"] == .string("ORGANISATION") {
+        for row in rows {
             guard let id = row["id"]?.stringValue?.lowercased(), XeroScope.uuid(id), ids.insert(id).inserted,
                   let tenant = row["tenantId"]?.stringValue?.lowercased(), XeroScope.uuid(tenant),
-                  tenants.insert(tenant).inserted, let name = row["tenantName"]?.stringValue,
+                  tenants.insert(tenant).inserted, let type = row["tenantType"]?.stringValue,
+                  ["ORGANISATION", "PRACTICE", "PRACTICEMANAGER"].contains(type)
+            else { throw ComponentAdapterError.invalid }
+            guard type == "ORGANISATION" else { continue }
+            guard let name = row["tenantName"]?.stringValue,
                   !name.isEmpty, name.utf8.count <= 256, name.rangeOfCharacter(from: .controlCharacters) == nil
             else { throw ComponentAdapterError.invalid }
             result.append(.init(id: id, tenant: tenant, name: name))
@@ -103,7 +107,8 @@ struct XeroReader: Sendable {
         guard let root = try? ComponentJSONDocument.decode(data, path: "xero", unsignedNumberKeys:
                 ["page", "pageSize", "pageCount", "itemCount"]),
               root["Status"] == nil || root["Status"] == .string("OK"),
-              root["error"] == nil, root["Elements"] == nil, root["ErrorNumber"] == nil
+              root["error"] == nil, root["errors"] == nil, root["Elements"] == nil, root["ErrorNumber"] == nil,
+              root[scope.operation == "profit" ? "Invoices" : "Reports"] == nil
         else { throw ComponentAdapterError.invalid }
         return .init(json: root, data: data)
     }
