@@ -79,6 +79,8 @@ struct ServiceWidgetLease: Equatable {
         epoch == client.epoch && widget.updating("widgetLayout",nil) == binding
     }
 
+    var blogger: Bool { connector.text("entry") == "blogger" }
+
     func deadline(started: Date) -> Date {
         min(expires ?? .distantFuture, started.addingTimeInterval(86_400))
     }
@@ -124,11 +126,13 @@ final class ServiceWidgetSession {
     private(set) var busy = false
     private(set) var deadline: Date?
     private var lease: ServiceWidgetLease?
+    private var bloggerAccessDeadline: Date?
     private var read = UUID()
 
     func clear() {
         read = UUID()
         lease = nil
+        bloggerAccessDeadline = nil
         deadline = nil
         snapshot = nil
         failure = nil
@@ -142,8 +146,21 @@ final class ServiceWidgetSession {
 
     func expire(at date: Date) {
         guard date == deadline else { return }
+        // Keep the separately authorized navigation target, never the expired
+        // sample. Losing the widget lease itself still clears the entire card.
+        if let access = bloggerAccessDeadline, access > date, access > .now, let page = snapshot?.page {
+            snapshot = missingQueue(page)
+            deadline = access
+            bloggerAccessDeadline = nil
+            return
+        }
         clear()
         failure = L10n.text("Access expired. Reload the page.")
+    }
+
+    private func missingQueue(_ page: ComponentPage) -> Snapshot {
+        Snapshot(page: page, fields: .object([:]), data: [:],
+                 failures: [page.errorMessage ?? L10n.text("Access expired. Reload the page.")])
     }
 
     func load(_ client: ComponentClient, binding: ComponentJSON,
@@ -184,6 +201,35 @@ final class ServiceWidgetSession {
                 ])
                 try check()
                 return response
+            }
+            if grant.blogger {
+                guard page.content["refresh"] == nil, page.content["target"] == .string("blogger"),
+                      page.sources.count == 1, let source = page.sources.first,
+                      source.fieldID == "queue", source["operation"] == .string("queue"),
+                      source["input"] == .object(["resource": .string("$state.resource")]),
+                      let blog = fields["resource"]?.stringValue, blog.wholeMatch(of: /[1-9][0-9]{0,19}/) != nil
+                else { throw ComponentPage.Invalid.unsupported }
+                let response = try? await invoke(source)
+                try check()
+                guard let response, let access = deadline, response["status"] == .string("ok"),
+                      let stamp = response["displayUntil"]?.intValue, let data = response["data"],
+                      data.objectValue?.count == 6, data["resource"] == .string(blog),
+                      data["source"] == .string("blogger"), ["partial","ok"].contains(data.text("status")),
+                      let drafts = data["drafts"]?.intValue, (0...200).contains(drafts),
+                      let scheduled = data["scheduled"]?.intValue, (0...200).contains(scheduled),
+                      let time = try? Date(data.text("asOf"), strategy: .iso8601),
+                      time.ISO8601Format() == data.text("asOf"), time <= .now,
+                      Date(timeIntervalSince1970: Double(stamp)) > .now else {
+                    snapshot = missingQueue(page)
+                    return
+                }
+                // Reopening or reloading the Widget must never renew a manual sample.
+                let until = min(access, time.addingTimeInterval(300), Date(timeIntervalSince1970: Double(stamp)))
+                guard until > .now else { snapshot = missingQueue(page); return }
+                bloggerAccessDeadline = access
+                deadline = until
+                snapshot = Snapshot(page: page, fields: fields, data: ["queue": data], failures: [])
+                return
             }
             if grant.kind == .botStatus {
                 guard page.content["refresh"] == nil,

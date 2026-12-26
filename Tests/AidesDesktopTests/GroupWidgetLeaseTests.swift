@@ -25,8 +25,9 @@ struct GroupWidgetLeaseTests {
         var manifest: JSON?
         var botReceive = true
         var bot: Bool { manifest?.fieldID == "bot-channels" }
-        var operation: String { bot ? "status" : "count" }
-        var resource: String { bot ? profile : "team" }
+        var operation: String { bot ? "status" : profile == "blogger" ? "queue" : "count" }
+        var resource: String { bot ? profile : profile == "blogger" ? "14" : "team" }
+        var displayUntil: Int?
         var anonymous = false
         var hidden = false
         var size = "small"
@@ -99,7 +100,8 @@ struct GroupWidgetLeaseTests {
                   fields["input"]?["resource"] == .string(resource) else { throw ServerError.invalidResponse }
             let captured = self.reply
             if let run = self.duringRead { self.duringRead = nil; await run() }
-            return .object(["status":.string("ok"),"data":captured])
+            return JSON.object(["status":.string("ok"),"data":captured])
+                .updating("displayUntil",displayUntil.map { .number(Double($0)) })
         }
 
         func grant() -> ServiceWidgetLease? {
@@ -308,6 +310,46 @@ extension GroupWidgetLeaseTests {
         #expect(ProjectWidgetFocus.applies(host.widget,client:host.client) == project)
         #expect(host.client.serviceWidgetKind(host.widget) == (health ? nil : .service))
         #expect(host.client.serviceWidgetKind(host.widget.updating("kind",.string("view"))) == nil)
+    }
+
+    @Test func bloggerQueueCannotRenewOnReloadAndExpiresToNavigationOnly() async throws {
+        let host = Host(), session = ServiceWidgetSession()
+        host.profile = "blogger"
+        host.widget = host.widget.updating("entry",.string("blogger"))
+            .updating("configuration",.object(["resource":.string("14")]))
+        let source: JSON = .object(["id":.string("queue"), "operation":.string("queue"),
+                                    "input":.object(["resource":.string("$state.resource")])])
+        host.page = host.page.updating("dataSources",.array([source])).updating("target",.string("blogger"))
+            .updating("errorState",.string("Open Blogger posts and check counts."))
+        let time = Int(Date.now.timeIntervalSince1970) - 240
+        let sample: JSON = .object(["source":.string("blogger"), "resource":.string("14"),
+            "status":.string("partial"), "drafts":.number(200), "scheduled":.number(0),
+            "asOf":.string(Date(timeIntervalSince1970:Double(time)).ISO8601Format())])
+        host.reply = sample
+        await host.load(session)
+        #expect(session.snapshot?.data.isEmpty == true)
+        host.displayUntil = time + 3600
+        await host.load(session)
+        #expect(session.snapshot?.data["queue"] == sample)
+        #expect(session.deadline == Date(timeIntervalSince1970:Double(time + 300)))
+        host.displayUntil = time + 270
+        await host.load(session)
+        let end = try #require(session.deadline)
+        #expect(end == Date(timeIntervalSince1970:Double(time + 270)))
+        session.expire(at:end)
+        #expect(session.snapshot?.data.isEmpty == true)
+        #expect(session.snapshot?.page.content["target"] == .string("blogger"))
+        #expect(session.snapshot?.failures == ["Open Blogger posts and check counts."])
+        for bad in [sample.updating("items",.array([])), sample.updating("resource",.string("15")),
+                    sample.updating("asOf",.string(Date.distantPast.ISO8601Format()))] {
+            host.reply = bad
+            await host.load(session)
+            #expect(session.snapshot?.data.isEmpty == true)
+        }
+        host.reply = sample
+        host.duringRead = { [unowned host] in host.active = false }
+        await host.load(session)
+        #expect(session.snapshot == nil)
     }
 
     @Test func narrowerCardContractStopsBeforeServiceRead() async {
