@@ -12,24 +12,40 @@ struct ReplyProgressView: View {
     let canReview: Bool
     let review: () -> Void
 
-    @ViewState private var expanded = false
+    @ViewState private var disclosureOverride: Bool?
+    private var expanded: Bool { disclosureOverride ?? (task.status == .waiting || task.status == .failed) }
     @ViewState private var headline = ReplyHeadline()
     @ViewState private var history = ReplyHistory()
     @ViewState private var unavailable = false
 
+    private struct Request: Equatable {
+        let session: ChatSession
+        let sequence: Int
+        let status: WorkStatus
+        let origin: UUID
+    }
+
+    private func verified(_ event: TaskProgress?) -> TaskProgress? {
+        event?.belongs(to: task, workspace: workspace.currentWorkspaceID, origin: origin) == true ? event : nil
+    }
+
     var body: some View {
-        let latest = workspace.taskProgress?[task.id]
-        let current = latest?.status == task.status ? latest : nil
+        let session = ChatSession(workspace)
+        let current = verified(workspace.taskProgress?[task.id])
+        let resolved = current ?? (task.status.isTerminal ? verified(history.events.last) : nil)
         let active = task.isPendingReply
-        let project = task.hasOperations == true || current?.operation != nil
-        let sequence = expanded ? current?.sequence ?? 0 : nil
+        let project = task.hasOperations == true || resolved?.operation != nil
+        let hasHistory = workspace.replyOrigins?[task.id] == origin
+        let request = expanded && hasHistory ? session.map {
+            Request(session: $0, sequence: current?.sequence ?? 0, status: task.status, origin: origin)
+        } : nil
 
         VStack(alignment: .leading, spacing: 6) {
             if active {
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
                     let elapsed = max(0, Int(tick.date.timeIntervalSince(task.updatedAt)))
                     if ReplyHeadline.showsSteps(task, event: current, now: tick.date) {
-                        let display = headline.current
+                        let display = verified(headline.current)
                         let shown = display?.attemptID == current?.attemptID && display?.hasStep == true ? display : current
                         HStack {
                             disclosure(shown)
@@ -43,7 +59,7 @@ struct ReplyProgressView: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel(L10n.text("Stop reply"))
                             .help(L10n.text("Stop reply"))
-                            .disabled(workspace.isWorking)
+                            .disabled(workspace.isWorking || session == nil)
                         }
                     } else if !streaming {
                         HStack {
@@ -56,21 +72,40 @@ struct ReplyProgressView: View {
                         }
                     }
                 }
-            } else if !project || workspace.replyOrigins != nil {
-                disclosure(current)
+            } else if hasHistory {
+                disclosure(resolved)
             }
-            if expanded { steps }
-            if project {
-                ProjectOperationRow(workspace: workspace, task: task, event: current, archived: archived)
-            } else if !active {
-                ReplyRecovery(workspace: workspace, task: task, event: current ?? (task.status.isTerminal ? history.events.last : nil),
-                              archived: archived, canReview: canReview, review: review)
+            if session != nil {
+                ChatAgentProgress(workspace: workspace, task: task, event: resolved)
+                if project {
+                    if expanded || !hasHistory {
+                        ProjectOperationRow(workspace: workspace, task: task, origin: origin,
+                                            event: resolved, archived: archived)
+                    }
+                } else if !active {
+                    ReplyRecovery(workspace: workspace, task: task, event: resolved,
+                                  archived: archived, canReview: canReview, review: review)
+                }
+                if expanded && hasHistory {
+                    if project {
+                        DisclosureGroup(L10n.text("Recorded steps")) { steps }
+                    } else {
+                        steps
+                    }
+                }
+            } else if expanded {
+                Text(L10n.text("Offline"))
             }
         }
         .desktopUIFont(.callout)
         .foregroundStyle(.secondary)
         .padding(.top, streaming && current?.hasStep != true ? 0 : 12)
-        .onChange(of: task.status) { _, _ in expanded = false }
+        .onChange(of: task.status) { _, _ in disclosureOverride = nil }
+        .onChange(of: session) { _, _ in
+            history = ReplyHistory()
+            headline = ReplyHeadline()
+            disclosureOverride = nil
+        }
         .task(id: current) {
             guard let current else { return }
             if let delay = headline.receive(current, now: .now) {
@@ -80,8 +115,8 @@ struct ReplyProgressView: View {
                 } catch {}
             }
         }
-        .task(id: sequence) {
-            if sequence != nil { await readHistory() }
+        .task(id: request) {
+            if let request { await readHistory(request) }
         }
     }
 
@@ -92,7 +127,9 @@ struct ReplyProgressView: View {
 
     private func disclosure(_ event: TaskProgress?) -> some View {
         let title: String
-        if task.status == .completed, let final = event ?? history.events.last,
+        if task.status == .completed, task.hasOperations == true || event?.operation != nil {
+            title = L10n.text("Task plan and results")
+        } else if task.status == .completed, let final = event,
            final.verified > 0 || final.missing > 0 {
             title = L10n.text("Checked: \(final.verified) · Missing: \(final.missing)")
         } else if task.status == .completed {
@@ -101,7 +138,7 @@ struct ReplyProgressView: View {
             title = event.map { L10n.text($0.headline) } ?? fallbackTitle
         }
         return Button {
-            expanded.toggle()
+            disclosureOverride = !expanded
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
@@ -115,6 +152,7 @@ struct ReplyProgressView: View {
         }
         .buttonStyle(.plain)
         .help(L10n.text("Reply steps"))
+        .accessibilityIdentifier("reply-plan")
         .accessibilityLabel(title)
         .accessibilityValue(expanded ? L10n.text("Hide steps") : L10n.text("Show steps"))
     }
@@ -133,12 +171,13 @@ struct ReplyProgressView: View {
             if history.truncated {
                 Text(L10n.text("Earlier steps are no longer available."))
             }
-            ForEach(history.events, id: \.sequence) { step in
+            ForEach(history.activity) { activity in
+                let step = activity.event
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(step.date.formatted(.dateTime.hour().minute().second().locale(L10n.locale))).monospacedDigit().fixedSize()
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(step.status == .completed ? L10n.text("Reply saved") : L10n.text(step.headline))
-                        if step.hasStep && (step.verified > 0 || step.missing > 0) {
+                        Text(L10n.text(activity.title))
+                        if step.hasStep && step.operation == nil && (step.verified > 0 || step.missing > 0) {
                             Text(L10n.text("Checked: \(step.verified) · Missing: \(step.missing)"))
                         }
                     }
@@ -157,13 +196,17 @@ struct ReplyProgressView: View {
         .padding(.leading, 14)
     }
 
-    private func readHistory() async {
+    private func readHistory(_ request: Request) async {
         unavailable = false
         do {
             var loaded = history
             while true {
                 let page = try await workspace.replySteps(for: task.id, origin: origin, after: loaded.after)
                 try Task.checkCancellation()
+                guard request.session == ChatSession(workspace), let summary = verified(page.summary),
+                      request.sequence == 0 || request.sequence == summary.sequence else {
+                    throw ServerError.invalidResponse
+                }
                 try loaded.append(page, for: task, origin: origin)
                 if page.reset || !page.hasMore { break }
             }

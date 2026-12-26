@@ -50,6 +50,10 @@ extension OperationDetails {
     /// Only the authorized detail response carries the current waiting version.
     /// A progress event or a cached draft must never enable an approval.
     func control(at date: Date) -> Control {
+        if let plan {
+            guard plan.status == .waiting, componentReview == nil,
+                  plan.matchesReceipts(self) else { return .stop }
+        }
         if let row = componentReview {
             guard let sequence, sequence > 0, entries.isEmpty, row["operationID"]?.stringValue.flatMap(UUID.init(uuidString:)) != nil,
                   row["digest"]?.stringValue?.count == 64, let time = row["timestamp"]?.intValue,

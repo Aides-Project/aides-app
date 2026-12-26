@@ -1,0 +1,112 @@
+import AidesCore
+import SwiftUI
+
+/// A plan has exactly one owner, the progress row at the originating turn.
+/// Neither a model-authored block nor an old archive can mint a second row.
+struct ChatPlanBlock: View {
+    let context: ChatBlockContext
+    var body: some View { context.fallback }
+}
+
+extension OperationPlan {
+    func matches(task: RunSummary, origin: UUID, workspace: UUID?, event: TaskProgress?,
+                 page: OperationDetails, reviewing: Bool) -> Bool {
+        guard task.isReply(in: chatID, to: origin), taskID == task.id,
+              originMessageID == origin, workspaceID == workspace, status == task.status,
+              sequence > 0, sequence == page.sequence, !steps.isEmpty, steps.count <= 8,
+              Set(steps.map(\.id)).count == steps.count, page.componentReview == nil else { return false }
+        if let event {
+            guard event.workspaceID == workspaceID, event.chatID == chatID, event.taskID == taskID,
+                  event.originMessageID == origin, event.attemptID == attemptID,
+                  event.sequence == sequence, event.status == status else { return false }
+        }
+        var canHaveReceipt = true
+        for step in steps {
+            guard canHaveReceipt || step.status == nil else { return false }
+            canHaveReceipt = step.status == .verified
+        }
+        guard status != .completed || canHaveReceipt else { return false }
+        return reviewing ? matchesReceipts(page) : page.entries.isEmpty
+    }
+
+    func matchesReceipts(_ page: OperationDetails) -> Bool {
+        let recorded = steps.prefix { $0.status != nil }
+        return sequence == page.sequence && recorded.count == page.entries.count &&
+            zip(recorded, page.entries).allSatisfy { step, item in
+                step.id == item.id && step.action == item.action &&
+                    item.status == step.status && item.sequence == sequence
+            }
+    }
+}
+
+enum PlanStage: Equatable {
+    case planned, pending, approved, dispatched, verified, skipped, denied, failed, unknown
+
+    init(_ step: OperationPlan.Step, run: WorkStatus) {
+        switch step.status {
+        case nil: self = run.isTerminal ? .skipped : .planned
+        case .pending: self = .pending
+        case .approved: self = .approved
+        case .dispatched: self = run == .running ? .dispatched : .unknown
+        case .verified: self = .verified
+        case .denied: self = .denied
+        case .failed: self = .failed
+        case .unknown: self = .unknown
+        }
+    }
+
+    var title: LocalizedText {
+        switch self {
+        case .planned: "Planned"
+        case .pending: "Pending approval"
+        case .approved: "Approved"
+        case .dispatched: "In progress"
+        case .verified: "Verified"
+        case .skipped: "Skipped"
+        case .denied: "Denied"
+        case .failed: "Failed"
+        case .unknown: "Result unknown"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .planned: "circle"
+        case .pending: "pause.circle"
+        case .approved: "checkmark.shield"
+        case .dispatched: "clock"
+        case .verified: "checkmark.circle"
+        case .skipped: "minus.circle"
+        case .denied: "nosign"
+        case .failed: "exclamationmark.triangle"
+        case .unknown: "questionmark.circle"
+        }
+    }
+}
+
+struct TaskOperationPlan: View {
+    let plan: OperationPlan
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(L10n.text("Task plan")).fontWeight(.medium)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(plan.steps) { step in
+                let stage = PlanStage(step, run: plan.status)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: stage.symbol)
+                        .frame(width: 16).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.text(step.action.label)).foregroundStyle(.primary)
+                        Text(L10n.text(stage.title)).desktopUIFont(.caption)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("task-plan-" + step.action.rawValue)
+            }
+        }
+        .desktopUIFont(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, 14)
+    }
+}

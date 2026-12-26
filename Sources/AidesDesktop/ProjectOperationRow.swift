@@ -4,6 +4,7 @@ import SwiftUI
 struct ProjectOperationRow: View {
     let workspace: Workspace
     let task: RunSummary
+    let origin: UUID
     let event: TaskProgress?
     let archived: Bool
     @ViewState private var opened: Key?
@@ -13,6 +14,8 @@ struct ProjectOperationRow: View {
 
     private struct Key: Equatable {
         let run: UUID
+        let origin: UUID
+        let revision: Int
         let session: ChatSession
         let status: WorkStatus
         let updated: Date
@@ -32,7 +35,10 @@ struct ProjectOperationRow: View {
     private var key: Key? {
         guard let session = ChatSession(workspace),
               let chat = workspace.state.chats.first(where: { $0.id == task.chatID }) else { return nil }
-        return Key(run: task.id, session: session, status: task.status,
+        guard task.isReply(in: chat.id, to: origin),
+              chat.messages.contains(where: { $0.id == origin && $0.role == .user }) else { return nil }
+        return Key(run: task.id, origin: origin, revision: workspace.state.revision,
+                   session: session, status: task.status,
                    updated: task.updatedAt, sequence: event?.sequence,
                    binding: workspace.project(for: chat)?.checkBinding?.id,
                    approval: chat.approval?.version, refresh: refresh)
@@ -45,7 +51,10 @@ struct ProjectOperationRow: View {
 
     var body: some View {
         let expanded = opened != nil && opened == key
-        let request = expanded || task.status == .waiting ? key.map { Fetch(key: $0, expanded: expanded) } : nil
+        // This row is mounted only when the parent plan is open (or the
+        // server predates task progress). A summary never requests a review.
+        let fetchPlan = workspace.replyOrigins?[task.id] == origin || task.status == .waiting || task.status == .failed
+        let request = expanded || fetchPlan ? key.map { Fetch(key: $0, expanded: expanded) } : nil
         VStack(alignment: .leading, spacing: 8) {
             Button {
                 opened = expanded ? nil : key
@@ -60,7 +69,11 @@ struct ProjectOperationRow: View {
                 if let loaded, loaded.key == request.key, loaded.expanded == expanded {
                     if let details = loaded.details {
                         DecisionLabels(lines: details.devices.labels(in: workspace, reviewing: expanded && task.status == .waiting))
-                        if let status = details.displayStatus { Text(status).fontWeight(.medium) }
+                        if let plan = details.plan {
+                            TaskOperationPlan(plan: plan)
+                        } else if let status = details.displayStatus {
+                            Text(status).fontWeight(.medium)
+                        }
                         if expanded {
                             entries(details)
                             if let map, !archived, task.status == .completed,
@@ -109,6 +122,11 @@ struct ProjectOperationRow: View {
                 guard request.key == key else { return }
                 if task.status == .waiting, let sequence = request.key.sequence, details.sequence != sequence {
                     throw ServerError.response(status: 409, message: "")
+                }
+                if let plan = details.plan,
+                   !plan.matches(task: task, origin: origin, workspace: workspace.currentWorkspaceID,
+                                 event: event, page: details, reviewing: request.expanded) {
+                    throw ServerError.invalidResponse
                 }
                 if display, revision == workspace.state.revision, details.originDevice == workspace.deviceID,
                    let card = details.mapCard {
@@ -162,7 +180,7 @@ struct ProjectOperationRow: View {
            let project = workspace.project(for: chat) {
             Text(L10n.text("Project folder · \(project.name)"))
         }
-        if details.entries.isEmpty && details.componentReview == nil && details.decisionStatus == nil {
+        if details.entries.isEmpty && details.componentReview == nil && details.decisionStatus == nil && details.plan == nil {
             Text(L10n.text("No operation recorded yet."))
         }
         ForEach(details.entries, id: \.id) { entry in

@@ -58,7 +58,7 @@ struct ReplyHeadline {
     }
 
     static func showsSteps(_ task: RunSummary, event: TaskProgress?, now: Date) -> Bool {
-        if task.status == .waiting || task.status.isTerminal { return true }
+        if task.status == .waiting || task.status.isTerminal || task.hasOperations == true { return true }
         return now.timeIntervalSince(task.updatedAt) >= 2 && event?.hasStep == true
     }
 }
@@ -72,20 +72,32 @@ struct ReplyHistory {
 
     mutating func append(_ page: TaskProgressPage, for task: RunSummary, origin: UUID) throws {
         guard let summary = page.summary, summary.taskID == task.id, summary.originMessageID == origin,
+              summary.sequence > 0, summary.status == task.status, page.events.count <= 100,
+              events.last.map({ $0.workspaceID == summary.workspaceID }) ?? true,
               task.isReply(in: summary.chatID, to: origin) else { throw ServerError.invalidResponse }
         if page.reset {
+            guard !page.hasMore, page.events.isEmpty else { throw ServerError.invalidResponse }
             events = [summary]
             truncated = true
             return
         }
         var sequence = after
+        var previous = events.last
+        var stepIDs = Set(events.compactMap(\.stepID))
         for item in page.events {
             guard item.workspaceID == summary.workspaceID, item.taskID == task.id, item.chatID == task.chatID,
                   item.originMessageID == origin, item.sequence > 0, item.sequence - 1 == sequence,
-                  item.sequence <= summary.sequence else { throw ServerError.invalidResponse }
+                  item.sequence <= summary.sequence, previous?.status.isTerminal != true,
+                  previous?.status != .running || item.attemptID == previous?.attemptID,
+                  item.stepID.map({ stepIDs.insert($0).inserted }) ?? true else { throw ServerError.invalidResponse }
             sequence = item.sequence
+            previous = item
         }
-        guard !page.hasMore || sequence > after else { throw ServerError.invalidResponse }
+        if page.hasMore {
+            guard sequence > after, sequence < summary.sequence else { throw ServerError.invalidResponse }
+        } else {
+            guard previous == summary else { throw ServerError.invalidResponse }
+        }
         events += page.events
         if events.count > 100 {
             events.removeFirst(events.count - 100)
@@ -94,7 +106,43 @@ struct ReplyHistory {
     }
 }
 
+extension ReplyHistory {
+    struct Activity: Identifiable {
+        var id: Int { event.sequence }
+        let event: TaskProgress
+        let title: LocalizedText
+    }
+
+    /// Count starts only if the journal prefix is available. The workers have
+    /// their own disclosure, so their snapshots do not duplicate the parent.
+    var activity: [Activity] {
+        var attempts: Set<UUID> = []
+        return events.compactMap { event in
+            if event.workers != nil && event.status == .running { return nil }
+            let title: LocalizedText
+            if event.phase == .started, !truncated, let id = event.attemptID {
+                attempts.insert(id)
+                title = "Attempt \(attempts.count)"
+            } else if event.phase == .completed {
+                title = "Reply saved"
+            } else if event.phase == .adjusted {
+                title = "Plan adjusted · Tried a different search"
+            } else if let operation = event.operation, event.phase == .verified {
+                title = "Verified · \(L10n.text(operation.label))"
+            } else {
+                title = event.headline
+            }
+            return Activity(event: event, title: title)
+        }
+    }
+}
+
 extension TaskProgress {
+    func belongs(to task: RunSummary, workspace: UUID?, origin: UUID) -> Bool {
+        sequence > 0 && workspaceID == workspace && taskID == task.id &&
+            task.isReply(in: chatID, to: origin) && originMessageID == origin && task.status == status
+    }
+
     var hasStep: Bool {
         if operation != nil { return true }
         return switch phase {
