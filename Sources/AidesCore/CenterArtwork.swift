@@ -21,6 +21,8 @@ public enum CenterArtwork {
         var offset = bytes.startIndex + 8
         var end = false
         var chunks = 0
+        var compressed = Data()
+        var lastIDATEnd: Int?
         while bytes.endIndex - offset >= 12 {
             chunks += 1
             let length = uint(offset)
@@ -32,20 +34,75 @@ public enum CenterArtwork {
             let kind = String(decoding:bytes[(offset+4)..<(offset+8)],as:UTF8.self)
             if offset == bytes.startIndex + 8 {
                 guard kind == "IHDR", length == 13, uint(offset + 8) == width, uint(offset + 12) == height else { throw failure }
+            } else if kind == "IDAT" {
+                guard lastIDATEnd == nil || lastIDATEnd == offset else { throw failure }
+                compressed.append(bytes[(offset + 8)..<(offset + 8 + length)])
+                lastIDATEnd = offset + length + 12
             } else if kind == "IEND" {
                 guard length == 0, offset + 12 == bytes.endIndex else { throw failure }
                 end = true
-            } else if !["PLTE","tRNS","IDAT","sRGB","gAMA","cHRM","pHYs","bKGD","sBIT"].contains(kind) {
+            } else if !["PLTE","tRNS","sRGB","gAMA","cHRM","pHYs","bKGD","sBIT"].contains(kind) {
                 throw failure
             }
             offset += length + 12
         }
-        guard end, let source = CGImageSourceCreateWithData(bytes as CFData,nil),
+        guard end, !compressed.isEmpty else { throw failure }
+        try checkScanlines(compressed, header: bytes.dropFirst(24).prefix(5), width: width, height: height)
+        guard let source = CGImageSourceCreateWithData(bytes as CFData,nil),
               CGImageSourceGetCount(source) == 1,
               let image = CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
               CGImageSourceGetStatusAtIndex(source,0) == .statusComplete,
               image.width == width, image.height == height else { throw failure }
         return image
+    }
+
+    // ImageIO can report a complete image even with extra decompressed rows.
+    // Bound inflation to a single scanline and require one exact zlib stream.
+    private static func checkScanlines(_ data: Data, header: Data, width: Int, height: Int) throws {
+        let i = header.startIndex
+        let depth = Int(header[i])
+        let channels: Int
+        switch (header[i + 1], depth) {
+        case (0, 1), (0, 2), (0, 4), (0, 8), (0, 16), (3, 1), (3, 2), (3, 4), (3, 8): channels = 1
+        case (2, 8), (2, 16): channels = 3
+        case (4, 8), (4, 16): channels = 2
+        case (6, 8), (6, 16): channels = 4
+        default: throw failure
+        }
+        guard header[i + 2] == 0, header[i + 3] == 0, header[i + 4] <= 1 else { throw failure }
+
+        // Each nonempty Adam7 pass has its own byte-aligned, filtered rows.
+        let passes = header[i + 4] == 0 ? [(0, 0, 1, 1)] : [
+            (0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+            (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)
+        ]
+        var rows = [Int]()
+        for (x, y, dx, dy) in passes where x < width && y < height {
+            let columns = (width - x + dx - 1) / dx
+            let size = 1 + (columns * channels * depth + 7) / 8
+            rows.append(contentsOf: repeatElement(size, count: (height - y + dy - 1) / dy))
+        }
+
+        var stream = z_stream()
+        guard inflateInit_(&stream, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { throw failure }
+        defer { inflateEnd(&stream) }
+        var row = Data(count: 2 + (width * channels * depth + 7) / 8)
+        try data.withUnsafeBytes { input in
+            stream.next_in = UnsafeMutablePointer(mutating: input.bindMemory(to: Bytef.self).baseAddress)
+            stream.avail_in = uInt(input.count)
+            try row.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
+                for (index, size) in rows.enumerated() {
+                    let last = index == rows.count - 1
+                    stream.next_out = output.bindMemory(to: Bytef.self).baseAddress
+                    // A spare byte lets zlib consume the trailer and exposes excess output.
+                    stream.avail_out = uInt(last ? size + 1 : size)
+                    let status = inflate(&stream, last ? Z_FINISH : Z_NO_FLUSH)
+                    guard status == (last ? Z_STREAM_END : Z_OK),
+                          stream.avail_out == (last ? 1 : 0), output[0] <= 4 else { throw failure }
+                }
+            }
+        }
+        guard stream.avail_in == 0 else { throw failure }
     }
 }
 
