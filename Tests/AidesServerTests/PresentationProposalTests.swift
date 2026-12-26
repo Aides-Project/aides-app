@@ -134,7 +134,10 @@ struct PresentationProposalTests {
     @Test func canvasDraftExampleUsesOneCompleteSourceFreeWork() throws {
         let draft = PresentationOffer(kinds: ["canvas"])
         let example = try #require(draft.instruction.split(separator: "\n").first { $0.hasPrefix("{") })
-        let reply = draft.header + "\n" + example
+        let repeated = draft.header + "\n" + example
+        #expect(PresentationProposal.parse(repeated, offer: draft).blocks.isEmpty)
+        let reply = repeated.replacingOccurrences(of: "Adjust the number to see its double.", with: "Adjust the number to see its triple.")
+            .replacingOccurrences(of: "2*state.n", with: "3*state.n")
         let proposal = PresentationProposal.parse(String(reply), offer: draft)
         #expect(proposal.blocks.map(\.kind) == ["canvas"])
         #expect(proposal.blocks.first?.source == nil)

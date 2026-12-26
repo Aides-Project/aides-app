@@ -3,6 +3,21 @@ import Foundation
 /// Host-authored, versioned schema fragments. Never interpolate the request,
 /// existing work, labels or data in system instructions.
 enum CanvasAuthoringGuidance {
+    static let revisionScript = "if(event)state.n=event.value;state.result=2*state.n;return {state};"
+    static let revisionSummary = "Adjust the number to see its double."
+    static let creationScript = "if(event)state.lamp=event.value;state.status=state.lamp?'on':'off';return {state};"
+    static let creationSummary = "Switch the light on or off."
+
+    // Smaller models can repeat the prompt with a fresh envelope, even when
+    // the user asks for a completely different work. Also check the summary
+    // independently because malformed blocks may degrade to fallback text.
+    static func echoesExample(summary: String, scripts: [String], revision: Bool) -> Bool {
+        let example = revision ? revisionSummary : creationSummary
+        if summary.trimmingCharacters(in: .whitespacesAndNewlines) == example { return true }
+        let script = (revision ? revisionScript : creationScript).filter { !$0.isWhitespace }
+        return scripts.contains { $0.filter { !$0.isWhitespace } == script }
+    }
+
     /// Creation needs one complete format example. A bare payload or an
     /// example markdown block encourages smaller models to omit the envelope.
     static func creation(for request: String, offer: PresentationOffer, grant: CanvasInputGrant?) -> String {
@@ -13,7 +28,7 @@ enum CanvasAuthoringGuidance {
         Adapt the control, calculation, initial values and labels to the request. This is a format example only. \
         Reply in the user's language. Copy the first line exactly, then output one JSON object:
         \(offer.header)
-        {"summary":"Switch the light on or off.","blocks":[{"kind":"canvas",\(source)"fallback":"Light switch","payload":{"version":1,"title":"Lamp","purpose":"Demo","summary":"Switch the light","interaction":"Toggle","controls":[{"id":"lamp","kind":"toggle","label":"On"}],"initialState":{"lamp":false,"status":"off"},"script":"if(event)state.lamp=event.value;state.status=state.lamp?'on':'off';return {state};"}}]}
+        {"summary":"\(creationSummary)","blocks":[{"kind":"canvas",\(source)"fallback":"Light switch","payload":{"version":1,"title":"Lamp","purpose":"Demo","summary":"Switch the light","interaction":"Toggle","controls":[{"id":"lamp","kind":"toggle","label":"On"}],"initialState":{"lamp":false,"status":"off"},"script":"\(creationScript)"}}]}
         """
         return [forRequest(request, includeExample: false), policy, format].joined(separator: "\n")
     }
@@ -36,7 +51,7 @@ enum CanvasAuthoringGuidance {
         return fragments.joined(separator: "\n")
     }
 
-    static let examplePayload = #"{"version":1,"title":"Double","purpose":"Example","summary":"Double a number","interaction":"Move n","controls":[{"id":"n","label":"Number","kind":"slider","min":0,"max":10,"step":1}],"initialState":{"n":2,"result":4},"script":"if(event)state.n=event.value;state.result=2*state.n;return {state};"}"#
+    static let examplePayload = #"{"version":1,"title":"Double","purpose":"Example","summary":"Double a number","interaction":"Move n","controls":[{"id":"n","label":"Number","kind":"slider","min":0,"max":10,"step":1}],"initialState":{"n":2,"result":4},"script":"\#(revisionScript)"}"#
 
     private static let base = """
     Use ASCII IDs starting with a letter. number/slider require min/max, select/tabs require options. toggle is boolean. button emits true. \

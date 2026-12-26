@@ -125,9 +125,17 @@ struct PresentationSelectionTests {
             #expect(instructions.components(separatedBy: offer.header).count == 2)
             #expect(!instructions.contains(question))
             let example = try #require(instructions.split(separator: "\n").last)
-            // The example must be one complete, parseable response. A bare
-            // JSON echo is never a valid canvas or a visible protocol blob.
-            let proposal = PresentationProposal.parse(offer.header + "\n" + example, offer: offer)
+            // A real 0.5B model copied both the example and a malformed
+            // variant with the same summary. Neither is the requested work.
+            let repeated = offer.header + "\n" + example
+            let relabeled = repeated.replacingOccurrences(of: "Switch the light on or off.", with: "New work")
+            for answer in [repeated, relabeled, "Switch the light on or off.",
+                           repeated.replacingOccurrences(of: "canvas", with: "nonsense")] {
+                let rejected = PresentationProposal.parse(answer, offer: offer)
+                #expect(!rejected.isPlainAnswer && rejected.blocks.isEmpty && !rejected.text.contains("light"))
+            }
+            let adapted = relabeled.replacingOccurrences(of: "lamp", with: "power")
+            let proposal = PresentationProposal.parse(adapted, offer: offer)
             #expect(proposal.blocks.map(\.kind) == ["canvas"])
             let payload = try #require(proposal.blocks.first?.payload)
             _ = try CanvasWork.proposal(payload)

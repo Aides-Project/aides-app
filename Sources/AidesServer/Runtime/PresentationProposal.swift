@@ -57,7 +57,7 @@ struct PresentationOffer: Sendable {
             return """
             Return the exact first line below, then one JSON object with one complete canvas and no source, block ID or artifact ID:
             \(header)
-            {"summary":"Adjust the number to see its double.","blocks":[{"kind":"canvas","fallback":"Double a number","payload":\(CanvasAuthoringGuidance.examplePayload)}]}
+            {"summary":"\(CanvasAuthoringGuidance.revisionSummary)","blocks":[{"kind":"canvas","fallback":"Double a number","payload":\(CanvasAuthoringGuidance.examplePayload)}]}
             Use plain text for summary and fallback in the user's language. No fences, paths, tools or approvals.
             """
         }
@@ -173,6 +173,9 @@ struct PresentationProposal: Sendable {
             guard let offer else { return Self(text: answer, isPlainAnswer: true) }
             guard !offer.containsNonce(answer), !resemblesUnframedProposal(answer) else { return invalid }
             let cleaned = offer.removingSources(answer)
+            if offer.kinds.contains("canvas"), CanvasAuthoringGuidance.echoesExample(
+                summary: cleaned, scripts: [], revision: offer.canvasDraft
+            ) { return invalid }
             guard !cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return invalid }
             return Self(text: cleaned, isPlainAnswer: true)
         }
@@ -188,6 +191,11 @@ struct PresentationProposal: Sendable {
               let items = fields["blocks"]?.arrayValue,
               (1...MessagePresentationLimits.maxBlocks).contains(items.count) else { return invalid }
 
+        if offer.kinds.contains("canvas"), CanvasAuthoringGuidance.echoesExample(
+            summary: summary,
+            scripts: items.compactMap { $0["payload"]?["script"]?.stringValue },
+            revision: offer.canvasDraft
+        ) { return invalid }
         let blocks = items.enumerated().map { offset, item in
             offer.block(item, id: offer.blockID(offset + 1))
         }
