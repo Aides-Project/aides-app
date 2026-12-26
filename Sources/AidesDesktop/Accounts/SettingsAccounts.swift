@@ -74,7 +74,18 @@ struct AccountsPane: View {
                                      finish: { navigate(recovery.id) }, presentEditor: begin)
                     .id(recovery.id)
             } else {
-                directory
+                ScrollViewReader { reader in
+                    directory
+                        .onChange(of: location) { previous, next in
+                            if case .account(let id) = previous?.destination, next == nil {
+                                reader.scrollTo(AccountDestination.account(id), anchor: .center)
+                            } else if case .connection(let id) = previous?.destination, case .account = next?.destination {
+                                reader.scrollTo(AccountDestination.connection(id), anchor: .center)
+                            } else {
+                                reader.scrollTo("account-page-start", anchor: .top)
+                            }
+                        }
+                }
             }
         }
         .componentArtwork(client: client)
@@ -150,7 +161,11 @@ struct AccountsPane: View {
         Form {
             Section {
                 SettingsActions {
-                    if location != nil {
+                    if let location, highlighted != nil, let account = snapshot?.account(at: location) {
+                        Button { navigate(.init(workspace: workspaceID, destination: .account(account.id))) } label: {
+                            Label(L10n.text("Back to account"), systemImage: "chevron.left")
+                        }.accessibilityIdentifier("account-back-to-details")
+                    } else if location != nil {
                         Button { navigate(nil) } label: {
                             Label(L10n.text("All accounts"), systemImage: "chevron.left")
                         }
@@ -160,7 +175,7 @@ struct AccountsPane: View {
                     if loading || client.busy { ProgressView().controlSize(.small) }
                     Button(L10n.text("Reload")) { actionFailed = false; reload() }
                         .disabled(loading || client.busy)
-                }
+                }.id("account-page-start")
                 if let error {
                     Text(error).foregroundStyle(DesktopWarning())
                 }

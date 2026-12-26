@@ -32,12 +32,12 @@ struct AccountDetails: View {
     var body: some View {
         if let highlighted, let row = account.connections.first(where: { $0.id == highlighted }) {
             Section {
-                Button { navigate(.init(workspace: directory.workspaceID, destination: .account(account.id))) } label: {
-                    Label(L10n.text("Back to account"), systemImage: "chevron.left")
-                }.accessibilityIdentifier("account-back-to-details")
-                Text(verbatim: account.name).desktopUIFont(.body, weight: .semibold)
-                Text(verbatim: [account.provider, account.category?.localizedTitle ?? L10n.text("Uncategorized")]
-                    .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: account.name).desktopUIFont(.body, weight: .semibold)
+                    Text(verbatim: [account.provider, account.category?.localizedTitle ?? L10n.text("Uncategorized")]
+                        .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
             Section {
                 connectionDetail(row)
@@ -131,6 +131,7 @@ struct AccountDetails: View {
                 .buttonStyle(.plain)
                 .focusable(true, interactions: .activate)
                 .accessibilityIdentifier("account-open-connection-" + connection.id.uuidString)
+                .id(AccountDestination.connection(connection.id))
             }
             if rows.contains(where: { $0.status != .disconnected }) {
                 Button(L10n.text("Disconnect only this component…"), role: .destructive) {
@@ -143,6 +144,14 @@ struct AccountDetails: View {
         }
     }
 
+    private func connectionPurpose(_ row: AccountConnectionSummary) -> String {
+        if let purpose = GoogleDrivePurpose(rawValue: row.entry) { return purpose.title }
+        guard let item = client.installations.first(where: { $0.fieldID == row.installation.uuidString }),
+              let entry = item["manifest"]?.items("connectors").first(where: { $0.fieldID == row.entry })
+        else { return row.entry }
+        return item.displayName("connector", entry)
+    }
+
     private func connectionDetail(_ connection: AccountConnectionSummary) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label {
@@ -150,9 +159,7 @@ struct AccountDetails: View {
             } icon: {
                 Image(systemName: connection.id == highlighted ? "arrow.right.circle" : "link")
             }
-            let purpose = GoogleDrivePurpose(rawValue:connection.entry)
-            Text(verbatim: [purpose?.title ?? connection.entry, connection.declaration == connection.entry ? "" : connection.declaration,
-                            connection.accessLabel].filter { !$0.isEmpty }.joined(separator: " · "))
+            Text(verbatim: [connectionPurpose(connection), connection.accessLabel].filter { !$0.isEmpty }.joined(separator: " · "))
                 .desktopUIFont(.callout)
             if account.paused && connection.status == .paused {
                 Text(connection.paused ? L10n.text("Also paused individually.") : L10n.text("Paused by the account."))
@@ -187,6 +194,11 @@ struct AccountDetails: View {
             DisclosureGroup(L10n.text("Technical details")) {
                 SettingsDetail(L10n.text("Installation ID"), value: connection.installation.uuidString)
                 SettingsDetail(L10n.text("Connection ID"), value: connection.id.uuidString)
+                SettingsDetail(L10n.text("Connector"), value: connection.entry)
+                SettingsDetail(L10n.text("Connection method"), value: connection.declaration + " · " + connection.method)
+                ForEach(connection.bindings) { binding in
+                    SettingsDetail(binding.areaName + " · " + binding.name, value: binding.id.uuidString)
+                }
             }
             SettingsActions { connectionActions(connection) }
         }
@@ -197,7 +209,10 @@ struct AccountDetails: View {
 
     private func bindingSummary(_ binding: AccountBindingSummary, connection: AccountConnectionSummary) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label([binding.areaName, binding.name, binding.id.accountTag,
+            let duplicate = connection.bindings.contains {
+                $0.id != binding.id && $0.name == binding.name && $0.areaName == binding.areaName
+            }
+            Label([binding.areaName, binding.name, duplicate ? binding.id.accountTag : "",
                    connection.bindingLabel(binding)]
                 .filter { !$0.isEmpty }.joined(separator: " · "), systemImage: "folder")
             if !binding.operations.isEmpty {

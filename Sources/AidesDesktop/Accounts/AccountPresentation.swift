@@ -135,6 +135,7 @@ struct AccountsIndex: View {
                     .buttonStyle(.plain)
                     .focusable(true, interactions: .activate)
                     .accessibilityIdentifier("settings-account-" + account.id.uuidString)
+                    .id(AccountDestination.account(account.id))
                 }
             } header: {
                 DesktopSectionHeader(group.id.isEmpty ? L10n.text("Other") : group.id)
