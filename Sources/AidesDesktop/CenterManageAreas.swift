@@ -41,7 +41,7 @@ struct CenterAreas: View {
     private var host: ComponentUpdateHost? { ComponentUpdateHost.current(workspace) }
     private var package: ComponentJSON { scope.package }
     private var target: ComponentSetupTarget? {
-        ComponentSetupTarget(package, device: scope.session.device, reset: scope.session.reset)
+        ComponentSetupTarget(package, device: scope.session.device, reset: scope.session.reset, alternatives: model.client.installations)
     }
     private var membershipKnown: Bool {
         model.client.supportsMembership && package["memberAreas"]?.arrayValue != nil
@@ -124,7 +124,7 @@ struct CenterAreas: View {
         }
         .sheet(item: $configuring, onDismiss: reload) { area in
             if let target {
-                CenterSettingsPanel(name: target.name + " · " + area.name) {
+                CenterSettingsPanel(name: target.name + " · " + target.subtitle(area: area.name)) {
                     ComponentSettings(workspace: workspace, areaID: area.id, installationID: package.fieldID, setup: target) { page in
                         guard target.valid(in: workspace), scope.session == host, configuring?.id == area.id else { return }
                         configuring = nil

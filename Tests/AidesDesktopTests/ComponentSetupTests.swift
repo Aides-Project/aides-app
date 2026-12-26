@@ -89,12 +89,13 @@ extension ComponentSetupTests {
         #expect(precise.disambiguation == instance.uuidString)
     }
 
-    @MainActor @Test func fixedActivationActionChangesWithThePreviewAndDisabledState() {
+    @MainActor @Test func fixedActivationActionChangesWithThePreviewAndDisabledState() throws {
         let area = UUID()
+        let target = try #require(ComponentSetupTarget(row(instance, generation), device: device, reset: 0))
         let title = "Repair"
-        let initial = ActivationFooterAction(area: area, request: "first", title: title, disabled: false) {}
-        let next = ActivationFooterAction(area: area, request: "second", title: title, disabled: false) {}
-        let paused = ActivationFooterAction(area: area, request: "second", title: title, disabled: true) {}
+        let initial = ActivationFooterAction(area: area, target: target, request: "first", title: title, disabled: false) {}
+        let next = ActivationFooterAction(area: area, target: target, request: "second", title: title, disabled: false) {}
+        let paused = ActivationFooterAction(area: area, target: target, request: "second", title: title, disabled: true) {}
         #expect(initial != next && next != paused)
         var value = ActivationFooterKey.defaultValue
         ActivationFooterKey.reduce(value: &value, nextValue: { initial })

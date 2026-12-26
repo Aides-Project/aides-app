@@ -154,7 +154,7 @@ struct ComponentActivationSection: View {
     private var footer: ActivationFooterAction? {
         guard pinned, let area = client.area, let review, needsSave, valid, review.epoch == client.epoch,
               let id = review.fields["requestID"]?.stringValue else { return nil }
-        return ActivationFooterAction(area: area, request: id, title: action, disabled: !canConfirm(review)) {
+        return ActivationFooterAction(area: area, target: target, request: id, title: action, disabled: !canConfirm(review)) {
             confirm(review)
         }
     }

@@ -82,13 +82,22 @@ struct ActivationMembershipKey: PreferenceKey {
 /// parent only places its button alongside the sheet's dismissal control.
 struct ActivationFooterAction: Equatable, Sendable {
     let area: UUID
+    let target: ComponentSetupTarget
     let request: String
     let title: String
     let disabled: Bool
     let perform: @MainActor @Sendable () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.area == rhs.area && lhs.request == rhs.request && lhs.title == rhs.title && lhs.disabled == rhs.disabled
+        lhs.area == rhs.area && lhs.target == rhs.target && lhs.request == rhs.request &&
+            lhs.title == rhs.title && lhs.disabled == rhs.disabled
+    }
+
+    @MainActor var button: some View {
+        Button(title) { perform() }
+            .buttonStyle(.desktopFlatProminent)
+            .disabled(disabled)
+            .accessibilityIdentifier("activation-confirm")
     }
 }
 
@@ -187,11 +196,8 @@ struct ComponentSetupFlow: View {
                 Button(joined ? L10n.text("Done") : L10n.text("Set up later")) { leave(.close) }
                     .disabled(blocked)
                     .keyboardShortcut(.cancelAction)
-                if let primary, primary.area == area?.id, target.valid(in: workspace) {
-                    Button(primary.title) { primary.perform() }
-                        .buttonStyle(.desktopFlatProminent)
-                        .disabled(blocked || primary.disabled)
-                        .accessibilityIdentifier("activation-confirm")
+                if let primary, primary.area == area?.id, primary.target == target, target.valid(in: workspace) {
+                    primary.button.disabled(blocked)
                 }
             }.padding(16)
         }

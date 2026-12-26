@@ -14,6 +14,8 @@ struct ComponentSettings: View {
     @ViewState private var editing: ComponentBindingSession?
     @ViewState private var performing = false
     @ViewState private var previous: Detail?
+    @Environment(\.componentSetupFooter) private var parentFooter
+    @ViewState private var primary: ActivationFooterAction?
 
     init(workspace: Workspace, areaID: UUID? = nil, projectID: UUID? = nil, installationID: String? = nil,
          setup: ComponentSetupTarget? = nil, accountsFor: ComponentJSON? = nil,
@@ -67,6 +69,10 @@ struct ComponentSettings: View {
                 }
             }
             .formStyle(.grouped)
+            .environment(\.componentSetupFooter, true)
+            .transformPreference(ActivationFooterKey.self) { action in
+                if covered { action = nil }
+            }
             .managementFocusRestore(coveredBy: editing != nil)
             .opacity(covered ? 0 : 1)
             .accessibilityHidden(covered)
@@ -83,6 +89,18 @@ struct ComponentSettings: View {
                 .accessibilityHidden(loading)
             }
             if loading { ProgressView() }
+        }
+        .onPreferenceChange(ActivationFooterKey.self) { primary = $0 }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !parentFooter, !covered, let primary, primary.target == current?.target,
+               primary.area == client.area, primary.target.valid(in: workspace) {
+                VStack(spacing: 0) {
+                    Divider()
+                    primary.button.disabled(client.busy || performing || confirmation != nil)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(16)
+                }.background(.bar)
+            }
         }
         .componentArtwork(client: client)
         .componentRefresh(workspace, client: client)
