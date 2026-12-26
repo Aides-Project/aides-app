@@ -154,6 +154,12 @@ struct MastoNativePanel: View {
             MastoNativeTimeline(session:session,words:words)
         }
         .disabled(session.locked)
+        // Keep the timer alive when the composer is collapsed.
+        .task(id:session.preview?.expiry) {
+            guard let expiry = session.preview?.expiry else { return }
+            try? await Task.sleep(for:.seconds(max(0,expiry.timeIntervalSinceNow)))
+            if !Task.isCancelled { session.expirePreview() }
+        }
         .sheet(isPresented:Binding(get:{ session.pending != nil },set:{ presented in
             if !presented, let pending = session.pending { session.decide(pending,allow:false) }
         })) {

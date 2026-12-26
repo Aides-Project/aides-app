@@ -184,6 +184,59 @@ struct MastoNativeSessionTests {
         #expect(session.rows.isEmpty && session.notice == "removed")
     }
 
+    @Test func changedIdentityWhileWaitingAndExpiredPreview() async throws {
+        let host = Host()
+        let session = try await host.start()
+        session.edit(host.draft)
+        session.requestPreview()
+        try await approve(session)
+        host.now.addTimeInterval(300)
+        session.expirePreview()
+        #expect(session.preview == nil && session.notice == "expired")
+        session.post()
+        #expect(host.commands.count == 1)
+        session.requestPreview()
+        try await approve(session)
+        session.post()
+        try await settle(session)
+        let ticket = try #require(session.pending)
+        host.resource = "mastodon.other.example.org.12"
+        await host.client.refresh(force:true)
+        #expect(!session.current)
+        session.decide(ticket,allow:true)
+        await session.pickup(ticket,interval:.zero)
+        try await settle(session)
+        #expect(host.calls.count == 5 && host.published.isEmpty)
+        session.close()
+        #expect(session.pending == nil && session.draft == MastoNativeSession.emptyDraft)
+    }
+
+    @Test func noSilentAudienceOrAuthorship() async throws {
+        let host = Host()
+        let session = try await host.start()
+        var draft = host.draft
+        for field in [\MastoDraft.visibility,\MastoDraft.authorship,\MastoDraft.language] {
+            draft = host.draft
+            draft[keyPath:field] = ""
+            session.edit(draft)
+            session.requestPreview()
+        }
+        draft = host.draft
+        draft.body = "@you no disclosure"
+        session.edit(draft)
+        session.requestPreview()
+        draft.visibility = "direct"
+        draft.body = "No recipient #AI"
+        session.edit(draft)
+        session.requestPreview()
+        draft.visibility = "private"
+        draft.body = String(repeating:"a",count:16_384) + " #AI"
+        session.edit(draft)
+        session.requestPreview()
+        try await settle(session)
+        #expect(host.calls.isEmpty)
+    }
+
     @Test(arguments:["denial","edit","expiry","permission","identity","instance","offline","tamper","unknown","paired","success"])
     func publish(_ path: String) async throws {
         let host = Host()
