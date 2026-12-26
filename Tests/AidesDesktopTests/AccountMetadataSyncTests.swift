@@ -46,7 +46,8 @@ import Testing
     @Test func directoryRaceReconcilesOnceAndDenialIsNeverRetried() async throws {
         var version = 3
         var reads = 0
-        var denied = false
+        @MainActor final class Access { var denied = false }
+        let access = Access()
         let client = ComponentClient(area: nil) { fields in
             switch fields["action"] {
             case .string("revision"):
@@ -56,7 +57,7 @@ import Testing
                                 "installations": .array([])])
             case .string("accounts"):
                 reads += 1
-                if denied { throw ServerError.response(status: 401, message: "Denied") }
+                if access.denied { throw ServerError.response(status: 401, message: "Denied") }
                 if reads == 1 { version += 1 }
                 return .object(["workspaceID": .string(self.workspace.uuidString), "revision": .number(Double(version)),
                                 "accounts": .array([])])
@@ -71,7 +72,7 @@ import Testing
             try await client.loadSettingsAccounts(workspace: workspace, minimumRevision: 5)
         }
         #expect(reads == 3)
-        denied = true
+        access.denied = true
         await #expect(throws: ServerError.self) {
             try await client.loadSettingsAccounts(workspace: workspace, minimumRevision: 4)
         }

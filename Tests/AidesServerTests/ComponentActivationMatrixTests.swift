@@ -113,7 +113,7 @@ struct ComponentActivationMatrixTests {
         @discardableResult
         func commit(_ fields: [String:CJ], _ preview: CJ) async throws -> ServerState {
             var request = fields
-            request["digest"] = try #require(preview["digest"])
+            request["digest"] = .string(try #require(preview["digest"]?.stringValue))
             request["requestID"] = .id(UUID())
             let first = try await call("activate", request)
             let second = try await call("activationReceipt", request)

@@ -71,19 +71,20 @@ extension SettingsFieldDraftTests {
         let peer = DesktopLocalization(preferences: b)
         local.componentLanguage = "fr"
         peer.componentLanguage = "follow"
-        var revision = 1
+        @MainActor final class Catalog { var revision = 1 }
+        let catalog = Catalog()
         let client = ComponentClient(area: nil) { fields in
             if fields["action"] == .string("revision") {
-                return .object(["revision": .number(Double(revision))])
+                return .object(["revision": .number(Double(catalog.revision))])
             }
             try #require(fields["action"] == .string("catalog") && fields["languagesOnly"] == .bool(true))
             let item = ComponentJSON.object(["id": .string("fixture"),
                 "languages": .array([.string("en"), .string("fr"), .string("zh-Hans")])])
-            return .object(["revision": .number(Double(revision)),
-                            "installations": .array(revision == 2 ? [item] : [])])
+            return .object(["revision": .number(Double(catalog.revision)),
+                            "installations": .array(catalog.revision == 2 ? [item] : [])])
         }
         for stamp in 1...3 {
-            revision = stamp
+            catalog.revision = stamp
             await client.refresh(languagesOnly: true)
             #expect(client.revision == stamp)
             let expected = stamp == 2 ? ["fr", "zh-Hans"] : []

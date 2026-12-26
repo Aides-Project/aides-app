@@ -21,7 +21,7 @@ struct ActivationTransactionTests {
         ]
         let preview = try await w.call("activationPreview", request, device:device)
         request["requestID"] = .id(UUID())
-        request["digest"] = try #require(preview["digest"])
+        request["digest"] = .string(try #require(preview["digest"]?.stringValue))
         return request
     }
 
