@@ -209,7 +209,7 @@ extension ServerState {
             if row["generation"] != nil { return try? HostAccount.decode(row).projection }
             return .object((row.objectValue ?? [:]).filter { ["id","name","entry","origin","installation"].contains($0.key) })
         }
-        var catalog: [String:CJ] = ["hostCapabilities":HostCapability.advertisement,
+        var catalog: [String:CJ] = ["hostCapabilities":HostCapability.advertisement, "activationVersion":.int(1),
                         "workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
                         "areaEnabled":.bool(area.map(componentsEnabled) ?? true),
                         "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),

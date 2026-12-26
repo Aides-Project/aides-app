@@ -251,12 +251,63 @@ func registerComponentRoutes(_ api: RoutesBuilder, service: AidesService) {
     }
 }
 
+
+extension OperationGateway {
+    private func manageActivation(_ p: CJ, device: UUID, service: AidesService,
+                                  state: ServerState, scope: OperationScope) async throws -> CJ {
+        try ActivationTransaction.validateEnvelope(p)
+        guard registry.workspace == service.host.directory, p["workspaceID"]?.uuid == scope.workspace
+        else { throw Abort(.conflict) }
+        if p["action"] == .string("activationPreview") {
+            return try state.activationPreview(p, registry:registry, device:device)
+        }
+        let tx = try ActivationTransaction(p, device:device, in:state)
+        if let saved = try tx.receipt(in:state) { return saved }
+        guard p["action"] == .string("activate") else { throw Abort(.notFound) }
+
+        do {
+            // Recheck the entire proposal before any external proof lookup.
+            _ = try tx.review(in:state, registry:registry)
+            let proof = try await activationSourceProof(p, state:state, device:device, service:service)
+            let deadline = ContinuousClock.now + .seconds(30)
+            try await service.store.checkedUpdate(check: { original,_ in
+                guard try policy.page(device, in:original) == scope, ContinuousClock.now < deadline,
+                      let package = original.installed?[tx.installation.uuidString],
+                      package.generation == tx.generation else { throw Abort(.conflict) }
+                try registry.verifyContents(package)
+                try ActivationTransaction.checkpoint("commit")
+            }) { current in
+                let grant = ComponentAdministration(workspace:registry.workspace, identity:scope.workspace,
+                                                    device:device, expiry:deadline)
+                try grant.check(registry, in:current)
+                guard current.components.activationReceipts?[tx.id] == nil else { throw Abort(.conflict) }
+                let plan = try tx.review(in:current, registry:registry)
+                _ = try current.commitActivation(tx, preview:plan, registry:registry, proof:proof)
+                try grant.check(registry, in:current)
+            }
+        } catch {
+            // A racing request may already have consumed this revision or its
+            // one-use ticket. Never repeat a write to find out who committed.
+            let latest = await service.store.snapshot()
+            guard try policy.page(device, in:latest) == scope else { throw Abort(.forbidden) }
+            if let result = try tx.receipt(in:latest) { return result }
+            throw error
+        }
+        let latest = await service.store.snapshot()
+        guard try policy.page(device, in:latest) == scope, let result = try tx.receipt(in:latest)
+        else { throw Abort(.conflict) }
+        return result
+    }
+}
+
 extension OperationGateway {
     func manage(_ p:CJ, device:UUID, service:AidesService, distribution:ComponentDistribution = .init()) async throws -> CJ {
         let action = try p.field("action")
         let state = await service.store.snapshot()
         let principal = try policy.page(device,in:state)
         switch action {
+        case "activationPreview", "activate", "activationReceipt":
+            return try await manageActivation(p, device:device, service:service, state:state, scope:principal)
         case "githubRepositories":
             return try await gitHubRepositories(p,device:device,service:service)
         case "googleDriveChoices":
