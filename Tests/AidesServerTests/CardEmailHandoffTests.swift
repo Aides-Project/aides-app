@@ -200,7 +200,9 @@ struct CardEmailHandoffTests {
 
         func proof(_ page: ComponentBinding) throws -> [String:CJ] {
             let link = try state.pageConnector(page)
-            let generation = try #require(state.installed?[page.component]?.generation)
+            guard let generation = state.installed?[page.component]?.generation else {
+                throw StorageError("Missing installation generation for the handoff page.")
+            }
             return ["version": .int(page.version), "connector": .id(link.id),
                     "connectorVersion": .int(link.version), "generation": .id(generation)]
         }
