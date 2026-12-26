@@ -42,7 +42,11 @@ extension GroupX03aLoginTests {
         {"title":"Files","layout":[{"type":"text","text":"Files"}],
          "dataSources":[{"id":"browse","operation":"browse"}],"actions":[\(actions.joined(separator: ","))]}
         """
-        let archive = LocalImport(source: "test", files: ["component.json": Data(manifest.utf8),
+        let full = try ProcessInfo.processInfo.environment["AIDES_TEST_NEXTCLOUD_ARCHIVE"].map {
+            try ComponentArchive.unpack(Data(contentsOf: URL(filePath: $0)))
+        }
+        let entry = full == nil ? "files" : "nextcloud"
+        let archive = full ?? LocalImport(source: "test", files: ["component.json": Data(manifest.utf8),
             "connector/nextcloud.json": Data(connector.utf8), "views/files.json": Data(view.utf8)])
         let registry = ComponentRegistry(workspace: f.service.host.directory, testImports: true)
         let token = UUID()
@@ -72,7 +76,7 @@ extension GroupX03aLoginTests {
                 "operations": .array(routes.map { .string($0.operation) })]), registry: registry, device: f.owner.id)
             let connector = try #require(state.bindings?.last)
             try state.saveBinding(.object(["installation": .id(id), "area": .id(f.area.id), "kind": .string("view"),
-                "entry": .string("files"), "connector": .id(connector.id)]), registry: registry, device: f.owner.id)
+                "entry": .string(entry), "connector": .id(connector.id)]), registry: registry, device: f.owner.id)
             return try #require(state.bindings?.last)
         }
         let delivery = ComponentDelivery(testHostHandler: { try await ServiceHost.execute($0, transport: transport) })
