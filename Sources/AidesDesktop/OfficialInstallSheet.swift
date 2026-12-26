@@ -58,6 +58,7 @@ struct OfficialInstallSheet: View {
 
     var body: some View {
         let artwork = OfficialArtworkRequest(ticket: ticket, installed: installed, client: client, host: current ? host : nil)
+        let refresh = ComponentRefreshKey(workspace: workspace, client: client, blocked: loading || writing)
         // Keep the client and its media session alive through the handoff to setup.
         VStack(spacing: 0) {
             if let setup {
@@ -71,10 +72,15 @@ struct OfficialInstallSheet: View {
                     .defaultFocus($cancelFocused, true)
                     .task(id: reload) { await load() }
                     .task(id: writing) { if writing, let ticket { await confirm(ticket) } }
-                    .task(id: workspace.state.revision) { await checkRevision() }
             }
         }
-        .environment(artwork == nil ? nil : media)
+        // Keep the inherited scope mounted even when its contents are revoked.
+        // Switching ComponentSettings to a new local scope would discard edits.
+        .environment(artwork != nil || setup != nil ? media : nil)
+        .task(id: refresh) {
+            guard !refresh.blocked, !Task.isCancelled else { return }
+            await checkRevision()
+        }
         .environment(\.componentArtworkPending, loading || writing || (artwork != nil && artwork != resolvedArtwork))
         .task(id: artwork) {
             guard !Task.isCancelled else { return }
@@ -158,7 +164,8 @@ struct OfficialInstallSheet: View {
                         }
                         .accessibilityIdentifier("official-configure")
                         .buttonStyle(.desktopFlatProminent)
-                        .disabled(!current || !installed.valid(in: workspace))
+                        .disabled(!current || !installed.valid(in: workspace) ||
+                                  ticket?.verifies(installed, in: client.catalog) != true)
                     } else if let review, review.request != nil {
                         Button(review.actionLabel) {
                             guard !loading, !writing, current, ticket?.review.request != nil else { return }
@@ -287,7 +294,13 @@ struct OfficialInstallSheet: View {
     }
 
     private func checkRevision() async {
-        guard let ticket, !loading, !writing, installed == nil else { return }
+        guard let ticket, !loading, !writing, !client.busy else { return }
+        if let installed {
+            await OfficialArtworkRequest.revalidate(ticket: ticket, installed: installed, client: client, media: media) {
+                current && self.ticket === ticket && self.installed == installed
+            }
+            return
+        }
         do {
             try await Task.sleep(for: .milliseconds(200))
             let stamp = try await client.request("revision")
@@ -368,6 +381,18 @@ struct OfficialInstallSheet: View {
     }
 }
 
+extension OfficialInstallTicket {
+    /// A review may open on an existing installation without ever submitting.
+    /// Keep the original generation pinned across unrelated catalog changes.
+    func verifies(_ target: ComponentSetupTarget?, in catalog: ComponentJSON?) -> Bool {
+        guard let target, target.official, let entry = review.entry else { return false }
+        let selection = review.status == "installed" ? review.index["selections"]?[entry.fieldID] : nil
+        guard let receipt = verifiedReceipt ?? selection,
+              let row = review.verifiedInstallation(receipt, catalog: catalog) else { return false }
+        return target.matches(row)
+    }
+}
+
 /// The parent center is paused during review and may never have loaded on a
 /// deep link. Use the verified review index until a write changes the selection.
 enum OfficialArtworkRequest: Equatable {
@@ -380,15 +405,28 @@ enum OfficialArtworkRequest: Equatable {
         let review = ticket.review
         guard review.index.text("deviceID") == host.device.uuidString,
               host.workspace == nil || UUID(uuidString: review.index.text("workspaceID")) == host.workspace else { return nil }
-        if let receipt = ticket.verifiedReceipt {
-            guard let installed, installed.official, installed.device == host.device, installed.reset == host.reset,
-                  let row = review.verifiedInstallation(receipt, catalog: client.catalog), installed.matches(row),
-                  let request = ComponentArtworkRequest(client: client, host: host) else { return nil }
-            self = .installed(request, installed)
-        } else {
-            guard review.artworkEntry(in: client.catalog) != nil else { return nil }
-            self = .reviewed(review.index, host, client.epoch)
+        if let installed {
+            guard installed.device == host.device, installed.reset == host.reset,
+                  ticket.verifies(installed, in: client.catalog) else { return nil }
+            if ticket.verifiedReceipt != nil || client.revision != review.revision {
+                guard let request = ComponentArtworkRequest(client: client, host: host) else { return nil }
+                self = .installed(request, installed)
+                return
+            }
         }
+        guard ticket.verifiedReceipt == nil, review.artworkEntry(in: client.catalog) != nil else { return nil }
+        self = .reviewed(review.index, host, client.epoch)
+    }
+
+    /// The parent client is separate from the Area editor. Refresh only its
+    /// read lease, leaving the editor, original target and one-shot ticket intact.
+    @MainActor static func revalidate(ticket: OfficialInstallTicket, installed: ComponentSetupTarget,
+                                      client: ComponentClient, media: CenterMedia, current: () -> Bool) async {
+        guard !Task.isCancelled, !client.busy else { return }
+        guard current() else { media.reset(); return }
+        await client.refresh()
+        guard !Task.isCancelled else { return }
+        if !current() || !ticket.verifies(installed, in: client.catalog) { media.reset() }
     }
 
     @MainActor func load(client: ComponentClient, media: CenterMedia, scale: Int,
