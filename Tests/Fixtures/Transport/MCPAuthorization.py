@@ -24,7 +24,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def request(self):
+    def scenario(self):
         assert self.headers.get("Authorization") is None
         assert self.headers.get("Cookie") is None
         with open("calls", "a") as log:
@@ -32,7 +32,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return Path("scenario").read_text()
 
     def do_GET(self):
-        mode = self.request()
+        mode = self.scenario()
         if self.path == "/.well-known/oauth-protected-resource/mcp":
             assert self.headers["Host"] == "api.example.com"
             if mode == "fallback":
@@ -68,7 +68,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         })
 
     def do_POST(self):
-        mode = self.request()
+        mode = self.scenario()
         assert self.headers["Host"] == "auth.example.com"
         raw = self.rfile.read(int(self.headers["Content-Length"]))
         if self.path == "/tenant/register":
