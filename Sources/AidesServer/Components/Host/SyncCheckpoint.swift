@@ -76,9 +76,7 @@ struct SyncCheckpoint: Codable, Sendable {
                 revisions?[id] = revision
             }
             rows[id] = value
-            guard rows.count <= 2048, (revisions?.count ?? 0) <= 4096 else {
-                throw ComponentAdapterError.limit
-            }
+            guard rows.count <= 2048 else { throw ComponentAdapterError.limit }
         }
     }
     struct Round: Codable, Sendable {
@@ -133,6 +131,15 @@ struct SyncCheckpoint: Codable, Sendable {
             }
             round.next = next
             for change in changes { try round.data.apply(change) }
+            // A small, frequently edited library can accumulate more deleted
+            // IDs than live records. Compact only via a complete fresh scan,
+            // never by dropping individual fences from an active delta.
+            if (round.data.revisions?.count ?? 0) > 4096 {
+                guard mode == .delta, cursor.baseline != nil, !round.rebuilding, round.pages < 31 else {
+                    throw ComponentAdapterError.limit
+                }
+                round = Round(data: RecordSet(), pages: round.pages, rebuilding: true)
+            }
         }
         round.pages += 1
         draft = round
