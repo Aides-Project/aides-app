@@ -3,6 +3,13 @@ import Foundation
 import Vapor
 
 extension AidesService {
+    func startHandoff(_ id: UUID, input: HandoffStart, deviceID: UUID) async throws -> AppState {
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: host.directory))
+        _ = try await gateway.startHandoff(id, deviceID: deviceID, modelID: input.route.modelID,
+                                           approveCloud: input.approveCloud, expectedRoute: input.route, store: store)
+        return try await state(deviceID: deviceID)
+    }
+
     func cancelTask(_ id: UUID, deviceID: UUID) async throws -> AppState {
         let gateway = OperationGateway(registry: ComponentRegistry(workspace: host.directory))
         let (app, wasRunning) = try await store.cancelWithReceipt(id, gateway: gateway, deviceID: deviceID)

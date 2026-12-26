@@ -26,6 +26,7 @@ public struct Message: Codable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, body = "text", role, createdAt, notificationKind, attachments, privateReply
         case richContent = "presentation"
+        case handoff
     }
     private struct PrivateReply: Codable, Equatable, Sendable {
         let text: String
@@ -34,6 +35,7 @@ public struct Message: Codable, Identifiable, Equatable, Sendable {
     private var privateReply: PrivateReply?
 
     private var richContent: MessagePresentation?
+    package var handoff: HandoffNotice?
 
     public var presentation: MessagePresentation? {
         get { richContent }
@@ -91,6 +93,7 @@ public struct Message: Codable, Identifiable, Equatable, Sendable {
         attachments = try c.decodeIfPresent([ChatAttachmentLabel].self, forKey: .attachments)
         guard decoder.userInfo[.legacyChatProjection] as? Bool != true else { return }
         privateReply = try c.decodeIfPresent(PrivateReply.self, forKey: .privateReply)
+        handoff = try? c.decodeIfPresent(HandoffNotice.self, forKey: .handoff)
         // The optional projection must never break an older chat, workspace
         // restore, or sync page. The durable body remains authoritative.
         if role != .system, privateReply == nil, c.contains(.richContent) {

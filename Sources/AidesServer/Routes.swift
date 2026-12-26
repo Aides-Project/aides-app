@@ -162,6 +162,10 @@ func configureRoutes(_ app: Application, service: AidesService) {
         let device = try await service.authenticatedDevice(request)
         return try await json(service.configureLocalModel(decode(LocalModelProfileChange.self, request), deviceID: device))
     }
+    api.post("handoffs", ":id", "start") { request in
+        let device = try await service.authenticatedDevice(request)
+        return try await json(service.startHandoff(id(request), input: decode(HandoffStart.self, request), deviceID: device))
+    }
     api.post("tasks", ":id", "cancel") { request in
         let device = try await service.authenticatedDevice(request)
         return try await json(service.cancelTask(id(request), deviceID: device))
