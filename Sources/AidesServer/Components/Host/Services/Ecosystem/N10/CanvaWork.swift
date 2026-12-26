@@ -40,11 +40,8 @@ struct CanvaWork: Sendable {
             return try await edit(op,id,page,input,api)
         }
         guard current.contains(id) || owned.contains(id) else { throw ComponentAdapterError.denied }
-        if !owned.contains(id) {
-            // Recheck current folder membership before exposing a design.
-            let (rows,_) = try await api.folder(batchToken)
-            guard rows.contains(where:{ $0["id"] == .string(id) }) else { throw ComponentAdapterError.conflict }
-        }
+        // Newly created files can be moved too. Never trust a historical folder observation.
+        try await api.requireMember(id,token:owned.contains(id) ? nil : batchToken)
         let version = try input["version"].map { try CanvaAPI.id($0) }
         let row = try await api.read(id,page:page,version:version)
         let stamp = try row.field("version")
@@ -87,6 +84,7 @@ struct CanvaWork: Sendable {
                                                        "pages":.array([.int(page)])])
             guard raw["job"]?["status"] == .string("success"), let links = raw["job"]?["urls"]?.arrayValue,
                   links.count == 1, let ticket = links[0].stringValue else { throw ComponentAdapterError.unknown }
+            try await api.requireMember(id,token:owned.contains(id) ? nil : batchToken)
             _ = try await api.read(id,page:page,version:stamp)
             let result = try await api.deliver(ticket,type)
             if result["items"]?.list.first?["status"] == .string("ok") { status = "exported" }
@@ -145,6 +143,7 @@ struct CanvaWork: Sendable {
     private mutating func created(_ raw: CJ?, _ api: CanvaAPI) async throws -> CJ {
         let id = try CanvaAPI.designID(raw?["id"])
         guard !current.contains(id), !owned.contains(id) else { throw ComponentAdapterError.conflict }
+        try await api.requireMember(id,token:nil)
         let row = try await api.read(id,page:1)
         guard raw?["updated_at"]?.intValue.map(String.init) == row["version"]?.stringValue else {
             throw ComponentAdapterError.conflict

@@ -10,6 +10,8 @@ private actor CanvaTape {
     var wrongTeam = false
     var quota = false
     var stale = false
+    var moved = false
+    func moveAway() { moved = true }
     func revoke() { deny = true }
     func switchTeam() { wrongTeam = true }
     func exhaust() { quota = true }
@@ -27,9 +29,13 @@ private actor CanvaTape {
         case .folder:
             #expect(args["folder_id"] == .string("root"))
             #expect(args["item_types"] == .array([.string("design")]))
-            if args["continuation"] != nil {
+            if moved {
+                raw = #"{"items":[]}"#
+            } else if args["continuation"] != nil {
                 #expect(args["continuation"] == .string("opaque"))
                 raw = #"{"items":[]}"#
+            } else if calls.contains(.create) || calls.contains(.copy) {
+                raw = #"{"items":[{"type":"design","design":{"id":"D1234567890","title":"Poster copy"}}]}"#
             } else {
                 raw = #"{"items":[{"type":"design","design":{"id":"D0000000001","title":"Poster"}}],"continuation":"opaque"}"#
             }
@@ -80,7 +86,9 @@ private actor CanvaTape {
 
 struct EcoN10CanvaTests {
     private func api(_ tape: CanvaTape) throws -> CanvaAPI {
-        try CanvaAPI(scope:CanvaScope("team/root/none",subject:"team:user"), exchange:tape.request, deliver:{ url, type in
+        try CanvaAPI(scope:CanvaScope("team/root/none",subject:"team:user"), exchange:{ tool, args in
+            try await tape.request(tool,args)
+        }, deliver:{ url, type in
             #expect(url == "https://export-download.canva.com/private")
             #expect(type == "png")
             return .object(["items":.array([.object(["status":.string("ok")])])])
@@ -168,6 +176,22 @@ struct EcoN10CanvaTests {
         await #expect(throws: ComponentAdapterError.denied) { try await work.run("inspect",design,client) }
         await tape.revoke()
         await #expect(throws: ComponentAdapterError.denied) { try await work.run("cancel",design,client) }
+    }
+
+    @Test func movingOrChangingTheCopyInvalidatesEditingProof() async throws {
+        let tape = CanvaTape(), client = try api(tape)
+        var work = CanvaWork()
+        _ = try await work.run("generate",generate,client)
+        _ = try await work.run("create",create,client)
+        _ = try await work.run("inspect",design,client)
+        _ = try await work.run("start",start,client)
+        await tape.bump()
+        await #expect(throws: ComponentAdapterError.conflict) { try await work.run("stage",change,client) }
+        #expect(await tape.count(.stage) == 0)
+        await tape.moveAway()
+        await #expect(throws: ComponentAdapterError.conflict) { try await work.run("inspect",design,client) }
+        _ = try await work.run("cancel",design,client)
+        #expect(work.status == "cancelled")
     }
 
     @Test func quotaAndExpiredDownloadNeverReplay() async throws {
