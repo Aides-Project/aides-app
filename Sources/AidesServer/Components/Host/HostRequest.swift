@@ -92,6 +92,19 @@ extension ComponentInvocation {
         var pins = [workspace.uuidString, generation.uuidString, package.manifest.version, package.digest ?? "",
                     state.devices?.host?.uuidString ?? "", device.uuidString, source.name, areaEpoch?.uuidString ?? "",
                     try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(binding), try state.agentGrant(binding,settings)]
+        if GoogleOfficeFile(rawValue:binding.entry)?.agent == false {
+            guard case .page(let page) = source, page.kind == .view,
+                  payload["chatGesture"] == nil, payload["selectionSource"] == nil,
+                  payload["selectionGrant"] == nil else { throw ComponentAdapterError.denied }
+            if op["id"] == .string("export") {
+                guard WorkspaceOffice.isExport(op,binding:binding), payload["readOnly"] == .bool(false),
+                      let action = payload["source"]?.stringValue,
+                      package.definition(page)?["actions"]?.list.contains(where:{
+                          $0["id"] == .string(action) && $0["operation"] == .string("export")
+                      }) == true else { throw ComponentAdapterError.denied }
+                try WorkspaceOffice.verifyOutput(settings,binding:binding,target:state.devices?.host)
+            }
+        }
         if let product = GoogleOfficeFile(rawValue:binding.entry), execution["capability"] == .string("file") {
             guard !product.agent, case .page(let page) = source, page.kind == .view,
                   WorkspaceOffice.isOutputList(op), let selector,
