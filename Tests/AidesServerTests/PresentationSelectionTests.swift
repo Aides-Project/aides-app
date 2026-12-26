@@ -78,6 +78,7 @@ struct PresentationSelectionTests {
         #expect(!approved.input.applicationInstructions.contains("UNTRUSTED-WORK"))
         #expect(try !approved.trimOptional())
         #expect(approved.input.blocks.first?.text == "UNTRUSTED-WORK")
+        #expect(offer.expectsJSON)
         var missing = make("R2")
         #expect(throws: (any Error).self) { try missing.offerCanvasRevision(for: model) }
         var tooSmall = make("R1")
@@ -113,6 +114,11 @@ struct PresentationSelectionTests {
         #expect(!selected.input.applicationInstructions.contains("Mon,5"))
         #expect(plan(question, sources: true).presentationOffer == nil)
         #expect(plan(question).presentationOffer == nil)
+        var plain = ContextPlan(purpose: .reply, input: ModelContext(applicationInstructions: "System",
+            currentMessage: .init(role: .user, text: "Show a line chart and export CSV. Sum the practice minutes for both days."))
+            .including([source], localOnly: true, removalOrder: []), trace: trace, dependencies: dependencies)
+        plain.selectPresentation(for: model)
+        #expect(plain.presentationOffer?.expectsJSON == false)
     }
 
     @Test func creationGuidanceCoversNewInteractiveNounsWithoutStealingCharts() throws {
@@ -279,6 +285,9 @@ extension PresentationSelectionTests {
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, onText in
             #expect(route == .local && request.provider == .mlx)
             #expect(request.apiKey == nil && request.context.localOnly)
+            #expect(MLXRuntime.templateOptions(for: request)?["enable_thinking"] as? Bool == false)
+            #expect(!request.requiresCompleteOutput && !request.greedyLocalDecoding)
+            #expect(request.maxOutputTokens == 2048)
             #expect(request.context.currentMessage.text == question)
             let text = try answer(request.context.applicationInstructions)
             await onText(String(text.prefix(10)))

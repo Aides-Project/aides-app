@@ -60,7 +60,8 @@ struct ModelGateway: Sendable {
                 #endif
                 let request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
                     context: input, maxOutputTokens: purpose.outputLimit, localModel: location,
-                    requiresCompleteOutput: requireComplete)
+                    requiresCompleteOutput: requireComplete,
+                    prefersDirectLocalResponse: purpose == .reply && policy.plan.presentationOffer?.expectsJSON == true)
                 return try await guarded.generateStreaming(request, onText: onText)
             }
         } else {

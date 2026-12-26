@@ -14,6 +14,28 @@ import Testing
     }
 }
 
+@Test func directTemplateOptionIsPerRequestAndSeparateFromTruncationPolicy() throws {
+    let endpoint = URL(fileURLWithPath: "/private/tmp/aides-model-fixture")
+    let model = MLXModelLocation(modelID: "fixture", directory: endpoint, supportsImages: false,
+                                 weightBytes: 1, contextLength: 8192, keepLoaded: false)
+    let context = ModelContext(applicationInstructions: "Test",
+                               currentMessage: .init(role: .user, text: "AIDES-PRESENTATION/1 text"))
+    func request(strict: Bool = false, direct: Bool = false) -> ModelRequest {
+        ModelRequest(provider: .mlx, endpoint: endpoint, model: model.modelID, context: context, localModel: model,
+                     requiresCompleteOutput: strict, prefersDirectLocalResponse: direct)
+    }
+    #expect(MLXRuntime.templateOptions(for: request()) == nil)
+    for input in [request(strict: true), request(direct: true)] {
+        try input.validate()
+        #expect(MLXRuntime.templateOptions(for: input)?["enable_thinking"] as? Bool == false)
+    }
+    #expect(!request(direct: true).requiresCompleteOutput)
+    #expect(MLXRuntime.templateOptions(for: request()) == nil)
+    let invalid = ModelRequest(provider: .openAI, endpoint: endpoint, model: "test", context: context,
+                               prefersDirectLocalResponse: true)
+    #expect(throws: ModelExecutionError.invalidConfiguration) { try invalid.validate() }
+}
+
 @Test func onlyCurrentUserAttachmentsCanReachAVisionModel() throws {
     let directory = URL(fileURLWithPath: "/private/tmp/aides-model-fixture")
     func input(vision: Bool, images: [Data], role: ModelMessage.Role = .user) -> ModelRequest {

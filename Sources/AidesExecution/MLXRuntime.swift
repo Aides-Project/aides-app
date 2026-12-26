@@ -176,6 +176,12 @@ public actor MLXRuntime {
         #endif
     }
 
+    // Only set this template option when the host negotiated a bounded
+    // answer. An ordinary chat keeps the installed template's own defaults.
+    nonisolated static func templateOptions(for request: ModelRequest) -> [String: any Sendable]? {
+        request.requiresCompleteOutput || request.prefersDirectLocalResponse ? ["enable_thinking": false] : nil
+    }
+
     public func generate(
         _ request: ModelRequest, local: MLXModelLocation,
         beforeInference: @escaping @Sendable () async throws -> Void = {},
@@ -192,10 +198,8 @@ public actor MLXRuntime {
         return try await model.perform { context in
             try Task.checkCancellation()
             let messages = try Self.chatMessages(for: request.context)
-            let templateOptions: [String: any Sendable]? = request.requiresCompleteOutput
-                ? ["enable_thinking": false] : nil
             let input = try await context.processor.prepare(
-                input: UserInput(chat: messages, additionalContext: templateOptions)
+                input: UserInput(chat: messages, additionalContext: Self.templateOptions(for: request))
             )
             try Task.checkCancellation()
             // Count the rendered template and native image tokens before reserving a delivery.

@@ -126,13 +126,14 @@ struct PresentationSelection {
             }
         }
         guard !kinds.subtracting(["markdown", "code"]).isEmpty else { return nil }
-        let offer = PresentationOffer(kinds: kinds, sources: sources, chinese: chinese)
         // The host can build these directly from one verified table. Do
         // not teach a local model to repeat an unrelated illustrative series
         // or to invent source-backed points. G02 independently verifies the
         // selected table and export scope before projecting either object.
-        if model.kind == .mlx, kinds == ["markdown", "chart", "citation", "file"],
-           fullDocument, plan.coverage.missing == 0 {
+        let plainAnswer = model.kind == .mlx && kinds == ["markdown", "chart", "citation", "file"] &&
+            fullDocument && plan.coverage.missing == 0
+        let offer = PresentationOffer(kinds: kinds, sources: sources, chinese: chinese, expectsJSON: !plainAnswer)
+        if plainAnswer {
             let format = """
             Optional presentation protocol, never repeat the header or source tokens in prose:
             \(offer.header)

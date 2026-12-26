@@ -49,11 +49,15 @@ public struct ModelRequest: Sendable {
     public let localModel: MLXModelLocation?
     public let requiresCompleteOutput: Bool
     public let greedyLocalDecoding: Bool
+    // Untrusted presentation proposals can fall back to a safe summary on
+    // truncation. Unlike strict tasks they do not require a transport error.
+    let prefersDirectLocalResponse: Bool
 
     public init(
         provider: ModelProvider, endpoint: URL, model: String, apiKey: String? = nil, context: ModelContext,
         maxOutputTokens: Int = 2_048, cloudMethod: CloudConnectionMethod? = nil, localModel: MLXModelLocation? = nil,
-        requiresCompleteOutput: Bool = false, greedyLocalDecoding: Bool = false
+        requiresCompleteOutput: Bool = false, greedyLocalDecoding: Bool = false,
+        prefersDirectLocalResponse: Bool = false
     ) {
         self.provider = provider
         self.endpoint = endpoint
@@ -65,6 +69,7 @@ public struct ModelRequest: Sendable {
         self.localModel = localModel
         self.requiresCompleteOutput = requiresCompleteOutput
         self.greedyLocalDecoding = greedyLocalDecoding
+        self.prefersDirectLocalResponse = prefersDirectLocalResponse
     }
 
     func validate() throws {
@@ -74,7 +79,7 @@ public struct ModelRequest: Sendable {
               (1...131_072).contains(maxOutputTokens) else {
             throw ModelExecutionError.invalidConfiguration
         }
-        if greedyLocalDecoding && provider != .mlx { throw ModelExecutionError.invalidConfiguration }
+        if (greedyLocalDecoding || prefersDirectLocalResponse) && provider != .mlx { throw ModelExecutionError.invalidConfiguration }
         if let cloudMethod, cloudMethod.executionProvider != provider {
             throw ModelExecutionError.invalidConfiguration
         }

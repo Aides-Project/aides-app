@@ -12,11 +12,14 @@ struct PresentationOffer: Sendable {
     let kinds: Set<String>
     let sources: Set<String>
     let chinese: Bool
+    let expectsJSON: Bool
     private let projectDrafts: Bool
     private let nonce = UUID().uuidString.lowercased()
     var header: String { Self.marker + "1 " + nonce }
 
-    init(kinds: Set<String>, sources: Set<String> = [], chinese: Bool = false, projectDrafts: Bool = false) {
+    init(kinds: Set<String>, sources: Set<String> = [], chinese: Bool = false,
+         projectDrafts: Bool = false, expectsJSON: Bool = true) {
+        self.expectsJSON = expectsJSON
         self.projectDrafts = projectDrafts && kinds == ["code"] && sources.isEmpty
         let tokens = sources.filter { token in
             (1...64).contains(token.utf8.count) && token.utf8.allSatisfy(Self.tokenByte)
