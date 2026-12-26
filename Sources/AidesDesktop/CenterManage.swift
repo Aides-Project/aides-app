@@ -144,7 +144,7 @@ struct CenterManage: View {
                 }
             } else {
                 Text(L10n.text("Existing package · Updates unavailable"))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             DisclosureGroup(L10n.text("Package details")) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -167,21 +167,12 @@ struct CenterManage: View {
     @ViewBuilder private func policy(_ scope: CenterManagementScope) -> some View {
         let package = scope.package
         if let value = package["updatePolicy"]?.stringValue, ["manual","notify","auto"].contains(value) {
-            VStack(alignment: .leading, spacing: 6) {
-                Picker(ccText("Update policy", "更新策略"), selection: Binding(get: { value }, set: { choice in
-                    if choice != value { write(scope, .policy(choice)) }
-                })) {
-                    Text(L10n.text("Automatic")).tag("auto")
-                    Text(L10n.text("Notify")).tag("notify")
-                    Text(L10n.text("Manual")).tag("manual")
-                }.desktopSelectionControl()
-                    .accessibilityIdentifier("component-update-policy-" + package.fieldID)
-                Text(verbatim: package.componentUpdatePolicyDescription)
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ComponentUpdatePolicyField(item: package, location: .center) { choice in
+                if choice != value { write(scope, .policy(choice)) }
             }
         } else {
             Text(ccText("Update policy unavailable on this host.", "当前主机未提供更新策略。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
     }
 
@@ -266,6 +257,7 @@ struct CenterSettingsPanel<Content: View>: View {
     @ViewBuilder var content: () -> Content
     @Environment(CenterModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var history = History(entry: .component)
 
     private enum Page: Hashable {
@@ -310,6 +302,7 @@ struct CenterSettingsPanel<Content: View>: View {
                 }
             }
         }
+        .background(palette.surface.color)
         .environment(\.accountNavigation, AccountNavigation { id, connection in
             guard id == workspace.currentWorkspaceID else { return }
             leave(.page(.accounts(connection.map { AccountLocation(workspace: id, destination: .connection($0)) })))
