@@ -266,7 +266,9 @@ struct ComponentApprovalSheet: View {
                 Button(L10n.text("Cancel")) { decide(nil) }.keyboardShortcut(.cancelAction).buttonStyle(.desktopFlat)
                 Spacer()
                 Button(L10n.text("Deny"), role: .destructive) { decide(false) }.buttonStyle(.desktopFlat)
+                    .accessibilityIdentifier("component-review-deny")
                 Button(L10n.text("Allow once")) { decide(true) }.buttonStyle(.desktopFlatProminent)
+                    .accessibilityIdentifier("component-review-allow")
             }
         }
         .desktopUIFont(.body)

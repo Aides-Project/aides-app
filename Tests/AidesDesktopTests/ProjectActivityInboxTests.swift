@@ -9,7 +9,10 @@ struct ProjectActivityInboxTests {
     final class Fixture {
         typealias JSON = ComponentJSON
         let area = UUID(), project = UUID(), sibling = UUID(), page = UUID(), connector = UUID()
-        let workspace = UUID(), key = UUID(), origin = UUID(), target = UUID()
+        let workspace = UUID(), key = UUID()
+        let laptop = PairedDevice(name:"Laptop"), desktop = PairedDevice(name:"Desktop")
+        var origin: UUID { laptop.id }
+        var target: UUID { desktop.id }
         let proof = String(repeating:"b", count:64)
         var status = "waiting"
         var requests: [ComponentClient.Payload] = []
@@ -127,3 +130,94 @@ struct ProjectActivityInboxTests {
         #expect(AreaRunFeed(workspace:workspace,area:area,project:project.id).rows.isEmpty)
     }
 }
+
+#if DEBUG
+import AppKit
+import SwiftUI
+
+extension ProjectActivityInboxTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_PROJECT_ACTIVITY_PREVIEWS"] != nil))
+    func reviewFromProjectActivityWindow() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_PROJECT_ACTIVITY_PREVIEWS"])
+        let folder = URL(fileURLWithPath:path)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        let suite = "test.project.activity." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName:suite))
+        defer { defaults.removePersistentDomain(forName:suite) }
+        let language = DesktopLocalization(preferences:defaults)
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app,kAXWindowsAttribute as CFString,&windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
+        try await DesktopLocalization.$shared.withValue(language) {
+            for dark in [false,true] {
+                language.language = dark ? .simplifiedChinese : .english
+                let fixture = Fixture()
+                let inbox = await fixture.open()
+                let workspace = Workspace(preview:true)
+                workspace.state = AppState()
+                workspace.state.projects = [Project(name:"Planning",areaID:fixture.area,id:fixture.project)]
+                workspace.state.devices = [fixture.laptop,fixture.desktop]
+                let feed = AreaRunFeed(workspace:workspace,area:fixture.area,project:fixture.project)
+                let root = ComponentReceipts(workspace:workspace,inbox:inbox,feed:feed) { _ in
+                    Issue.record("Unexpected chat navigation")
+                }
+                .padding(20).frame(width:dark ? 480 : 650,height:510)
+                .background(Color(nsColor:.windowBackgroundColor))
+                .environment(\.desktopTypography, DesktopTypography(ui:dark ? 17 : 14))
+                .environment(\.colorScheme, dark ? .dark : .light)
+                let host = NSHostingView(rootView:root)
+                let window = NSWindow(contentRect:.init(origin:.zero,size:host.fittingSize),
+                                      styleMask:[.titled,.closable],backing:.buffered,defer:false)
+                window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                window.ignoresMouseEvents = true
+                window.alphaValue = 0
+                defer { window.close() }
+                window.orderBack(nil)
+                @MainActor func capture(_ view:NSView, _ name:String) throws {
+                    view.layoutSubtreeIfNeeded()
+                    let image = try #require(view.bitmapImageRepForCachingDisplay(in:view.bounds))
+                    view.cacheDisplay(in:view.bounds,to:image)
+                    let data = try #require(image.representation(using:.png,properties:[:]))
+                    try data.write(to:folder.appending(path:name + (dark ? "-dark.png" : "-light.png")))
+                }
+                @MainActor func press(_ owner:NSWindow, _ identifier:String) async throws {
+                    let view = try #require(owner.contentView)
+                    let deadline = ContinuousClock.now.advanced(by:.seconds(4))
+                    repeat {
+                        try await Task.sleep(for:.milliseconds(70))
+                        view.layoutSubtreeIfNeeded()
+                        _ = AXUIElementCopyAttributeValue(app,kAXWindowsAttribute as CFString,&windows)
+                        _ = view.accessibilityHitTest(owner.convertPoint(toScreen:.init(x:20,y:20)))
+                        var pending: [AnyObject] = [view]
+                        var seen = Set<ObjectIdentifier>()
+                        while let node = pending.popLast(), seen.count < 600 {
+                            guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+                            if node.accessibilityIdentifier?() == identifier,
+                               node.accessibilityPerformPress?() == true { return }
+                            pending += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+                        }
+                    } while ContinuousClock.now < deadline
+                    Issue.record("Missing control \(identifier)")
+                    throw ServerError.invalidResponse
+                }
+                try await Task.sleep(for:.milliseconds(250))
+                try capture(host,"activity")
+                try await press(window,"review-component-request")
+                try await Task.sleep(for:.milliseconds(450))
+                let sheet = try #require(window.attachedSheet)
+                try capture(try #require(sheet.contentView),"review")
+                #expect(fixture.requests.allSatisfy { $0["allow"] == nil })
+                try await press(sheet,dark ? "component-review-deny" : "component-review-allow")
+                try await Task.sleep(for:.milliseconds(450))
+                #expect(fixture.requests.filter { $0["allow"] != nil }.count == 1)
+                #expect(inbox.history.first?.text("status") == (dark ? "denied" : "ok"))
+                try capture(host,"receipt")
+            }
+        }
+    }
+}
+#endif
