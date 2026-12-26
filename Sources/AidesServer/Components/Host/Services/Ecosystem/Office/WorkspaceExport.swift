@@ -73,9 +73,9 @@ extension WorkspaceOffice {
         do {
             let entries = try OfficeArchive(response.body,decodedLimit:64 << 20).members
             guard let types = entries["[Content_Types].xml"], !types.isEmpty,
-                  entries["_rels/.rels"]?.isEmpty == false, entries[mainPart]?.isEmpty == false,
-                  String(data:types,encoding:.utf8)?.contains("/" + mainPart) == true
+                  entries["_rels/.rels"]?.isEmpty == false, entries[mainPart]?.isEmpty == false
             else { throw ComponentAdapterError.invalid }
+            try verifyTypes(types)
         } catch is CancellationError { throw CancellationError() }
         catch AppleFailure.tooLarge { throw ComponentAdapterError.limit }
         catch { throw ComponentAdapterError.invalid }
