@@ -111,12 +111,9 @@ final class XeroTileFocus {
                   access == XeroTileAccess(client,widget:widget,device:device,connection:connection,
                                            online:online,active:true,visible:true),
                   XeroTileFocus.accepts(view,tenant:access.tenant,client:client),
-                  page.content["presentationVersion"]?.intValue == 4, page.content["refresh"] == nil,
                   let reader = XeroNativeAccess(client,binding:view,page:page),
                   reader.allowed.contains("invoices"), reader.tenants.contains(access.tenant),
-                  let state = page.content["state"],
-                  state == .object(["resource":.string(""),"from":.string(""),"to":.string(""),
-                                    "side":.string("payable"),"id":.string(""),"page":.string("1"),"basis":.string("accrual")])
+                  let state = page.content["state"]
             else { return false }
             form.fields = state.updating("resource",.string(access.tenant)).updating("side",.string("payable"))
                 .updating("from",.string(from)).updating("to",.string(to))

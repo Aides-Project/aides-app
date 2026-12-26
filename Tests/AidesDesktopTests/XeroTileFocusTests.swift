@@ -62,20 +62,24 @@ struct XeroTileFocusTests {
 
         func layout(widget: Bool) -> J {
             let base = J.object(["title":.string("Xero"),"presentationVersion":.number(4)])
-            let name = widget ? "week" : "invoices"
-            let keys = widget ? ["resource"] : ["resource","from","to","side","page"]
-            let input = J.object(Dictionary(uniqueKeysWithValues:keys.map { ($0,J.string("$state." + $0)) }))
-            let action = J.object(["id":.string(name),"operation":.string(name),"input":input])
+            func action(_ name: String) -> J {
+                let keys = XeroNativeAccess.inputs[name] ?? []
+                let input = J.object(Dictionary(uniqueKeysWithValues:keys.map { ($0,J.string("$state." + $0)) }))
+                return .object(["id":.string(name),"operation":.string(name),"input":input])
+            }
             if widget {
                 let text = J.object(["type":.string("text"),"text":.string("Week")])
                 return tile ?? base.updating("target",.string("xero")).updating("layout",.array([text]))
-                    .updating("dataSources",.array([action]))
+                    .updating("dataSources",.array([action("week")]))
             }
-            let result = J.object(["type":.string("result"),"action":.string(name),
-                                   "itemsKey":.string("items"),"fields":.array([.string("number")])])
+            let names = ["organisations","invoices","invoice","payables","week","profit"]
+            let results = names.map { name in
+                J.object(["type":.string("result"),"action":.string(name),
+                          "itemsKey":.string("items"),"fields":.array([.string("number")])])
+            }
             let state = J.object(["resource":.string(""),"id":.string(""),"side":.string("payable"),
                                   "page":.string("1"),"basis":.string("accrual"),"from":.string(""),"to":.string("")])
-            return page ?? base.updating("state",state).updating("actions",.array([action])).updating("layout",.array([result]))
+            return page ?? base.updating("state",state).updating("actions",.array(names.map(action))).updating("layout",.array(results))
         }
 
         lazy var client = ComponentClient(area:area) { [unowned self] fields in
