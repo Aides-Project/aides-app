@@ -44,7 +44,7 @@ struct OAuthGrantPolicyTests {
             let sample = OAuthGrantTests.Example()
             let provider = try adapter(sample,policy:policy)
             let login = try sample.account("oauth")
-            var fields = try #require(try CJ.encoding(login).objectValue)
+            var fields = try #require(CJ.encoding(login).objectValue)
             fields["subject"] = .string("trusted-user")
             let account = try HostAccount.decode(.object(fields))
             await #expect(throws:ComponentAdapterError.denied) {
@@ -78,6 +78,18 @@ struct OAuthGrantPolicyTests {
             }
             await #expect(throws:ComponentAdapterError.invalid) { try await renew("standard-blank-refresh") }
         }
+    }
+
+    @Test func v2RequiresUnambiguousWithdrawalEvidence() throws {
+        let provider = try adapter(OAuthGrantTests.Example(),policy:"retainIfOmitted")
+        func accepts(_ body: String, type: String = "application/json") -> Bool {
+            provider.acceptsWithdrawal(ServiceResponse(status:200,headers:["content-type":type],
+                                                       body:Data(body.utf8)),usedAccess:false)
+        }
+        #expect(accepts(""))
+        #expect(accepts("{}"))
+        #expect(!accepts("<html>login</html>",type:"text/html"))
+        #expect(!accepts(#"{"success":true,"error":"denied"}"#))
     }
 
     @Test func callbackComparesIssuerAndStateByBytes() throws {

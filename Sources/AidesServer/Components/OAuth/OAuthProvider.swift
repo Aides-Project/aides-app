@@ -79,6 +79,11 @@ struct OAuthProvider: Sendable {
         else { throw ComponentAdapterError.invalid }
         if let issuer { _ = try endpoint(issuer) }
         if case .registered(let value) = client { try HostAccount.validate(value,limit:1024) }
+        if let service {
+            // Only the independently reviewed policy may relax rotation.
+            guard rotating == (service.profile.refreshPolicy != .retainIfOmitted)
+            else { throw ComponentAdapterError.invalid }
+        }
         self.github = github
         self.service = service
         self.id = id
@@ -106,7 +111,8 @@ struct OAuthProvider: Sendable {
 
     func sameAuthorization(as other: Self) -> Bool {
         guard id == other.id, origin == other.origin, declaration == other.declaration,
-              authorizationURL == other.authorizationURL, issuer == other.issuer, scopes == other.scopes
+              authorizationURL == other.authorizationURL, issuer == other.issuer, scopes == other.scopes,
+              registeredClientID == other.registeredClientID, parameters == other.parameters, rotating == other.rotating
         else { return false }
         switch (service,other.service) {
         case (nil,nil): return true // The adapter registry is immutable for this coordinator.
@@ -189,6 +195,11 @@ struct OAuthProvider: Sendable {
             trusted = .init(revision:revision,epoch:service.epoch,semanticDigest:service.profile.semanticDigest,scopes:remote)
             fields += [service.workspace.uuidString,service.installation.uuidString,account.owner.uuidString,
                        service.profile.semanticDigest,String(service.epoch)]
+            if service.profile.minimumCapability == 2 {
+                // Reauthorization keeps the connection ID, but never its
+                // grant generation. Bind even aliases of the same remote scope.
+                fields += [account.generation.uuidString,account.scopes.sorted().joined(separator:" ")]
+            }
         }
         return try OAuthRegistration(client:value,profile:TaskBasis.fingerprint(fields),standard:trusted,
                                      verifiedSubject:verifiesIdentity ? prior?.verifiedSubject : nil,
@@ -199,6 +210,10 @@ struct OAuthProvider: Sendable {
         guard let stored = secret.oauth,
               let actual = try? registration(stored.client,account:account,preserving:stored), actual == stored
         else { return false }
+        if standard?.minimumCapability == 2 {
+            guard let refresh = secret.refresh, refresh != secret.access, secret.expiresAt != nil,
+                  (try? HostAccount.validate(refresh,limit:32768)) != nil else { return false }
+        }
         if github != nil {
             guard GitHubAppOAuth.validSubject(account.subject), stored.verifiedSubject != nil,
                   let expiry = stored.refreshExpiresAt, let accessExpiry = secret.expiresAt,
@@ -221,6 +236,7 @@ struct OAuthProvider: Sendable {
 
     func begin(_ account: HostAccount, callback: OAuthCallback,
                transport: ServiceTransport) async throws -> (URL, OAuthRegistration) {
+        try callback.requireProvider(self)
         guard github == nil, service == nil || account.subject == "oauth" else { throw ComponentAdapterError.denied }
         let remote = try permissions(account)
         let value: String
@@ -236,6 +252,7 @@ struct OAuthProvider: Sendable {
                 fields["prompt"] = "consent"
             }
             value = try await register(callback.redirect,transport,requestedScopes)
+            try callback.requireProvider(self)
         }
         let registration = try registration(value,account:account)
         fields["client_id"] = value
@@ -307,6 +324,7 @@ struct OAuthProvider: Sendable {
         var fields = ["client_id":registration.client]
         switch grant {
         case let .code(code,callback):
+            try callback.requireProvider(self)
             guard registration.verifiedSubject == nil, service == nil || account.subject == "oauth"
             else { throw ComponentAdapterError.denied }
             fields["grant_type"] = "authorization_code"
@@ -372,8 +390,18 @@ struct OAuthProvider: Sendable {
         else { throw ComponentAdapterError.denied }
         var refresh = body["refresh_token"]?.stringValue
         if case .refresh(let old) = grant {
-            if !rotating, body["refresh_token"] == nil { refresh = old }
-            guard let refresh, !rotating || refresh != old else { throw ComponentAdapterError.denied }
+            // Retention is for an absent field, never a malformed field.
+            // Dedicated adapters may also permit an explicitly repeated token.
+            if !rotating, body["refresh_token"] == nil {
+                refresh = old
+            } else {
+                guard let refresh, (!rotating && service == nil) || refresh != old
+                else { throw ComponentAdapterError.denied }
+            }
+            if service != nil, access == old { throw ComponentAdapterError.denied }
+        }
+        if service != nil {
+            guard let refresh, refresh != access else { throw ComponentAdapterError.denied }
         }
         guard body["refresh_token"] == nil || refresh != nil else { throw ComponentAdapterError.denied }
         try HostAccount.validate(access,limit:32768)
@@ -425,9 +453,10 @@ struct OAuthProvider: Sendable {
 
     func acceptsWithdrawal(_ response: ServiceResponse, usedAccess: Bool) -> Bool {
         guard response.status == 200 else { return false }
-        // The standard profile contract only requires HTTP 200. Built-in
-        // providers must never treat HTML or an error payload as acceptance.
-        guard standard == nil, id == "cloudflare" || ComponentOAuthService(rawValue:id) != nil else { return true }
+        // Keep the v1 status-only contract. For v2 and dedicated providers
+        // never treat an HTML interstitial or error payload as acceptance.
+        guard standard?.minimumCapability == 2 || id == "cloudflare" ||
+              ComponentOAuthService(rawValue:id) != nil else { return true }
         if id == "vercel", !usedAccess { return false }
         if response.body.isEmpty { return true }
         guard OAuthStandardService.isJSON(response),

@@ -10,11 +10,13 @@ struct OAuthInterruptedRotation: Error {
 extension OAuthCoordinator {
     func credential(_ account: HostAccount, host: Host, store: StateStore<ServerState>,
                     check: @escaping @Sendable () async throws -> Void) async throws -> HostAccountSecret {
+        try Task.checkCancellation()
         try await check()
         let state = await store.snapshot()
         try account.validateOwner(in:state)
         guard state.components.connections[account.id] == (try CJ.encoding(account)),
               let provider = profile(for:account,in:state) else { throw ComponentAdapterError.unavailable }
+        try provider.requireCurrent(for:account,in:state)
         let lease = try state.connectionLease(account.id)
         let key = Key(store:ObjectIdentifier(store),generation:account.generation)
         let vault = HostAccountVault(host:host)
@@ -40,6 +42,7 @@ extension OAuthCoordinator {
                       latest.components.connections[account.id] == (try CJ.encoding(account)),
                       try vault.read(account).version == current.version, !current.expired
                 else { throw ComponentAdapterError.unavailable }
+                try Task.checkCancellation()
                 return current
             }
             let flight = Task {
@@ -56,6 +59,9 @@ extension OAuthCoordinator {
               case .success(let fresh) = result, !fresh.expired, provider.accepts(fresh,for:account),
               latest.components.connections[account.id] == (try CJ.encoding(account)),
               try vault.read(account).version == fresh.version else { throw ComponentAdapterError.unavailable }
+        // Cancelling one waiter must neither release a credential to that
+        // caller nor cancel a rotation already claimed for the connection.
+        try Task.checkCancellation()
         return fresh
     }
 
