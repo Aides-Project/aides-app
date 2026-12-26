@@ -62,6 +62,7 @@ final class Workspace {
     var projectSelections: [UUID: ProjectSelection] = [:]
     var turnSelections: [UUID: TurnSelection] = [:]
     var chatRoutesSeen: [UUID: ChatModelRoute] = [:]
+    @ObservationIgnored private var pendingSends: [UUID: ChatSubmissionAttempt] = [:]
     var cloudError: String?
     var error: String?
     var connectionError: String?
@@ -1057,6 +1058,49 @@ final class Workspace {
         return try selection.intent(chat: chat, project: project(for: chat), model: state.chatModels.first { $0.id == modelID })
     }
 
+    private func submitMessage(in id: UUID, _ input: MessageRequest) async throws {
+        let session = try authenticated()
+        guard let device = session.credential?.deviceID, let chat = state.chats.first(where: { $0.id == id }) else {
+            throw ServerError.invalidResponse
+        }
+        let next = try ChatSubmissionAttempt(workspace: currentWorkspaceID, device: device, chat: chat, body: input)
+        let labels = input.attachments?.map(\.label) ?? []
+        func reconcile(_ attempt: ChatSubmissionAttempt) async throws -> Bool {
+            let latest: AppState = try await session.get(["state"])
+            try requireCurrentSession(session)
+            apply(latest)
+            switch attempt.readback(in: latest, text: input.text, labels: labels) {
+            case .accepted:
+                pendingSends[id] = nil
+                return true
+            case .missing:
+                return false
+            case .uncertain:
+                pendingSends[id] = nil
+                throw ServerError.response(status: 409, message: L10n.text("A similar message appeared. Check the conversation before sending again."))
+            }
+        }
+        var attempt = next
+        if let previous = pendingSends[id], previous.matches(next) {
+            if try await reconcile(previous) { return }
+            attempt = previous
+        }
+        var body = input
+        body.requestID = attempt.requestID
+        pendingSends[id] = attempt
+        do {
+            try await update(chatRoutes.path(labels.isEmpty ? .messages : .attachments, in: id), body)
+            pendingSends[id] = nil
+        } catch let ServerError.response(status, message) where (400..<500).contains(status) {
+            pendingSends[id] = nil
+            throw ServerError.response(status: status, message: message)
+        } catch {
+            try requireCurrentSession(session)
+            // Read through the same lease. There is no automatic second POST.
+            guard try await reconcile(attempt) else { throw error }
+        }
+    }
+
     func send(
         _ message: String, in chatID: UUID, modelID: UUID, approveCloud: Bool,
         attachments: [ChatFileAttachment] = [], draftID: UUID? = nil
@@ -1084,8 +1128,7 @@ final class Workspace {
             try await files.prepareMessage()
             let operation = try await prepareOperation(chatID: chatID, draftID: source, modelID: modelID, approveCloud: approveCloud)
             guard route.available(in: state) else { throw ChatModelProblem.changed }
-            try await update(
-                chatRoutes.path(attachments.isEmpty ? .messages : .attachments, in: chatID),
+            try await submitMessage(in: chatID,
                 MessageRequest(
                     text: message, modelID: modelID, approveCloud: approveCloud,
                     selection: turnSelections[source],
@@ -1263,6 +1306,7 @@ private struct ChatModelSelection: Encodable {
 }
 
 private struct MessageRequest: Encodable {
+    var requestID: UUID? = nil
     let text: String
     let modelID: UUID
     let approveCloud: Bool
