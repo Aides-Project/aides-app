@@ -192,7 +192,7 @@ struct ChatCardRecord: Codable, Sendable {
         try grant.documents?.validate(result)
         let projection = try ChatCardProjection(result, fields: match.summary.fields, schema: output,
                                                 collection: grant.collection, dictionary: dictionary, gitPin: gitPin,
-                                                documentSearch: grant.documents != nil)
+                                                documentSearch: grant.documents != nil, execution: grant.execution)
         let execution = grant.execution
         let lease = state.context.mail[request.taskID]
         if ContentUse.privateTurn(execution) {

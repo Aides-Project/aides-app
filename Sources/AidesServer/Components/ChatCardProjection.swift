@@ -13,8 +13,17 @@ struct ChatCardProjection {
     private(set) var partial: Bool
     let serviceStatus: String?
 
-    /// Read the result envelope only. Nested status fields (e.g. a task's
-    /// workflow state) and opaque page tokens are never service messages.
+    /// An operation's validated route identifies service envelopes. Never infer
+    /// one from a component field such as a timer's "paused" status.
+    private static func hostStatus(_ result: CJ, execution: CJ?) -> String? {
+        guard execution?["adapter"] == .string("host") else { return nil }
+        switch execution?["capability"]?.stringValue {
+        case "service", "account", "apple": return result["status"]?.stringValue
+        default: return nil
+        }
+    }
+
+    /// Never forward the provider's raw message or opaque page tokens.
     private static func notice(_ status: String?) -> String? {
         switch status {
         case "restricted", "rateLimited", "unavailable", "unsupported", "offline",
@@ -36,14 +45,14 @@ struct ChatCardProjection {
     private var visited = 0
 
     init(_ result: CJ, fields: [String], schema: CJ, collection: CJ? = nil, dictionary: Bool = false,
-         gitPin: GitChatPin? = nil, documentSearch: Bool = false) throws {
+         gitPin: GitChatPin? = nil, documentSearch: Bool = false, execution: CJ? = nil) throws {
         self.documentSearch = documentSearch
         self.gitPin = gitPin
         self.dictionary = dictionary
         guard (1...12).contains(fields.count), fields.count == Set(fields).count else {
             throw ComponentAdapterError.invalid
         }
-        let status = result["status"]?.stringValue
+        let status = Self.hostStatus(result, execution: execution)
         serviceStatus = Self.notice(status)
         // Contacts returns its final numeric offset even on the last page.
         // Calendar and several other native adapters omit it on the last page.

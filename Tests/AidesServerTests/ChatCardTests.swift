@@ -46,24 +46,49 @@ struct ChatCardTests {
         #expect(ChatCardRecord.Authority.allowsGenericCard(execution: ordinary, layout: "list"))
     }
 
+    private var hostService: CJ {
+        .object(["adapter":.string("host"), "capability":.string("service")])
+    }
+
+    @Test func componentStatusesRemainDataOutsideHostServiceEnvelopes() throws {
+        let schema = try json(#"{"type":"object","properties":{"status":{"type":"string"}}}"#)
+        let timer = try json(#"{"adapter":"javascript"}"#)
+        let paused = try json(#"{"status":"paused","adapter":"host","capability":"service"}"#)
+        let card = try ChatCardProjection(paused, fields: ["status"], schema: schema, execution: timer)
+        #expect(card.serviceStatus == nil && !card.partial)
+        #expect(card.rows == [["status":.string("paused")]])
+        let account = try json(#"{"adapter":"host","capability":"account"}"#)
+        let connection = try ChatCardProjection(paused, fields: ["status"], schema: schema, execution: account)
+        #expect(connection.serviceStatus == "paused" && connection.partial)
+        let command = try json(#"{"adapter":"host","capability":"command"}"#)
+        let http = try json(#"{"adapter":"http","capability":"service"}"#)
+        for route in [timer, command, http] {
+            for code in ["failed", "expired", "restricted", "partial"] {
+                let row = ["status":CJ.string(code)]
+                let projection = try ChatCardProjection(.object(row), fields: ["status"], schema: schema, execution: route)
+                #expect(projection.serviceStatus == nil && !projection.partial && projection.rows == [row])
+            }
+        }
+    }
+
     @Test func serviceRefusalsNeverCountAsAnEmptySearch() throws {
         let schema = try json(#"""
             {"type":"object","properties":{"status":{"type":"string"},
              "items":{"type":"array","items":{"type":"object","properties":{"subject":{"type":"string"}}}}}}
             """#)
-        for code in ["restricted","unavailable","rateLimited","unsupported","offline","signInRequired","expired"] {
+        for code in ["restricted","unavailable","rateLimited","unsupported","offline","signInRequired","expired","paused"] {
             // Mail searches have no status field in the declared row projection.
             let value = CJ.object(["items":.array([]), "status":.string(code), "reason":.string("private")])
-            let card = try ChatCardProjection(value, fields: ["items.subject"], schema: schema)
+            let card = try ChatCardProjection(value, fields: ["items.subject"], schema: schema, execution: hostService)
             #expect(card.serviceStatus == code)
             #expect(card.partial)
             #expect(card.rows.isEmpty)
         }
         let empty = try ChatCardProjection(.object(["status":.string("empty"), "items":.array([])]),
-                                           fields: ["items.subject"], schema: schema)
+                                           fields: ["items.subject"], schema: schema, execution: hostService)
         #expect(!empty.partial && empty.serviceStatus == nil && empty.rows.isEmpty)
         let failed = try ChatCardProjection(.object(["status":.string("failed"), "items":.array([])]),
-                                            fields: ["items.subject"], schema: schema)
+                                            fields: ["items.subject"], schema: schema, execution: hostService)
         #expect(failed.partial && failed.serviceStatus == "unavailable")
     }
 
@@ -74,11 +99,11 @@ struct ChatCardTests {
               "status":{"type":"string"},"title":{"type":"string"},"subject":{"type":"string"}}}}}}
             """#)
         let drive = try json(#"{"status":"partial","items":[{"title":"One","id":"hidden"}]}"#)
-        let files = try ChatCardProjection(drive, fields: ["status","items.title"], schema: schema)
+        let files = try ChatCardProjection(drive, fields: ["status","items.title"], schema: schema, execution: hostService)
         #expect(files.partial && files.serviceStatus == nil)
         #expect(files.rows.last == ["items.title":.string("One")])
         let mail = try json(#"{"status":"partial","items":[{"subject":"Two","version":"hidden"}]}"#)
-        let search = try ChatCardProjection(mail, fields: ["items.subject"], schema: schema)
+        let search = try ChatCardProjection(mail, fields: ["items.subject"], schema: schema, execution: hostService)
         #expect(search.partial && search.serviceStatus == nil)
         #expect(search.rows == [["items.subject":.string("Two")]])
         let values: [(String,Bool)] = [
@@ -95,7 +120,7 @@ struct ChatCardTests {
             (#"{"status":200}"#, false)
         ]
         for (raw, expected) in values {
-            let card = try ChatCardProjection(json(raw), fields: ["items.status"], schema: schema)
+            let card = try ChatCardProjection(json(raw), fields: ["items.status"], schema: schema, execution: hostService)
             #expect(card.partial == expected, "\(raw)")
             #expect(card.serviceStatus == nil)
         }
