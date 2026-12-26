@@ -61,12 +61,15 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         }
         guard user.role == .user, reply.role == .assistant, !state.legacy.blockedChats.contains(chat.id),
               state.context.requests[reply.id] == nil else { return false }
-        return [user, reply].allSatisfy { message in
-            !state.legacy.blockedIDs.contains(message.id) && state.context.traces[message.id] == nil &&
-            state.context.mail[message.id] == nil && message.privateReplyExpiry == nil &&
-            message.attachments?.isEmpty != false && message.notificationKind == nil &&
-            CloudBoundary.classify(message.text) != .credential
+        for message in [user, reply] {
+            let key = message.id
+            guard !state.legacy.blockedIDs.contains(key), state.context.traces[key] == nil,
+                  state.context.mail[key] == nil else { return false }
+            guard message.privateReplyExpiry == nil, message.attachments?.isEmpty != false,
+                  message.notificationKind == nil else { return false }
+            guard CloudBoundary.classify(message.text) != .credential else { return false }
         }
+        return true
     }
 
     // Messages are append-only. Completion revisions are assigned by the
