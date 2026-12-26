@@ -157,6 +157,12 @@ extension ServerState {
         try commitReply(policy.claim, model: policy.model, trace: trace, completion: .clarification(question))
     }
 
+    mutating func completeAreaClarification(_ claim: ClaimedReply, model: ModelProfile, question: String) throws {
+        var trace = ContextTrace()
+        trace.restricted = true
+        try commitReply(claim, model: model, trace: trace, completion: .clarification(question))
+    }
+
     mutating func completeReply(_ claim: ClaimedReply, model: ModelProfile, result: CallResult,
                                 trace: ContextTrace, prepared: PreparedReply? = nil) throws {
         try commitReply(claim, model: model, trace: trace, completion: .model(result, prepared))
