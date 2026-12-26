@@ -8,6 +8,12 @@ struct CalendarHandoff: Sendable {
     let schedule: CJ
     let commit: CJ
 
+    init(departure: TravelEvent, revision: Int) {
+        original = .null
+        schedule = departure.record
+        commit = .object(["revision": .int(revision), "records": .array([departure.record])])
+    }
+
     init(event: CJ, revision: Int, minutes: Int) throws {
         guard var row = event.objectValue, Set(row.keys) == ["id","version","title","date","time","timeZone"],
               let id = event["id"]?.stringValue, !id.isEmpty,
@@ -56,9 +62,9 @@ struct CalendarHandoff: Sendable {
         // the component to preserve the actual bytes of identifiers and title.
         let expected: CJ
         switch operation {
-        case "schedule": expected = schedule
+        case "schedule" where original != .null: expected = schedule
         case "commit": expected = commit
-        case "list": expected = lookup
+        case "list" where original != .null: expected = lookup
         default: throw ComponentAdapterError.denied
         }
         guard input == expected, try JSONEncoder.sortedComponent(input) == JSONEncoder.sortedComponent(expected)
@@ -68,6 +74,7 @@ struct CalendarHandoff: Sendable {
     var preview: String {
         let start = [original["date"], original["time"]].compactMap { $0?.stringValue }.joined(separator: " ")
         let end = [schedule["date"], schedule["time"], schedule["timeZone"]].compactMap { $0?.stringValue }.joined(separator: " ")
+        if original == .null { return "＋ Travel · " + end }
         return start + " → " + end
     }
 }
@@ -75,7 +82,7 @@ struct CalendarHandoff: Sendable {
 extension CalendarHandoff {
     init(_ record: AreaHandoffRecord, binding: ComponentBinding, request: ContextRequest, in state: ServerState) throws {
         let source = record.proposal.source
-        guard case .shiftEvent(let minutes) = record.proposal.action,
+        guard record.proposal.action.calendar,
               source.binding == binding.id, let generation = source.generation, binding.generation == generation,
               binding.area == record.targetAreaID, binding.entry == "calendar", binding.kind == .connector,
               let package = state.installed?[binding.component], package.manifest.id == "calendar",
@@ -99,6 +106,16 @@ extension CalendarHandoff {
                   try state.grantedDataset(binding, execution: storage).id == source.id
             else { throw ComponentAdapterError.denied }
         }
+        if case .addTravelEvent = record.proposal.action {
+            guard let pin = state.context.requests[record.sourceTaskID],
+                  operations.first(where: { $0.id == "commit" })?.descriptor["effects"]?.strings.contains("create") == true
+            else { throw ComponentAdapterError.denied }
+            let draft = try TravelCalendarHandoff(intent: state.workspaceHandoffIntent(pin), request: pin, state: state)
+            guard draft.source == source else { throw ComponentAdapterError.denied }
+            self.init(departure: draft.event, revision: source.version)
+            return
+        }
+        guard case .shiftEvent(let minutes) = record.proposal.action else { throw ComponentAdapterError.denied }
         let event = try RecordWorkspaceAdapter.calendarEvent(source, in: state)
         try self.init(event: event, revision: source.version, minutes: minutes)
     }
@@ -134,6 +151,14 @@ extension CalendarHandoff {
         let receipts = state.agentReceipts(request.taskID)
         if receipts.isEmpty {
             guard execution.claim.run.hadComponentReview != true, record.receipt == nil else {
+                throw ComponentAdapterError.denied
+            }
+            if case .addTravelEvent = record.proposal.action {
+                // The reviewed create is already complete. Do not let a
+                // script generate a different identifier or another event.
+                _ = try await execution.operations.invokeAgent(store: execution.store, request: request,
+                    binding: binding, operation: "commit", input: move.commit, host: execution.gateway.host,
+                    delivery: execution.delivery, requestKey: digest)
                 throw ComponentAdapterError.denied
             }
             // The real script reads the exact version, then proposes commit.

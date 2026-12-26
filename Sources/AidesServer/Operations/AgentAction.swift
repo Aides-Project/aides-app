@@ -111,7 +111,7 @@ extension ComponentInvocation {
             let dataset = try state.grantedDataset(binding, execution: execution)
             target = dataset.name + " · " + dataset.id.uuidString + " · " + (execution["collection"]?.text ?? "")
                 + " · v" + String(dataset.revision)
-            if let record = state.handoff(forTargetTask: request.taskID), case .shiftEvent = record.proposal.action {
+            if let record = state.handoff(forTargetTask: request.taskID), record.proposal.action.calendar {
                 let move = try CalendarHandoff(record, binding: binding, request: request, in: state)
                 target += "\n" + move.preview
             }

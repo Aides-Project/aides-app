@@ -25,7 +25,7 @@ extension ServerState {
               row["binding"]?.uuid == record.proposal.source.binding, row["status"] == .string("ok")
         else { return false }
         switch record.proposal.action {
-        case .shiftEvent: return row["operation"] == .string("commit")
+        case .shiftEvent, .addTravelEvent: return row["operation"] == .string("commit")
         case .pauseRule: return row["operation"] == .string("pauseRule") && row["enabled"] == .bool(false)
         case .rename:
             guard let digest = run.handoffDigest,
@@ -91,7 +91,7 @@ extension ServerState {
         switch record.proposal.action {
         case .rename: return context.fileHandoffPreviews[run.id] != nil
         case .markRead: return context.mail[run.id]?.active(run.id, in: self) == true
-        case .shiftEvent, .pauseRule: return true
+        case .shiftEvent, .addTravelEvent, .pauseRule: return true
         }
     }
 
@@ -169,6 +169,7 @@ extension ServerState {
             let allowed = permitsHandoffLink(record, status: status)
             let action: HandoffNotice.Action = switch record.proposal.action {
             case .shiftEvent: .shiftEvent
+            case .addTravelEvent: nil
             case .rename: .rename
             case .markRead: .markRead
             case .pauseRule: .pauseRule

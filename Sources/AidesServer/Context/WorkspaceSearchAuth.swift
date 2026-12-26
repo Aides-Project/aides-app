@@ -89,6 +89,15 @@ extension ServerState {
     /// model is remote. They never grant a read through the model gateway.
     func validateHandoffSource(_ source: WorkspaceSource, for request: ContextRequest) throws {
         let intent = try workspaceHandoffIntent(request)
+        if case .addTravelEvent = intent.action {
+            // A create pin represents an empty slot, never a readable row.
+            try WorkspaceSourceAuth(self).verify(source)
+            try validateWorkspaceOwner(source)
+            guard try TravelCalendarHandoff(intent: intent, request: request, state: self).source == source else {
+                throw OperationGateway.Denied()
+            }
+            return
+        }
         try validateWorkspaceSource(source)
         let adapter = try WorkspaceAdapters.adapter(for: source)
         guard intent.action.kind == source.kind, intent.area == nil || intent.area == source.area,
