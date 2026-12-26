@@ -14,25 +14,19 @@ enum EcoN06: ServiceAdapter {
             caller:request.caller,selector:request.selector,settings:request.settings,
             subject:account.subject,generation:account.generation,scopes:account.scopes)
         let api = TodoistAPI(scope:scope,now:.now) { path, query, body in
+            try await TodoistBackoff.shared.check(account.generation)
             let response = try await session.send(body.map(ServiceCommand.post) ?? .get, path:path, query:query,
                                                   limit:1_048_576)
             if body != nil && [400,401,403,404,422,429].contains(response.status) {
                 session.rejectSpecializedMutation()
             }
-            if response.status == 429 {
-                throw TodoistThrottle(seconds:response.retryAfter ?? 60)
+            do {
+                let allowEmpty = body != nil && ["close","reopen"].contains(scope.operation)
+                return try TodoistBackoff.decode(response,emptyAllowed:allowEmpty)
+            } catch let throttle as TodoistThrottle {
+                await TodoistBackoff.shared.delay(account.generation,seconds:throttle.seconds)
+                throw throttle
             }
-            try response.requireSuccess()
-            if response.status == 204 && body != nil && ["close","reopen"].contains(scope.operation) {
-                return .null
-            }
-            guard [200,201].contains(response.status), OAuthStandardService.isJSON(response) else {
-                throw ComponentAdapterError.invalid
-            }
-            let json = try ComponentJSONDocument.decode(response.body,path:"todoist")
-            guard json.objectValue != nil, json["error"] == nil, json["error_code"] == nil
-            else { throw ComponentAdapterError.invalid }
-            return json
         }
         do {
             if session.route.action == "read" { return try await api.read() }
@@ -45,8 +39,4 @@ enum EcoN06: ServiceAdapter {
             return .object(["status":.string("offline"),"resource":.string(scope.project),"items":.array([])])
         }
     }
-}
-
-private struct TodoistThrottle: Error {
-    let seconds: Int
 }
