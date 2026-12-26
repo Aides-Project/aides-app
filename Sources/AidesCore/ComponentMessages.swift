@@ -128,6 +128,19 @@ package struct ComponentMessages: Sendable {
         } == true
     }
 
+    package static let botWidgetStates = ["ready","connecting","offline","paused","conflict"]
+
+    package static func isBotWidgetStatus(_ op: ComponentJSON, profile: String) -> Bool {
+        guard ["discord","telegram"].contains(profile), op["id"] == .string("status"),
+              op["connection"] == .string(profile), op["availability"] == .array([.string("widget")]),
+              let effects = op["effects"]?.arrayValue, effects.count == 2,
+              effects.contains(.string("read")), effects.contains(.string("outbound")),
+              let route = op["execution"], route["adapter"] == .string("host"), route["version"] == .number(1),
+              route["capability"] == .string("service"), route["action"] == .string("read"),
+              route["profile"]?["id"] == .string(profile) else { return false }
+        return true
+    }
+
     package static func driveLabels(_ profile: String) -> [String:[String]] {
         if profile == "webdav" {
             return ["status":["ok","empty","partial","restricted","rateLimited","unavailable","verified",
@@ -205,6 +218,10 @@ package struct ComponentMessages: Sendable {
             }
             guard let id = connector["id"]?.stringValue, viewLinks.contains(id) || widgetLinks.contains(id) else { continue }
             for op in definition["operations"]?.arrayValue ?? [] {
+                if manifest?["id"] == .string("bot-channels"), widgetLinks.contains(id),
+                   Self.isBotWidgetStatus(op, profile: id) {
+                    panelLabels.formUnion(Self.botWidgetStates.map { "ui.status." + $0 })
+                }
                 if widgetLinks.contains(id), let route = AppleRoute.resolve(op, caller: "widget") {
                     panelLabels.formUnion(route.panelLabels(for: "widget"))
                 }
