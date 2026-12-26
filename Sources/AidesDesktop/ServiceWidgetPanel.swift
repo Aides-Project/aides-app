@@ -73,7 +73,16 @@ struct ServiceWidgetPanel: View {
             } else if visible && phase == .active && request.lease == nil {
                 Label(L10n.text("Permission denied."),systemImage:"lock").foregroundStyle(.secondary)
             } else if let snapshot {
-                contents(snapshot)
+                if request.lease?.kind == .botStatus {
+                    // The local receiver state is not a provider error. Only
+                    // the heading may navigate to the independently gated View.
+                    ComponentRenderer(page:snapshot.page,data:snapshot.data,state:.constant(.object([:])),
+                                      perform:{ _,_ in },navigate:{ _ in },binding:binding)
+                        .environment(\.componentReference,nil)
+                        .environment(\.recordOffer,nil)
+                } else {
+                    contents(snapshot)
+                }
             } else if let failure = session.failure {
                 Text(failure).foregroundStyle(DesktopWarning())
             }
