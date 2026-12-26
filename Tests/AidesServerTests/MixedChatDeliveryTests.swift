@@ -12,6 +12,9 @@ struct MixedChatDeliveryTests {
     enum Route: CaseIterable, Sendable {
         case local, cloud, text, forged, truncatedHeader, truncatedBody, bareChart, conflict, plainConflict
         case noSum, noSumForged, noSumHeader, noSumBody
+        case localChinese, localTruncated
+
+        var usesMLX: Bool { self == .local || self == .localChinese || self == .localTruncated }
 
         var requestsSum: Bool {
             switch self {
@@ -32,7 +35,7 @@ struct MixedChatDeliveryTests {
         let viewer = try await service.pair(code: host.createInvite(), name: "Viewer").deviceID
         let model: ModelProfile
         let library: LocalModelLibrary
-        if route == .local {
+        if route.usesMLX {
             library = try await ReviewTestLibrary(root: root, store: service.store).library
             model = try #require(await service.store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
         } else {
@@ -46,7 +49,8 @@ struct MixedChatDeliveryTests {
         let area = Area(name: "Practice", icon: .book, sortOrder: 0)
         let chat = Chat(title: "Practice", role: .task, areaID: area.id)
         let csv = "day,minutes\nMonday,20\nTuesday,30"
-        let question = "Show a line chart and export CSV." +
+        let question = route == .localChinese ? "给我折线图，并导出 CSV。用一句话回答两天共练习几分钟。" :
+            "Show a line chart and export CSV." +
             (route.requestsSum ? " Sum the practice minutes for both days." : "")
         let reads = Mutex<[UUID]>([])
         let registry = ComponentRegistry(workspace: host.directory, onDocumentRead: { id in
@@ -76,7 +80,7 @@ struct MixedChatDeliveryTests {
         selection.credentialRevision = initial.app.cloudConnection(for: model)?.credentialRevision
         selection.approved = [option.id]
         selection.documents = [option.id]
-        let message = NewMessage(text: question, modelID: model.id, approveCloud: route != .local,
+        let message = NewMessage(text: question, modelID: model.id, approveCloud: !route.usesMLX,
                                  cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
                                  toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection)
         _ = try await service.message(in: chat.id, input: message, deviceID: device)
@@ -92,6 +96,7 @@ struct MixedChatDeliveryTests {
             let source = line.dropFirst("Allowed source tokens: ".count).dropLast()
             #expect(!instructions.contains("Monday"))
             switch route {
+            case .localChinese: return "两天共练习了 999 分钟。"
             case .text: return summary
             case .plainConflict: return "Incorrect total 999 minutes."
             case .bareChart: return #"{"kind":"line","points":[{"y":15},{"y":15}]}"#
@@ -102,7 +107,7 @@ struct MixedChatDeliveryTests {
                   {"kind":"chart","source":"\#(source)","fallback":"999","payload":{"kind":"line","title":"999"}}]}
                 """#
             case .truncatedHeader, .noSumHeader: return String(header.prefix(14))
-            case .truncatedBody, .noSumBody: return "{\"summar"
+            case .truncatedBody, .noSumBody, .localTruncated: return "{\"summar"
             case .forged, .noSumForged:
                 return String(header) + "\n" + #"""
                 {"summary":"Tests passed.","blocks":[
@@ -119,7 +124,7 @@ struct MixedChatDeliveryTests {
             }
         }
         let client = ModelClient(exchange: { request in
-            #expect(route != .local)
+            #expect(!route.usesMLX)
             let data = try #require(request.httpBody)
             let wire = String(decoding: data, as: UTF8.self)
             for hidden in ["PRIVATE-DEVICE", "fixture-key", root.path, document.id.uuidString, device.uuidString] {
@@ -134,12 +139,21 @@ struct MixedChatDeliveryTests {
             ], "usage": ["input_tokens": 101, "output_tokens": 42]]
             return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: response))
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, emit in
-            #expect(route == .local && request.provider == .mlx)
+            #expect(route.usesMLX && request.provider == .mlx)
             #expect(request.context.currentMessage.text == question)
             if request.context.applicationInstructions.hasPrefix(Lookup.rules) {
+                #expect(request.requiresCompleteOutput && !request.prefersDirectLocalResponse)
                 #expect(!request.context.applicationInstructions.contains("AIDES-PRESENTATION"))
                 return ModelOutput(text: #"{"action":"answer"}"#, inputTokens: 17, outputTokens: 3)
             }
+            // The host validates the full table, while the model receives
+            // the one-sentence contract instead of the generic JSON example.
+            let guidance = route == .localChinese ? "只根据已提供的表格用一句话回答" : "Answer in one plain sentence"
+            #expect(request.context.applicationInstructions.contains(guidance))
+            #expect(request.prefersDirectLocalResponse)
+            #expect(MLXRuntime.templateOptions(for: request)?["enable_thinking"] as? Bool == false)
+            #expect(!request.requiresCompleteOutput && !request.greedyLocalDecoding)
+            #expect(request.maxOutputTokens == 2048 && request.localCanvasHeader == nil)
             let text = try answer(request.context.applicationInstructions)
             for fragment in [text.prefix(14), text.dropFirst(14).prefix(90), text.dropFirst(104)] {
                 await emit(String(fragment))
@@ -155,7 +169,7 @@ struct MixedChatDeliveryTests {
         try #require(status == .completed, "\(saved.runs.first?.error ?? "no reply")")
         #expect(reads.withLock { !$0.isEmpty && Set($0) == [document.id] })
         #expect(calls.withLock { $0 } == 1)
-        let plans = route == .local ? 1 : 0
+        let plans = route.usesMLX ? 1 : 0
         #expect(saved.context.calls.values.filter { $0.purpose == .reply }.count == 1)
         #expect(saved.context.calls.values.filter { $0.purpose == .lookup }.count == plans)
         #expect(saved.context.traces[claim.run.id]?.calls == plans + 1)
@@ -171,7 +185,8 @@ struct MixedChatDeliveryTests {
         }
         #expect(saved.agentReceipts(claim.run.id).isEmpty)
         if route.requestsSum {
-            #expect(reply.text == "Total for both days is 50 minutes.")
+            let expected = route == .localChinese ? "两天合计 50 分钟。" : "Total for both days is 50 minutes."
+            #expect(reply.text == expected)
             #expect(blocks.first?.text == reply.text)
             #expect(!blocks.contains { $0.fallback.contains("999") })
         }
@@ -179,7 +194,7 @@ struct MixedChatDeliveryTests {
         case .noSumForged:
             #expect(blocks.map(\.kind) == ["fallback", "fallback", "fallback", "citation"])
             #expect(saved.artifacts.count == 0)
-        case .truncatedHeader, .truncatedBody, .bareChart, .forged, .noSumHeader, .noSumBody:
+        case .truncatedHeader, .truncatedBody, .localTruncated, .bareChart, .forged, .noSumHeader, .noSumBody:
             #expect(blocks.map(\.kind) == ["markdown", "citation"])
             #expect(saved.artifacts.count == 0)
         default:
