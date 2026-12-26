@@ -99,3 +99,96 @@ struct TrustedReplyProjectionTests {
         #expect(!projection.isCurrent(claim: claim, trace: trace, state: f.state))
     }
 }
+
+extension TrustedReplyProjectionTests {
+    @Test func actualStorageLookupCarriesItsOwnRevisionAndOperationIdentity() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = root.appending(path: "fixture")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: ComponentTests.library, to: library)
+        let connector = #"""
+        {"datasets":[{"id":"counts","name":"Counts","version":1,"collections":[{"id":"rows","schema":{"type":"object"}}]}],
+         "operations":[
+           {"id":"list","name":"Check counts","input":{"type":"object"},"output":{"type":"object"},
+            "execution":{"adapter":"storage","action":"list","collection":"rows"},
+            "effects":["read"],"availability":["agent","view"]}
+         ]}
+        """#
+        try Data(connector.utf8).write(to: library.appending(path: "connector/documents.json"))
+        let fixture = try LookupFixture(root, question: "Check counts and show a bar chart.", library: library)
+        let claim = try claim(fixture)
+        var state = fixture.state
+        state.documents = []
+        let binding = try #require(state.bindings?.first { $0.kind == .connector })
+        let package = try #require(state.installed?[binding.component])
+        let schema = try #require(package.definition(binding)?["datasets"]?.list.first)
+        var data = ComponentDataset(area: binding.area, name: "Counts", definition: schema, manager: package.installation)
+        data.records["rows"] = [.object(["id":.string("private-id"), "day":.string("Monday"), "count":.number(17)])]
+        state.components.datasets[data.id] = data
+        state.components.settings[binding.id] = .object(["dataset": .id(data.id), "name": .string("Local fixture"),
+                                                          "operations": .array([.string("list")])])
+        var request = fixture.pin
+        request.basis = nil
+        request.basisVersion = nil
+        try request.freeze(work: fixture.work, model: fixture.model, in: state)
+        state.context.requests[request.taskID] = request
+        let store = try StateStore(directory: root, defaultState: state)
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        let base = try ChatContextPreparation.prepare(work: fixture.work, model: fixture.model, snapshot: state)
+        var turn = try await TurnSession(request, latest: latest, work: fixture.work, model: fixture.model,
+                                         registry: fixture.registry, base: base, componentStore: store)
+        _ = try turn.plan(.lookup, model: fixture.model)
+        let read = #"{"requests":[{"op":"read_operation","handle":"o1","input":{}}]}"#
+        _ = try await turn.evaluate(read, latest: latest)
+        var plan = try turn.plan(.reply, model: fixture.model)
+        plan.selectPresentation(for: fixture.model)
+        let key = try #require(plan.trace.sources.first { $0.location.id == binding.id }?.id)
+        let projection = TrustedReplyProjection(claim: claim, plan: plan, state: await latest())
+        let block = PresentationProposal.Block(id: "b1", kind: "chart", fallback: "Wrong title",
+            payload: .object(["kind":.string("bar"), "title":.string("Wrong title")]), source: key)
+        let attachment = try #require(projection.attachment(block))
+        #expect(try ChatChart.decode(attachment.data).points.first?.y == 17)
+        #expect(!String(decoding: attachment.data, as: UTF8.self).contains("private-id"))
+        #expect(projection.attachment(.init(id:"b2", kind:"file", fallback:"Fake", source:key)) == nil)
+        guard case let .component(installationID, bindingID, operationID) = attachment.source else {
+            Issue.record("Missing authority")
+            return
+        }
+        state = await latest()
+        #expect(projection.isCurrent(claim: claim, trace: plan.trace, state: state))
+        state.context.traces[request.taskID] = plan.trace
+        state.transitionRun(at: 0, to: .completed)
+        func available(_ state: ServerState, _ operation: UUID) -> Bool {
+            state.canDisplayComponentArtifact(installationID: installationID, bindingID: bindingID, operationID: operation,
+                                              task: request.taskID, device: request.deviceID)
+        }
+        #expect(available(state, operationID))
+        #expect(!available(state, UUID()))
+        state.components.datasets[data.id]?.revision += 1
+        #expect(!available(state, operationID))
+    }
+}
+
+extension TrustedReplyProjectionTests {
+    @Test func selectedCSVRequiresEveryFittedPassageBeforeAssembly() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lines = (1...90).map { "Synthetic observation \($0),\($0)" }
+        let content = (["Label,Number"] + lines).joined(separator: "\n")
+        let f = try LookupFixture(root, question: "Export CSV.", file: "Counts.csv", contents: content, chooseBoth: true)
+        var turn = try await f.session()
+        var plan = try turn.plan(.reply, model: f.model)
+        plan.selectPresentation(for: f.model)
+        let keys = plan.trace.sources.filter { $0.location.id == f.first.id }.map(\.id)
+        #expect(keys.count > 1)
+        let claim = try claim(f)
+        let file = PresentationProposal.Block(id: "b1", kind:"file", fallback:"CSV", source: try #require(keys.first))
+        let projection = TrustedReplyProjection(claim: claim, plan: plan, state: f.state)
+        let attachment = try #require(projection.attachment(file))
+        #expect(VerifiedReplyTable(csv: String(decoding: attachment.data, as: UTF8.self))?.rows.count == lines.count)
+        plan.trace.sources.removeAll { $0.id == keys.last }
+        let partial = TrustedReplyProjection(claim: claim, plan: plan, state: f.state)
+        #expect(partial.attachment(file) == nil)
+    }
+}
