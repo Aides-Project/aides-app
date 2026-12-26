@@ -39,7 +39,7 @@ private actor Q04Studio {
     }
 
     static func reply(_ json: String, status: Int = 200) -> ServiceResponse {
-        .init(status:status,headers:["x-wp-totalpages":"1"],body:Data(json.utf8))
+        .init(status:status,headers:["x-wp-totalpages":json == "[]" ? "0" : "1"],body:Data(json.utf8))
     }
 
     func request(_ command: ServiceCommand, _ path: [String], _ params: [URLQueryItem]) throws -> ServiceResponse {
