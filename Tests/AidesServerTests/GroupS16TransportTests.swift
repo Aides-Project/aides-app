@@ -46,10 +46,11 @@ struct GroupS16TransportTests {
                 try command.prepare(on: endpoint, path: api.base, action: "read", headers: [:], profile: "sentry")
             }
         }
+        try await pairedRead(root, transport: transport)
         try Data().write(to: root.appending(path: "redirect"))
         await #expect(throws: ServiceTransportError.redirect) { try await api.detail() }
         let calls = try String(contentsOf: root.appending(path: "calls"), encoding: .utf8)
-        #expect(calls.split(separator: "\n") == ["list", "next", "detail", "latest", "redirect"])
+        #expect(calls.split(separator: "\n") == ["list", "next", "detail", "latest", "list", "next", "list", "next", "redirect"])
     }
 
     /// One ephemeral TLS peer. Only symbolic request names are retained.
@@ -93,7 +94,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
         root='/api/0/organizations/12/issues/'
         row=dict(id='77',status='unresolved',substatus='ongoing',issueCategory='error',
                  firstSeen='2026-10-11T00:00:00Z',lastSeen='2027-01-14T07:00:00Z',
-                 count='100',project=dict(id='34'),title='synthetic-only')
+                 count='100',project=dict(id='34'),title="private")
         headers={}
         if P('redirect').exists():
             name='redirect'
