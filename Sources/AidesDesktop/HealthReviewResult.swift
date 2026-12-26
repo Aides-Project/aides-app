@@ -177,6 +177,7 @@ struct HealthReviewResult: View {
 private struct HealthReviewTrend: View {
     let days: [ComponentJSON]
     let unit: String
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var selection: Int?
 
     private func number(_ row: ComponentJSON) -> Double? {
@@ -191,14 +192,19 @@ private struct HealthReviewTrend: View {
                 ForEach(days.indices, id: \.self) { i in
                     let amount = number(days[i])
                     let ratio = (amount ?? 0) / peak
-                    Rectangle()
-                        .fill(amount == nil ? Color.secondary.opacity(0.3) : Color.accentColor)
-                        .frame(height: max(2, 60 * ratio))
-                        .opacity(selection == nil || selection == i ? 1 : 0.55)
-                        .frame(maxWidth: .infinity, minHeight: 60, alignment: .bottom)
-                        .contentShape(Rectangle())
-                        .onTapGesture { selection = i }
-                        .accessibilityHidden(true)
+                    VStack(spacing: 3) {
+                        Rectangle()
+                            .fill(amount == nil ? palette.text.color : palette.focus)
+                            .frame(height: amount == nil ? 1 : max(3, 60 * ratio))
+                            .frame(maxWidth: .infinity, minHeight: 60, alignment: .bottom)
+                        Rectangle()
+                            .fill(selection == i ? palette.text.color : .clear)
+                            .frame(height: 3)
+                    }
+                    .background(selection == i ? palette.selection.background : .clear)
+                    .contentShape(Rectangle())
+                    .onTapGesture { selection = i }
+                    .accessibilityHidden(true)
                 }
             }
             HStack {
