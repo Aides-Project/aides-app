@@ -20,7 +20,7 @@ enum GroupX03c: ServiceAdapter {
         add("search",["query","offset"])
         add("lookup",["query","offset"],"agent",caller:"agent",uses:[.display,.localModel])
         add("phones",["id"],"phone")
-        add("emails",["id"],"email")
+        add("emails",["id"],"email",uses:[.display,.storage])
         add("duplicates",draft)
         add("create",draft.union(["review","separate"]),"create",action:"create")
         add("update",["id","selectedName","field","index","previous","value"],"update",action:"update")
@@ -29,14 +29,29 @@ enum GroupX03c: ServiceAdapter {
         return routes
     }()
 
+    static func references(_ account: HostAccount, binding: ComponentBinding, device: UUID,
+                           selector: String) throws -> CardReferences {
+        guard let endpoint = account.endpoint, let generation = binding.generation else {
+            throw ComponentAdapterError.denied
+        }
+        return CardReferences(scope:[account.workspace.uuidString,account.owner.uuidString,
+            account.installation.uuidString,account.id.uuidString,account.generation.uuidString,account.subject,
+            endpoint,binding.area.uuidString,binding.id.uuidString,generation.uuidString,
+            String(binding.version),device.uuidString,selector])
+    }
+
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let request = session.request
         let account = try session.principal()
-        try session.route.requirePurposes(request.purposeGrant)
+        // Viewing and rechecking a selection never requires retention.
+        // Only a separately reviewed local draft can exercise storage.
+        var route = session.route
+        if route.operation == "emails" { route.uses.remove(.storage) }
+        try route.requirePurposes(request.purposeGrant)
         guard request.profile == profile, account.entry == profile, account.declaration == profile,
               account.installation.uuidString == request.binding.component, request.binding.entry == profile,
-              account.origin == origin, let endpoint = account.endpoint, !account.expired,
-              request.operation["connection"] == .string(profile), let generation = request.binding.generation,
+              account.origin == origin, account.endpoint != nil, !account.expired,
+              request.operation["connection"] == .string(profile), request.binding.generation != nil,
               let selector = request.selector, let resources = request.settings["resources"]?.arrayValue,
               resources.count == 1, resources.first?.stringValue?.utf8.elementsEqual(selector.utf8) == true,
               request.input["resource"] == nil || request.input["resource"]?.stringValue?.utf8.elementsEqual(selector.utf8) == true,
@@ -65,10 +80,7 @@ enum GroupX03c: ServiceAdapter {
             let time = Date(timeIntervalSince1970:TimeInterval(snapshot.lastRefresh)).ISO8601Format()
             return .object(["items":.array([.object(["time":.string(time),"stale":.bool(snapshot.stale)])])])
         }
-        let refs = CardReferences(scope:[account.workspace.uuidString,account.owner.uuidString,
-            account.installation.uuidString,account.id.uuidString,account.generation.uuidString,account.subject,
-            endpoint,request.binding.area.uuidString,request.binding.id.uuidString,generation.uuidString,
-            String(request.binding.version),request.device.uuidString,selector])
+        let refs = try references(account, binding: request.binding, device: request.device, selector: selector)
         let book = CardBook(dav:dav,path:path)
         return try await CardOperations(book:book,refs:refs,scopes:account.scopes).run(op,request.input)
     }
