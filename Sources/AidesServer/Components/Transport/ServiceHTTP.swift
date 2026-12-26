@@ -174,6 +174,8 @@ extension ServiceTransport {
         if endpoint.authority == "api.github.com", !endpoint.privateNetwork {
             fields.add(name: "User-Agent", value: "Aides")
             fields.add(name: "X-GitHub-Api-Version", value: "2026-03-10")
+        } else if method == "GET", endpoint.authority == "api.crossref.org", !endpoint.privateNetwork {
+            fields.add(name: "User-Agent", value: "Aides/Research")
         } else if endpoint.authority == "api.zotero.org", !endpoint.privateNetwork {
             fields.add(name: "Zotero-API-Version", value: "3")
         } else if method == "POST", !endpoint.privateNetwork,
