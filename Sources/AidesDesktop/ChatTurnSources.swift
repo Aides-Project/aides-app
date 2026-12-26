@@ -32,6 +32,7 @@ struct ComposerMention: Equatable {
 
 struct ChatTurnTarget: Equatable {
     let session: ChatSession
+    let workspaceID: UUID?
     let route: ChatModelRoute
     let chatID: UUID
     let area: UUID?
@@ -43,9 +44,10 @@ struct ChatTurnTarget: Equatable {
         guard let session = ChatSession(workspace), let model,
               let route = ChatModelRoute(model, in: workspace.state), route.available(in: workspace.state) else { return nil }
         self.session = session
+        workspaceID = workspace.currentWorkspaceID
         self.route = route
         chatID = chat.id
-        area = chat.areaID
+        area = chat.projectID.flatMap { id in workspace.state.projects.first { $0.id == id }?.areaID } ?? chat.areaID
         project = chat.projectID
         revision = workspace.state.revision
         preference = workspace.state.settings.preferenceRevision
@@ -65,6 +67,7 @@ struct ChatTurnTarget: Equatable {
         let allowed = options.items.filter { route.kind.isLocal || $0.eligible }
         let documents = Set(allowed.filter { $0.kind == .reference }.map(\.id))
         guard selection.acceptsCanvas(in: allowed),
+              WorkspaceLookup.accepts(selection, in: options, workspace: workspaceID, local: route.kind.isLocal),
               selection.analysisDocuments == nil || options.supportsDocumentAnalysis == true,
               selection.acceptsAnalysis(local: route.kind.isLocal),
               selection.revision == options.revision, selection.modelID == route.modelID,
@@ -119,7 +122,8 @@ extension TurnSelection {
     }
 
     var hasChoices: Bool {
-        !approved.isEmpty || !documents.isEmpty || skill != nil || reference != nil || record != nil || lookup || approvePreference == true
+        workspaceSources != nil || handoffChatID != nil || !approved.isEmpty || !documents.isEmpty ||
+            skill != nil || reference != nil || record != nil || lookup || approvePreference == true
     }
 }
 
@@ -160,7 +164,8 @@ final class ChatTurnSources {
 
     func checked(_ selection: TurnSelection?, for target: ChatTurnTarget?, in state: AppState) -> Bool {
         guard let selection else { return true }
-        guard let target, target == loaded, let options, target.accepts(selection, in: options) else { return false }
+        guard let target, target == loaded, let options, target.accepts(selection, in: options),
+              WorkspaceLookup.available(selection, from: target.area, in: state) else { return false }
         guard let message = selection.reference else { return true }
         return state.chats.contains { source in
             source.archivedAt == nil && source.messages.contains { $0.id == message && $0.role != .system && $0.privateReplyExpiry == nil }
@@ -236,7 +241,8 @@ struct ChatTurnBar: View {
                             .frame(maxWidth:.infinity,alignment:.leading)
                     }.frame(maxHeight:125)
                     HStack {
-                        if selection?.canvasSummary == nil && selection?.analysisDocuments == nil && (target.route.kind.isLocal || offer.flag("eligible")) {
+                        if selection?.canvasSummary == nil && selection?.analysisDocuments == nil &&
+                            selection?.workspaceSources == nil && (target.route.kind.isLocal || offer.flag("eligible")) {
                             Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : L10n.text("Send this record to the cloud model once")) {
                                 guard ChatSession(workspace) == target.session, target.route.available(in:workspace.state),
                                       target.revision == workspace.state.revision, valid else { return }
@@ -306,6 +312,24 @@ struct ChatTurnBar: View {
     private func chips(_ selection: TurnSelection, items: [TurnOption]) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
+                ForEach(selection.workspaceSources ?? [], id: \.self) { source in
+                    Button { review(nil) } label: {
+                        Label(source.lookupLabel(in: workspace.state), systemImage: "quote.bubble")
+                            .lineLimit(1).frame(maxWidth: 220)
+                    }.help(source.lookupLabel(in: workspace.state))
+                    if let targetID = selection.handoffChatID,
+                       let destination = workspace.state.chats.first(where: { $0.id == targetID }) {
+                        Label(chatTitle(destination), systemImage: "arrow.right")
+                            .lineLimit(1).frame(maxWidth: 150).help(chatTitle(destination))
+                    }
+                    Button {
+                        var next = selection
+                        next.removeWorkspaceSource(source)
+                        workspace.turnSelections[chat.id] = next.hasChoices ? next : nil
+                    } label: {
+                        Image(systemName: "xmark").frame(width: 18, height: 18).contentShape(.rect)
+                    }.accessibilityLabel(L10n.text("Remove workspace reference"))
+                }
                 ForEach(selection.chips(in: items)) { item in
                     let prefix = selection.analysisDocuments?.firstIndex(of: item.id).map { "\($0 + 1) · " } ?? ""
                     chip(prefix + item.displayTitle, icon: item.kind == .skill ? "sparkles" : "doc.text", id: item.id)

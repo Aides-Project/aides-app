@@ -20,12 +20,16 @@ struct ChatSearchButton: View {
 }
 
 struct ChatSearchOverlay: View {
+    let workspace: Workspace
+    let chat: Chat?
+    let area: UUID?
     let chats: [Chat]
     let scope: String
     let close: () -> Void
     let openChat: (UUID) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ViewState private var entireWorkspace = false
     @ViewState private var query = ""
     @ViewState private var selected: UUID?
     @FocusState private var searchFocused: Bool
@@ -41,37 +45,12 @@ struct ChatSearchOverlay: View {
                     .accessibilityHidden(true)
 
                 VStack(spacing: 0) {
-                    HStack(spacing: 10) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                                .accessibilityHidden(true)
-                            TextField(L10n.text("Search chats"), text: $query)
-                                .textFieldStyle(.plain)
-                                .focused($searchFocused)
-                                .accessibilityIdentifier("chat-search-input")
-                                .onSubmit {
-                                    // AppKit can retain the original field action across
-                                    // highlight changes. Resolve the current state here.
-                                    let live = matchingChats(chats, query: query)
-                                    if let id = live.first(where: { $0.id == selected })?.id ?? live.first?.id {
-                                        openChat(id)
-                                    }
-                                }
-                                .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                                    let live = matchingChats(chats, query: query)
-                                    guard !live.isEmpty,
-                                          (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
-                                    else { return .ignored }
-                                    let offset = press.key == .upArrow ? -1 : 1
-                                    let index = live.firstIndex { $0.id == selected } ?? 0
-                                    selected = live[min(live.count - 1, max(0, index + offset))].id
-                                    return .handled
-                                }
-                            DesktopClearSearch(text: $query) { searchFocused = true }
-                        }.desktopInput(.search)
-                        Text(scope).lineLimit(1).help(scope).desktopUIFont(.callout, weight: .medium)
-                            .foregroundStyle(.secondary).padding(.horizontal, 9).padding(.vertical, 4)
-                            .background(.primary.opacity(0.06), in: .capsule)
+                    HStack {
+                        Picker(L10n.text("Search scope"), selection: $entireWorkspace) {
+                            Text(L10n.text("Chats")).tag(false)
+                            Text(L10n.text("Entire workspace")).tag(true)
+                        }.labelsHidden().pickerStyle(.segmented)
+                            .accessibilityIdentifier("chat-search-scope")
                         Button(action: close) {
                             Image(systemName: "xmark")
                                 .foregroundStyle(.secondary)
@@ -80,51 +59,95 @@ struct ChatSearchOverlay: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(L10n.text("Close search"))
-                        .keyboardShortcut(.cancelAction)
                     }
-                    .desktopUIFont(.title3)
-                    .padding(16)
-
-                    Divider()
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(spacing: 4) {
-                                if results.isEmpty {
-                                    Text(L10n.text(query.trimmed.isEmpty ? "No chats yet." : "No matching chats"))
-                                        .desktopUIFont(.callout)
-                                        .foregroundStyle(.secondary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(10)
-                                }
-                                ForEach(results) { chat in
-                                    ChatSidebarRow(chat: chat, selected: chat.id == current?.id, icon: chat.icon) {
-                                        openChat(chat.id)
-                                    }.id(chat.id)
-                                }
+                    .padding(.horizontal, 14).padding(.top, 12)
+                    if entireWorkspace {
+                        WorkspaceLookupPanel(workspace: workspace, chat: chat, area: area,
+                                             close: close, openChat: openChat)
+                            .id(ChatSession(workspace))
+                    } else {
+                        chatResults(results, current: current)
+                            .defaultFocus($searchFocused, true)
+                            .task {
+                                await Task.yield()
+                                if !Task.isCancelled { searchFocused = true }
                             }
-                            .padding(8)
-                        }
-                        .defaultScrollAnchor(.top)
-                        .id(query)
-                        .onChange(of: query) { selected = nil }
-                        .onChange(of: selected) { if let selected { proxy.scrollTo(selected) } }
+                            .onExitCommand(perform: close)
                     }
                 }
-                .defaultFocus($searchFocused, true)
-                .frame(width: min(620, max(0, geometry.size.width - 48)),
-                       height: min(420, max(0, geometry.size.height - 80)))
+                .frame(width: min(680, max(0, geometry.size.width - 24)),
+                       height: min(540, max(0, geometry.size.height - 46)))
                 .desktopModalCard(in: colorScheme, material: .regular)
-                .offset(y: -min(36, geometry.size.height * 0.05))
+                .offset(y: -min(16, geometry.size.height * 0.025))
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat-search-overlay")
             }
         }
         .ignoresSafeArea(.container, edges: .top)
-        .task {
-            await Task.yield()
-            searchFocused = true
+    }
+
+    private func chatResults(_ results: [Chat], current: Chat?) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TextField(L10n.text("Search chats"), text: $query)
+                        .textFieldStyle(.plain)
+                        .focused($searchFocused)
+                        .accessibilityIdentifier("chat-search-input")
+                        .onSubmit {
+                            // AppKit can retain the original field action across
+                            // highlight changes. Resolve the current state here.
+                            let live = matchingChats(chats, query: query)
+                            if let id = live.first(where: { $0.id == selected })?.id ?? live.first?.id {
+                                openChat(id)
+                            }
+                        }
+                        .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                            let live = matchingChats(chats, query: query)
+                            guard !live.isEmpty,
+                                  (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
+                            else { return .ignored }
+                            let offset = press.key == .upArrow ? -1 : 1
+                            let index = live.firstIndex { $0.id == selected } ?? 0
+                            selected = live[min(live.count - 1, max(0, index + offset))].id
+                            return .handled
+                        }
+                    DesktopClearSearch(text: $query) { searchFocused = true }
+                }.desktopInput(.search)
+                Text(scope).lineLimit(1).help(scope).desktopUIFont(.callout, weight: .medium)
+                    .foregroundStyle(.secondary).padding(.horizontal, 9).padding(.vertical, 4)
+                    .background(.primary.opacity(0.06), in: .capsule)
+            }
+            .desktopUIFont(.title3)
+            .padding(16)
+
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        if results.isEmpty {
+                            Text(L10n.text(query.trimmed.isEmpty ? "No chats yet." : "No matching chats"))
+                                .desktopUIFont(.callout)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(10)
+                        }
+                        ForEach(results) { chat in
+                            ChatSidebarRow(chat: chat, selected: chat.id == current?.id, icon: chat.icon) {
+                                openChat(chat.id)
+                            }.id(chat.id)
+                        }
+                    }
+                    .padding(8)
+                }
+                .defaultScrollAnchor(.top)
+                .id(query)
+                .onChange(of: query) { selected = nil }
+                .onChange(of: selected) { if let selected { proxy.scrollTo(selected) } }
+            }
         }
-        .onExitCommand(perform: close)
     }
 }
 

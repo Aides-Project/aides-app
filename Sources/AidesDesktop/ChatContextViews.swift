@@ -24,6 +24,12 @@ struct ChatContextPicker: View {
         return opened == ChatTurnTarget(workspace, chat: chat, model: model)
     }
 
+    private var canUse: Bool {
+        guard live, let options else { return false }
+        return target.accepts(selection, in: options) &&
+            WorkspaceLookup.available(selection, from: target.area, in: workspace.state)
+    }
+
     private func ordered(_ items: [TurnOption]) -> [TurnOption] {
         guard let requested, let item = items.first(where: { $0.id == requested.id }) else { return items }
         return [item] + items.filter { $0.id != requested.id }
@@ -39,6 +45,18 @@ struct ChatContextPicker: View {
             }
             if let options, live {
                 Form {
+                    if let sources = selection.workspaceSources {
+                        Section {
+                            ForEach(sources, id: \.self) { source in
+                                WorkspaceLookupReference(workspace: workspace, source: source, chat: chat,
+                                                         targetID: selection.handoffChatID) {
+                                    selection.removeWorkspaceSource(source)
+                                }
+                            }
+                        } header: {
+                            DesktopSectionHeader(L10n.text("Workspace references"))
+                        }
+                    }
                     if !model.kind.isLocal {
                         Section {
                             Text(L10n.text("Only selected sources may be sent with this message. Expand a source to review it."))
@@ -54,66 +72,14 @@ struct ChatContextPicker: View {
                     }
                     Section {
                         ForEach(ordered(options.items)) { item in
-                            VStack(alignment: .leading) {
-                                if model.kind.isLocal && (item.kind == .memory || item.kind == .instruction) {
-                                    Text(item.displayTitle)
-                                } else {
-                                    Toggle(item.displayTitle, isOn: chosen(item))
-                                        .disabled(selection.canvasSummary.map { $0.documentID != item.id } ?? false)
-                                        .disabled(!item.canChoose(local: model.kind.isLocal, preview: previews[item.id],
-                                                                  selection: selection))
-                                }
-                                if !model.kind.isLocal && selection.approved.contains(item.id) &&
-                                    (item.kind == .reference || item.kind == .skill) {
-                                    Toggle(item.kind == .skill ? L10n.text("Use this skill") : L10n.text("Include in full"),
-                                        isOn: Binding(get: {
-                                            selection.skill == item.id || selection.documents.contains(item.id)
-                                        }, set: { on in
-                                            if item.kind == .skill { selection.skill = on ? item.id : nil }
-                                            else {
-                                                selection.documents.removeAll { $0 == item.id }
-                                                if on { selection.documents.append(item.id) }
-                                                else if selection.canvasSummary?.documentID == item.id {
-                                                    selection.canvasSummary = nil
-                                                }
-                                            }
-                                        }))
-                                }
-                                if let source = item.canvasChoice, selection.documents.contains(item.id) {
-                                    ChatCanvasConsent(selection: $selection, source: source, reviewed: previews[item.id] != nil)
-                                }
-                                if item.kind == .progress {
-                                    Text(model.kind.isLocal
-                                         ? L10n.text("Select the component for this turn. Changes require approval.")
-                                         : L10n.text("Allow lookup to share operation descriptions and results with this model once. Changes require approval."))
-                                    .desktopUIFont(.caption).foregroundStyle(.secondary)
-                                }
-                                if !item.eligible && !model.kind.isLocal { Text(L10n.text("Local only")).desktopUIFont(.caption) }
-                                if !item.preview.isEmpty { Text(item.preview).desktopUIFont(.caption).foregroundStyle(.secondary) }
-                                Button {
-                                    togglePreview(item)
-                                } label: {
-                                    Label(expanded.contains(item.id) ? L10n.text("Hide content") : L10n.text("Review content"),
-                                          systemImage: expanded.contains(item.id) ? "chevron.down" : "chevron.right")
-                                        .desktopUIFont(.callout)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .contentShape(.rect)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("preview-" + item.id.uuidString)
-                                if expanded.contains(item.id) {
-                                    if let text = previews[item.id] {
-                                        Text(text).desktopContentFont().textSelection(.enabled)
-                                    } else { ProgressView() }
-                                }
-                            }
+                            optionRow(item)
                         }
                         ForEach(options.unavailableAccounts ?? []) { issue in
                             if issue.workspace == workspace.currentWorkspaceID {
                                 AccountAccessNotice(workspace:workspace,issue:issue,inSheet:true)
                             }
                         }
-                        if options.items.isEmpty && options.unavailableAccounts?.isEmpty != false {
+                        if options.items.isEmpty && options.unavailableAccounts?.isEmpty != false && selection.workspaceSources == nil {
                             Text(L10n.text("No additional sources available."))
                         }
                     } header: {
@@ -173,18 +139,18 @@ struct ChatContextPicker: View {
                 Spacer()
                 Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(L10n.text("Use once")) {
-                    guard live, let options, target.accepts(selection, in: options) else { return }
+                    guard canUse else { return }
                     workspace.turnSelections[chat.id] = selection.hasChoices ? selection : nil
                     if let requested, let mention = requested.mention, selection.approved.contains(requested.id) {
                         consume(mention)
                     }
                     dismiss()
                 }
-                .disabled(!live || options == nil || !selection.withinLimits)
+                .disabled(!canUse)
                 .buttonStyle(.desktopFlatProminent)
             }
         }
-        .padding().frame(width: 500, height: 490)
+        .padding().managementSheetSize()
         .task {
             do {
                 opened = target
@@ -193,7 +159,15 @@ struct ChatContextPicker: View {
                 else { payload = try await workspace.authenticated().post(["context","options"], body: OptionsRequest(chat)) }
                 guard !Task.isCancelled, live else { return }
                 selection = target.initialSelection(payload.revision)
-                if let old = workspace.turnSelections[chat.id], target.accepts(old, in: payload) { selection = old }
+                if let old = workspace.turnSelections[chat.id] {
+                    if target.accepts(old, in: payload),
+                       WorkspaceLookup.available(old, from: target.area, in: workspace.state) {
+                        selection = old
+                    } else if old.workspaceSources != nil || old.handoffChatID != nil {
+                        error = L10n.text("Clear this workspace reference and search again.")
+                        return
+                    }
+                }
                 if let requested, requested.revision != payload.revision {
                     error = L10n.text("Review sources after a model or permission change.")
                     return
@@ -206,6 +180,62 @@ struct ChatContextPicker: View {
                     togglePreview(item)
                 }
             } catch { self.error = L10n.error(error.localizedDescription) }
+        }
+    }
+
+    private func optionRow(_ item: TurnOption) -> some View {
+        VStack(alignment: .leading) {
+            if model.kind.isLocal && (item.kind == .memory || item.kind == .instruction) {
+                Text(item.displayTitle)
+            } else {
+                Toggle(item.displayTitle, isOn: chosen(item))
+                    .disabled(selection.canvasSummary.map { $0.documentID != item.id } ?? false)
+                    .disabled(!item.canChoose(local: model.kind.isLocal, preview: previews[item.id],
+                                              selection: selection))
+            }
+            if !model.kind.isLocal && selection.approved.contains(item.id) &&
+                (item.kind == .reference || item.kind == .skill) {
+                Toggle(item.kind == .skill ? L10n.text("Use this skill") : L10n.text("Include in full"),
+                    isOn: Binding(get: {
+                        selection.skill == item.id || selection.documents.contains(item.id)
+                    }, set: { on in
+                        if item.kind == .skill { selection.skill = on ? item.id : nil }
+                        else {
+                            selection.documents.removeAll { $0 == item.id }
+                            if on { selection.documents.append(item.id) }
+                            else if selection.canvasSummary?.documentID == item.id {
+                                selection.canvasSummary = nil
+                            }
+                        }
+                    }))
+            }
+            if let source = item.canvasChoice, selection.documents.contains(item.id) {
+                ChatCanvasConsent(selection: $selection, source: source, reviewed: previews[item.id] != nil)
+            }
+            if item.kind == .progress {
+                Text(model.kind.isLocal
+                     ? L10n.text("Select the component for this turn. Changes require approval.")
+                     : L10n.text("Allow lookup to share operation descriptions and results with this model once. Changes require approval."))
+                .desktopUIFont(.caption).foregroundStyle(.secondary)
+            }
+            if !item.eligible && !model.kind.isLocal { Text(L10n.text("Local only")).desktopUIFont(.caption) }
+            if !item.preview.isEmpty { Text(item.preview).desktopUIFont(.caption).foregroundStyle(.secondary) }
+            Button {
+                togglePreview(item)
+            } label: {
+                Label(expanded.contains(item.id) ? L10n.text("Hide content") : L10n.text("Review content"),
+                      systemImage: expanded.contains(item.id) ? "chevron.down" : "chevron.right")
+                    .desktopUIFont(.callout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("preview-" + item.id.uuidString)
+            if expanded.contains(item.id) {
+                if let text = previews[item.id] {
+                    Text(text).desktopContentFont().textSelection(.enabled)
+                } else { ProgressView() }
+            }
         }
     }
 

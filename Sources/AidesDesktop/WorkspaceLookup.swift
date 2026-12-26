@@ -1,0 +1,81 @@
+import AidesCore
+import Foundation
+
+/// Only the host can validate the signature and authorize access. The client
+/// rejects malformed, stale and unsupported selections before offering Send.
+enum WorkspaceLookup {
+    static func accepts(_ selection: TurnSelection, in options: ContextOptions,
+                        workspace: UUID?, local: Bool) -> Bool {
+        guard let sources = selection.workspaceSources else { return selection.handoffChatID == nil }
+        guard options.supportsWorkspaceSearch == true, let workspace,
+              (1...8).contains(sources.count), Set(sources).count == sources.count,
+              selection.handoffChatID == nil || sources.count == 1,
+              selection.analysisDocuments == nil, selection.canvasRevision == nil,
+              selection.canvasSummary == nil, selection.record == nil, selection.approveRecord != true
+        else { return false }
+        return sources.allSatisfy { source in
+            source.workspace == workspace && (local || !source.localOnly) && wellFormed(source)
+        }
+    }
+
+    static func wellFormed(_ source: WorkspaceSource) -> Bool {
+        guard source.version >= 0, source.position.utf8.count <= 4096,
+              (1...256).contains(source.fingerprint.utf8.count),
+              source.signature.utf8.count == 44, let tag = Data(base64Encoded: source.signature),
+              tag.count == 32, tag.base64EncodedString() == source.signature else { return false }
+        return true
+    }
+
+    static func owns(_ source: WorkspaceSource, in state: AppState) -> Bool {
+        if let area = source.area, !state.areas.contains(where: { $0.id == area }) { return false }
+        if let project = source.project,
+           !state.projects.contains(where: { $0.id == project && $0.areaID == source.area }) { return false }
+        if let chat = source.chat {
+            return state.chats.contains { $0.id == chat && sameScope($0, source) }
+        }
+        return true
+    }
+
+    private static func sameScope(_ chat: Chat, _ source: WorkspaceSource) -> Bool {
+        chat.archivedAt == nil && chat.projectID == source.project &&
+            (chat.areaID == source.area || (chat.areaID == nil && chat.projectID != nil))
+    }
+
+    static func canRequest(_ source: WorkspaceSource, from area: UUID?) -> Bool {
+        source.area != nil && source.area != area && [.rule, .record, .file, .external].contains(source.kind)
+    }
+
+    static func destinations(for source: WorkspaceSource, from area: UUID?, in state: AppState) -> [Chat] {
+        guard canRequest(source, from: area), owns(source, in: state) else { return [] }
+        return state.chats.filter { $0.role == .task && sameScope($0, source) }
+    }
+
+    static func available(_ selection: TurnSelection, from area: UUID?, in state: AppState) -> Bool {
+        guard let sources = selection.workspaceSources else { return selection.handoffChatID == nil }
+        guard !sources.isEmpty, sources.allSatisfy({ owns($0, in: state) }) else { return false }
+        guard let id = selection.handoffChatID else { return true }
+        return sources.count == 1 && destinations(for: sources[0], from: area, in: state).contains { $0.id == id }
+    }
+
+    /// Preserve the other approved choices. Replacing a source or changing a
+    /// specified destination requires clearing that choice first.
+    static func attaching(_ source: WorkspaceSource, to selection: TurnSelection, destination: UUID?,
+                          from area: UUID?, in state: AppState) -> TurnSelection? {
+        guard selection.workspaceSources == nil || (selection.workspaceSources == [source] &&
+                selection.handoffChatID == destination) else { return nil }
+        var copy = selection
+        copy.workspaceSources = [source]
+        copy.handoffChatID = destination
+        guard available(copy, from: area, in: state) else { return nil }
+        return copy
+    }
+}
+
+extension TurnSelection {
+    mutating func removeWorkspaceSource(_ source: WorkspaceSource) {
+        guard workspaceSources?.contains(source) == true else { return }
+        workspaceSources?.removeAll { $0 == source }
+        if workspaceSources?.isEmpty == true { workspaceSources = nil }
+        handoffChatID = nil
+    }
+}
