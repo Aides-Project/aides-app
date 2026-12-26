@@ -42,6 +42,7 @@ struct ModelGateway: Sendable {
         let id = UUID()
         let guarded = client.checkingDispatch {
             // Runs after credential refresh, review, provider encoding, MLX loading and template fitting.
+            try await policy.verifyLiveWorkspaceSources(host: host, store: store)
             try policy.validate(await store.snapshot())
             try await store.update { state in
                 try policy.validate(state, verifyFiles: false)
@@ -107,6 +108,35 @@ struct ModelGateway: Sendable {
     func account(_ result: CallResult, owner: AttemptToken) async throws {
         try await store.update { state in
             if state.receive(result, for: owner) { state.revise() }
+        }
+    }
+}
+
+extension DispatchPolicy {
+    /// Originals and system objects can change independently of SQLite. Reopen
+    /// only the exact signed versions already used, without looking them up by
+    /// name, adding new evidence or giving the model access to their content.
+    func verifyLiveWorkspaceSources(host: Host, store: StateStore<ServerState>) async throws {
+        let live = plan.dependencies.uses.compactMap { use -> WorkspaceSource? in
+            guard case let .workspace(source) = use, source.kind == .file || source.kind == .external else { return nil }
+            return source
+        }
+        guard !live.isEmpty else { return }
+        let snapshot = await store.snapshot()
+        try validate(snapshot, verifyFiles: false)
+        guard let pin = snapshot.context.requests[claim.owner.taskID] else {
+            throw ApprovalExpired(OperationGateway.Denied())
+        }
+        let gateway = OperationGateway(registry: registry)
+        for source in live {
+            try checkDeadline()
+            try Task.checkCancellation()
+            do {
+                _ = try await gateway.readWorkspace(source, caller: .run(pin), in: snapshot, host: host, store: store)
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                throw ApprovalExpired(StorageError("A workspace source is no longer available. Search again."))
+            }
         }
     }
 }
