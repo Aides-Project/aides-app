@@ -34,9 +34,10 @@ struct LegacyCalendarFixture {
 
             let receipt = try await Self.send("install", ["zip": .string(data.base64EncodedString())],
                                               registry, fixture.service, fixture.peer)
-            installation = try receipt.identifier("installation")
+            let id = try receipt.identifier("installation")
+            installation = id
             let installed = await fixture.service.store.snapshot()
-            let package = try #require(installed.installed?[installation.uuidString])
+            let package = try #require(installed.installed?[id.uuidString])
             try registry.verifyContents(package)
             guard joined else {
                 connector = nil
