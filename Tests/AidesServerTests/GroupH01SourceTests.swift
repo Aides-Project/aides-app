@@ -18,6 +18,8 @@ struct GroupH01SourceTests {
         #expect(!permits("trello","public:synthetic","username"))
         #expect(!permits("trello","public:synthetic:other",member))
         #expect(permits("sentry","synthetic","123"))
+        #expect(permits("sentry","synthetic","99999999999999999999"))
+        #expect(!permits("sentry","synthetic","999999999999999999999"))
         #expect(!permits("sentry","synthetic","organization"))
     }
 

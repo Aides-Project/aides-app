@@ -84,7 +84,8 @@ package struct ComponentServiceSource: Equatable, Sendable {
             return subject == "oauth" || subject.wholeMatch(of:/[a-z0-9.-]{3,253}:[1-9][0-9]{0,19}/) != nil
         case "stripe": return subject.wholeMatch(of:/acct_[A-Za-z0-9]{1,128}/) != nil
         case "trello": return subject.wholeMatch(of:/[a-f0-9]{24}/) != nil
-        case "zotero", "toggl", "sentry":
+        case "sentry": return subject.wholeMatch(of:/[1-9][0-9]{0,19}/) != nil
+        case "zotero", "toggl":
             return subject.wholeMatch(of: /[1-9][0-9]{0,18}/) != nil && Int(subject) != nil
         case "wordpress":
             return subject.wholeMatch(of: /[a-zA-Z0-9_@. -]{1,60}/) != nil &&
