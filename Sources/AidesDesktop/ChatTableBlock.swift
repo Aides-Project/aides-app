@@ -76,14 +76,8 @@ struct ChatDataTable: View {
     private var chosen: [Int] { rows.compactMap { selected.contains($0.id) ? $0.id : nil } }
 
     private var count: String {
-        let total = table.totalRows, shown = rows.count
-        if table.rows.count < total {
-            let n = table.rows.count
-            return label("\(shown) matches · first \(n) of \(total) rows available",
-                         "匹配 \(shown) 行 · 共 \(total) 行，仅载入前 \(n) 行")
-        }
-        if query.filters.isEmpty { return label("Rows: \(total)", "共 \(total) 行") }
-        return label("\(shown) of \(total) rows", "匹配 \(shown) 行，共 \(total) 行")
+        ChatTableCount.label(shown: rows.count, loaded: table.rows.count, total: table.totalRows,
+                             filtered: !query.filters.isEmpty, chinese: chinese)
     }
 
     var body: some View {
@@ -363,5 +357,19 @@ struct ChatDataTable: View {
                 }
             }
         }
+    }
+}
+
+enum ChatTableCount {
+    static func label(shown: Int, loaded: Int, total: Int, filtered: Bool, chinese: Bool) -> String {
+        if loaded < total {
+            if chinese { return "匹配 \(shown) 行 · 共 \(total) 行，仅载入前 \(loaded) 行" }
+            let matches = shown == 1 ? "1 match" : "\(shown) matches"
+            let unit = total == 1 ? "row" : "rows"
+            return "\(matches) · first \(loaded) of \(total) \(unit) available"
+        }
+        if !filtered { return chinese ? "共 \(total) 行" : "Rows: \(total)" }
+        if chinese { return "匹配 \(shown) 行，共 \(total) 行" }
+        return total == 1 ? "\(shown) of 1 row" : "\(shown) of \(total) rows"
     }
 }

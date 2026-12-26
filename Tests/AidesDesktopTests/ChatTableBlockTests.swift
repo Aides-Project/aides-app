@@ -6,6 +6,18 @@ import Testing
 
 @MainActor
 struct ChatTableBlockTests {
+    @Test func filteredCountsAgreeWithMatchesAndTotalRows() {
+        func label(_ shown: Int, _ loaded: Int = 4, _ total: Int = 12, chinese: Bool = false) -> String {
+            ChatTableCount.label(shown: shown, loaded: loaded, total: total, filtered: true, chinese: chinese)
+        }
+        #expect(label(0) == "0 matches · first 4 of 12 rows available")
+        #expect(label(1) == "1 match · first 4 of 12 rows available")
+        #expect(label(2) == "2 matches · first 4 of 12 rows available")
+        #expect(label(1, 1, 1) == "1 of 1 row")
+        #expect(label(1, 4, 4) == "1 of 4 rows")
+        #expect(label(1, chinese: true) == "匹配 1 行 · 共 12 行，仅载入前 4 行")
+    }
+
     /// Runs in the native window matrix. No real chat, clipboard or file panel.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TABLE_WINDOW"] == "1"))
     func narrowAndExpandedVirtualTables() async throws {
