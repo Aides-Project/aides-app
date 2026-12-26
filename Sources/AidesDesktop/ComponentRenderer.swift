@@ -187,20 +187,47 @@ struct ComponentRenderer: View {
         "group", "form", "multiselect", "segmented", "dateRange", "file", "search"
     ]
 
-    private func controls(_ nodes: [ComponentJSON], row: ComponentJSON, inForm: Bool = false) -> some View {
+    // Only rows and stacks are transparent layout wrappers. Forms, groups,
+    // sheets and record editors each start a new set of submit controls.
+    static func hasSubmitButton(_ action: String, in nodes: [ComponentJSON],
+                                visible: (ComponentJSON) -> Bool) -> Bool {
+        nodes.contains { node in
+            switch node.text("type") {
+            case "button": return node.text("action") == action && visible(node)
+            case "row", "stack":
+                return visible(node) && hasSubmitButton(action, in: node.items("children"), visible: visible)
+            default: return false
+            }
+        }
+    }
+
+    private func visible(_ node: ComponentJSON, row: ComponentJSON) -> Bool {
+        guard node["visibleWhen"] == nil || state.flag(node.text("visibleWhen")),
+              github?.shows(node) != false,
+              driveActions?.shows(node,page:page,row:row,data:data,fields:state) != false else { return false }
+        if node.text("type") == "button", let storage, storage.profile == .webdav,
+           page.action(node.text("action"))?.text("operation") == "previewfile" {
+            return storage.canPreviewWebDAV(row,listing:data["browse"],fields:state)
+        }
+        return true
+    }
+
+    private func controls(_ nodes: [ComponentJSON], row: ComponentJSON, inForm: Bool = false,
+                          scope: [ComponentJSON]? = nil) -> some View {
         ForEach(nodes.indices, id: \.self) { index in
             let node = nodes[index]
-            if node["visibleWhen"] == nil || state.flag(node.text("visibleWhen")) {
+            if visible(node, row: row) {
+                let view = control(node, row: row, inForm: inForm, scope: scope ?? nodes)
                 if let label = node["accessibility"]?.stringValue {
                     if Self.groupedAccessibilityTypes.contains(node.text("type")) {
-                        control(node, row:row, inForm:inForm)
+                        view
                             .accessibilityElement(children: .contain)
                             .accessibilityLabel(page.localize(label))
                     } else {
-                        control(node, row:row, inForm:inForm).accessibilityLabel(page.localize(label))
+                        view.accessibilityLabel(page.localize(label))
                     }
                 } else {
-                    control(node, row:row, inForm:inForm)
+                    view
                 }
             }
         }
@@ -223,9 +250,7 @@ struct ComponentRenderer: View {
         })
     }
 
-    private func control(_ node: ComponentJSON, row: ComponentJSON, inForm: Bool) -> AnyView {
-        guard github?.shows(node) != false,
-              driveActions?.shows(node,page:page,row:row,data:data,fields:state) != false else { return AnyView(EmptyView()) }
+    private func control(_ node: ComponentJSON, row: ComponentJSON, inForm: Bool, scope: [ComponentJSON]) -> AnyView {
         let title = page.localize(node.text("title"))
         if ["plot","formula"].contains(node.text("type")) {
             guard row == .null || node["source"] != nil || row == submittedRow else { return AnyView(EmptyView()) }
@@ -323,10 +348,10 @@ struct ComponentRenderer: View {
             return AnyView(ProgressView(title,value:fraction.map { min(1,max(0,$0)) }))
         case "row":
             return AnyView(ViewThatFits(in:.horizontal) {
-                HStack(alignment:.top,spacing:16) { controls(children,row:row,inForm:inForm) }.fixedSize(horizontal:true,vertical:false)
-                VStack(alignment:.leading,spacing:10) { controls(children,row:row,inForm:inForm) }
+                HStack(alignment:.top,spacing:16) { controls(children,row:row,inForm:inForm,scope:scope) }.fixedSize(horizontal:true,vertical:false)
+                VStack(alignment:.leading,spacing:10) { controls(children,row:row,inForm:inForm,scope:scope) }
             })
-        case "stack": return AnyView(VStack(alignment:.leading,spacing:12) { controls(children,row:row,inForm:inForm) })
+        case "stack": return AnyView(VStack(alignment:.leading,spacing:12) { controls(children,row:row,inForm:inForm,scope:scope) })
         case "group", "form":
             return AnyView(VStack(alignment:.leading,spacing:10) {
                 if kind == "form", page.editor?.form == key {
@@ -389,10 +414,17 @@ struct ComponentRenderer: View {
             }.padding(.trailing,12))
         case "input","search":
             if let entry = page.action(action) {
-                return AnyView(PageSearch(title:title, label:page.localize(entry.fieldName), text:value(node)) {
-                    guard valid(action) else { return }
-                    if drive != nil { submit(action,row:row) }
-                    else { perform(action,row) }
+                let explicit = Self.hasSubmitButton(action, in: scope) { visible($0, row: row) }
+                return AnyView(PageSearch(title:title, label:explicit ? nil : page.localize(entry.fieldName), text:value(node)) {
+                    guard !buttonLocked(action, row: row) else { return }
+                    if explicit {
+                        // Return follows the declared button's review and row checks.
+                        guard buttonEnabled(action, row: row) else { return }
+                        submit(action, row: row)
+                    } else if valid(action) {
+                        if drive != nil { submit(action,row:row) }
+                        else { perform(action,row) }
+                    }
                 })
             }
             if editing != nil {
@@ -411,42 +443,13 @@ struct ComponentRenderer: View {
                 }
             }.desktopSelectionControl().fixedSize())
         case "button":
-            if let storage, storage.profile == .webdav, page.action(action)?.text("operation") == "previewfile",
-               !storage.canPreviewWebDAV(row,listing:data["browse"],fields:state) { return AnyView(EmptyView()) }
-            if let entry = page.action(action),
-                serviceDocuments?.allowed.contains(entry.text("operation")) == false ||
-                serviceDocuments?.allowsImmichRow(entry.text("operation"),row:row) == false ||
-                (serviceDocuments?.service == "paperless" && ["compare","update"].contains(entry.text("operation")) && !row.flag("editable")) ||
-                cloudflareOperations?.contains(entry.text("operation")) == false ||
-                vercelOperations?.contains(entry.text("operation")) == false ||
-                templates?.permits(action) == false ||
-                inbox?.operations.contains(entry.text("operation")) == false || git?.allows(entry) == false {
+            if buttonLocked(action, row: row) {
                 return AnyView(Label(title,systemImage:"lock").foregroundStyle(.secondary)
                     .accessibilityHint(L10n.text("Permission denied.")).help(L10n.text("Permission denied.")))
             }
-            let incoming = inbox != nil ? InboxAttachmentAction(rawValue:action) : nil
-            let ready = page.action(action).map { entry in
-                guard incoming == .save || ComponentActionForm.ready(entry,result:result,data:data) else { return false }
-                guard let incoming else { return true }
-                guard incoming.matches(entry) else { return false }
-                if incoming == .list { return true }
-                guard received?.selected(state,row:row) != nil else { return false }
-                if incoming == .preview { return (state["attachmentPage"]?.intValue ?? 0) >= 1 }
-                guard let inbox else { return false }
-                let sources = InboxSources(page:page,account:inbox)
-                guard sources.directory != nil else { return false }
-                if let listing = data["filelist"] { return listing.text("directory").utf8.count == 64 }
-                return !sources.visible(on:page,fields:state).contains("filelist")
-            } ?? false
-            let review = page.action(action).map { !ComponentActionForm.ready($0,result:nil) } ?? false
-            let previousRow = submittedRow ?? (action == "send" ? stagedMailRow : nil)
-            let repeatable = (serviceDocuments?.service == "paperless" && page.action(action)?.text("operation") == "task") ||
-                incoming != nil || (github?.canInspect == true && action == "inspect")
             return AnyView(Button(title) { submit(action,row:row) }
                 .buttonStyle(.desktopFlat)
-                .disabled(!ready || !valid(action) || (review && previousRow != row) ||
-                          (row == .null && action == completedAppleWrite) ||
-                          (!repeatable && row != .null && result != nil && resultAction == action && submittedRow == row))
+                .disabled(!buttonEnabled(action, row: row))
                 .accessibilityIdentifier("component-action-"+action))
         case "navigation":
             return AnyView(Button { navigate(node.text("target")) } label: {
@@ -539,6 +542,41 @@ struct ComponentRenderer: View {
         git?.choices(node,page:page) ?? PageField.options(node,page:page,data:data,documents:allowedDocuments)
     }
 
+    private func buttonLocked(_ action: String, row: ComponentJSON) -> Bool {
+        guard let entry = page.action(action) else { return false }
+        return serviceDocuments?.allowed.contains(entry.text("operation")) == false ||
+            serviceDocuments?.allowsImmichRow(entry.text("operation"),row:row) == false ||
+            (serviceDocuments?.service == "paperless" && ["compare","update"].contains(entry.text("operation")) && !row.flag("editable")) ||
+            cloudflareOperations?.contains(entry.text("operation")) == false ||
+            vercelOperations?.contains(entry.text("operation")) == false ||
+            templates?.permits(action) == false ||
+            inbox?.operations.contains(entry.text("operation")) == false || git?.allows(entry) == false
+    }
+
+    private func buttonEnabled(_ action: String, row: ComponentJSON) -> Bool {
+        let incoming = inbox != nil ? InboxAttachmentAction(rawValue:action) : nil
+        let ready = page.action(action).map { entry in
+            guard incoming == .save || ComponentActionForm.ready(entry,result:result,data:data) else { return false }
+            guard let incoming else { return true }
+            guard incoming.matches(entry) else { return false }
+            if incoming == .list { return true }
+            guard received?.selected(state,row:row) != nil else { return false }
+            if incoming == .preview { return (state["attachmentPage"]?.intValue ?? 0) >= 1 }
+            guard let inbox else { return false }
+            let sources = InboxSources(page:page,account:inbox)
+            guard sources.directory != nil else { return false }
+            if let listing = data["filelist"] { return listing.text("directory").utf8.count == 64 }
+            return !sources.visible(on:page,fields:state).contains("filelist")
+        } ?? false
+        let review = page.action(action).map { !ComponentActionForm.ready($0,result:nil) } ?? false
+        let previousRow = submittedRow ?? (action == "send" ? stagedMailRow : nil)
+        let repeatable = (serviceDocuments?.service == "paperless" && page.action(action)?.text("operation") == "task") ||
+            incoming != nil || (github?.canInspect == true && action == "inspect")
+        return ready && valid(action) && (!review || previousRow == row) &&
+            !(row == .null && action == completedAppleWrite) &&
+            !(!repeatable && row != .null && result != nil && resultAction == action && submittedRow == row)
+    }
+
     private func valid(_ action: String) -> Bool {
         guard page.content["presentationVersion"]?.intValue == 4, let entry = page.action(action) else { return true }
         if let editor = page.editor,
@@ -600,7 +638,7 @@ struct InitialPageFocus {
 
 private struct PageSearch: View {
     let title: String
-    let label: String
+    let label: String?
     @Binding var text: String
     let search: () -> Void
     var inbox = false
@@ -619,7 +657,7 @@ private struct PageSearch: View {
                     .onSubmit { if !blank { search() } }.accessibilityLabel(title)
                 DesktopClearSearch(text: $text) { focused = true }
             }.desktopInput(.search)
-            Button(label,action:search).buttonStyle(.desktopFlat).disabled(blank)
+            if let label { Button(label,action:search).buttonStyle(.desktopFlat).disabled(blank) }
         }
         .task(id: enabled) {
             guard enabled && !inbox else { return }
