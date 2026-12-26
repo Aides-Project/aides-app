@@ -285,7 +285,7 @@ struct BoundComponentPanel: View {
                 .environment(\.selectionSource,item)
                 .id(client.epoch.uuidString + item.fieldID)
         } else {
-            let lease = client.isArtWidget(item) ? String(workspace.connectionRevision) : ""
+            let lease = client.isArtWidget(item) || client.isBotWidget(item) ? String(workspace.connectionRevision) : ""
             ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
                            label: client.pagePresentation(item).label, inbox: inbox, scroll: scroll, navigate: navigate, daySelection:$daySelection)
                 // InboxGroup already remounts the collection on a new lease.
@@ -493,7 +493,9 @@ struct ComponentPanel: View {
     private var isWidget: Bool { binding.text("kind") == "widget" }
     private var isMetric: Bool { isWidget && client.usesCellMetric(binding) }
     private var isArtWidget: Bool { client.isArtWidget(binding) }
+    private var isBotWidget: Bool { client.isBotWidget(binding) }
     private var canRead: Bool {
+        if isBotWidget { return client.canShowBotWidget(binding, online: online, visible: inViewport) }
         if isArtWidget { return client.canShowArtWidget(binding, online: online, visible: inViewport) }
         if isRSS { return online && (!isWidget || inViewport) }
         guard isMetric else { return !isWidget || inViewport }
@@ -547,7 +549,7 @@ struct ComponentPanel: View {
                 ComponentSourceButton(workspace: workspace, client: client, binding: binding)
                 Button { launch { form.result = nil; await refresh() } } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || ((isMetric || isArtWidget) && !canRead))
+                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || ((isMetric || isArtWidget || isBotWidget) && !canRead))
             }.buttonStyle(.plain)
             if !isWidget && online && page != nil {
                 ComponentCollaborationPanel(workspace:workspace,client:client,binding:binding)
@@ -589,6 +591,19 @@ struct ComponentPanel: View {
                 if let connector = client.bindings.first(where:{ $0["id"] == binding["connector"] }),
                    let account = mail.account(for:connector,client:client) {
                     MailWidgetContent(counter:mail.counter,account:account,page:page,response:data[mail.counter.rawValue])
+                }
+            } else if isBotWidget {
+                if !online {
+                    Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                } else if inViewport && !canRead {
+                    Label(L10n.text("Permission denied."), systemImage: "lock").foregroundStyle(.secondary)
+                } else if canRead, let page, let snapshot = data["status"] {
+                    if let display = BotWidgetFormat.projection(snapshot, copy: page.copy) {
+                        ComponentRenderer(page: page, data: ["status": display], state: .constant(.object([:])),
+                                          perform: { _, _ in }, navigate: { _ in }, binding: binding)
+                    } else {
+                        Text(page.errorMessage ?? L10n.text("Could not load data.")).foregroundStyle(.secondary)
+                    }
                 }
             } else if isArtWidget {
                 if !online {
@@ -857,7 +872,7 @@ struct ComponentPanel: View {
         }
         .onChange(of:canRead) {
             if isMetric && !canRead { work?.cancel(); clearMetric() }
-            if isArtWidget && !canRead { work?.cancel(); data = [:] }
+            if (isArtWidget || isBotWidget) && !canRead { work?.cancel(); data = [:] }
             if isRSS && !canRead { work?.cancel(); rss = nil; contentPreview = nil; waiting = nil }
         }
         .task(id: metricLease) {
@@ -896,7 +911,7 @@ struct ComponentPanel: View {
             fileCopy = nil
             contentPreview = nil
             if isMetric { clearMetric() }
-            if isArtWidget { data = [:] }
+            if isArtWidget || isBotWidget { data = [:] }
             stopReading()
             work?.cancel()
             work = nil
@@ -1264,11 +1279,11 @@ struct ComponentPanel: View {
     }
 
     private func refresh() async {
-        guard !busy, !(isMetric || isRSS || isArtWidget) || canRead else { return }
+        guard !busy, !(isMetric || isRSS || isArtWidget || isBotWidget) || canRead else { return }
         ProjectRowSelection.reset(&form,binding:binding)
         if isMetric { clearMetric() }
         if nextcloudStorage != nil, nextcloudStage != nil { clearReceipt() }
-        if isArtWidget || client.mailWidget(binding) != nil { data = [:] }
+        if isArtWidget || isBotWidget || client.mailWidget(binding) != nil { data = [:] }
         clearReceived()
         stopReading()
         busy = true
@@ -1285,6 +1300,26 @@ struct ComponentPanel: View {
             let loaded = try ComponentPage(result["page"] ?? .null, assets: result["assets"]?.objectValue ?? [:],
                                            tables: item?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
             try Task.checkCancellation()
+            if isBotWidget {
+                guard canRead else { throw CancellationError() }
+                guard let source = BotWidgetFormat.source(loaded, profile: binding.text("entry")) else {
+                    throw ComponentPage.Invalid.unsupported
+                }
+                let response = try await invoke(source, row: .null, readOnly: true)
+                try Task.checkCancellation()
+                guard canRead else { throw CancellationError() }
+                guard response.text("status") != "denied" else {
+                    throw ServerError.response(status: 403, message: L10n.text("Permission denied."))
+                }
+                guard response.text("status") == "ok", let snapshot = response["data"],
+                      BotWidgetFormat.projection(snapshot, copy: loaded.copy) != nil else {
+                    throw ServerError.invalidResponse
+                }
+                page = loaded
+                message = nil
+                data = ["status": snapshot]
+                return
+            }
             guard inbox == nil || InboxAccount.accepts(loaded) else { throw ComponentPage.Invalid.unsupported }
             if isArtWidget {
                 guard canRead else { throw CancellationError() }
