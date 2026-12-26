@@ -1,0 +1,243 @@
+import AidesCore
+import AidesExecution
+import Foundation
+
+/// One prepared reply, owned by one attempt. The only input data are the
+/// fitted host blocks, never model prose or reconstructed tool calls.
+struct TrustedReplyProjection: Sendable {
+    private struct Source: Sendable {
+        let key: String
+        let location: SourceLocation
+        let table: VerifiedReplyTable?
+        let origin: ArtifactSource?
+    }
+
+    private let owner: AttemptToken
+    private let chinese: Bool
+    private let exportRequested: Bool
+    private let offer: PresentationOffer?
+    private var sources = [Source]()
+
+    init(claim: ClaimedReply, plan: ContextPlan, state: ServerState) {
+        owner = claim.owner
+        offer = plan.presentationOffer
+        chinese = plan.presentationOffer?.chinese ??
+            (plan.input.currentMessage.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil)
+        exportRequested = plan.presentationOffer?.kinds.contains("file") == true &&
+            PresentationSelection.requestsFile(plan.input.currentMessage.text)
+        guard plan.purpose == .reply, !plan.dependencies.mail, plan.input.attachments.isEmpty,
+              plan.dependencies.taskID == owner.taskID, plan.dependencies.attemptID == owner.attemptID,
+              let request = state.context.requests[owner.taskID], request.origin == claim.origin,
+              request.scope.chatID == claim.chatID, request.attemptID == owner.attemptID,
+              let basis = request.basis, !plan.trace.sources.isEmpty,
+              let question = state.app.chats.first(where: { $0.id == claim.chatID })?.messages.first(where: { $0.id == claim.origin }),
+              question.role == .user, question.text.utf8.elementsEqual(plan.input.currentMessage.text.utf8),
+              (try? claim.index(in: state)) != nil, state.context.mail[owner.taskID] == nil,
+              state.pendingChatAttachments?[owner.taskID] == nil, !Task.isCancelled else { return }
+        let input = Dictionary(grouping: plan.input.blocks, by: \.citation)
+        let unique = Dictionary(grouping: plan.trace.sources, by: \.id)
+        var documents = [UUID: VerifiedReplyTable]()
+        var checked = Set<UUID>()
+        for item in plan.trace.sources where item.kind == .reference && sources.count < 32 {
+            let key = item.id
+            guard unique[key]?.count == 1, input[key]?.count == 1,
+                  key.hasPrefix("R"), (2...8).contains(key.utf8.count),
+                  key.utf8.dropFirst().allSatisfy({ (48...57).contains($0) }),
+                  let block = input[key]?.first, block.kind == .reference,
+                  let uses = plan.dependencies.blocks[key], uses.count == 1, let use = uses.first else { continue }
+            let location = item.location
+            var table: VerifiedReplyTable?
+            var origin: ArtifactSource?
+            let offered = offer?.sources.contains(key) == true &&
+                (exportRequested || offer?.kinds.contains("chart") == true)
+            switch use {
+            case let .document(id, version, mode):
+                guard location.id == id, location.version == version, mode != .directory else { continue }
+                if offered, mode == .full, request.selection?.documents.contains(id) == true {
+                    if checked.insert(id).inserted, let doc = state.displayDocument(request, location: location) {
+                        documents[id] = Self.selectedTable(doc, plan: plan, input: input)
+                    }
+                    table = documents[id]
+                    origin = .document(documentID: id, version: version)
+                }
+            case let .operation(target, revision):
+                guard location.id == target.id, location.version == target.version,
+                      location.position.hasPrefix("operation/\(target.position)/\(revision ?? -1)/") else { continue }
+                if offered, let identifier = state.displayOperation(request, location: location),
+                   block.text.utf8.count <= 8192, location.position.hasSuffix("/" + LocalImport.digest(Data(block.text.utf8))),
+                   let result = try? ComponentJSONDocument.decode(Data(block.text.utf8), path: "verified-operation"),
+                   result["revision"]?.intValue == revision {
+                    table = VerifiedReplyTable(storage: result)
+                    origin = identifier
+                }
+            case let .selectedMessage(id):
+                guard id == location.id, basis.reference != nil else { continue }
+            case let .skill(id, version, .supplement(name)):
+                guard location == SourceLocation(id,version:version,position:name) else { continue }
+            default: continue // Includes private and one-turn record references.
+            }
+            sources.append(Source(key: key, location: location, table: table, origin: origin))
+        }
+    }
+
+    /// Passage.parse retains 10% overlap. Join only full passages seen by
+    /// this call. Any gap, altered boundary or trimmed suffix fails the
+    /// immutable document digest; there is no second read to fill it in.
+    private static func selectedTable(_ doc: LibraryDocument, plan: ContextPlan,
+                                      input: [String: [ContextBlock]]) -> VerifiedReplyTable? {
+        let use = SourceUse.document(doc.id, doc.version, .full)
+        var pieces = [String]()
+        for item in plan.trace.sources where item.kind == .reference && item.location.id == doc.id {
+            guard plan.dependencies.blocks[item.id] == [use] else { continue }
+            guard item.location.version == doc.version, input[item.id]?.count == 1,
+                  let part = input[item.id]?.first, part.kind == .reference,
+                  item.location.position.hasSuffix(" · " + String(pieces.count + 1)) else { return nil }
+            pieces.append(part.text)
+        }
+        guard let tail = pieces.last, pieces.count <= 32 else { return nil }
+        var text = ""
+        for piece in pieces.dropLast() {
+            guard piece.count == 1500 || piece.count == 600 else { return nil }
+            text += piece.dropLast(piece.count / 10)
+        }
+        text += tail
+        guard LocalImport.digest(Data(text.utf8)) == doc.digest else { return nil }
+        return VerifiedReplyTable(csv: text)
+    }
+
+    /// The outer caller also runs DispatchPolicy.validate against the current
+    /// snapshot. Recheck the identity of each projected artifact at adoption.
+    func isCurrent(claim: ClaimedReply, trace: ContextTrace, state: ServerState) -> Bool {
+        guard owner == claim.owner, (try? claim.index(in: state)) != nil, !Task.isCancelled,
+              state.context.mail[owner.taskID] == nil, state.pendingChatAttachments?[owner.taskID] == nil,
+              trace.attachmentLabels?.isEmpty != false else { return false }
+        if sources.isEmpty { return true }
+        guard let request = state.context.requests[owner.taskID],
+              request.attemptID == owner.attemptID, request.origin == claim.origin,
+              request.scope.chatID == claim.chatID, (try? state.requirePairedDevice(request.deviceID)) != nil
+        else { return false }
+        for source in sources {
+            let current = trace.sources.filter { $0.id == source.key }
+            guard current.count == 1, current.first?.kind == .reference,
+                  current.first?.location == source.location else { return false }
+            switch source.origin {
+            case .document:
+                guard state.displayDocument(request, location: source.location) != nil else { return false }
+            case .component:
+                guard state.displayOperation(request, location: source.location) == source.origin else { return false }
+            case nil: break
+            default: return false
+            }
+        }
+        return true
+    }
+
+    private func citation(_ key: String, id: String) -> MessageBlock {
+        MessageBlock(id: id, kind: "citation", fallback: chinese ? "查看来源" : "View source",
+                     payload: .object(["key": .string(key)]))
+    }
+
+    private func allowed(_ block: PresentationProposal.Block) -> Source? {
+        guard let key = block.source, offer?.sources.contains(key) == true,
+              offer?.kinds.contains(block.kind) == true else { return nil }
+        return sources.first { $0.key == key }
+    }
+
+    func resolve(_ block: PresentationProposal.Block) -> MessageBlock? {
+        guard block.kind == "citation", let source = allowed(block) else { return nil }
+        return citation(source.key, id: block.id)
+    }
+
+    func remaining(excluding blocks: [MessageBlock]) -> [MessageBlock] {
+        let used = Set(blocks.compactMap { $0.kind == "citation" ? $0.payload?["key"]?.stringValue : nil })
+        return sources.enumerated().compactMap { index, item in
+            used.contains(item.key) ? nil : citation(item.key, id: "source-\(index + 1)")
+        }
+    }
+
+    func fallback(_ block: PresentationProposal.Block) -> String? {
+        guard allowed(block)?.table != nil else { return nil }
+        switch block.kind {
+        case "chart": return chinese ? "来源图表" : "Chart from source"
+        case "file": return chinese ? "数据.csv" : "Data.csv"
+        default: return nil
+        }
+    }
+
+    func attachment(_ block: PresentationProposal.Block) -> ReplyAttachment? {
+        guard !Task.isCancelled, let item = allowed(block), let source = item.origin,
+              let table = item.table else { return nil }
+        switch block.kind {
+        case "file":
+            guard exportRequested, block.payload == nil else { return nil }
+            return ReplyAttachment(data: table.csv, format: .csv, source: source)
+        case "chart":
+            guard let request = block.payload, let value = table.chart(request),
+                  let chart = try? ChatChart(value), !chart.sample,
+                  let bytes = try? JSONEncoder().encode(chart) else { return nil }
+            return ReplyAttachment(data: bytes, format: .chart, source: source)
+        default: return nil
+        }
+    }
+}
+
+extension ServerState {
+    /// Metadata only. Byte authority comes from the fitted digest-checked
+    /// passage and a new validation of the source just before the commit.
+    fileprivate func displayDocument(_ request: ContextRequest, location: SourceLocation) -> LibraryDocument? {
+        guard let basis = request.basis, request.selection?.documents.contains(location.id) == true,
+              let binding = bindings?.first(where: { b in
+                  b.kind == .connector && b.area == request.scope.areaID && componentsAllowed(b) &&
+                  bindingInTime(b.id) && (b.projects.isEmpty || b.projects.contains { $0 == request.scope.projectID }) &&
+                  installed?[b.component].map { basis.allows(b, package: $0) } == true &&
+                  contextDocuments(b, local: basis.target.provider.isLocal).contains { $0.id == location.id }
+              }), basis.componentEpoch == components.areaEpochs?[binding.area],
+              let document = contextDocuments(binding, local: basis.target.provider.isLocal).first(where: {
+                  $0.id == location.id && $0.version == location.version && $0.name.lowercased().hasSuffix(".csv")
+              }), basis.allows(document) else { return nil }
+        return document
+    }
+
+    /// The operation location contains the revision and digest assigned by
+    /// TurnSession after a gateway read. Bind its identity to this task. Do
+    /// not extend the lifetime of preview receipts or store query parameters.
+    fileprivate func displayOperation(_ request: ContextRequest, location: SourceLocation) -> ArtifactSource? {
+        let parts = location.position.split(separator: "/", omittingEmptySubsequences: false)
+        guard let basis = request.basis, basis.agentVersion == 1,
+              parts.count == 4, parts[0] == "operation", parts[3].count == 64,
+              let revision = Int(parts[2]), revision >= 0,
+              let grant = try? ChatCardRecord.Authority(state: self, request: request, source: location,
+                                                         operation: String(parts[1])),
+              let installation = grant.package.installation, grant.operation.revision == revision,
+              grant.execution["adapter"] == .string("storage"),
+              ["list", "summary"].contains(grant.execution["action"]?.stringValue ?? ""),
+              grant.operation.effects == "read", !grant.operation.mutatingAction,
+              !ContentUse.privateTurn(grant.execution),
+              let digest = try? TaskBasis.fingerprint([request.taskID.uuidString, TaskBasis.fingerprint(location)]),
+              let id = try? OperationGateway.operationID(digest) else { return nil }
+        return .component(installationID: installation, bindingID: grant.binding.id, operationID: id)
+    }
+
+    func canDisplayDocumentArtifact(documentID: UUID, version: Int, task: UUID, device: UUID) -> Bool {
+        guard (try? requirePairedDevice(device)) != nil, context.mail[task] == nil,
+              let request = context.requests[task], let sources = context.traces[task]?.sources else { return false }
+        return sources.contains { source in
+            guard source.kind == .reference, source.location.id == documentID, source.location.version == version,
+                  let target = try? citation(task, key: source.id), case .document = target else { return false }
+            return displayDocument(request, location: source.location) != nil
+        }
+    }
+
+    func canDisplayComponentArtifact(installationID: UUID, bindingID: UUID, operationID: UUID,
+                                     task: UUID, device: UUID) -> Bool {
+        guard (try? requirePairedDevice(device)) != nil, context.mail[task] == nil,
+              let request = context.requests[task], let sources = context.traces[task]?.sources else { return false }
+        let expected = ArtifactSource.component(installationID: installationID, bindingID: bindingID,
+                                                operationID: operationID)
+        return sources.contains { source in
+            source.kind == .reference && source.location.id == bindingID &&
+            (try? citation(task, key: source.id)) != nil &&
+            displayOperation(request, location: source.location) == expected
+        }
+    }
+}

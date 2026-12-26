@@ -114,7 +114,6 @@ struct VerifiedReplyTable: Sendable {
         let extra = labels.filter { $0 != x }
         guard extra.count <= 1, extra.isEmpty || !["pie","donut"].contains(kind) else { return nil }
         var points = [CJ](), seen = Set<[String]>(), series = Set<String>()
-        var positive = false
         for row in rows {
             let label = row[x]
             guard !label.isEmpty, label.utf8.count <= 128 else { return nil }
@@ -130,13 +129,10 @@ struct VerifiedReplyTable: Sendable {
             }
             guard seen.insert(key).inserted else { return nil }
             if let value = Self.number(row[y]) {
-                if ["pie", "donut"].contains(kind), value < 0 { return nil }
-                positive = positive || value > 0
                 point["y"] = .number(value)
             } else if !["line","area"].contains(kind) { return nil }
             points.append(.object(point))
         }
-        guard positive || !["pie","donut"].contains(kind) else { return nil }
         return .object(["kind": .string(kind), "title": .string(columns[y] + " · " + columns[x]),
                         "xLabel": .string(columns[x]), "yLabel": .string(columns[y]),
                         "sample": .bool(false), "points": .array(points)])

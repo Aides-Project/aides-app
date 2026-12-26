@@ -246,7 +246,7 @@ enum CitationTarget {
 }
 
 extension ServerState {
-    fileprivate func citation(_ task: UUID, key: String) throws -> CitationTarget {
+    func citation(_ task: UUID, key: String) throws -> CitationTarget {
         let invalid = StorageError("This source is no longer available.")
         guard let source = context.traces[task]?.sources.first(where: { $0.id == key }),
               let pin = context.requests[task], pin.taskID == task,
