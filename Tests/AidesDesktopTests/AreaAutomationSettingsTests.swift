@@ -25,6 +25,16 @@ struct AreaAutomationSettingsTests {
         #expect(!AreaRulePolicy.canRun(rule.updating("status", .string("running")), area: true, issue: false))
     }
 
+    @Test func aReadyRuleStillWarnsWhenItsReceivingMacCannotDeliver() {
+        let rule = Value.object(["trigger": .string("record"), "status": .string("ready"),
+                                 "permission": .string("denied"), "enabled": .bool(true)])
+        #expect(RuleDisclosure.notificationIssue(rule, language: .english)?.contains("receiving Mac") == true)
+        #expect(RuleDisclosure.notificationIssue(rule, language: .simplifiedChinese)?.contains("系统设置") == true)
+        #expect(RuleDisclosure.notificationIssue(rule.updating("permission", .string("authorized"))) == nil)
+        #expect(RuleDisclosure.notificationIssue(rule.updating("enabled", .bool(false))) == nil)
+        #expect(RuleDisclosure.notificationIssue(rule.updating("trigger", .string("schedule"))) == nil)
+    }
+
     @Test func scheduleKeepsZoneAndLocalizedWeekday() {
         let daily = Value.object(["trigger": .string("schedule"), "schedule": .string("09:00"),
                                   "timeZone": .string("Asia/Shanghai")])

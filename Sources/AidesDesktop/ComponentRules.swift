@@ -130,7 +130,7 @@ struct ComponentRules: View {
         .onChange(of: ChatSession(workspace)) { adding = nil; selected = nil }
     }
 
-    private func summary(_ rule: ComponentJSON) -> some View {
+    private func summary(_ rule: ComponentJSON, compact: Bool = true) -> some View {
         let binding = client.bindings.first { $0.fieldID == rule.text("binding") }
         let status = L10n.lookup(rule.text("status").capitalized)
         let issue = binding.flatMap { client.accountIssue(for: $0) }
@@ -140,11 +140,11 @@ struct ComponentRules: View {
         } ?? L10n.text("Unavailable")
         return VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: ComponentConfiguration.choiceLabel(rule, in: client.rules)).desktopUIFont(.body, weight: .medium)
-            Text(verbatim: [source, operationLabel(rule)].joined(separator: " · "))
+            Text(verbatim: [source, operationLabel(rule, compact: compact)].joined(separator: " · "))
             Text(verbatim: AreaRulePolicy.schedule(rule) + " · " + status)
                 .desktopUIFont(.callout).foregroundStyle(.secondary)
-            if let issue, selected == nil {
-                Text(verbatim: issue.reason).foregroundStyle(DesktopWarning())
+            if compact, let warning = issue?.reason ?? RuleDisclosure.notificationIssue(rule) {
+                Text(verbatim: warning).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
             if let guidance = RecordRuleGuidance.message(rule) {
                 Text(guidance).desktopUIFont(.callout).foregroundStyle(.secondary)
@@ -166,13 +166,13 @@ struct ComponentRules: View {
                 .padding(14).accessibilityIdentifier("area-automation-back")
             Form {
                 Section {
-                    summary(rule)
+                    summary(rule, compact: false)
                     if let issue { AccountAccessNotice(workspace: workspace, issue: issue) }
                     SettingsDetail(L10n.text("Runs used"), value: budget)
                     if let status = rule["delivery"]?.stringValue {
                         Text(L10n.lookup(status.capitalized)).foregroundStyle(.secondary)
                     }
-                    Text(verbatim: details(rule)).textSelection(.enabled)
+                    Text(verbatim: details(rule, includeSource: false)).textSelection(.enabled)
                     if issue == nil, let result = rule["result"] {
                         DisclosureGroup(L10n.text("Result")) {
                             Text(verbatim: result.printable).textSelection(.enabled)
@@ -189,9 +189,11 @@ struct ComponentRules: View {
                     Text(L10n.text("Pausing clears queued runs. To change the source, action or schedule, authorize a new rule."))
                         .desktopUIFont(.callout).foregroundStyle(.secondary)
                     SettingsActions {
-                        Button(L10n.text("Run now")) { manage(rule, "runRule", L10n.text("Run now")) }
-                            .disabled(!AreaRulePolicy.canRun(rule, area: client.areaEnabled, issue: issue != nil))
-                            .accessibilityIdentifier("area-automation-run")
+                        if rule.text("trigger") != "record" {
+                            Button(L10n.text("Run now")) { manage(rule, "runRule", L10n.text("Run now")) }
+                                .disabled(!AreaRulePolicy.canRun(rule, area: client.areaEnabled, issue: issue != nil))
+                                .accessibilityIdentifier("area-automation-run")
+                        }
                         Button(L10n.text("Remove"), role: .destructive) { manage(rule, "removeRule", L10n.text("Remove")) }
                             .accessibilityIdentifier("area-automation-remove")
                     }
@@ -199,21 +201,21 @@ struct ComponentRules: View {
             }.formStyle(.grouped)
         }.onExitCommand { selected = nil }
     }
-    private func operationLabel(_ rule: ComponentJSON) -> String {
+    private func operationLabel(_ rule: ComponentJSON, compact: Bool = false) -> String {
         let id = rule.text("operation")
         guard let binding = client.bindings.first(where: { $0.fieldID == rule.text("binding") }),
               binding["version"] == rule["bindingVersion"],
               let package = client.installations.first(where: { $0.fieldID == binding.text("installation") }),
               let connector = package["connectors"]?[binding.text("entry")],
               let operation = connector.items("operations").first(where: { $0.fieldID == id }) else { return id }
-        return operation.permissionLabel
+        return compact ? operation.fieldName : operation.permissionLabel
     }
 
-    private func details(_ rule: ComponentJSON) -> String {
+    private func details(_ rule: ComponentJSON, includeSource: Bool = true) -> String {
         var lines = RuleDisclosure.devices(rule) { workspace.deviceLabel($0) }
         if let binding = client.bindings.first(where: { $0.fieldID == rule.text("binding") }),
            rule["bindingVersion"] == binding["version"] {
-            var scope = [binding.fieldName, operationLabel(rule)]
+            var scope = includeSource ? [binding.fieldName, operationLabel(rule)] : []
             if let account = client.connections.first(where: { $0.fieldID == binding.text("connection") }) {
                 scope += [client.accountLabel(account), account.text("origin")]
             }
@@ -267,6 +269,16 @@ extension ComponentConfirmation {
 }
 
 enum RuleDisclosure {
+    static func notificationIssue(_ rule: ComponentJSON, language: AppLanguage = DesktopLocalization.shared.language) -> String? {
+        guard rule.flag("enabled"), rule.text("trigger") == "record" else { return nil }
+        switch rule.text("permission") {
+        case "authorized": return nil
+        case "unavailable": return L10n.lookup("Open the packaged Aides app to configure desktop notifications.", language: language)
+        case "denied": return L10n.lookup("On the receiving Mac, allow Aides under System Settings → Notifications.", language: language)
+        default: return L10n.lookup("Open Aides on the receiving Mac and allow notifications when prompted.", language: language)
+        }
+    }
+
     static func devices(_ rule: ComponentJSON, language: AppLanguage = DesktopLocalization.shared.language,
                         label: (UUID) -> String) -> [String] {
         func text(_ key: String) -> String { L10n.lookup(key, language:language) }
@@ -279,13 +291,7 @@ enum RuleDisclosure {
         }
         if rule.text("trigger") == "record" {
             if rule.flag("preview") { lines.append(text("Include record title in notifications")) }
-            guard rule.flag("enabled") else { return lines }
-            switch rule.text("permission") {
-            case "authorized": break
-            case "unavailable": lines.append(text("Open the packaged Aides app to configure desktop notifications."))
-            case "denied": lines.append(text("On the receiving Mac, allow Aides under System Settings → Notifications."))
-            default: lines.append(text("Open Aides on the receiving Mac and allow notifications when prompted."))
-            }
+            if let warning = notificationIssue(rule, language: language) { lines.append(warning) }
         }
         return lines
     }
