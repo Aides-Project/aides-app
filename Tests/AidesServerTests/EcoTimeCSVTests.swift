@@ -49,7 +49,8 @@ struct EcoTimeCSVTests {
             #expect(report([broken]) == nil)
         }
         for (key, value) in [("id", Value.string("00")), ("seconds", .number(-1)), ("seconds", .number(1.5)),
-                             ("stop", .string("")), ("tags", .array([])), ("project", .string("1")),
+                             ("stop", .string("")), ("start", .string("bad date")), ("seconds", .number(42)),
+                             ("description", .string("a\0b")), ("tags", .array([])), ("project", .string("1")),
                              ("workspace", .string("201")), ("extra", .string("unapproved"))] {
             var broken = sample
             broken[key] = value
