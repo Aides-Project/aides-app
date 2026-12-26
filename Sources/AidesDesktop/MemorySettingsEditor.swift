@@ -1,0 +1,188 @@
+import AidesCore
+import Foundation
+
+/// A message can only be saved along its own path. The server checks the
+/// authenticated device, trace and current path again when writing the note.
+struct MemoryScopeOptions {
+    let scopes: [ContextScope]
+
+    init(state: AppState, initial: ContextScope, message: Message?) {
+        if let message {
+            guard case .chat(let id) = initial,
+                  let chat = state.chats.first(where: { $0.id == id }),
+                  message.privateReplyExpiry == nil, message.role != .system,
+                  chat.messages.contains(message) else { scopes = []; return }
+            var path = [initial]
+            if message.role == .user {
+                var areaID = chat.areaID
+                if let projectID = chat.projectID {
+                    guard let project = state.projects.first(where: { $0.id == projectID }),
+                          areaID == nil || areaID == project.areaID else { scopes = []; return }
+                    path.append(.project(projectID))
+                    areaID = project.areaID
+                }
+                if let areaID {
+                    guard state.areas.contains(where: { $0.id == areaID }) else { scopes = []; return }
+                    path.append(.area(areaID))
+                }
+                path.append(.global)
+            }
+            scopes = path
+            return
+        }
+        let all = [.global] + state.areas.map { ContextScope.area($0.id) }
+            + state.projects.map { ContextScope.project($0.id) }
+            + state.chats.map { ContextScope.chat($0.id) }
+        scopes = initial == .global ? all : all.filter { $0 == initial }
+    }
+}
+
+struct MemorySections {
+    var candidates = [ContextNote]()
+    var saved = [ContextNote]()
+    var instructions = [ContextNote]()
+
+    init(_ settings: MemorySettings, scope: ContextScope, search: String) {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        for note in settings.notes where note.scope == scope && note.status != .superseded {
+            if note.type == .instruction {
+                instructions.append(note)
+            } else if query.isEmpty || note.topic.localizedStandardContains(query) || note.value.localizedStandardContains(query) {
+                if note.status == .candidate { candidates.append(note) }
+                else { saved.append(note) }
+            }
+        }
+    }
+}
+
+struct MemorySettingsEditor {
+    enum Destination: Equatable {
+        case scope(ContextScope), add(NoteType), edit(UUID), cancel
+    }
+
+    private(set) var scope: ContextScope
+    private(set) var settings: MemorySettings?
+    private var original: ContextNote?
+    var draft: ContextNote?
+    var pending: Destination?
+    let fromMessage: Bool
+
+    init(initial: ContextScope = .global, message: Message? = nil) {
+        scope = initial
+        fromMessage = message != nil
+        if let message {
+            let note = ContextNote(scope: initial, value: message.text, source: message.id)
+            draft = note
+            original = note
+        }
+    }
+
+    var supportsInstructions: Bool {
+        switch scope {
+        case .area, .project: true
+        case .global, .chat: false
+        }
+    }
+
+    var dirty: Bool {
+        guard let draft, let original else { return false }
+        return draft.topic != original.topic || draft.value != original.value ||
+            draft.eligible != original.eligible || draft.scope != original.scope
+    }
+
+    var current: ContextNote? {
+        guard let draft else { return nil }
+        return settings?.notes.first { $0.id == draft.id && $0.scope == scope && $0.status != .superseded }
+    }
+
+    var conflict: Bool {
+        guard let draft, let settings else { return false }
+        if draft.version == 0 {
+            return draft.type == .instruction && settings.notes.contains {
+                $0.scope == scope && $0.type == .instruction && $0.status != .superseded
+            }
+        }
+        return current?.version != draft.version
+    }
+
+    var valid: Bool {
+        guard let draft, draft.scope == scope, !conflict,
+              draft.type != .instruction || supportsInstructions else { return false }
+        let value = draft.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let topic = draft.topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !value.isEmpty && value.count <= 2000 && value.utf8.count <= 8000 &&
+            topic.count <= 100 && topic.utf8.count <= 400
+    }
+
+    mutating func navigate(_ destination: Destination, discarding: Bool = false) {
+        if case .scope(let target) = destination {
+            if target == scope { return }
+            if fromMessage {
+                // The short editor retargets the same draft, without destroying it.
+                scope = target
+                draft?.scope = target
+                return
+            }
+        }
+        if dirty && !discarding { pending = destination; return }
+        pending = nil
+        switch destination {
+        case .scope(let target):
+            scope = target
+            begin(nil)
+        case .add(let type):
+            guard type != .instruction || supportsInstructions else { return }
+            begin(ContextNote(scope: scope, type: type, value: ""))
+        case .edit(let id):
+            guard let note = settings?.notes.first(where: { $0.id == id && $0.scope == scope && $0.status != .superseded })
+            else { return }
+            begin(note)
+        case .cancel: begin(nil)
+        }
+    }
+
+    private mutating func begin(_ note: ContextNote?) {
+        original = note
+        draft = note
+    }
+
+    /// Never restore a removed note or borrow a peer's cloud permission.
+    /// After explicit review, rebase only user-editable content on the live note.
+    mutating func resolveConflict(keepDraft: Bool) {
+        guard conflict else { return }
+        let local = draft
+        begin(current)
+        if keepDraft, let local {
+            draft?.topic = local.topic
+            draft?.value = local.value
+        }
+    }
+
+    mutating func receive(_ snapshot: MemorySettings, savedDraft: UUID? = nil) {
+        guard snapshot.revision >= (settings?.revision ?? 0) else { return }
+        settings = snapshot
+        if let savedDraft, savedDraft == draft?.id { begin(nil) }
+    }
+
+    func request(_ change: MemoryChange) -> MemoryEdit? {
+        guard let settings else { return nil }
+        switch change {
+        case .save(let note):
+            guard note.scope == scope else { return nil }
+            if let draft, note.id == draft.id {
+                guard valid, note.version == draft.version else { return nil }
+                return MemoryEdit(settings.revision, .save(draft))
+            }
+            guard var candidate = settings.notes.first(where: {
+                $0.id == note.id && $0.scope == scope && $0.version == note.version && $0.status == .candidate
+            }) else { return nil }
+            candidate.status = .confirmed
+            return MemoryEdit(settings.revision, .save(candidate))
+        case .forget(let id):
+            guard id != draft?.id, settings.notes.contains(where: { $0.id == id && $0.scope == scope }) else { return nil }
+        case .automatic(let target, _): guard target == scope else { return nil }
+        case .refinement: guard scope == .global && !fromMessage else { return nil }
+        }
+        return MemoryEdit(settings.revision, change)
+    }
+}
