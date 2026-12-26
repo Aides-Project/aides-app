@@ -36,6 +36,8 @@ struct ComponentActivationPreviewTests {
         let source = try entry(preview, "connector")
         #expect(source["history"] == .string("first"))
         #expect(source["operations"]?.strings == ["agenda", "list"])
+        #expect(source["resources"]?.list.first?["permissions"]?.strings == ["read"])
+        #expect(source["resources"]?.list.first?["fields"]?["events"]?.strings.contains("id") == true)
         #expect(source["selected"]?.strings == selected.sorted())
         #expect(source["options"]?.list.first { $0["id"] == .string("schedule") }?["reason"] == .string("dependency"))
         #expect(try entry(preview, "view")["limited"]?.strings == ["commit"])
@@ -122,6 +124,26 @@ struct ComponentActivationPreviewTests {
         }
         #expect(state.components.datasets.count == 2)
         #expect(state.components.activationChoices == nil)
+    }
+
+    @Test func firstExplicitRefusalSurvivesRepairWithoutCreatingAResource() async throws {
+        let w = try await LegacyCalendarFixture(joined: false)
+        defer { w.f.cleanup() }
+        let initial = await w.f.service.store.snapshot()
+        var fields = try input(w, state: initial, intent: ["operations": .object(["calendar": .array([])])])
+        let plan = try await w.call("activationPreview", fields)
+        #expect(try entry(plan, "connector")["status"] == .string("disabled"))
+        fields["digest"] = plan["digest"]
+        fields["requestID"] = .id(UUID())
+        try await w.call("activate", fields)
+        let saved = await w.f.service.store.snapshot()
+        #expect(saved.componentMembership[w.area] == [w.installation.uuidString])
+        #expect(saved.bindings?.isEmpty != false && saved.components.datasets.isEmpty)
+        let repair = try input(w, state: saved, intent: ["repair": .bool(true)])
+        let reviewed = try await w.call("activationPreview", repair, device: w.f.owner)
+        #expect(try entry(reviewed, "connector")["status"] == .string("disabled"))
+        #expect(try entry(reviewed, "connector")["selected"] == .array([]))
+        #expect(reviewed["entries"]?.list.contains { $0["status"] == .string("ready") } == false)
     }
 
     @Test func refuseUnsupportedOrUntrustedRequestsBeforeGrantingAnything() async throws {

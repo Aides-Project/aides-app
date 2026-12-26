@@ -3,6 +3,20 @@ import Foundation
 import Vapor
 
 extension ActivationPlanner {
+    private func readProjection(_ spec: CJ) throws -> CJ {
+        var fields = [String:CJ]()
+        for collection in spec["collections"]?.list ?? [] {
+            let schema = collection["schema"]
+            let properties = schema?["properties"]?.objectValue ?? [:]
+            let scalar = properties.filter { !["object", "array"].contains($0.value["type"]?.text ?? "") }
+            fields[try collection.field("id")] = .array(scalar.keys.sorted().map(CJ.string))
+        }
+        let projection = CJ.object(fields)
+        let empty = ComponentDataset(area: area, name: "", definition: spec)
+        try empty.checkProjection(projection, for: spec)
+        return projection
+    }
+
     /// Resolve only local, owner-scoped slots. An unselected dataset, even
     /// one exact match, is not consent to attach that user's existing data.
     func localResources(entry: ComponentEntry, binding: ComponentBinding, definition: CJ, previous: ComponentRepair?,
@@ -38,6 +52,13 @@ extension ActivationPlanner {
             if !isDocument { fields["schema"] = .string(key) }
             let defaults = isDocument ? ["list", "search", "read", "reference", "manage"] : ["read", "manage"]
             var permissions = defaults
+            // A new read-only setup must not implicitly request managed
+            // writes. Previously confirmed grants retain their exact scope.
+            let writes = needs.contains { ["commit", "delete"].contains($0["execution"]?["action"]?.text ?? "") }
+            if old == nil && !isDocument && !writes && selection?["fields"] == nil {
+                permissions = ["read"]
+                fields["fields"] = try readProjection(spec)
+            }
             if let selection {
                 try selection.fields("id revision fields", "dataset")
                 guard old == nil, let id = selection["id"]?.uuid, let set = state.components.datasets[id],
@@ -46,11 +67,18 @@ extension ActivationPlanner {
                     throw Abort(.conflict)
                 }
                 if selection["fields"] != nil {
-                    guard !isDocument else { throw Abort(.badRequest) }
+                    guard !isDocument, let projection = selection["fields"]?.objectValue,
+                          projection.values.allSatisfy({ Set($0.strings).count == $0.list.count }) else {
+                        throw Abort(.badRequest)
+                    }
                     permissions = ["read"]
                     fields["fields"] = selection["fields"]
                 } else if isDocument && set.manager != installation {
                     permissions = ["list", "search", "read"]
+                } else if !isDocument && (set.manager != installation || set.definition != spec) {
+                    // Reading a projection of a different dataset needs
+                    // explicit fields, even when no write op was selected.
+                    throw Abort(.forbidden)
                 }
                 var grant: [String:CJ] = ["dataset": .id(id), "permissions": .array(permissions.map(CJ.string))]
                 grant["fields"] = fields["fields"]

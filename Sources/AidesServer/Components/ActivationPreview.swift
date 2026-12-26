@@ -137,7 +137,7 @@ struct ActivationPlanner {
             let definition = package.definitions?[entry.entry]
             if kind == .connector, let definition {
                 let declared = Set(definition["operations"]?.list.compactMap { $0["id"]?.stringValue } ?? [])
-                let request = operations?.strings.map { $0 }
+                let request = operations?.strings
                 if let request, !Set(request).isSubset(of: declared) { throw Abort(.badRequest) }
                 let previous = existing.flatMap { state.components.settings[$0.id]?["operations"]?.strings }
                 let selected = request.map { Set($0) } ?? choice?.selected ?? previous.map { Set($0) } ?? declared

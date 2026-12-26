@@ -28,8 +28,8 @@ extension ActivationPlanner {
         let declared = Set(operations.compactMap { $0["id"]?.stringValue })
         let settings = existing.flatMap { state.components.settings[$0.id] }
         let prior = Set(settings?["operations"]?.strings ?? [])
-        let requested = intent["operations"]?[entry.id]?.strings.map { $0 }
-        let explicit = intent["operations"]?[entry.id] != nil
+        let requested = intent["operations"]?[entry.id]?.strings
+        let explicit = requested != nil
         let binding = existing ?? ComponentBinding(area: area, component: package.storageKey, kind: .connector, entry: entry.id)
         var pending = [String:String]()
         var selected: Set<String>
@@ -99,6 +99,13 @@ extension ActivationPlanner {
         row["operations"] = .array(effective.sorted().map(CJ.string))
         row["resources"] = .array(resources)
         if effective.isEmpty {
+            if explicit && existing != nil && intent["sources"]?[entry.id] == nil &&
+                prior.intersection(selected).isEmpty && !prior.isEmpty {
+                // The final selected operation may itself depend on a
+                // revoked read. Never leave the old write live in that case.
+                row["shouldDisable"] = .bool(true)
+                return status(row, "disabled", "dependency")
+            }
             if let source, source["status"] != .string("ready") {
                 return status(row, source["status"]?.text ?? "needsChoice", source["reason"]?.text ?? "authorization")
             }
