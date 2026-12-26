@@ -41,3 +41,44 @@ struct AutomationPurposeTests {
         #expect(throws: ComponentAdapterError.denied) { try legacy.check(prior, retained: true) }
     }
 }
+
+#if DEBUG
+extension AutomationPurposeTests {
+    @Test func cleanupRetiresQueueCacheAndCursorButPreservesUnrelatedRules() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try await AccountFixture(root)
+        let account = try await fixture.connect()
+        let (binding, _) = try await fixture.bind(account, in: fixture.area)
+        _ = try await fixture.manage("automate", ["binding":.id(binding.id), "name":.string("Refresh"),
+            "operation":.string("refresh"), "network":.bool(true), "budget":.int(3),
+            "trigger":.string("schedule"), "schedule":.string("14:00"),
+            "input":.object([:]), "timeZone":.string("UTC")], as: fixture.remote.id)
+        var state = await fixture.service.store.snapshot()
+        let id = try #require(state.components.rules.keys.first)
+        var rule = try state.automation(#require(state.components.rules[id]))
+        try rule.enqueue(key: "dedup", now: 0)
+        rule.result = .string("synthetic-provider-row")
+        rule.lastRefresh = 10
+        rule.etag = "synthetic-tag"
+        let deadline = Date.now.addingTimeInterval(30)
+        rule.purposeGrant = Self.grant(until: deadline)
+        state.components.rules[id] = try .encoding(rule)
+        let unrelated = UUID()
+        state.components.rules[unrelated] = .object(["name": .string("unrelated")])
+        var checkpoint = SyncCheckpoint(lock: rule.lock, queryVersion: "v1", mode: .delta, selector: nil)
+        try checkpoint.accept(.page([.upsert("id", .string("sample"))], next: "cursor", baseline: nil))
+        try state.components.saveCheckpoint(checkpoint, for: id)
+        #expect(!state.hasExpiredAutomationData(now: deadline.addingTimeInterval(-1)))
+        #expect(state.hasExpiredAutomationData(now: deadline))
+        #expect(rule.visibleResult(in: state, to: fixture.remote.id) == nil)
+        #expect(state.pruneAutomationData(now: deadline))
+        #expect(!state.pruneAutomationData(now: deadline))
+        let cleaned = try state.automation(#require(state.components.rules[id]))
+        #expect(cleaned.result == nil && cleaned.etag == nil && cleaned.lastRefresh == nil)
+        #expect(cleaned.pending.isEmpty && cleaned.events.count == 1 && cleaned.purposeGrant == nil)
+        #expect(state.components.sync?[id] == nil)
+        #expect(state.components.rules[unrelated]?["name"] == .string("unrelated"))
+    }
+}
+#endif

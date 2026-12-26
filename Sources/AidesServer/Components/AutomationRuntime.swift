@@ -177,8 +177,14 @@ extension AidesService {
     /// Called from the existing serial dispatcher only when no chat is claimed.
     /// No background timer, task per rule or independent execution queue.
     func automationTick(gateway: ModelGateway, now: Date = .now, delivery:ComponentDelivery = .init()) async throws {
-        let state = await store.snapshot()
+        var state = await store.snapshot()
         guard !state.components.rules.isEmpty else { return }
+        if state.hasExpiredAutomationData(now: now) {
+            try await store.update { current in
+                if current.pruneAutomationData(now: now) { current.revise() }
+            }
+            state = await store.snapshot()
+        }
         let seconds = Int(now.timeIntervalSince1970)
         let rules = state.components.rules.values.compactMap { try? state.automation($0) }
         for rule in rules where state.noticeDue(rule,now:seconds) {
