@@ -79,6 +79,8 @@ public struct TurnSelection: Codable, Sendable {
     public var revision: Int
     public var skill: UUID?
     public var reference: UUID?
+    public var workspaceSources: [WorkspaceSource]?
+    public var handoffChatID: UUID?
     public var record: UUID?
     public var approveRecord: Bool?
     public var canvasSummary: CanvasSummarySelection?
@@ -101,7 +103,7 @@ extension TurnSelection {
     public func permitsAnalysis(local: Bool) -> Bool {
         documents.count == 2 && Set(documents).count == 2 && approved.count == 2 &&
             Set(approved) == Set(documents) && (local || lookup) &&
-            canvasRevision == nil && canvasSummary == nil && reference == nil &&
+            canvasRevision == nil && canvasSummary == nil && reference == nil && workspaceSources == nil && handoffChatID == nil &&
             skill == nil && record == nil && approveRecord != true
     }
 
@@ -112,7 +114,7 @@ extension TurnSelection {
     public var scopedCanvasSummary: CanvasSummarySelection? {
         guard analysisDocuments == nil, canvasRevision == nil, let choice = canvasSummary, choice.version >= 0,
               documents == [choice.documentID], approved == [choice.documentID],
-              !lookup, reference == nil, skill == nil, record == nil, approveRecord != true else { return nil }
+              !lookup, reference == nil, workspaceSources == nil, handoffChatID == nil, skill == nil, record == nil, approveRecord != true else { return nil }
         return choice
     }
 }
@@ -176,8 +178,10 @@ public struct ContextOptions: Codable, Sendable {
     public let items: [TurnOption]
     public let unavailableAccounts: [AccountAccessIssue]?
     public let supportsDocumentAnalysis: Bool?
+    public let supportsWorkspaceSearch: Bool?
     public init(revision: Int, items: [TurnOption], unavailableAccounts: [AccountAccessIssue]? = nil,
-                supportsDocumentAnalysis: Bool? = nil) {
+                supportsDocumentAnalysis: Bool? = nil, supportsWorkspaceSearch: Bool? = nil) {
+        self.supportsWorkspaceSearch = supportsWorkspaceSearch
         self.supportsDocumentAnalysis = supportsDocumentAnalysis
         self.unavailableAccounts = unavailableAccounts
         self.revision = revision
