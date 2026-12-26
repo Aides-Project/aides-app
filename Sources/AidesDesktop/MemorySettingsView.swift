@@ -23,6 +23,38 @@ struct MemorySettingsView: View {
     }
 }
 
+struct MemorySettingsSearch: View {
+    @Binding var search: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
+            TextField(L10n.text("Search memory"), text: $search)
+                .focused($focused)
+                .accessibilityIdentifier("memory-search")
+            DesktopClearSearch(text: $search) { focused = true }
+        }
+        .desktopInput(.search)
+    }
+}
+
+extension Binding where Value == MemorySettingsEditor {
+    // A pending text edit or Escape belongs to the note version that opened
+    // the field. Do not replay it into a different note or a resolved conflict.
+    @MainActor func noteField<Field>(_ key: WritableKeyPath<ContextNote, Field>, for draft: ContextNote) -> Binding<Field> {
+        Binding<Field>(get: {
+            guard let current = wrappedValue.draft, current.id == draft.id, current.version == draft.version else {
+                return draft[keyPath: key]
+            }
+            return current[keyPath: key]
+        }, set: { value in
+            guard wrappedValue.draft?.id == draft.id, wrappedValue.draft?.version == draft.version else { return }
+            wrappedValue.draft?[keyPath: key] = value
+        })
+    }
+}
+
 private struct MemorySettingsPage: View {
     let workspace: Workspace
     let initial: ContextScope
@@ -112,7 +144,7 @@ private struct MemorySettingsPage: View {
                     ScrollView {
                         DesktopSettingsGroups {
                             scopeControl.id("scope")
-                            if let draft = editor.draft { fields(draft).id(draft.id) }
+                            if let draft = editor.draft { fields(draft).id(draft.version).id(draft.id) }
                             if let settings = editor.settings, message == nil { overview(settings) }
                             if editor.settings == nil && readFailure == nil { ProgressView().controlSize(.small) }
                         }
@@ -224,8 +256,7 @@ private struct MemorySettingsPage: View {
             }
         }
         VStack(alignment: .leading, spacing: 12) {
-            TextField(L10n.text("Search memory"), text: $search)
-                .desktopInput(.search).accessibilityIdentifier("memory-search")
+            MemorySettingsSearch(search: $search)
             if !groups.candidates.isEmpty {
                 DesktopSettingsGroup(L10n.text("Suggested memories")) {
                     ForEach(groups.candidates) { note in row(note) }
@@ -280,14 +311,12 @@ private struct MemorySettingsPage: View {
     private func fields(_ draft: ContextNote) -> some View {
         DesktopSettingsGroup(draft.type == .instruction ? L10n.text("Standing instructions") : L10n.text("Review before saving")) {
             if draft.type != .instruction {
-                DesktopEditableField(L10n.text("Topic"), text: Binding(
-                    get: { editor.draft?.topic ?? "" }, set: { editor.draft?.topic = $0 }
-                )).accessibilityIdentifier("memory-topic")
+                DesktopEditableField(L10n.text("Topic"), text: $editor.noteField(\.topic, for: draft))
+                    .accessibilityIdentifier("memory-topic")
             }
             VStack(alignment: .leading, spacing: 6) {
-                DesktopEditableField(L10n.text("Content"), text: Binding(
-                    get: { editor.draft?.value ?? "" }, set: { editor.draft?.value = $0 }
-                ), kind: .multiline, lines: 3...10)
+                DesktopEditableField(L10n.text("Content"), text: $editor.noteField(\.value, for: draft),
+                                     kind: .multiline, lines: 3...10)
                     .accessibilityIdentifier("memory-content")
                 if !editor.valid && !editor.conflict && !draft.value.isEmpty {
                     Text(L10n.text("Enter up to 2,000 characters for the memory and 100 for its topic."))
@@ -309,9 +338,8 @@ private struct MemorySettingsPage: View {
                 }
             }
             if draft.source == nil {
-                Toggle(L10n.text("Eligible for cloud approval"), isOn: Binding(
-                    get: { editor.draft?.eligible == true }, set: { editor.draft?.eligible = $0 }
-                )).toggleStyle(.switch)
+                Toggle(L10n.text("Eligible for cloud approval"), isOn: $editor.noteField(\.eligible, for: draft))
+                    .toggleStyle(.switch)
             }
         }
     }
