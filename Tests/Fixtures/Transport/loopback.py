@@ -139,7 +139,7 @@ class Server(socketserver.ThreadingTCPServer):
                     return
                 sock.sendall(b"220 secure\r\n")
         with tls.wrap_socket(sock, server_side=True) as secured:
-            if mode in ("oauth", "oauth-read"):
+            if mode in ("oauth", "oauth-read", "oauth-mcp"):
                 OAuthHandler(secured, address, self)
             elif mode in ("http", "untrusted"):
                 Handler(secured, address, self)
@@ -159,6 +159,9 @@ class Server(socketserver.ThreadingTCPServer):
 if sys.argv[1] == "oauth-read":
     import runpy
     OAuthHandler = runpy.run_path(str(pathlib.Path(__file__).with_name("oauth_read.py")))["ReadHandler"]
+elif sys.argv[1] == "oauth-mcp":
+    import runpy
+    OAuthHandler = runpy.run_path(str(pathlib.Path(__file__).with_name("MCPAuthorization.py")))["Handler"]
 elif sys.argv[1] == "oauth":
     import runpy
     OAuthHandler = runpy.run_path(str(pathlib.Path(__file__).with_name("oauth.py")))["OAuthHandler"]
