@@ -193,6 +193,13 @@ actor OAuthCoordinator {
         if provider.id == "cloudflare" {
             row["externalScopes"] = .array(CloudflareOAuth.externalScopes(provider.scopes).map(CJ.string))
         }
+        if let review = provider.ecosystem {
+            row["ecosystem"] = .string(review.family.rawValue)
+            row["scopeMap"] = .object(review.scopeMap.mapValues(CJ.string))
+            row["requiredScopes"] = .array(review.requiredScopes.sorted().map(CJ.string))
+            let external = Set(review.scopeMap.values).union(review.requiredScopes)
+            row["externalScopes"] = .array(external.sorted().map(CJ.string))
+        }
         if let scopes = provider.standard?.scopes ?? provider.mcp?.scopes {
             // Discovery shows the ceiling. Begin shows only the selected
             // permissions translated through the trusted provider mapping.
@@ -202,8 +209,10 @@ actor OAuthCoordinator {
                 if let profile = provider.standard {
                     row["minimumCapability"] = .int(profile.minimumCapability)
                     row["native"] = .bool(profile.native)
+                    row["scopeSeparator"] = .string(profile.scopeSeparator)
                 } else {
                     row["mcp"] = .bool(true)
+                    row["resource"] = provider.mcp.map { .string($0.resource) }
                 }
             }
         }
@@ -218,7 +227,7 @@ actor OAuthCoordinator {
         // A dedicated client and its identity hints are visible only on
         // the corresponding connector of its verified installation.
         var available = providers.filter {
-            ComponentOAuthService(rawValue:$0.id) == nil && $0.id != "cloudflare" && $0.github == nil && $0.mcp == nil
+            ComponentOAuthService(rawValue:$0.id) == nil && $0.id != "cloudflare" && $0.github == nil && $0.mcp == nil && $0.ecosystem == nil
                 && profile(origin:$0.origin,declaration:$0.declaration) != nil
         }
         if p["installation"] != nil || p["entry"] != nil {
@@ -264,8 +273,9 @@ actor OAuthCoordinator {
                 }
             } else if let origin = identitiesFor?.origins.first?.stringValue,
                       identitiesFor?.origins.count == 1,
-                      let provider = profile(origin:origin,declaration:entry), let mcp = provider.mcp {
-                if mcp.trusts(package,installation:id) {
+                      let provider = profile(origin:origin,declaration:entry), provider.mcp != nil || provider.ecosystem != nil {
+                if provider.mcp?.trusts(package,installation:id) == true ||
+                   provider.ecosystem?.trusts(provider,package:package,installation:id) == true {
                     available.append(provider)
                     availability = "available"
                 } else {
@@ -273,6 +283,8 @@ actor OAuthCoordinator {
                 }
             } else if let standard = OAuthProvider.standardProfile(installation:id,entry:entry,in:state) {
                 available.append(standard)
+            } else if EcosystemOAuthReview.requiresReview(entry) || entry == "homeassistant" {
+                availability = "missingReview"
             }
         }
         // A PAT and an App account intentionally use the same declaration.
@@ -393,6 +405,10 @@ actor OAuthCoordinator {
         guard let provider = profile(for:account,in:state),
               let package = state.installed?[account.installation.uuidString], let generation = package.generation
         else { throw ComponentAdapterError.denied }
+        if provider.ecosystem != nil {
+            guard account.subject == "oauth", p["port"] != nil else { throw ComponentAdapterError.denied }
+            try provider.requireCurrent(for:account,in:state)
+        }
         if let mcp = provider.mcp {
             guard account.subject == "oauth", p["port"] != nil, mcp.matches(account),
                   mcp.trusts(package,installation:account.installation) else { throw ComponentAdapterError.denied }
@@ -512,6 +528,9 @@ actor OAuthCoordinator {
             var result = presentation(provider)
             result["flow"] = .id(id)
             result["authorization"] = .string(url.absoluteString)
+            if let review = provider.ecosystem {
+                result["externalScopes"] = .array(try review.requested(account.scopes).sorted().map(CJ.string))
+            }
             if let scopes = provider.standard?.scopes ?? provider.mcp?.scopes {
                 result["externalScopes"] = .array(Set(account.scopes.compactMap { scopes[$0] }).sorted().map(CJ.string))
             }
