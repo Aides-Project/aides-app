@@ -13,8 +13,10 @@ extension EcoN09: ServiceAdapter {
     }
 
     static func requirePurposes(_ grant: DataPurposeGrant?, for operation: String, now: Date = .now) throws {
-        guard let grant, grant.expiresAt > now, purposes(for: operation).isSubset(of: grant.allowed)
-        else { throw ComponentAdapterError.denied }
+        guard let route = routes.first(where: { $0.operation == operation }) else {
+            throw ComponentAdapterError.denied
+        }
+        try route.requirePurposes(grant, now: now)
     }
 
     private static func route(_ operation: String, _ keys: Set<String>, action: String = "read",

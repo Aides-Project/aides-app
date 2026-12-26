@@ -45,12 +45,12 @@ enum EcoE01b: ServiceAdapter {
               request.binding.entry == profile, route.profile == profile, request.profile == profile,
               request.operation["connection"] == .string(profile), request.localModel == nil, request.mailBasis == nil,
               request.conditional == nil || route.action == "refresh",
-              let grant = request.purposeGrant, grant.expiresAt > .now, grant.allowed.isSuperset(of:route.uses),
               try session.endpoint().url().absoluteString == OutlookCalendarGraph.base,
               account.scopes.isSubset(of:["read","write"]), route.scopes.isSubset(of:account.scopes),
               account.subject.wholeMatch(of:/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[A-Za-z0-9-]{1,128}/) != nil,
               let subject = account.subject.split(separator:":").last
         else { throw ComponentAdapterError.denied }
+        try route.requirePurposes(request.purposeGrant)
         let resource: String
         if route.requiresResource {
             guard let selector, request.settings["resources"] == .array([.string(selector)]),
