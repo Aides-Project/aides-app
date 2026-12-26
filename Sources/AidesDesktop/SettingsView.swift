@@ -20,6 +20,7 @@ struct SettingsOverlay: View {
     @FocusState private var searching: Bool
     @ViewState private var archiveAnchor: UUID?
     @ViewState private var visitToken = UUID()
+    @ViewState private var catalogSelection: LocalModelCatalogEntry?
 
     init(workspace: Workspace, updates: DesktopUpdates, pane: Binding<SettingsPane>,
          lease: WorkspaceRouteLease, screen: CGSize, localModels: LocalModelLibrary,
@@ -61,6 +62,7 @@ struct SettingsOverlay: View {
         }
         guard history.leave(target, discarding: discarding, valid: valid, available: isAvailable) else { return }
         visitToken = UUID()
+        catalogSelection = nil
         drawer = false
         searching = false
         switch target {
@@ -73,13 +75,34 @@ struct SettingsOverlay: View {
         history.target(direction, valid: valid, available: isAvailable)
     }
 
+    private var inVariantDetail: Bool {
+        history.visit.model == .catalog && catalogSelection != nil
+    }
+
     private func move(_ direction: SettingsHistory.Direction) {
+        if direction == .back && inVariantDetail {
+            if !history.blocked && history.pending == nil { catalogSelection = nil }
+            return
+        }
         if let destination = target(direction) { leave(destination) }
+    }
+
+    private var title: String {
+        switch history.visit.model {
+        case .catalog: L10n.text("Download model")
+        case .add: L10n.text("Connect provider")
+        case .replace(let id, _):
+            workspace.state.cloudConnections?.first(where: { $0.id == id })?.method == .chatGPTSubscription
+                ? L10n.text("Sign in again") : L10n.text("Replace key")
+        case nil: pane.title
+        }
     }
 
     private func escape() {
         if searching {
             if query.isEmpty { searching = false } else { query = "" }
+        } else if inVariantDetail {
+            move(.back)
         } else if history.visit != .init(pane: pane) {
             leave(history.parentTarget(pane))
         } else {
@@ -96,9 +119,10 @@ struct SettingsOverlay: View {
                 ManagementShell(drawer: $drawer, onEscape: escape, onFind: findAction) { _ in
                     navigation
                 } toolbar: { layout in
-                    ManagementToolbar(compact: layout.compact, title: pane.title, showSidebar: { drawer = true },
+                    ManagementToolbar(compact: layout.compact, title: title, showSidebar: { drawer = true },
                                       done: { leave(.close) }, back: { move(.back) }, forward: { move(.forward) },
-                                      canBack: target(.back) != nil, canForward: target(.forward) != nil,
+                                      canBack: target(.back) != nil || (inVariantDetail && !history.blocked),
+                                      canForward: target(.forward) != nil,
                                       identifier: "settings")
                     Divider()
                 } content: { layout in
@@ -115,6 +139,7 @@ struct SettingsOverlay: View {
                 .accessibilityIdentifier("settings-overlay")
                 .onChange(of: lease) { old, next in
                     visitToken = UUID()
+                    catalogSelection = nil
                     history.invalidateLease(from: old, to: next)
                     if old.reset != next.reset {
                         archiveAnchor = nil
@@ -321,7 +346,8 @@ struct SettingsOverlay: View {
                     CloudProviderModal(workspace: workspace, dialog: .replace(connection), dismiss: dismiss)
                 }
             case .catalog:
-                LocalModelCatalogModal(workspace: workspace, library: localModels, dismiss: dismiss)
+                LocalModelCatalogModal(workspace: workspace, library: localModels,
+                                       selection: $catalogSelection, dismiss: dismiss)
             }
         } else {
             ModelSettingsView(workspace: workspace, permissions: pane == .permissions, cloudDialog: Binding(
