@@ -81,3 +81,108 @@ struct EcoE02aTests {
         #expect(EcoE02a.routes.filter { $0.profile == "googletasks" }.allSatisfy { $0.callers == ["view"] })
     }
 }
+
+extension EcoE02aTests {
+    private func target(_ row: CJ, agent: Bool = false) throws -> [String:CJ] {
+        let view = try client(GoogleTaskWire([]),agent:agent).project(row)
+        return ["id":.string("A"),"version":view["version"] ?? .null,"original":.string("Plan")]
+    }
+
+    @Test func guardedPatchAndReadback() async throws {
+        let initial = Self.row(["due":.string("2028-01-01T00:00:00Z")])
+        let after = Self.row(["title":.string("Edited"),"etag":.string("v2"),"due":.string("2028-01-01T00:00:00Z")])
+        var params = try target(initial)
+        params["title"] = .string("Edited")
+        let wire = GoogleTaskWire([(200,initial),(200,after),(200,after)])
+        let receipt = try await client(wire,params).run("edit")
+        #expect(receipt["status"] == .string("verified"))
+        let calls = await wire.calls
+        #expect(calls.map(\.method) == ["GET","PATCH","GET"])
+        #expect(calls[1].payload == .object(["title":.string("Edited")]))
+        #expect(calls[1].headers["if-match"] == "\"v1\"")
+        #expect(calls.allSatisfy { $0.path == ["lists","L","tasks","A"] })
+
+        let stale = GoogleTaskWire([(200,after)])
+        await #expect(throws:ComponentAdapterError.conflict) { try await client(stale,params).run("edit") }
+        #expect(await stale.calls.count == 1)
+        let offline = GoogleTaskWire([(200,initial)])
+        await #expect(throws:ServiceTransportError.timeout) { try await client(offline,params).run("edit") }
+        #expect(await offline.calls.map(\.method) == ["GET","PATCH"])
+    }
+
+    @Test func createAndSubtaskAreSingleWrites() async throws {
+        let scheduled = Self.row(["due":.string("2028-02-28T00:00:00Z"),"deadline":.object([
+            "date":.object(["year":.int(2028),"month":.int(2),"day":.int(29)])])])
+        let wire = GoogleTaskWire([(200,scheduled),(200,scheduled)])
+        _ = try await client(wire,["title":.string("Plan"),"scheduled":.string("2028-02-28"),
+                                   "deadline":.string("2028-02-29")]).run("create")
+        let calls = await wire.calls
+        #expect(calls.map(\.method) == ["POST","GET"])
+        #expect(calls.first?.payload["deadline"] == scheduled["deadline"])
+        #expect(calls.first?.payload["due"] == .string("2028-02-28T00:00:00.000Z"))
+        let child = Self.row(["id":.string("child"),"parent":.string("A")])
+        let parent = Self.row()
+        let sub = GoogleTaskWire([(200,parent),(200,child),(200,child)])
+        var params = try target(parent)
+        params["title"] = .string("Plan")
+        _ = try await client(sub,params).run("subtask")
+        #expect(await sub.calls[1].query == ["parent":"A"])
+        let denial = GoogleTaskWire([(200,Self.page([child]))])
+        await #expect(throws:ComponentAdapterError.denied) { try await client(denial,params).run("delete") }
+        #expect(await denial.calls.count == 1)
+    }
+
+    @Test func completionCannotBeConfirmedByNextInstance() async throws {
+        let open = Self.row()
+        let done = Self.row(["status":.string("completed"),"etag":.string("v2")])
+        let next = Self.row(["id":.string("next")])
+        let wire = GoogleTaskWire([(200,open),(200,next)])
+        let params = try target(open)
+        await #expect(throws:ComponentAdapterError.unknown) { try await client(wire,params).run("complete") }
+        let ok = GoogleTaskWire([(200,open),(200,done),(200,done),(200,done),(200,open),(200,open)])
+        _ = try await client(ok,params).run("complete")
+        _ = try await client(ok,target(done)).run("reopen")
+        #expect(await ok.calls.map(\.method) == ["GET","PATCH","GET","GET","PATCH","GET"])
+        #expect(await ok.calls[4].payload["completed"] == .null)
+    }
+
+    @Test func agentVerifiesListBeforeFetchingById() async throws {
+        let open = Self.row(["taskListId":.string("L"),"lastModified":.string("2028-02-29T10:00:00Z")])
+        let done = Self.row(["taskListId":.string("L"),"completed":.bool(true),
+                             "lastModified":.string("2028-02-29T11:00:00Z")])
+        let page = CJ.object(["tasks":.array([open])])
+        let wire = GoogleTaskWire([(200,page),(200,open),(200,done),(200,done)])
+        let params = try target(open,agent:true)
+        _ = try await client(wire,params,agent:true).run("complete")
+        let calls = await wire.calls
+        #expect(calls.map(\.method) == ["list_tasks","get_task","complete_task","get_task"])
+        #expect(calls.first?.payload["filter"]?["taskListId"] == .string("L"))
+        #expect(calls[2].payload == .object(["taskId":.string("A")]))
+        let mismatched = Self.row(["taskListId":.string("X"),"lastModified":.string("2028-02-29T10:00:00Z")])
+        let other = GoogleTaskWire([(200,.object(["tasks":.array([mismatched])]))])
+        await #expect(throws:ComponentAdapterError.denied) { try await client(other,params,agent:true).run("complete") }
+        #expect(await other.calls.map(\.method) == ["list_tasks"])
+    }
+
+    @Test func paginationCyclesAndProviderFailures() async throws {
+        let wire = GoogleTaskWire([(200,Self.page([],"a")),(200,Self.page([],"a"))])
+        await #expect(throws:ComponentAdapterError.invalid) { try await client(wire).run("tasks") }
+        for status in [401,403,429,500,503] {
+            let denied = GoogleTaskWire([(status,.object([:]))])
+            await #expect(throws:ComponentAdapterError.self) { try await client(denied).run("tasks") }
+            #expect(await denied.calls.count == 1)
+        }
+    }
+
+    @Test func moveAndDeleteVerifyOriginalList() async throws {
+        let task = Self.row(), params = try target(task)
+        let move = GoogleTaskWire([(200,task),(200,task),(200,task),(200,Self.page([task]))])
+        _ = try await client(move,params).run("move")
+        #expect(await move.calls[1].path == ["lists","L","tasks","A","move"])
+        let remove = GoogleTaskWire([(200,Self.page([task])),(200,task),(204,.null),(404,.null),
+                                     (200,.object(["id":.string("L")]))])
+        let result = try await client(remove,params).run("delete")
+        #expect(result["status"] == .string("deleted"))
+        #expect(await remove.calls.map(\.method) == ["GET","GET","DELETE","GET","GET"])
+    }
+}
