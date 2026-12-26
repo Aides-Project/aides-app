@@ -78,9 +78,15 @@ final class PairedCenterWindows {
         }
         if message.flag("dashboard") { navigation.show(.dashboard) }
         func count(_ n: Int?) -> ComponentJSON { .number(Double(n ?? -1)) }
+        let chats = workspace.state.chats
         var info: ComponentClient.Payload = [
             "connected": .bool(workspace.isConnected), "interrupted": .bool(workspace.connectionError != nil),
             "local": .bool(workspace.isLocalMode), "state": count(workspace.state.revision),
+            "preferences": count(workspace.state.settings.preferenceRevision),
+            "models": count(workspace.state.models.count), "requests": count(workspace.state.metrics.requests),
+            "projects": count(workspace.state.projects.count), "chats": count(chats.count),
+            "messages": count(chats.reduce(0) { $0 + $1.messages.count }),
+            "archives": count(chats.filter { $0.archivedAt != nil }.count),
             "center": count(center.client.revision), "installed": count(center.installed.count),
             "joined": count(center.installed.first?.memberNames.count ?? 0),
             "indexUnavailable": .bool(center.failure != nil),
