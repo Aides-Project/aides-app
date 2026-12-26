@@ -8,6 +8,8 @@ export function requireValid(ok) {
 export const nonce = () => randomBytes(32).toString('base64url');
 export const digest = value => createHash('sha256').update(value).digest('base64url');
 export const opaque = x => typeof x === 'string' && /^[\x21-\x7e]{1,8192}$/.test(x);
+export const hubspotResource = 'https://mcp.hubspot.com';
+const usesPKCE = id => ['feishu','lark','asana','hubspot'].includes(id);
 const lark = id => id === 'feishu' || id === 'lark';
 const atlassian = id => id === 'jira' || id === 'confluence';
 
@@ -19,6 +21,7 @@ function endpoints(id, shop) {
             'https://open.'+region+'/open-apis/authen/v2/oauth/token'];
   }
   switch (id) {
+    case 'hubspot': return [hubspotResource+'/oauth/authorize/user',hubspotResource+'/oauth/v3/token'];
     case 'shopify':
       requireValid(typeof shop === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com$/.test(shop));
       return ['https://'+shop+'/admin/oauth/authorize','https://'+shop+'/admin/oauth/access_token'];
@@ -34,7 +37,13 @@ export function authorization(row, {scopes, state, verifier}) {
   const url = new URL(endpoints(id, shop)[0]);
   const params = {client_id:client, redirect_uri:callback, state, response_type:'code', scope:scopes.join(' ')};
   if (atlassian(id)) Object.assign(params, {audience:'api.atlassian.com', prompt:'consent'});
-  if (lark(id) || id === 'asana') Object.assign(params, {code_challenge:digest(verifier), code_challenge_method:'S256'});
+  if (usesPKCE(id)) Object.assign(params, {code_challenge:digest(verifier), code_challenge_method:'S256'});
+  if (id === 'hubspot') {
+    // The custom connector's permissions are decided during installation.
+    // Desktop 'read' is a host policy, never an upstream OAuth scope.
+    params.resource = hubspotResource;
+    delete params.scope;
+  }
   if (id === 'shopify') {
     delete params.response_type;
     params.scope = scopes.join(',');
@@ -52,6 +61,7 @@ export function authorization(row, {scopes, state, verifier}) {
 
 export function checkCallback(row, query, now) {
   requireValid(!Object.hasOwn(query,'error') && opaque(query.code));
+  if (row.id === 'hubspot' && Object.hasOwn(query,'iss')) requireValid(query.iss === hubspotResource);
   if (row.id !== 'shopify') return;
   const {hmac, ...fields} = query;
   requireValid(fields.shop === row.shop && /^[0-9]{10}$/.test(fields.timestamp) &&
@@ -88,7 +98,11 @@ function checkScopes(scope, expected, delimiter = ' ') {
 
 async function postJSON(send,url,headers,body) {
   const reply = await send(url,{method:'POST',headers,body,redirect:'error',cache:'no-store',
-    credentials:'omit',signal:AbortSignal.timeout(6000)});
+    credentials:'omit',signal:AbortSignal.timeout(url.startsWith(hubspotResource+'/') ? 4500 : 6000)});
+  return responseJSON(reply);
+}
+
+async function responseJSON(reply) {
   requireValid(reply.status === 200 && !reply.redirected &&
     /^application\/json(?:\s*;\s*charset="?utf-8"?)?$/i.test(reply.headers.get('content-type')));
   const data = JSON.parse(await readBounded(reply,65536));
@@ -129,7 +143,8 @@ export async function exchange(row, grant, send) {
     params.client_id = client;
     params.client_secret = secret;
   }
-  if (!refresh && (lark(id) || id === 'asana')) params.code_verifier = verifier;
+  if (!refresh && usesPKCE(id)) params.code_verifier = verifier;
+  if (id === 'hubspot') params.resource = hubspotResource;
   if (id === 'shopify') {
     requireValid(!refresh);
     delete params.redirect_uri;
@@ -143,6 +158,7 @@ export async function exchange(row, grant, send) {
   const data = await postJSON(send,url,headers,body);
   requireValid(opaque(data.access_token) &&
     Number.isSafeInteger(data.expires_in) && data.expires_in > 0 && data.expires_in <= 86400);
+  if (id === 'hubspot') return hubspotGrant(row,grant,data,send,headers,url);
   let subject;
   if (id === 'shopify') {
     requireValid(!data.refresh_token && Number.isSafeInteger(data.associated_user?.id) && data.associated_user.id > 0);
@@ -175,4 +191,97 @@ export async function exchange(row, grant, send) {
     return {access:data.access_token,refresh:next,lifetime:data.expires_in,subject};
   }
   return {access:data.access_token,lifetime:data.expires_in,subject};
+}
+
+
+// This allowlist is deliberately narrower than the MCP server. In particular,
+// a new tool, an email body, a sensitive property or a write scope requires
+// review. The per-release set is narrower still and may not grow on refresh.
+const hubspotRead = new Set(['oauth','crm.objects.deals.read','crm.objects.contacts.read',
+  'crm.objects.owners.read','crm.schemas.deals.read','crm.schemas.contacts.read',
+  'crm.objects.tasks.read','crm.objects.meetings.read','crm.objects.calls.read',
+  'crm.objects.notes.read','crm.objects.emails.read']);
+function decimal(value) {
+  requireValid((Number.isSafeInteger(value) || typeof value === 'string') && /^[1-9][0-9]{0,18}$/.test(value));
+  return String(value);
+}
+
+// Discovery is an assertion, not a source of destinations. In particular,
+// never follow a discovered alternate host with a credential.
+export async function verifyHubspotServer(send) {
+  async function metadata(name) {
+    return responseJSON(await send(hubspotResource+'/.well-known/'+name,{
+      method:'GET',headers:{accept:'application/json'},redirect:'error',cache:'no-store',
+      credentials:'omit',signal:AbortSignal.timeout(2500)
+    }));
+  }
+  const [resource,server] = await Promise.all([
+    metadata('oauth-protected-resource'),metadata('oauth-authorization-server')
+  ]);
+  const only = (list,value) => Array.isArray(list) && list.length === 1 && list[0] === value;
+  const has = (list,value) => Array.isArray(list) && list.includes(value);
+  const empty = list => Array.isArray(list) && list.length === 0;
+  const [authorize,token] = endpoints('hubspot');
+  requireValid(resource.resource === hubspotResource && only(resource.authorization_servers,hubspotResource) &&
+    empty(resource.scopes_supported) && server.issuer === hubspotResource && empty(server.scopes_supported) &&
+    server.authorization_endpoint === authorize && server.token_endpoint === token &&
+    server.introspection_endpoint === token+'/introspect' &&
+    only(server.token_endpoint_auth_methods_supported,'client_secret_post') &&
+    only(server.introspection_endpoint_auth_methods_supported,'client_secret_post') &&
+    has(server.introspection_endpoint_token_types_supported,'access_token') &&
+    has(server.response_modes_supported,'query') && has(server.response_types_supported,'code') &&
+    has(server.grant_types_supported,'authorization_code') && has(server.grant_types_supported,'refresh_token') &&
+    only(server.code_challenge_methods_supported,'S256'));
+}
+
+export function hubspotReview(config) {
+  const {upstreamScopes,appID,scopes} = config;
+  requireValid(new URL(config.origin).hostname !== 'hubspot.com' && !new URL(config.origin).hostname.endsWith('.hubspot.com') &&
+    scopes.length === 1 && scopes[0] === 'read' &&
+    Array.isArray(upstreamScopes) && upstreamScopes.includes('crm.objects.deals.read') &&
+    upstreamScopes.length === new Set(upstreamScopes).size && upstreamScopes.every(s=>hubspotRead.has(s)));
+  return {appID:decimal(appID),upstreamScopes:Object.freeze([...upstreamScopes])};
+}
+
+function hubspotClaims(data,row,required) {
+  if (data.iss !== undefined) requireValid(data.iss === hubspotResource);
+  if (data.client_id !== undefined) requireValid(data.client_id === row.client);
+  if (data.app_id !== undefined) requireValid(decimal(data.app_id) === row.appID);
+  // Require a positive MCP audience assertion, never infer it from the
+  // destination alone or accept an unrelated REST API grant.
+  if (required) requireValid(data.aud !== undefined || data.resource !== undefined);
+  if (data.aud !== undefined) requireValid(data.aud === hubspotResource ||
+    (Array.isArray(data.aud) && data.aud.length === 1 && data.aud[0] === hubspotResource));
+  if (data.resource !== undefined) requireValid(data.resource === hubspotResource);
+  if (required || data.scopes !== undefined) {
+    requireValid(Array.isArray(data.scopes) && data.scopes.length === row.upstreamScopes.length &&
+      row.upstreamScopes.every(scope=>data.scopes.includes(scope)));
+  }
+  if (data.scope !== undefined) checkScopes(data.scope,row.upstreamScopes);
+}
+
+async function hubspotGrant(row,grant,data,send,headers,url) {
+  requireValid(/^bearer$/i.test(data.token_type) && opaque(data.refresh_token) &&
+    data.refresh_token !== data.access_token && data.access_token !== grant.refresh);
+  hubspotClaims(data,row,false);
+  const body = new URLSearchParams({client_id:row.client,client_secret:row.secret,
+    token_type_hint:'access_token',access_token:data.access_token}).toString();
+  const info = await postJSON(send,url+'/introspect',headers,body);
+  requireValid(info.active === true && info.token === data.access_token &&
+    info.client_id === row.client && decimal(info.app_id) === row.appID &&
+    info.token_use === 'access_token' && /^bearer$/i.test(info.token_type) &&
+    Number.isSafeInteger(info.expires_in) && info.expires_in > 0 && info.expires_in <= 86400);
+  hubspotClaims(info,row,true);
+  const portal = decimal(info.hub_id), user = decimal(info.user_id);
+  if (data.hub_id !== undefined) requireValid(decimal(data.hub_id) === portal);
+  if (data.user_id !== undefined) requireValid(decimal(data.user_id) === user);
+  if (info.signed_access_token !== undefined) {
+    // The introspection endpoint is authoritative. Do not parse bearer tokens
+    // or try to verify proprietary signatures locally.
+    const signed = info.signed_access_token;
+    requireValid(signed?.isUserLevel === true && decimal(signed.hubId) === portal &&
+      decimal(signed.userId) === user && decimal(signed.appId) === row.appID);
+  }
+  return {access:data.access_token,refresh:data.refresh_token,subject:portal+':'+user,
+    lifetime:Math.min(data.expires_in,info.expires_in)};
 }

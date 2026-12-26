@@ -1,6 +1,6 @@
 // Single-process Fetch handler for a separately reviewed HTTPS service.
 // No listener, defaults, package loader, user-defined destinations or disk vault.
-import {authorization, checkCallback, digest, exchange, withdraw, nonce, opaque, readBounded, requireValid} from './products.mjs';
+import {authorization, checkCallback, digest, exchange, withdraw, hubspotResource, hubspotReview, verifyHubspotServer, nonce, opaque, readBounded, requireValid} from './products.mjs';
 
 const common = {'cache-control':'no-store','referrer-policy':'no-referrer',
   'content-security-policy':"default-src 'none'; frame-ancestors 'none'",'x-content-type-options':'nosniff'};
@@ -38,7 +38,7 @@ export function createRelay(config, {permits, send=fetch}) {
     Number.isSafeInteger(expires) && expires > now() && opaque(client) && opaque(secret) &&
     typeof clientID === 'string' && /^[\w-]{8,128}$/.test(clientID) && client !== clientID && client !== secret && secret !== clientID &&
     /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/.test(origin) && new URL(origin).origin === origin &&
-    ['asana','jira','confluence','feishu','lark','polar','miro','shopify'].includes(id) &&
+    ['asana','jira','confluence','feishu','lark','polar','miro','shopify','hubspot'].includes(id) &&
     scopes.length > 0 && scopes.length <= 64 && new Set(scopes).size === scopes.length &&
     scopes.every(s => typeof s === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(s)));
   if (id === 'shopify') {
@@ -47,7 +47,9 @@ export function createRelay(config, {permits, send=fetch}) {
   }
   if (id === 'polar') requireValid(scopes.every(s => ['sleep:read','training_sessions:read'].includes(s)));
   const issuer = [origin,'oauth','v1',environment,id,review].join('/');
-  const row = Object.freeze({...config,scopes:Object.freeze([...scopes]),callback:issuer+'/callback'});
+  const mcp = id === 'hubspot';
+  const extra = mcp ? hubspotReview(config) : {};
+  const row = Object.freeze({...config,...extra,scopes:Object.freeze([...scopes]),callback:issuer+'/callback'});
   const mandatory = ['jira','confluence'].includes(id) ? ['read:me','offline_access'] :
     ['lark','feishu'].includes(id) ? ['offline_access'] : [];
   const tickets = new Map();
@@ -72,12 +74,17 @@ export function createRelay(config, {permits, send=fetch}) {
     tickets.delete(index); // atomic in this isolate, including across awaits
     return saved;
   }
-  async function admit(principal,selected) {
+  function grantFields(input,names) {
+    if (mcp) requireValid(input.resource === hubspotResource);
+    exact(input,mcp ? [...names,'resource'] : names);
+  }
+  async function admit(principal,selected,subject) {
+    const context = mcp ? {resource:hubspotResource,subject,upstreamScopes:row.upstreamScopes} : {};
     requireValid(!closed && opaque(principal) && expires > now() &&
-      await permits({principal,issuer,clientID,scopes:[...selected]}) === true && !closed && expires > now());
+      await permits({...context,principal,issuer,clientID,scopes:[...selected]}) === true && !closed && expires > now());
   }
   async function authorize(query,principal) {
-    exact(query,['client_id','response_type','redirect_uri','state','scope','code_challenge','code_challenge_method']);
+    grantFields(query,['client_id','response_type','redirect_uri','state','scope','code_challenge','code_challenge_method']);
     const selected = query.scope.split(' ');
     requireValid(query.client_id === clientID && query.response_type === 'code' &&
       loopback(query.redirect_uri,id) && isPKCE(query.state) && isNonce(query.code_challenge) &&
@@ -85,6 +92,7 @@ export function createRelay(config, {permits, send=fetch}) {
       selected.every(s => row.scopes.includes(s)) && mandatory.every(s => selected.includes(s)) &&
       selected.some(s => !mandatory.includes(s)));
     await admit(principal,selected);
+    if (mcp) await verifyHubspotServer(send);
     const browser = nonce(), verifier = nonce();
     const state = put('state',{principal,scopes:selected,browser:digest(browser),verifier,query},300);
     return redirect(authorization(row,{scopes:selected,state,verifier}),
@@ -113,27 +121,31 @@ export function createRelay(config, {permits, send=fetch}) {
   async function token(input) {
     let grant;
     if (input.grant_type === 'authorization_code') {
-      exact(input,['grant_type','client_id','code','redirect_uri','code_verifier']);
+      grantFields(input,['grant_type','client_id','code','redirect_uri','code_verifier']);
       grant = consume(input.code,'code');
       requireValid(grant.redirect === input.redirect_uri && isPKCE(input.code_verifier) &&
         grant.challenge === digest(input.code_verifier));
     } else {
-      exact(input,['grant_type','client_id','refresh_token']);
+      grantFields(input,['grant_type','client_id','refresh_token']);
       requireValid(input.grant_type === 'refresh_token' && id !== 'shopify');
       grant = consume(input.refresh_token,'refresh');
     }
     const {principal,scopes} = grant;
-    await admit(principal,scopes);
+    await admit(principal,scopes,grant.subject);
+    if (mcp) {
+      await verifyHubspotServer(send);
+      await admit(principal,scopes,grant.subject);
+    }
     const start = now();
     const result = await exchange(row,grant,send);
-    await admit(principal,scopes);
     requireValid(!grant.subject || grant.subject === result.subject);
+    await admit(principal,scopes,result.subject);
     const lifetime = Math.min(expires,start+result.lifetime)-now();
     requireValid(lifetime > 0);
     let refresh;
     if (result.refresh) refresh = put('refresh',{principal,scopes,refresh:result.refresh,subject:result.subject,
       revokeAccess:id === 'miro' ? result.access : undefined},86400*30);
-    return json({iss:issuer,aud:clientID,token_type:'Bearer',access_token:result.access,
+    return json({iss:issuer,aud:mcp ? hubspotResource : clientID,token_type:'Bearer',access_token:result.access,
       refresh_token:refresh,expires_in:lifetime,scope:scopes.join(' '),sub:result.subject});
   }
   return {
