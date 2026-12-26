@@ -20,7 +20,7 @@ struct AsanaScope: Sendable {
                 inputs:fields.union(["resource"]),uses:[.display])
         }
         return [
-            route("tasks",["period","member","through","section","zone","page"]),
+            route("tasks",["period","member","through","section","zone","page","also"]),
             route("sections",[]), route("detail",["id"]), route("subtasks",["id"]), route("comments",["id"]),
             route("create",["projectVersion","title"],"create"),
             route("comment",observed.union(["message"]),"create"),
@@ -31,14 +31,15 @@ struct AsanaScope: Sendable {
         ]
     }()
 
-    let resource: String
+    private(set) var resource: String
     let workspace: String
-    let project: String
+    private(set) var project: String
+    private(set) var additional: [String]
     let subject: String
     let binding: String
     let operation: String
     let widget: Bool
-    let input: CJ
+    private(set) var input: CJ
 
     static func gid(_ raw: String?) throws -> String {
         guard let raw, raw.wholeMatch(of:/[1-9][0-9]{0,23}/) != nil else { throw ComponentAdapterError.invalid }
@@ -62,6 +63,21 @@ struct AsanaScope: Sendable {
         self.resource = resource
         workspace = try Self.gid(parts[1])
         project = try Self.gid(parts[2])
+        let also = input["also"]?.text ?? ""
+        if also.isEmpty {
+            additional = []
+        } else {
+            let projects = also.components(separatedBy:",")
+            guard operation == "tasks", (input["section"]?.text ?? "").isEmpty,
+                  projects.count <= 2, Set(projects).count == projects.count,
+                  !projects.contains(project) else { throw ComponentAdapterError.denied }
+            additional = try projects.map { "asana." + parts[1] + "." + (try Self.gid($0)) }
+            let selected = [resource] + additional
+            guard let permitted = settings["resources"]?.strings,
+                  Set(selected).isSubset(of:permitted),
+                  try DataPurposeConsent(settings).ceiling(for:selected).contains(.display)
+            else { throw ComponentAdapterError.denied }
+        }
         self.subject = try Self.gid(subject)
         self.operation = operation
         self.binding = binding
@@ -78,6 +94,18 @@ struct AsanaScope: Sendable {
                 throw ComponentAdapterError.invalid
             }
         }
+    }
+
+    /// This child scope exists only for validating a single project response.
+    /// It cannot be turned into a write route or escape the parent's grants.
+    func selecting(_ other: String) throws -> Self {
+        guard operation == "tasks", additional.contains(other) else { throw ComponentAdapterError.denied }
+        var result = self
+        result.resource = other
+        result.project = try Self.gid(other.components(separatedBy:".").last)
+        result.additional = []
+        result.input = .object(["resource":.string(other)])
+        return result
     }
 
     func version(_ value: CJ) throws -> String {

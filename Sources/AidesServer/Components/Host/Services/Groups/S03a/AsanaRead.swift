@@ -38,11 +38,11 @@ struct AsanaAPI: Sendable {
 
     /// Offsets remain in this host invocation. Rebuild only the original path
     /// and query, even if next_page also contains a URL or relative path.
-    func list(_ path: [String], _ fields: String) async throws -> (rows:[CJ], partial:Bool) {
+    func list(_ path: [String], _ fields: String, limit: Int = 10) async throws -> (rows:[CJ], partial:Bool) {
         var pages = try ServicePagination(initial:ServiceEndpoint(official:AsanaScope.base).url(segments:path),
-                                          maxPages:11)
+                                          maxPages:limit + 1)
         var rows = [CJ](), byID = [String:CJ](), cursor: String?
-        for _ in 0..<10 {
+        for _ in 0..<limit {
             try Task.checkCancellation()
             var query = [URLQueryItem(name:"limit",value:"50"),.init(name:"opt_fields",value:fields)]
             if let cursor { query.append(.init(name:"offset",value:cursor)) }
@@ -75,7 +75,7 @@ struct AsanaAPI: Sendable {
             "resource":.string(scope.resource),"project":info["name"] ?? .string(""),
             "asOf":.string(now.ISO8601Format()),"items":.array(rows),"next":.string(next)
         ]
-        if !scope.widget { output["projectVersion"] = .string(try scope.version(info)) }
+        if !scope.widget && scope.additional.isEmpty { output["projectVersion"] = .string(try scope.version(info)) }
         if verified { output["verified"] = .bool(true) }
         if let (done,total,incomplete) = progress, !scope.widget {
             output["completed"] = .int(done)
@@ -99,10 +99,10 @@ struct AsanaAPI: Sendable {
             guard let end = calendar.date(byAdding:.day,value:7,to:now) else { throw ComponentAdapterError.invalid }
             through = AsanaDate.day(end,zone:zone)
         }
-        let scan = try await list(["projects",project,"tasks"],AsanaTask.fields)
+        let scan = try await board(info)
         var matches = [(date:String, id:String, row:CJ)](), completed = 0
-        for entry in scan.rows {
-            let task = try AsanaTask(entry,scope:scope)
+        for (task,name,resource) in scan.rows {
+            let entry = task.raw
             if task.completed { completed += 1 }
             if period != "all" && task.completed { continue }
             let assignee = entry["assignee"]?["gid"]?.text
@@ -112,14 +112,45 @@ struct AsanaAPI: Sendable {
             let due = task.row["due"]?.text ?? ""
             let date = AsanaDate.instant(due).map { AsanaDate.day($0,zone:zone) } ?? due
             if !through.isEmpty && (date.isEmpty || date > through) { continue }
-            matches.append((date.isEmpty ? "9999-12-31" : date,task.id,.object(task.row)))
+            var row = task.row
+            row["projectResource"] = .string(resource)
+            row["projectName"] = .string(name)
+            matches.append((date.isEmpty ? "9999-12-31" : date,task.id,.object(row)))
         }
         if period != "all" { matches.sort { ($0.date,$0.id) < ($1.date,$1.id) } }
         let size = scope.widget ? 6 : 50
         let more = matches.count > page * size
         let rows = matches.dropFirst((page - 1) * size).prefix(size).map(\.row)
-        return try result(rows,info:info,partial:scan.partial || more,next:more && !scope.widget ? String(page + 1) : "",
+        return try result(rows,info:scan.info,partial:scan.partial || more,next:more && !scope.widget ? String(page + 1) : "",
                           progress:(completed,scan.rows.count,scan.partial))
+    }
+
+    /// The first selected project owns the displayed row and task version.
+    /// Conflicting snapshots of a shared task require a fresh read.
+    private func board(_ primary: CJ) async throws -> (rows:[(AsanaTask,String,String)],info:CJ,partial:Bool) {
+        var seen = [String:AsanaTask](), ordered = [(AsanaTask,String,String)]()
+        let projects = try [scope] + scope.additional.map { try scope.selecting($0) }
+        var names = [String](), partial = false
+        for selected in projects {
+            let source = AsanaAPI(scope:selected,now:now,send:send)
+            let info = selected.resource == scope.resource ? primary : try await source.projectInfo()
+            let name = try info.field("name")
+            names.append(name)
+            let page = try await list(["projects",selected.project,"tasks"],AsanaTask.fields,
+                                      limit:10 / projects.count)
+            partial = partial || page.partial
+            for item in page.rows {
+                let task = try AsanaTask(item,scope:selected)
+                if let previous = seen[task.id] {
+                    guard previous.raw == task.raw else { throw ComponentAdapterError.conflict }
+                } else {
+                    seen[task.id] = task
+                    ordered.append((task,name,selected.resource))
+                }
+            }
+        }
+        let info: CJ = projects.count == 1 ? primary : .object(["name":.string(names.joined(separator:" · "))])
+        return (ordered,info,partial)
     }
 
     func read() async throws -> CJ {

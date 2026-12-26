@@ -112,3 +112,50 @@ struct GroupS03aReadTests {
         }
     }
 }
+
+extension GroupS03aReadTests {
+    private func combined(_ also: String, allowed: Bool = true) throws -> AsanaScope {
+        let second = "asana.11.23"
+        let purposes: CJ = .object([F.resource:.array([.string("display")]),
+            second:.array(allowed ? [.string("display")] : [])])
+        return try AsanaScope("tasks",input:.object(["resource":.string(F.resource),"also":.string(also)]),
+            selector:F.resource,settings:.object(["resources":.array([.string(F.resource),.string(second)]),
+                                                 "resourcePurposes":purposes]),
+            caller:"view",scopes:AsanaScope.reading,subject:"42",binding:"first")
+    }
+
+    @Test func explicitMultiProjectDeduplication() async throws {
+        for also in ["22","23,23","24","23,24,25","asana.12.23"] {
+            #expect(throws:ComponentAdapterError.self) { try combined(also) }
+        }
+        #expect(throws:ComponentAdapterError.denied) { try combined("23",allowed:false) }
+        #expect(throws:ComponentAdapterError.denied) {
+            try F.scope("complete",["id":"55","also":"23","version":String(repeating:"d",count:64),"previous":"Release"])
+        }
+        let selected = try combined("23")
+        let api = AsanaAPI(scope:selected,now:F.now) { command,path,_ in
+            guard case .get = command else { throw ComponentAdapterError.denied }
+            switch path {
+            case ["users","me"]: return .object(["data":F.identity])
+            case ["projects","22"]: return .object(["data":F.info])
+            case ["projects","23"]:
+                var info = F.info.objectValue ?? [:]
+                info["gid"] = .string("23")
+                info["name"] = .string("Beta")
+                return .object(["data":.object(info)])
+            case ["projects","22","tasks"]: return F.page([F.task()])
+            case ["projects","23","tasks"]:
+                return F.page([F.task(),F.task("56",["completed":.bool(true),
+                                                      "memberships":.array([F.membership("23","34")])])])
+            default: throw ComponentAdapterError.invalid
+            }
+        }
+        let value = try await api.read()
+        let rows = try #require(value["items"]?.list)
+        #expect(rows.count == 2 && value["total"] == .int(2) && value["completed"] == .int(1))
+        #expect(value["projectVersion"] == nil)
+        #expect(rows.first?["id"] == .string("55") && rows.first?["projectResource"] == .string(F.resource))
+        #expect(rows.last?["id"] == .string("56") && rows.last?["projectResource"] == .string("asana.11.23"))
+        #expect(rows.last?["projectName"] == .string("Beta"))
+    }
+}

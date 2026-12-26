@@ -67,8 +67,20 @@ enum GroupS03a: ServiceAdapter {
         let scope = try AsanaScope(route.operation,input:request.input,selector:request.selector,
             settings:request.settings,caller:request.caller,scopes:account.scopes,
             subject:account.subject,binding:binding)
+        // HostRequest pins the primary selection and binding. Check every
+        // extra resource against the live installed operation and account too.
+        @Sendable func checkAdditional() async throws {
+            guard !scope.additional.isEmpty else { return }
+            let state = await request.store.snapshot()
+            for resource in scope.additional {
+                let grant = try DataPurposePolicy.grant(for:request.operation,binding:request.binding,
+                                                         state:state,resource:resource)
+                try route.requirePurposes(grant)
+            }
+        }
         let gate = AsanaGate.shared
         let api = AsanaAPI(scope:scope,now:.now) { command,path,query in
+            try await checkAdditional()
             try await gate.check(account.generation)
             let response = try await session.send(command,path:path,query:query,limit:1 << 20)
             if [400,401,403,404,422,429].contains(response.status) {
@@ -84,7 +96,11 @@ enum GroupS03a: ServiceAdapter {
             }
         }
         do {
-            if route.action == "read" { return try await api.read() }
+            if route.action == "read" {
+                let value = try await api.read()
+                try await checkAdditional()
+                return value
+            }
             return try await gate.write(api)
         } catch let retry as AsanaRetry {
             guard route.action == "read" else { throw ComponentAdapterError.unavailable }
