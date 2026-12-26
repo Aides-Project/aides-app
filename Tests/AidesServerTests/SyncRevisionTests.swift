@@ -55,6 +55,24 @@ struct SyncRevisionTests {
         #expect(sync.committed?.revisions == nil)
     }
 
+    @Test func longRunningDeletionHistoryCompactsOnlyThroughACompleteRescan() throws {
+        var sync = SyncCheckpoint(lock:"grant",queryVersion:"v1",mode:.delta,selector:nil)
+        try sync.accept(.page([.versioned("live", .int(1), revision:1)], next:nil, baseline:"1"))
+        try sync.publish()
+        for page in 0..<2 {
+            let changes = (0..<2048).map { SyncChange.versioned("d-\(page)-\($0)", nil, revision:2) }
+            try sync.accept(.page(changes, next:"next-\(page)", baseline:nil))
+        }
+        #expect(sync.cursor == ServiceSyncCursor(baseline:nil, next:nil))
+        #expect(sync.draft?.rebuilding == true)
+        #expect(sync.committed?.rows == ["live":.int(1)])
+        #expect(throws: ComponentAdapterError.invalid) { try sync.publish() }
+        try sync.accept(.page([.versioned("new", .int(3), revision:3)],next:nil,baseline:"3"))
+        try sync.publish()
+        #expect(sync.committed?.revisions == ["new":3])
+        #expect(sync.committed?.rows == ["new":.int(3)])
+    }
+
     @Test func selectorsAreOpaqueEvenWhenUnicodeEquivalent() {
         #expect(SyncCheckpoint.sameSelector(nil, nil))
         #expect(SyncCheckpoint.sameSelector("exact", "exact"))
