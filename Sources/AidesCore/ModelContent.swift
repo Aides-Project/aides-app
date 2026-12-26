@@ -1,0 +1,85 @@
+import CryptoKit
+import Foundation
+
+/// Classification is local and monotonic. Shortening or paraphrasing a source
+/// must never lower its inherited classification.
+public enum ModelContent {
+    public enum Level: Int, Comparable, Sendable {
+        case ordinary, sensitive, localOnly, credential
+        public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
+    private static let credentials = expression([
+        #"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"#,
+        #"(?<![a-z0-9_])(?:sk-(?:proj-|ant-)?|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{16,}"#,
+        #"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"#,
+        #"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}"#,
+        #"\bhttp://127\.0\.0\.1:[0-9]{1,5}/oauth/[a-z0-9_-]+\?(?:[^\s#]*&)?(?:code|state)=[^\s&]+"#,
+        #"(?:https?|imaps?)://[^\s/]+:[^\s/]+@"#,
+        #"\b(?:authorization[\s"']*:\s*(?:bearer|basic)|bearer)\s+[^\s",]{4,}"#,
+        #"(?:password|passwd|passcode|(?:access|refresh|id)?[_ -]?token|api[_ -]?key|(?:client[_ -]?)?secret|code[_ -]?verifier|(?:user|device)[_ -]?code|private[_ -]?key|otp|verification code|one[- ]time code|密码|口令|私钥|密钥|令牌|验证码|动态码)["']?\s*(?:[:=]|\bis\b|是|为)\s*["']?[^\s"']+"#,
+        #"(?:otp|verification code|security code|one[- ]time (?:code|password)|验证码|校验码|动态码)\s*\d{4,10}"#,
+        #"\d{4,10}\s*(?:is your (?:verification code|otp|security code)|是您的验证码)"#
+    ])
+    private static let sensitive = expression([
+        #"(?<!\d)\d{6}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:[0-2]\d|3[01])\d{3}[\dX](?!\d)"#,
+        #"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"#,
+        #"(?:身份证|证件|护照|社保|银行卡|信用卡)(?:件)?(?:号(?:码)?|号码)?[\s:="']*(?:是|为)?\s*[a-z0-9-]{4,}"#,
+        #"(?:passport|national[ _-]?id|identity[ _-]?card|ssn|social security|credit card|card number)(?:[ _-]?(?:number|no\.?))?[\s:="']+(?:is\s+)?[a-z0-9-]*\d{3,}"#,
+        #"(?:病历|病史|病情|医嘱|诊断|确诊|处方明细|检查报告|化验结果|住院记录|medical[ _-]?(?:record|history)|diagnos(?:is|ed)|patient[ _-]?(?:record|history)|prescription details)"#
+    ])
+
+    private static func expression(_ patterns: [String]) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: patterns.joined(separator: "|"), options: .caseInsensitive)
+    }
+
+    public static func classify(_ text: String, field: String? = nil, inherited: Level = .ordinary) -> Level {
+        if inherited == .credential { return .credential }
+        var level = inherited
+        if let field {
+            let key = field.precomposedStringWithCompatibilityMapping.lowercased().filter { $0.isLetter || $0.isNumber }
+            switch key {
+            case "password", "passwd", "passcode", "secret", "clientsecret", "token", "accesstoken",
+                 "refreshtoken", "idtoken", "apikey", "privatekey", "otp", "verificationcode",
+                 "authorization", "cookie", "密码", "私钥", "验证码", "令牌", "密钥": return .credential
+            case "ssn", "passport", "passportnumber", "idcard", "idnumber", "nationalid", "diagnosis",
+                 "medicalrecord", "patienthistory", "creditcard", "cardnumber", "病历", "身份证号", "证件号", "护照号":
+                level = max(level, .sensitive)
+            default: break
+            }
+        }
+        let normalized = text.precomposedStringWithCompatibilityMapping
+            .replacingOccurrences(of: #"[\p{Cf}\\]"#, with: "", options: .regularExpression)
+        let range = NSRange(location: 0, length: normalized.utf16.count)
+        if credentials.firstMatch(in: normalized, range: range) != nil { return .credential }
+        if level == .ordinary, sensitive.firstMatch(in: normalized, range: range) != nil { return .sensitive }
+        return level
+    }
+}
+
+/// Approval for the user's own message only. Never grants lookup, history,
+/// automatic titles or permission to export any referenced source.
+public struct SensitiveReplyConsent: Codable, Sendable, Equatable {
+    public let id: UUID
+    public let route: ChatModelRoute
+    public let chatID: UUID
+    private let digest: Data
+    private let issued: Date
+
+    public init(text: String, chatID: UUID, route: ChatModelRoute, now: Date = .now) {
+        id = UUID()
+        self.chatID = chatID
+        self.route = route
+        digest = Data(SHA256.hash(data: Data(text.utf8)))
+        issued = now
+    }
+
+    public func matches(text: String, chatID: UUID, route: ChatModelRoute) -> Bool {
+        self.chatID == chatID && self.route == route && !route.kind.isLocal &&
+            digest == Data(SHA256.hash(data: Data(text.utf8)))
+    }
+
+    public func current(at now: Date = .now) -> Bool {
+        (-30...300).contains(now.timeIntervalSince(issued))
+    }
+}
