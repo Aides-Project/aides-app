@@ -12,6 +12,7 @@ struct ComponentDataPurposeSelection {
     let operations: [ComponentJSON]
     private let limits: [String: Set<Use>]
     let resources: [String]
+    let canScopeResources: Bool
     let selected: Set<Use>
     private let rules: [String: Set<Use>]?
 
@@ -25,9 +26,17 @@ struct ComponentDataPurposeSelection {
         operations = managed.filter { enabled.contains($0.fieldID) }
         limits = declarations.mapValues(Self.decode)
         selected = draft["dataPurposes"].map(Self.decode) ?? [.display]
-        resources = Self.roots(draft).sorted()
+        let roots = Self.roots(draft)
+        let names = roots.map { String(decoding: $0, as: UTF8.self) }
+        // A Swift dictionary cannot safely represent canonically equivalent
+        // byte-distinct identifiers. Do not offer a lossy scope editor.
+        canScopeResources = roots.count <= 1024 && Set(names).count == roots.count && names.allSatisfy {
+            $0.utf8.count <= 512 && !$0.contains(where: { $0.isNewline || $0 == "\0" })
+        }
+        resources = canScopeResources ? names.sorted() : []
         if let stored = draft["resourcePurposes"], stored != .null {
-            rules = (stored.objectValue ?? [:]).mapValues(Self.decode)
+            let matching = (stored.objectValue ?? [:]).filter { roots.contains(Array($0.key.utf8)) }
+            rules = matching.mapValues(Self.decode)
         } else {
             rules = nil
         }
@@ -37,10 +46,10 @@ struct ComponentDataPurposeSelection {
         value["dataPurposes"] != nil || value["resourcePurposes"] != nil
     }
 
-    private static func roots(_ value: ComponentJSON) -> Set<String> {
+    private static func roots(_ value: ComponentJSON) -> Set<[UInt8]> {
         Set(value.strings("resources").map {
             $0.trimmingCharacters(in: .whitespacesAndNewlines)
-        }.filter { !$0.isEmpty })
+        }.filter { !$0.isEmpty }.map { Array($0.utf8) })
     }
 
     private static func decode(_ value: ComponentJSON) -> Set<Use> {
@@ -58,7 +67,7 @@ struct ComponentDataPurposeSelection {
     static func restrictAfterChange(from old: ComponentJSON, to new: ComponentJSON) -> ComponentJSON {
         guard old.text("kind") == "connector", configured(old) else { return new }
         let changed = old["connection"] != new["connection"]
-        let roots = roots(new)
+        let roots = Self.roots(new)
         let expanded = changed || !roots.isSubset(of: Self.roots(old)) ||
             !Set(new.strings("operations")).isSubset(of: old.strings("operations"))
         var result = new
@@ -68,7 +77,7 @@ struct ComponentDataPurposeSelection {
                 .updating("eligible", .bool(false))
         }
         if let saved = old["resourcePurposes"]?.objectValue, expanded || roots != Self.roots(old) {
-            let retained = saved.filter { !changed && roots.contains($0.key) }
+            let retained = saved.filter { !changed && roots.contains(Array($0.key.utf8)) }
             result = result.updating("resourcePurposes", .object(expanded ?
                 retained.mapValues { encode(decode($0).intersection([.display])) } : retained))
         }
@@ -85,7 +94,7 @@ struct ComponentDataPurposeSelection {
     }
 
     func choices(for resource: String) -> Set<Use> {
-        guard resources.contains(resource) else { return [] }
+        guard resources.contains(where: { $0.utf8.elementsEqual(resource.utf8) }) else { return [] }
         guard let rules else { return selected }
         return selected.intersection(rules[resource] ?? [])
     }
@@ -102,7 +111,7 @@ struct ComponentDataPurposeSelection {
     func setting(_ use: Use, enabled: Bool, resource: String? = nil) -> ComponentJSON {
         guard !enabled || available.contains(use) else { return draft }
         if let resource {
-            guard var rules, resources.contains(resource), !enabled || selected.contains(use) else { return draft }
+            guard var rules, resources.contains(where: { $0.utf8.elementsEqual(resource.utf8) }), !enabled || selected.contains(use) else { return draft }
             var choices = self.choices(for: resource)
             if enabled { choices.insert(use) } else { choices.remove(use) }
             rules[resource] = choices
