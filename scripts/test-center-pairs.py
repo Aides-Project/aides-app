@@ -49,8 +49,17 @@ class Link(http.server.BaseHTTPRequestHandler):
 
     def forward(self):
         assert self.path.startswith("/api/v1/")
-        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(length)
+        if len(body) != length:
+            # SwiftUI may cancel a stale read while it is still uploading.
+            # Never forward a partial request.
+            self.close_connection = True
+            return
         op = json.loads(body) if self.path == "/api/v1/components/manage" else {}
+        if op.get("action") == "updates" and op.get("fresh"):
+            self.server.checking.set()
+            self.server.release.wait(timeout=15)
         if self.server.offline or op.get("action") in ("index", "center") or (
                 op.get("action") == "updates" and not op.get("cachedOnly")):
             self.send_error(503)
@@ -58,6 +67,9 @@ class Link(http.server.BaseHTTPRequestHandler):
         conn = http.client.HTTPConnection("127.0.0.1", self.server.upstream, timeout=40)
         try:
             headers = {key: self.headers[key] for key in ("Accept", "Content-Type", "Authorization") if key in self.headers}
+            presentation = "X-Aides-Message-Presentation"
+            if self.server.presentation and presentation in self.headers:
+                headers[presentation] = self.headers[presentation]
             conn.request(self.command, self.path, body, headers)
             response = conn.getresponse()
             data = response.read()
@@ -71,7 +83,11 @@ class Link(http.server.BaseHTTPRequestHandler):
                     self.server.page_revision = json.loads(data)["data"]["revision"]
             self.send_response(response.status)
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Content-Type", "application/json")
+            for key in ("Content-Type", "X-Aides-Artifact", presentation):
+                if key == presentation and not self.server.presentation:
+                    continue
+                if response.getheader(key):
+                    self.send_header(key, response.getheader(key))
             self.end_headers()
             self.wfile.write(data)
         except (OSError, http.client.HTTPException):
@@ -79,15 +95,18 @@ class Link(http.server.BaseHTTPRequestHandler):
         finally:
             conn.close()
 
-    do_POST = do_GET = do_DELETE = forward
+    do_POST = do_GET = do_DELETE = do_PUT = do_PATCH = forward
 
 
 @contextmanager
-def desktop(root, server, name):
+def desktop(root, server, name, presentation=True):
     folder = root / name
     folder.mkdir()
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Link) as link:
         link.upstream, link.offline, link.changes, link.page_revision = server.port, False, 0, None
+        link.presentation = presentation
+        link.checking, link.release = threading.Event(), threading.Event()
+        link.release.set()
         link.socket = fixture["make_tls"](folder).wrap_socket(link.socket, server_side=True)
         thread = threading.Thread(target=link.serve_forever, daemon=True)
         thread.start()
