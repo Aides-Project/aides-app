@@ -104,6 +104,15 @@ struct RetirementReceipt: Codable, Sendable {
     struct Outcome: Codable, Sendable {
         let connection: UUID
         var provider: String
+        // Old receipts and unrelated providers omit this flag. It must
+        // survive removal of both the connection and the account.
+        var nextcloud: Bool?
+
+        var projection: CJ {
+            var fields: [String:CJ] = ["connection":.id(connection), "provider":.string(provider)]
+            if nextcloud == true { fields["nextcloud"] = .bool(true) }
+            return .object(fields)
+        }
     }
 
     /// These are immutable file identifiers, never paths or credentials.
@@ -122,9 +131,7 @@ struct RetirementReceipt: Codable, Sendable {
 
     var projection: CJ {
         .object(["id":.id(id), "local":.string(removing ? "removed" : "disconnected"),
-                 "cleanupPending":.bool(!pending.isEmpty), "results":.array(results.map {
-                     .object(["connection":.id($0.connection), "provider":.string($0.provider)])
-                 })])
+                 "cleanupPending":.bool(!pending.isEmpty), "results":.array(results.map(\.projection))])
     }
 
     static func decode(_ row: CJ, id: UUID) throws -> Self {

@@ -145,6 +145,11 @@ extension OperationGateway {
                     .object(["id":.string($0), "name":.string($0), "writable":.bool(false)])
                 }
             } else {
+                let dav = try DAVScope(profile:scope.source.id, uid:account.subject)
+                let cards = dav.profile == "carddav"
+                guard account.scopes.contains(cards ? "card.read" : "cal.read") else {
+                    throw ComponentAdapterError.denied
+                }
                 let rows = try await login.collections(in:site, profile:scope.source.id, transport:transport, check:check)
                 items = try rows.map { row in
                     try row.requireReadable()
@@ -152,8 +157,11 @@ extension OperationGateway {
                         (try? HostAccount.validate($0, limit:512)) != nil ? $0 : nil
                     } ?? row.name
                     try HostAccount.validate(row.name, limit:512)
+                    // A server may advertise write privileges on a system
+                    // address book. Reuse the mutation policy without any I/O.
+                    let permitted = !cards || (try? dav.checkWritable(row.path + ["probe.vcf"])) != nil
                     return .object(["id":.string(row.name), "name":.string(label),
-                                    "writable":.bool(row.canCreate || row.canUpdate)])
+                                    "writable":.bool(permitted && (row.canCreate || row.canUpdate))])
                 }
             }
             try await check()

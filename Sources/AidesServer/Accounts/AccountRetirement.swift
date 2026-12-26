@@ -123,6 +123,7 @@ extension ServerState {
         try purgeAccountContent(ids, removing:scope.removing)
         for key in plan.ids {
             var status = "notRequested"
+            var nextcloud: Bool?
             if let row = components.connections[key] {
                 let generation = row["generation"]?.uuid ?? row["httpGeneration"]?.uuid
                 if generation == nil {
@@ -132,6 +133,7 @@ extension ServerState {
                 receipt.pending.append(.init(generation:generation ?? key, legacy:generation == nil))
                 if row["method"] == .string("oauth") || (try? HostAccount.decode(row).isNextcloud) == true {
                     let account = try HostAccount.decode(row)
+                    if account.isNextcloud { nextcloud = true }
                     // Even a user-approved local disconnect must not send
                     // credentials from an unverified vault to a provider.
                     let prior = (try? account.validateOwner(in:self)) != nil ? try? vault.read(account) : nil
@@ -140,7 +142,7 @@ extension ServerState {
                 } else { status = "manual" }
                 retireAccount(key)
             }
-            receipt.results.append(.init(connection:key, provider:status))
+            receipt.results.append(.init(connection:key, provider:status, nextcloud:nextcloud))
             if scope.removing {
                 accounts.links[key] = nil
             } else if accounts.links[key]?.status != .disconnected {
