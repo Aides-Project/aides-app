@@ -47,7 +47,7 @@ remain unavailable in Settings.
    introspection and withdrawal destinations. Use native fetch with verified
    TLS and no redirect following. The injected send hook exists for testing.
    Do not deploy the loopback test transport.
-6. Add the matching public metadata to the source-reviewed
+6. For desktop OAuth products, add the matching public metadata to the source-reviewed
    [catalog](../../Sources/AidesCore/ReviewedRelay.swift). Specify the official
    repository ID, fixed local-to-remote scope map, checks and expiry. Pin
    Shopify's exact HTTPS shop endpoint. Rebuild the signed application and
@@ -88,6 +88,46 @@ Local deletion and token expiry alone provide no upstream confirmation.
 | [Miro](https://developers.miro.com/docs/getting-started-with-oauth) | Enable expiring user tokens. The complete registered scope set must match the user selection. Verify team and user IDs. [Revoke](https://developers.miro.com/reference/revoke-token-v2) with the corresponding current access token. |
 | [Polar](https://www.polar.com/polar-api-v4/) | Grant sleep and training separately. Use an unrelated opaque subject per consent chain. Never link separate logins from jti or personal details. No profile request. |
 | [Shopify](https://shopify.dev/docs/apps/build/authentication-authorization/access-tokens/authorization-code-grant) | Check exact shop, signed callback and timestamp. Require per-user online tokens and matching user and app scopes. No refresh, offline access, write or historical order scope. Reconnect after expiry. |
+
+## HubSpot remote MCP
+
+The [remote MCP connector](https://developers.hubspot.com/docs/apps/developer-platform/build-apps/integrate-with-the-remote-hubspot-mcp-server)
+uses a dedicated HubSpotReview in the workspace's MCP adapter. Keep that
+review and the relay registration absent until the administrator has granted
+access, distribution is approved and the exact tool descriptions are reviewed
+and pinned. Use a separate connector for each environment. No unattended
+operation or REST credential fallback is permitted.
+
+- Set the issuer product to `hubspot`, desktop `scopes` to just `["read"]`,
+  and the independently verified numeric `appID` to the connector's app ID.
+  Set `upstreamScopes` to the exact reviewed read-only permissions observed
+  during an approved installation. Include the deals read permission. The
+  relay rejects unknown, sensitive and write scopes. This list is a check on
+  granted permissions. It is never sent to the authorization endpoint.
+- The desktop supplies `resource=https://mcp.hubspot.com` on authorization,
+  code exchange and refresh. The relay enforces the same audience upstream
+  and uses a second, independent PKCE verifier. It compares
+  [protected resource metadata](https://mcp.hubspot.com/.well-known/oauth-protected-resource)
+  and [authorization server metadata](https://mcp.hubspot.com/.well-known/oauth-authorization-server)
+  against the built-in endpoints before login, exchange and refresh. The
+  connector secret goes only to the fixed token and introspection endpoints
+  in a form body. The relay never executes a CRM tool.
+- The deployment's `permits` callback must require an active interactive
+  session. It receives the resource and reviewed upstream permissions. Once
+  the grant is introspected it also receives the verified portal and user
+  pair in `subject`. Verify the principal may use that exact pair, and deny
+  any change or expired session. The workspace independently checks
+  `get_user_details` and enforces the approved tool descriptors.
+- Verify the [v3 introspection contract](https://developers.hubspot.com/docs/api-reference/legacy/authentication/manage-oauth-tokens)
+  using an approved test account before activation. In addition to the
+  documented active access token, client, app, user, portal, granted scopes
+  and remaining lifetime, require explicit MCP audience evidence in `aud`
+  or `resource`. The general v3 example does not establish whether the MCP
+  service returns this evidence. Missing proof, altered metadata or a scope
+  mismatch keeps the integration closed. Never capture a raw token reply.
+- Disconnect consumes the relay refresh handle. Without an approved upstream
+  revocation endpoint, confirm removal in HubSpot's connected apps. Reinstall
+  and review a new issuer revision before using changed permissions.
 
 ## Offline checks
 
