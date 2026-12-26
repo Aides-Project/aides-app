@@ -180,6 +180,9 @@ struct ProjectOperationRow: View {
            let project = workspace.project(for: chat) {
             Text(L10n.text("Project folder · \(project.name)"))
         }
+        if !archived && task.status.isTerminal && details.entries.isEmpty && details.plan == nil {
+            ChatTerminalProgress(workspace: workspace, task: task)
+        }
         if details.entries.isEmpty && details.componentReview == nil && details.decisionStatus == nil && details.plan == nil {
             Text(L10n.text("No operation recorded yet."))
         }
@@ -199,7 +202,11 @@ struct ProjectOperationRow: View {
                 }
                 Text(L10n.text("Payload · \(entry.payloadBytes) bytes"))
                 Text(L10n.text("Script SHA-256 · \(entry.scriptDigest)")).desktopUIFont(.caption, design: .monospaced)
-                if let code = entry.exitCode { Text(L10n.text("Exit code · \(code)")) }
+                if !archived && entry.action == .validate && [.verified, .failed, .unknown].contains(entry.status) {
+                    ChatCommandProgress(workspace: workspace, task: task, entry: entry)
+                } else if let code = entry.exitCode {
+                    Text(L10n.text("Exit code · \(code)"))
+                }
                 if let changes = entry.changes {
                     Text(L10n.text("Proposed contents")).fontWeight(.medium)
                     Text(verbatim: changes).desktopCodeFont().foregroundStyle(.primary)
