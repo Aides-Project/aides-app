@@ -12,6 +12,8 @@ struct ServiceDocumentAccess: Equatable {
 
     static func allowedOnPage(_ entry: String, service: String, kind: String) -> Set<String> {
         switch (service,kind,entry) {
+        case ("immich","view","immich"): ["browse","preview","create","add","remove"]
+        case ("immich","view","transfer"): ["browse","list","read","upload","download"]
         case ("paperless","view","archive"): ["search","versions","preview","compare","update"]
         case ("paperless","view","import"): ["count","list","read","upload","task"]
         case ("paperless","widget","counts"): ["count"]
@@ -21,6 +23,7 @@ struct ServiceDocumentAccess: Equatable {
     }
 
     func notice(on page: ComponentJSON) -> String? {
+        if service == "immich" { return immichNotice(on:page) }
         if page.text("entry") == "archive" {
             return allowed.contains("search") ? nil : L10n.text("Allow document search for this category in Area Settings.")
         }
@@ -38,6 +41,9 @@ struct ServiceDocumentAccess: Equatable {
 
     func permitsSource(_ source: ComponentJSON) -> Bool {
         let operation = source.text("operation")
+        if service == "immich" {
+            return source.fieldID == operation && allowed.contains(operation) && ["browse","list"].contains(operation)
+        }
         return allowed.contains(operation) && ["search","count","list"].contains(operation)
     }
 
@@ -51,6 +57,10 @@ struct ServiceDocumentAccess: Equatable {
         let invalid = ComponentPage.Invalid.missingValue
         guard allowed.contains(operation), page.action(action.fieldID) == action else { throw invalid }
 
+        if service == "immich" {
+            try validateImmich(operation,input:input,row:row,data:data,fields:form.fields)
+            if operation != "read" && operation != "upload" { return input }
+        }
         if operation == "read" || operation == "upload" {
             guard data["list"]?.items("items").contains(row) == true,
                   row.text("handle").utf8.count == 64, !row.text("name").isEmpty,
@@ -66,7 +76,7 @@ struct ServiceDocumentAccess: Equatable {
                   input["resource"] == .string(resource) else { throw invalid }
             if service == "wordpress" {
                 guard input["alt"] == form.fields["alt"] else { throw invalid }
-            } else if data["count"]?["resource"] != input["resource"] { throw invalid }
+            } else if service == "paperless" && data["count"]?["resource"] != input["resource"] { throw invalid }
             return input
         }
 
@@ -107,14 +117,14 @@ extension ComponentClient {
     func serviceDocuments(_ page: ComponentJSON) -> ServiceDocumentAccess? {
         guard let binding = bindings.first(where:{ $0["id"] == page["connector"] }) else { return nil }
         let entry = binding.text("entry")
-        guard entry == "paperless" || (entry == "wordpress" && page.text("entry") == "media") else { return nil }
+        guard entry == "immich" || entry == "paperless" || (entry == "wordpress" && page.text("entry") == "media") else { return nil }
         let accountID = binding.text("connection")
         let resource = ServiceUploadSelection.resource(binding)
         let denied = ServiceDocumentAccess(service:entry,resource:"",account:accountID,epoch:epoch,allowed:[])
         guard let resource, page.flag("enabled"), bindings.contains(page), !pagePresentation(page).needsReview,
               let account = connections.first(where:{ $0.fieldID == accountID }),
               let package = installations.first(where:{ $0.fieldID == page.text("installation") }),
-              package["manifest"]?.fieldID == entry, !package.flag("invalid"), !package.flag("incompatible"),
+              package["manifest"]?.fieldID == ComponentServiceSource.source(entry)?.component, !package.flag("invalid"), !package.flag("incompatible"),
               let service = ServiceResourceSelection(connector:package["connectors"]?[entry],
                   entry:entry,installation:package.fieldID), service.profile == entry,
               binding["dataPurposes"] == nil || binding.strings("dataPurposes").contains("display"),
@@ -123,7 +133,9 @@ extension ComponentClient {
         else { return denied }
         var allowed = service.permitted(account).intersection(binding.strings("operations"))
             .intersection(ServiceDocumentAccess.allowedOnPage(page.text("entry"),service:entry,kind:page.text("kind")))
-        if !ServiceUploadSelection.transfer.isSubset(of:allowed) || !ServiceUploadSelection.hasSource(binding) ||
+        if entry == "immich" {
+            allowed = ImmichSelection.available(binding,allowed:allowed)
+        } else if !ServiceUploadSelection.transfer.isSubset(of:allowed) || !ServiceUploadSelection.hasSource(binding) ||
             (entry == "paperless" && !allowed.contains("count")) {
             allowed.subtract(ServiceUploadSelection.transfer)
         }

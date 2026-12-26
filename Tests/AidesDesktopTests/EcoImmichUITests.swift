@@ -112,3 +112,157 @@ import Testing
         #expect(throws:ServerError.self) { try files.applyRemote(to:binding,host:host,device:UUID()) }
     }
 }
+
+extension EcoImmichUITests {
+    private func setup(_ source: ComponentJSON, _ user: ComponentJSON, entry: String = "immich",
+                       component: String = "photos") async -> (ComponentClient,ComponentJSON) {
+        let page = ComponentJSON.object(["id":.string("view"),"entry":.string(entry),"connector":.string("connector"),
+            "kind":.string("view"),"installation":.string(installation),"area":.string(area.uuidString),
+            "version":.number(1),"connectorVersion":.number(1),"enabled":.bool(true)])
+        let package = ComponentJSON.object(["id":.string(installation),"manifest":.object(["id":.string(component)]),
+            "connectors":.object(["immich":definition])])
+        let catalog = ComponentJSON.object(["revision":.number(1),"installations":.array([package]),
+            "connections":.array([user]),"bindings":.array([source,page])])
+        let client = ComponentClient(area:area) { _ in catalog }
+        await client.refresh()
+        return (client,page)
+    }
+
+    @Test func previewNeedsLiveAlbumAccountAndDisplayButNoLocalFiles() async throws {
+        let source = binding.updating("fileSelections",nil)
+        let op = operation("preview")
+        let (client,page) = await setup(source,account)
+        #expect(client.canPreviewImmich(op,page:page))
+        #expect(!client.canPreviewImmich(op.updating("availability",strings(["agent"])),page:page))
+        #expect(!client.canPreviewImmich(operation("metadata"),page:page))
+        client.invalidate()
+        #expect(!client.canPreviewImmich(op,page:page))
+        for (binding,connection) in [
+            (source.updating("operations",strings(["preview"])),account),
+            (source.updating("resourcePurposes",.object([pair:strings(["display"])])),account),
+            (source.updating("dataPurposes",strings(["localModel"])),account),
+            (source.updating("resources",strings([root,pair])),account),
+            (source.updating("version",.number(2)),account),
+            (source,account.updating("scopes",strings(["albums.read"]))),
+            (source,account.updating("serviceOperations",strings(["browse"]))),
+            (source,account.updating("id",.string(UUID().uuidString)))] {
+            let (other,view) = await setup(binding,connection)
+            #expect(!other.canPreviewImmich(op,page:view))
+        }
+        let (other,view) = await setup(source,account,component:"immich")
+        #expect(!other.canPreviewImmich(op,page:view))
+    }
+
+    private var photo: ComponentJSON {
+        .object(["id":.string(UUID().uuidString.lowercased()),"version":.string("sealed"),"editable":.bool(true),
+                 "addable":.bool(true),"online":.bool(true)])
+    }
+
+    private func browse(_ item: ComponentJSON) -> ComponentJSON {
+        .object(["resource":.string(root),"editable":.bool(true),"destination":.string("Holiday"),"items":.array([item])])
+    }
+
+    private func action(_ name: String, _ input: [String:String]) -> ComponentJSON {
+        .object(["id":.string(name),"operation":.string(name),"input":.object(input.mapValues(ComponentJSON.string))])
+    }
+
+    private func page(_ actions: [ComponentJSON]) throws -> ComponentPage {
+        try ComponentPage(.object(["title":.string("Album"),"actions":.array(actions),
+            "layout":.array([.object(["type":.string("text"),"text":.string("Photos")])])]))
+    }
+
+    private var selection: [String:String] {
+        ["resource":"$data.browse.resource","id":"$row.id","version":"$row.version"]
+    }
+
+    @Test func offlineReadOnlyAndChangedSelectionsFailBeforeInvocation() async throws {
+        let (client,view) = await setup(binding,account)
+        let access: ServiceDocumentAccess = try #require(client.serviceDocuments(view))
+        #expect(access.allowed == ["browse","preview","add","remove","create"])
+        #expect(!access.permitsSource(action("preview",selection)))
+        #expect(!access.permitsSource(action("list",[:])))
+        #expect(access.permitsSource(action("browse",[:])))
+        let row = photo
+        let actions = ["preview","add","remove"].map { action($0,selection) }
+        let create = action("create",["resource":"$data.browse.resource","name":"$state.albumName"])
+        let page = try page(actions + [create])
+        var form = ComponentActionForm()
+        form.fields = .object(["albumName":.string("Holiday")])
+        let data = ["browse":browse(row)]
+        let created = try access.request(create,row:.null,data:data,page:page,form:&form)
+        #expect(created.text("name") == "Holiday")
+        for item in actions {
+            let current = try access.request(item,row:row,data:data,page:page,form:&form)
+            #expect(current["id"] == row["id"])
+            #expect(throws:ComponentPage.Invalid.self) {
+                try access.request(item,row:row.updating("version",.string("old")),data:data,page:page,form:&form)
+            }
+            let blocked = row.updating(item.fieldID == "preview" ? "online" : "editable",.bool(false))
+            #expect(throws:ComponentPage.Invalid.self) {
+                try access.request(item,row:blocked,data:["browse":browse(blocked)],page:page,form:&form)
+            }
+        }
+    }
+
+    private var local: ComponentJSON {
+        .object(["name":.string("旅行.HEIC"),"handle":.string(String(repeating:"a",count:64)),
+                 "size":.number(123),"kind":.string("external")])
+    }
+
+    private var listing: ComponentJSON {
+        .object(["directory":.string(String(repeating:"b",count:64)),
+                 "items":.array([local,local.updating("name",.string("private.txt")),
+                                 local.updating("size",.number(16_777_217))])])
+    }
+
+    @Test func listIsProjectedSeparatelyForEachFileRole() async throws {
+        for role in ["source","output","none"] {
+            let grants = ComponentJSON.object([:]).updating(role,binding["fileSelections"]?[role])
+            let (client,view) = await setup(binding.updating("fileSelections",grants),account,entry:"transfer")
+            let access: ServiceDocumentAccess = try #require(client.serviceDocuments(view))
+            #expect(access.allowed.contains("upload") == (role == "source"))
+            #expect(access.allowed.contains("download") == (role == "output"))
+            #expect(access.permitsSource(action("list",[:])) == (role != "none"))
+            #expect((access.notice(on:view) == nil) == (role != "none"))
+            let shown = access.projection(listing,source:"list")
+            #expect(shown.items("items") == (role == "source" ? [local] : []))
+            #expect((shown["directory"] != nil) == (role == "output"))
+            #expect(!client.canPreviewImmich(operation("preview"),page:view))
+        }
+    }
+
+    @Test func uploadConsumesTheExactReviewAndDownloadPinsFolderAndName() async throws {
+        let (client,view) = await setup(binding,account,entry:"transfer")
+        let access: ServiceDocumentAccess = try #require(client.serviceDocuments(view))
+        let row = photo
+        let data = ["list":access.projection(listing,source:"list"),"browse":browse(row)]
+        let read = action("read",["handle":"$row.handle"])
+        let upload = action("upload",["resource":"$data.browse.resource","name":"$result.name",
+                                      "digest":"$result.digest","handle":"$result.handle"])
+        var fields = selection
+        fields["directory"] = "$data.list.directory"
+        fields["name"] = "$state.name"
+        let download = action("download",fields)
+        let page = try page([read,upload,download])
+        var form = ComponentActionForm()
+        _ = try access.request(read,row:local,data:data,page:page,form:&form)
+        form.result = local.updating("digest",.string(String(repeating:"c",count:64)))
+        let submitted = try access.request(upload,row:local,data:data,page:page,form:&form)
+        #expect(submitted["handle"] == local["handle"])
+        #expect(throws:ComponentPage.Invalid.self) {
+            try access.request(upload,row:local,data:data,page:page,form:&form)
+        }
+        form.fields = .object(["name":.string("旅行.jpg")])
+        let saved = try access.request(download,row:row,data:data,page:page,form:&form)
+        #expect(saved["directory"] == listing["directory"])
+        #expect(throws:ComponentPage.Invalid.self) {
+            try access.validateImmich("download",input:saved.updating("directory",local["handle"]),row:row,data:data,fields:form.fields)
+        }
+        for name in ["../private.jpg",".hidden.jpg","photo.png","copy.jpg\n"] {
+            form.fields = .object(["name":.string(name)])
+            #expect(throws:ComponentPage.Invalid.self) {
+                try access.request(download,row:row,data:data,page:page,form:&form)
+            }
+        }
+    }
+}

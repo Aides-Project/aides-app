@@ -398,6 +398,7 @@ struct ComponentRenderer: View {
                !storage.canPreviewWebDAV(row,listing:data["browse"],fields:state) { return AnyView(EmptyView()) }
             if let entry = page.action(action),
                 serviceDocuments?.allowed.contains(entry.text("operation")) == false ||
+                serviceDocuments?.allowsImmichRow(entry.text("operation"),row:row) == false ||
                 (serviceDocuments?.service == "paperless" && ["compare","update"].contains(entry.text("operation")) && !row.flag("editable")) ||
                 cloudflareOperations?.contains(entry.text("operation")) == false ||
                 vercelOperations?.contains(entry.text("operation")) == false ||
