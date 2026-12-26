@@ -16,7 +16,7 @@ struct OAuthStandardService: Sendable {
 
     func validate(_ account: HostAccount) throws {
         guard account.workspace == workspace, account.installation == installation,
-              account.entry == profile.entry, account.scopes == [profile.read.scope]
+              account.entry == profile.entry, profile.permits(account.scopes)
         else { throw ComponentAdapterError.denied }
     }
 
@@ -51,18 +51,26 @@ struct OAuthStandardService: Sendable {
 extension OAuthProvider {
     static func standardAdapter(_ profile: OAuthServiceProfile, epoch: Int, workspace: UUID,
                                 installation: UUID) throws -> OAuthProvider {
-        guard profile.isActive, (1...profile.revision).contains(epoch),
-              let scope = profile.scopes[profile.read.scope]
+        guard profile.isActive, (1...profile.revision).contains(epoch)
         else { throw ComponentAdapterError.denied }
         let service = OAuthStandardService(profile:profile,epoch:epoch,workspace:workspace,installation:installation)
         return try OAuthProvider(id:profile.id,origin:profile.origin,declaration:profile.declaration,
             authorize:profile.authorizationURL,token:profile.tokenURL,revoke:profile.revocationURL,
-            issuer:profile.issuer,client:.registered(profile.clientID),scopes:[profile.read.scope],service:service,
-            requested:{ _ in [scope] },
-            granted:{ response,_ in
-                guard response["scope"] == .string(scope), response["refresh_token"]?.stringValue != nil
+            issuer:profile.issuer,client:.registered(profile.clientID),scopes:Set(profile.scopes.keys),
+            rotating:profile.refreshPolicy != .retainIfOmitted,service:service,
+            requested:{ local in
+                guard profile.permits(local) else { throw ComponentAdapterError.denied }
+                return Set(local.compactMap { profile.scopes[$0] })
+            },
+            granted:{ response,expected in
+                // A refresh token is required on initial authorization. The provider
+                // verifies rotation separately for refresh exchanges.
+                guard let scope = response["scope"]?.stringValue else { throw ComponentAdapterError.denied }
+                let remote = scope.components(separatedBy:" ")
+                guard remote.count == expected.count, Set(remote) == expected,
+                      profile.refreshPolicy == .retainIfOmitted || response["refresh_token"]?.stringValue != nil
                 else { throw ComponentAdapterError.denied }
-                return [scope]
+                return expected
             },verify:service.identity)
     }
 }

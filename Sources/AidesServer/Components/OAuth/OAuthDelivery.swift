@@ -21,9 +21,8 @@ final class OAuthDelivery: Sendable, Codable {
     static func referenced(by manifest: ComponentManifest, definitions: [String:CJ]?, entry: String? = nil) -> Bool {
         manifest.connectors?.contains { connector in
             guard entry == nil || connector.id == entry else { return false }
-            return definitions?[connector.entry]?["operations"]?.list.contains {
-                $0["execution"]?["profile"]?["id"]?.text.hasPrefix("oauth.") == true
-            } == true
+            guard let definition = definitions?[connector.entry] else { return false }
+            return HostAccount.referencesStandard(definition)
         } == true
     }
 
