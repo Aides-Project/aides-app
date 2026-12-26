@@ -206,6 +206,7 @@ struct ChatContextPicker: View {
                 .buttonStyle(.desktopFlatProminent)
                 .accessibilityIdentifier("chat-context-use-once")
             }
+            .buttonStyle(.desktopFlat)
         }
         .desktopUIFont(.body)
         .padding(16).managementSheetSize()

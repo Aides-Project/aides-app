@@ -153,9 +153,12 @@ struct ChatSettingsSheet: View {
                 switch edit {
                 case .archive(let id, _, _):
                     if let chat = workspace.state.chats.first(where: { $0.id == id }) {
-                        SettingsDetail(L10n.text("Chat"), value: chatTitle(chat))
+                        Label(chatTitle(chat), systemImage: "bubble.left")
+                            .accessibilityLabel(L10n.text("Chat") + " · " + chatTitle(chat))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Text(L10n.text("Record the outcome and any work still outstanding."))
+                        .desktopUIFont(.callout).foregroundStyle(.secondary)
                     if edit.hasPendingTask(in: workspace.state) {
                         Text(L10n.text("Finish or cancel the chat’s work before archiving.")).foregroundStyle(DesktopWarning())
                     }

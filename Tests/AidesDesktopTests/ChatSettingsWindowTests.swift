@@ -38,6 +38,7 @@ struct ChatSettingsWindowTests {
                     @MainActor func capture(_ name: String, _ content: some View) async throws {
                         let view = NSHostingView(rootView: content
                             .frame(width: size.width, height: size.height)
+                            .background(DesktopSurface.content(in: dark ? .dark : .light))
                             .defaultAppStorage(preferences)
                             .environment(\.desktopTypography, type)
                             .environment(\.colorScheme, dark ? .dark : .light)
