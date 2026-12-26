@@ -99,7 +99,8 @@ struct HealthReviewQuery: Sendable {
         }
         widget = body["widget"]
         if let widget {
-            guard widget.objectValue?.count == 2, widget["binding"]?.uuid != nil,
+            guard widget.objectValue?.count == 3, (widget["widgetRevision"]?.intValue ?? -1) >= 0,
+                  widget["binding"]?.uuid != nil,
                   (widget["version"]?.intValue ?? -1) >= 0, days == 7, !compare, choices.count == 1,
                   body["heartRate"] == nil, body["unit"] == nil, body["origin"] == nil else { return nil }
         }

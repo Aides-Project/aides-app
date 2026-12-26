@@ -43,7 +43,7 @@ struct HealthStatsTests {
 
     @Test func widgetOnlyReadsOneWeek() throws {
         var fields: [String: CJ] = ["sources": .array([source("polar")]),
-            "widget": .object(["binding": .id(UUID()), "version": .int(1)])]
+            "widget": .object(["binding": .id(UUID()), "version": .int(1), "widgetRevision": .int(6)])]
         #expect(HealthReviewQuery(request(fields)) == nil)
         fields["compare"] = .bool(false)
         let query = try #require(HealthReviewQuery(request(fields)))
@@ -59,5 +59,128 @@ struct HealthStatsTests {
         #expect(inputs[0]["resource"] == .string("training"))
         #expect(inputs[1]["heartRate"] == nil)
         #expect(inputs[1]["resource"] == .string("activity"))
+    }
+}
+
+extension HealthStatsTests {
+    func reply(_ stats: HealthStatistics, rows: [CJ], status: String = "ok", window: Int = 0) -> CJ {
+        let range = stats.query.window.ranges[window]
+        return .object(["source": .string(stats.choice.provider.attribution), "resource": .string(stats.choice.resource),
+                        "from": .string(range.lowerBound), "to": .string(range.upperBound),
+                        "status": .string(status), "items": .array(rows)])
+    }
+
+    func sleep(_ day: Int, hours: Int?, id: String? = nil) -> CJ {
+        let date = String(format: "2024-03-%02d", day)
+        var fields: [String: CJ] = [
+            "id": .string(id ?? date), "date": .string(date), "spanSeconds": .int(8 * 3600),
+            "start": .string(date + "T00:00:00Z"), "end": .string(date + "T08:00:00Z")
+        ]
+        fields["asleepSeconds"] = hours.map { .int($0 * 3600) }
+        return .object(fields)
+    }
+
+    @Test func nightlyDenominatorAndSparseComparison() throws {
+        let q = try #require(HealthReviewQuery(request()))
+        var stats = HealthStatistics(query: q, choice: q.choices[0])
+        let nights = [sleep(6, hours: 6), sleep(7, hours: 7), sleep(8, hours: 8),
+                      sleep(9, hours: 7), sleep(10, hours: 7)]
+        let rows = nights + [nights[0], sleep(3, hours: 6)]
+        _ = try stats.consume(reply(stats, rows: rows))
+        let current = stats.column["current"]
+        #expect(current?["valid"] == .int(5))
+        #expect(current?["missing"] == .int(2))
+        #expect(current?["total"] == .int(35 * 3600))
+        #expect(current?["mean"] == .int(7 * 3600))
+        #expect(stats.column["previous"]?["valid"] == .int(1))
+        #expect(stats.column["delta"] == .int(3600))
+    }
+
+    @Test func dstFallbackMissingAndUnknown() throws {
+        let q = try #require(HealthReviewQuery(request()))
+        var stats = HealthStatistics(query: q, choice: q.choices[0])
+        let spring: CJ = .object(["id": .string("night"), "start": .string("2024-03-09T23:00:00-08:00"),
+                                  "end": .string("2024-03-10T07:00:00-07:00"), "spanSeconds": .int(25200),
+                                  "asleepSeconds": .int(24000)])
+        _ = try stats.consume(reply(stats, rows: [spring, sleep(11, hours: nil), sleep(12, hours: 0)]))
+        let current = try #require(stats.column["current"])
+        #expect(current["days"]?.list[4]["value"] == .int(24000))
+        #expect(current["valid"] == .int(2))
+        #expect(current["unknown"] == .int(1))
+        #expect(current["mean"] == .int(12000))
+        #expect(stats.column["delta"] == nil)
+        let fall = try #require(HealthReviewQuery(request(["through": .string("2024-11-03")])))
+        var november = HealthStatistics(query: fall, choice: fall.choices[0])
+        let autumn: CJ = .object(["id": .string("night"), "start": .string("2024-11-02T23:00:00-07:00"),
+                                  "end": .string("2024-11-03T07:00:00-08:00"), "spanSeconds": .int(32400)])
+        _ = try november.consume(reply(november, rows: [autumn]))
+        #expect(november.column["current"]?["mean"] == nil)
+        #expect(november.column["current"]?["unknown"] == .int(1))
+    }
+
+    @Test func overlapIsNotAddedOrMergedAcrossProviders() throws {
+        let q = try #require(HealthReviewQuery(request()))
+        var first = HealthStatistics(query: q, choice: q.choices[0])
+        var second = HealthStatistics(query: q, choice: q.choices[1])
+        let raw = sleep(7, hours: 6)
+        var other = try #require(raw.objectValue)
+        other["device"] = .string("Pixel Watch")
+        other["asleepSeconds"] = .int(21000)
+        _ = try first.consume(reply(first, rows: [raw, sleep(7, hours: 5, id: "overlap")]))
+        _ = try second.consume(reply(second, rows: [.object(other)]))
+        #expect(first.column["current"]?["mean"] == nil)
+        #expect(second.column["current"]?["mean"] == .int(21000))
+        #expect(first.column["source"] == .string("Polar"))
+        #expect(second.column["source"] == .string("Google Health"))
+    }
+
+    @Test func lateCorrectionsDropSensitiveFieldsAndPreserveMillis() throws {
+        let q = try #require(HealthReviewQuery(request(["metric": .string("activity")])))
+        var stats = HealthStatistics(query: q, choice: q.choices[0])
+        func record(_ day: String, _ ms: Int) -> CJ {
+            .object(["date": .string("2024-03-06"), "id": .string("one"), "durationMillis": .int(ms),
+                     "modified": .string(day + "T05:15:00"), "start": .string("2024-03-06T02:00:00"),
+                     "averageBpm": .int(130), "private": .string("excluded")])
+        }
+        let old = record("2024-03-06", 500), current = record("2024-03-07", 3600125)
+        _ = try stats.consume(reply(stats, rows: [old, current, old]))
+        #expect(stats.column["current"]?["mean"] == .number(3600.125))
+        let detail = try #require(stats.column["current"]?["days"]?.list.first?["items"]?.list.first)
+        #expect(detail["averageBpm"] == nil && detail["private"] == nil)
+        var stale = HealthStatistics(query: q, choice: q.choices[0])
+        let conflict = reply(stale, rows: [current, record("2024-03-07", 500)])
+        #expect(throws: ComponentAdapterError.conflict) { _ = try stale.consume(conflict) }
+    }
+
+    @Test func sameDayScalesNeverSummed() throws {
+        for unit in ["kg","lb"] {
+            let q = try #require(HealthReviewQuery(request(["metric": .string("weight"), "unit": .string(unit),
+                                                          "sources": .array([source("googlehealth")])])))
+            var stats = HealthStatistics(query: q, choice: q.choices[0])
+            func sample(_ device: String, _ value: Double, _ time: String) -> CJ {
+                .object(["id": .string(device), "time": .string("2024-03-06T" + time + "+08:00"),
+                         "device": .string(device), "value": .number(value), "unit": .string(unit)])
+            }
+            let rows = [sample("manual", 100, "08:00:00"), sample("scale", 110, "21:00:00")]
+            _ = try stats.consume(reply(stats, rows: rows))
+            #expect(stats.column["current"]?["mean"] == .int(105))
+            #expect(stats.column["current"]?["unit"] == .string(unit))
+            #expect(stats.column["current"]?["total"] == nil)
+            #expect(stats.column["current"]?["days"]?.list.first?["items"]?.list.count == 2)
+        }
+    }
+
+    @Test func partialAndRateLimitedNeverInventDeltas() throws {
+        let q = try #require(HealthReviewQuery(request()))
+        var partial = HealthStatistics(query: q, choice: q.choices[0])
+        _ = try partial.consume(reply(partial, rows: [sleep(2, hours: 5), sleep(7, hours: 7)], status: "partial"))
+        #expect(partial.column["delta"] == nil)
+        for status in ["offline","rateLimited","empty"] {
+            var stats = HealthStatistics(query: q, choice: q.choices[1])
+            let more = try stats.consume(reply(stats, rows: [], status: status))
+            #expect(!more)
+            #expect(stats.column["status"] == .string(status))
+            #expect(stats.column["current"]?["mean"] == nil)
+        }
     }
 }
