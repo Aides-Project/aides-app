@@ -21,6 +21,7 @@ struct CanvasLayoutTests {
         <p data-when="tab=About">Sample</p><button data-control='reset'/></main>
         """, css: ".cards{display:grid;gap:12px;padding:8px;background-color:#eef4fa;color:#223344;border-radius:10px}")
         try page.validate(validators: validators)
+        try page.validate(validators: .standard)
         let layout = try CanvasLayout(page)
         #expect(layout.nodes.count == 2)
         guard case let .group(nodes) = layout.nodes[0].content,
@@ -54,6 +55,7 @@ struct CanvasLayoutTests {
         </svg>
         """)
         try page.validate(validators: validators)
+        try page.validate(validators: .standard)
         let layout = try CanvasLayout(page)
         #expect(layout.vector?.marks.count == 6)
         #expect(layout.vector?.size.width == 320)
