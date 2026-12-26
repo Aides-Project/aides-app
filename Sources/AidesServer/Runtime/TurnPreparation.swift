@@ -24,6 +24,9 @@ struct TurnPreparation: Sendable {
             }
             return direct
         }
+        if pin.selection?.analysisDocuments != nil {
+            return try await analyze(pin, model: model, state: state, base: base)
+        }
         if pin.selection?.canvasRevision != nil {
             return try state.canvasRevisionPlan(claim: claim, model: model, base: base, directory: gateway.host.directory)
         }
@@ -164,7 +167,7 @@ struct TurnPreparation: Sendable {
         }
     }
 
-    private func lookup(_ policy: DispatchPolicy, deadline: ContinuousClock.Instant) async throws -> CallResult {
+    func lookup(_ policy: DispatchPolicy, deadline: ContinuousClock.Instant) async throws -> CallResult {
         let gateway = self.gateway
         let clock = self.clock
         return try await withThrowingTaskGroup(of: CallResult.self) { group in
