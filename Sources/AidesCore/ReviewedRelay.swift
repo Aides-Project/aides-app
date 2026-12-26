@@ -15,6 +15,53 @@ public struct ReviewedRelay: Sendable, Equatable {
             }
         }
 
+        /// Keep service names and remote permissions coupled even when two
+        /// products share a component, an issuer or almost identical APIs.
+        var permissions: [String:String] {
+            switch self {
+            case .asana:
+                ["users.read":"users:read", "workspaces.read":"workspaces:read",
+                 "projects.read":"projects:read", "tasks.read":"tasks:read",
+                 "tasks.write":"tasks:write", "stories.read":"stories:read", "stories.write":"stories:write"]
+            case .jira:
+                ["read":"read:jira-work", "users":"read:jira-user", "write":"write:jira-work"]
+            case .confluence:
+                ["read":"read:page:confluence", "tree":"read:content.metadata:confluence",
+                 "space":"read:space:confluence", "search":"read:content-details:confluence",
+                 "write":"write:page:confluence"]
+            case .feishu, .lark:
+                ["folder.read":self == .feishu ? "space:document:retrieve" : "drive:drive:readonly",
+                 "docs.read":"docx:document:readonly",
+                 "docs.write":self == .feishu ? "docx:document:write_only" : "docx:document",
+                 "base.read":"bitable:app:readonly", "base.create":"base:record:create",
+                 "base.update":"base:record:update"]
+            case .miro:
+                ["read":"boards:read", "write":"boards:write"]
+            case .polar:
+                ["sleep":"sleep:read", "training":"training_sessions:read"]
+            case .shopify:
+                ["products":"read_products", "inventory":"read_inventory",
+                 "locations":"read_locations", "orders":"read_orders"]
+            }
+        }
+
+        /// Check prerequisites without silently adding any permissions.
+        func hasPrerequisites(_ selection: Set<String>) -> Bool {
+            guard !selection.isEmpty else { return false }
+            switch self {
+            case .feishu, .lark:
+                return selection.contains("folder.read") &&
+                    (!selection.contains("docs.write") || selection.contains("docs.read")) &&
+                    (selection.isDisjoint(with:["base.create","base.update"]) || selection.contains("base.read"))
+            case .asana:
+                return selection.isSuperset(of:["users.read","workspaces.read","projects.read","tasks.read"]) &&
+                    (!selection.contains("stories.write") || selection.contains("stories.read"))
+            case .jira, .miro: return selection.contains("read")
+            case .confluence: return selection.isSuperset(of:["read","tree","space"])
+            case .polar, .shopify: return true
+            }
+        }
+
         public var origin: String {
             switch self {
             case .asana: "https://app.asana.com"
@@ -65,27 +112,19 @@ public struct ReviewedRelay: Sendable, Equatable {
         guard expires > now, checks == Set(Check.allCases), repositoryID > 0, revision > 0,
               gateway.wholeMatch(of:#/https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}/#) != nil,
               clientID.wholeMatch(of:/[A-Za-z0-9_-]{8,128}/) != nil,
-              (1...64).contains(scopeMap.count), Set(scopeMap.values).isDisjoint(with:requiredScopes),
-              scopeMap.allSatisfy({ key,value in
-                  key.wholeMatch(of:/[a-z][a-z0-9._-]{0,127}/) != nil &&
-                  value.wholeMatch(of:/[a-zA-Z0-9_.:-]{1,128}/) != nil
-              }) else { return false }
+              product.hasPrerequisites(Set(scopeMap.keys)) else { return false }
+        let permissions = product.permissions
+        guard scopeMap.allSatisfy({ permissions[$0.key] == $0.value }) else { return false }
         if product == .shopify {
-            guard endpoint?.wholeMatch(of:#/https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com/#) != nil,
-                  Set(scopeMap.values).isSubset(of:["read_products","read_inventory","read_locations","read_orders"]),
-                  !scopeMap.values.contains("read_orders") || protectedOrdersReviewed else { return false }
-        } else if endpoint != nil { return false }
-        // A single public relay identity can offer two independently
-        // provisioned Miro applications. Write access always includes read.
-        if product == .miro {
-            return scopeMap == ["read":"boards:read"] ||
-                scopeMap == ["read":"boards:read","write":"boards:write"]
+            return endpoint?.wholeMatch(of:#/https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com/#) != nil &&
+                (scopeMap["orders"] == nil || protectedOrdersReviewed)
         }
-        if product == .polar {
-            let allowed = ["sleep":"sleep:read","training":"training_sessions:read"]
-            guard scopeMap.allSatisfy({ allowed[$0.key] == $0.value }) else { return false }
-        }
-        return true
+        return endpoint == nil
+    }
+
+    /// The same test gates both the initiating desktop and the host exchange.
+    public func permits(_ selected: Set<String>, at now: Date = .now) -> Bool {
+        current(at:now) && selected.isSubset(of:scopeMap.keys) && product.hasPrerequisites(selected)
     }
 
     private static let production: [ReviewedRelay] = []
