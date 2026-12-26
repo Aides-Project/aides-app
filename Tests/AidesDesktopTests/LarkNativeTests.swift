@@ -51,7 +51,7 @@ struct LarkNativeTests {
         let blocks = try advance(&form,search.open(search.rows[0]),[],metadata)
         #expect(blocks.append("a\nb") == nil && blocks.filter("../foreign") == nil)
         let focused = try advance(&form,blocks.filter("block1"),[.object(["id":.string("block1")])],metadata)
-        #expect(focused.input.text("block") == "block1")
+        #expect(focused.appliedFilter == "block1" && focused.filter("")?.input.text("block") == "")
         let append = try #require(focused.append("$row.title"))
         #expect(append.input["version"] == pin && append.input["revision"] == .string("19"))
         #expect(append.input["document"] == .string("$state.value") && append.input["text"] == .string("$row.title"))
@@ -85,6 +85,15 @@ struct LarkNativeTests {
         #expect(records.change(nil,creating:true,value:"opt2")?.input["version"] == nil)
         #expect(records.filter("new")?.input.text("page") == "1")
         #expect(records.turn(to:3) == nil && records.turn(to:2) != nil)
+        var filteredForm = form
+        let filtered = try advance(&filteredForm,records.filter("Todo"),[row],response)
+        #expect(filtered.appliedFilter == "Todo" && filtered.turn(to:2)?.input.text("query") == "Todo")
+        for state in ["offline","rateLimited"] {
+            filteredForm.result = filtered.result.updating("status",.string(state))
+            let unavailable = try #require(LarkSelection(filteredForm,source:source))
+            #expect(!unavailable.ready && unavailable.change(row,creating:false,value:"opt2") == nil)
+            #expect(unavailable.change(nil,creating:true,value:"opt2") == nil && unavailable.turn(to:2) == nil)
+        }
         let update = try #require(records.change(row,creating:false,value:"opt2"))
         #expect(update.input["schema"] == pin && update.input["version"] == other)
         #expect(update.input["before"] == row["before"] && update.input.text("record") == "rec1")

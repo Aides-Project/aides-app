@@ -16,7 +16,8 @@ struct HealthWindow: Sendable {
             String(last.addingTimeInterval(Double($0 * 86_400)).ISO8601Format().prefix(10))
         }
         guard let first = labels.first, let end = labels.last,
-              PolarTime.day(first) != nil, PolarTime.day(end) != nil, end > through else { return nil }
+              PolarTime.day(first) != nil, PolarTime.day(end) != nil, end > through,
+              zip(labels, labels.dropFirst()).allSatisfy({ $0.0 < $0.1 }) else { return nil }
         self.days = days
         self.compare = compare
         dates = labels

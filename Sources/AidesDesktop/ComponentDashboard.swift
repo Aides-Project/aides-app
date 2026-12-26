@@ -299,8 +299,11 @@ struct BoundComponentPanel: View {
             ComponentSystemMonitor(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .environment(\.selectionSource,item)
                 .id(client.epoch.uuidString + item.fieldID)
+        } else if client.usesServiceWidget(item) {
+            ServiceWidgetPanel(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else {
-            let lease = client.isArtWidget(item) ? String(workspace.connectionRevision) : ""
+            let lease = client.isArtWidget(item) || client.isBotWidget(item) ? String(workspace.connectionRevision) : ""
             ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
                            label: client.pagePresentation(item).label, inbox: inbox, scroll: scroll, navigate: navigate, daySelection:$daySelection)
                 // InboxGroup already remounts the collection on a new lease.
@@ -473,6 +476,7 @@ struct ComponentPanel: View {
     @ViewState private var serviceLinks: ComponentServiceLinks?
     @ViewState private var metSelection: MetSelection?
     @ViewState private var cardOffer: CardDAVOffer?
+    @ViewState private var cardReceipt: CardDAVPage.Receipt?
     @ViewState private var drivePaging = ComponentDrivePaging()
     @ViewState private var data = [String: ComponentJSON]()
     @ViewState private var offers = [String: [ComponentJSON]]()
@@ -513,7 +517,9 @@ struct ComponentPanel: View {
     private var isWidget: Bool { binding.text("kind") == "widget" }
     private var isMetric: Bool { isWidget && client.usesCellMetric(binding) }
     private var isArtWidget: Bool { client.isArtWidget(binding) }
+    private var isBotWidget: Bool { client.isBotWidget(binding) }
     private var canRead: Bool {
+        if isBotWidget { return client.canShowBotWidget(binding, online: online, visible: inViewport) }
         if isArtWidget { return client.canShowArtWidget(binding, online: online, visible: inViewport) }
         if isRSS { return online && (!isWidget || inViewport) }
         guard isMetric else { return !isWidget || inViewport }
@@ -567,7 +573,7 @@ struct ComponentPanel: View {
                 ComponentSourceButton(workspace: workspace, client: client, binding: binding)
                 Button { launch { form.result = nil; await refresh() } } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || ((isMetric || isArtWidget) && !canRead))
+                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || ((isMetric || isArtWidget || isBotWidget) && !canRead))
             }.buttonStyle(.plain)
             if !isWidget && online && page != nil {
                 ComponentCollaborationPanel(workspace:workspace,client:client,binding:binding)
@@ -609,6 +615,19 @@ struct ComponentPanel: View {
                 if let connector = client.bindings.first(where:{ $0["id"] == binding["connector"] }),
                    let account = mail.account(for:connector,client:client) {
                     MailWidgetContent(counter:mail.counter,account:account,page:page,response:data[mail.counter.rawValue])
+                }
+            } else if isBotWidget {
+                if !online {
+                    Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                } else if inViewport && !canRead {
+                    Label(L10n.text("Permission denied."), systemImage: "lock").foregroundStyle(.secondary)
+                } else if canRead, let page, let snapshot = data["status"] {
+                    if let display = BotWidgetFormat.projection(snapshot, copy: page.copy) {
+                        ComponentRenderer(page: page, data: ["status": display], state: .constant(.object([:])),
+                                          perform: { _, _ in }, navigate: { _ in }, binding: binding)
+                    } else {
+                        Text(page.errorMessage ?? L10n.text("Could not load data.")).foregroundStyle(.secondary)
+                    }
                 }
             } else if isArtWidget {
                 if !online {
@@ -670,6 +689,9 @@ struct ComponentPanel: View {
                         .disabled(!online || busy || waiting != nil || uncertain)
                 }
                 let shown = displayData
+                if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil {
+                    larkPanel(page)
+                }
                 if !isWidget, online, let serviceDraft,
                    serviceDraft.current(client,binding:binding,page:page,online:online),
                    ProjectRowSelection.lists[binding.text("entry")] != nil {
@@ -695,7 +717,8 @@ struct ComponentPanel: View {
                 }
                 ComponentRenderer(page: page, data: shown, state: Binding(get:{form.fields},set:{ updated in updateFields(updated) }),
                                   result: form.actionID == "thread" ? inbox?.labeled(form.result) ?? form.result : form.result,
-                                  resultAction: form.actionID, fileReceipt:fileReceipt, perform: perform, navigate: open, binding: binding,
+                                  resultAction: cardReceipt?.action ?? form.actionID,
+                                  detachedReceipt: cardReceipt?.value ?? fileReceipt, perform: perform, navigate: open, binding: binding,
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
                                   appleDevice: { id in
                                       workspace.state.devices.contains(where: { $0.id == id }) ? workspace.deviceLabel(id) : nil
@@ -877,7 +900,7 @@ struct ComponentPanel: View {
         }
         .onChange(of:canRead) {
             if isMetric && !canRead { work?.cancel(); clearMetric() }
-            if isArtWidget && !canRead { work?.cancel(); data = [:] }
+            if (isArtWidget || isBotWidget) && !canRead { work?.cancel(); data = [:] }
             if isRSS && !canRead { work?.cancel(); rss = nil; contentPreview = nil; waiting = nil }
         }
         .task(id: metricLease) {
@@ -910,13 +933,13 @@ struct ComponentPanel: View {
             }
         }
         .onDisappear {
-            if nextcloudStorage != nil { discardPage() }
+            if nextcloudStorage != nil || (!isWidget && LarkNativeAccess.origins[binding.text("entry")] != nil) { discardPage() }
             clearReceived(revoke:true)
             filePreview = nil
             fileCopy = nil
             contentPreview = nil
             if isMetric { clearMetric() }
-            if isArtWidget { data = [:] }
+            if isArtWidget || isBotWidget { data = [:] }
             stopReading()
             work?.cancel()
             work = nil
@@ -1145,6 +1168,11 @@ struct ComponentPanel: View {
     }
 
     private func clearReceipt() {
+        if binding.text("entry") == "carddav" {
+            cardOffer = nil
+            cardReceipt = nil
+            form.clearSubmission()
+        }
         fileReceipt = nil
         form.result = nil
         if driveListing != nil || nextcloudStorage != nil {
@@ -1240,9 +1268,23 @@ struct ComponentPanel: View {
                 fields = folders.resetSelection(in:fields)
             }
         }
+        if binding.text("entry") == "carddav", let page {
+            if CardDAVPage.changesSearch(fields, from: previous) {
+                data["search"] = nil
+                offers["search"] = nil
+                fields = CardDAVPage.resetRow(fields, page: page)
+                clearReceipt()
+            } else if fields != previous {
+                clearReceipt()
+            }
+        }
         metSelection?.edited(from: previous, to: fields)
         if fields != previous, appleWrite?.blockedAction != nil { appleWrite = nil }
         let stagedResult = form.result
+        if fields != previous, !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil {
+            form.clearSubmission()
+            serviceLinks = nil
+        }
         fields = ProjectRowSelection.edit(fields,previous:previous,binding:binding)
         form.fields = fields
         if nextcloudStage != nil {
@@ -1291,8 +1333,8 @@ struct ComponentPanel: View {
         }
     }
 
-    private func refresh() async {
-        guard !busy, !(isMetric || isRSS || isArtWidget) || canRead else { return }
+    private func refresh(cardSave: CardDAVPage.Receipt? = nil) async {
+        guard !busy, !(isMetric || isRSS || isArtWidget || isBotWidget) || canRead else { return }
         let projectLocation = projectFocus?.take(binding)
         if projectLocation != nil {
             // A late navigation must not reset an existing form or its approval.
@@ -1300,9 +1342,14 @@ struct ComponentPanel: View {
                   form.actionID == nil, form.result == nil, waiting == nil, !uncertain else { return }
         }
         ProjectRowSelection.reset(&form,binding:binding)
+        if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil { form.clearSubmission() }
+        if binding.text("entry") == "carddav" {
+            clearReceipt()
+            cardReceipt = cardSave
+        }
         if isMetric { clearMetric() }
         if nextcloudStorage != nil, nextcloudStage != nil { clearReceipt() }
-        if isArtWidget || client.mailWidget(binding) != nil { data = [:] }
+        if isArtWidget || isBotWidget || client.mailWidget(binding) != nil { data = [:] }
         clearReceived()
         stopReading()
         busy = true
@@ -1319,6 +1366,26 @@ struct ComponentPanel: View {
             let loaded = try ComponentPage(result["page"] ?? .null, assets: result["assets"]?.objectValue ?? [:],
                                            tables: item?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
             try Task.checkCancellation()
+            if isBotWidget {
+                guard canRead else { throw CancellationError() }
+                guard let source = BotWidgetFormat.source(loaded, profile: binding.text("entry")) else {
+                    throw ComponentPage.Invalid.unsupported
+                }
+                let response = try await invoke(source, row: .null, readOnly: true)
+                try Task.checkCancellation()
+                guard canRead else { throw CancellationError() }
+                guard response.text("status") != "denied" else {
+                    throw ServerError.response(status: 403, message: L10n.text("Permission denied."))
+                }
+                guard response.text("status") == "ok", let snapshot = response["data"],
+                      BotWidgetFormat.projection(snapshot, copy: loaded.copy) != nil else {
+                    throw ServerError.invalidResponse
+                }
+                page = loaded
+                message = nil
+                data = ["status": snapshot]
+                return
+            }
             guard inbox == nil || InboxAccount.accepts(loaded) else { throw ComponentPage.Invalid.unsupported }
             if isArtWidget {
                 guard canRead else { throw CancellationError() }
@@ -1530,6 +1597,7 @@ struct ComponentPanel: View {
         nextcloudStage = nil
         serviceDraft = nil
         cardOffer = nil
+        cardReceipt = nil
         serviceLinks = nil
         comparisonApproval = nil
         fileSources = nil
@@ -1748,6 +1816,35 @@ struct ComponentPanel: View {
         appleWrite = AppleWriteReceipt(form,operation:operation,confirmed:true)
     }
 
+    @ViewBuilder private func larkPanel(_ page: ComponentPage) -> some View {
+        if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+           let access = LarkNativeAccess(client,binding:binding,page:page,fields:form.fields),
+           let selection = LarkSelection(form,source:access.source), access.allowed.contains(selection.operation) {
+            let previous = form
+            LarkNativePanel(access:access,selection:selection,chinese:page.copy.languages.first == "zh-Hans") { request in
+                performLarkAction(request,from:previous,lease:lease,access:access)
+            }
+            .id(selection.input.text("_selection") + selection.result.text("asOf"))
+            .disabled(busy || waiting != nil || work != nil || uncertain)
+        }
+    }
+
+    private func performLarkAction(_ request: LarkRequest, from previous: ComponentActionForm,
+                                   lease: ComponentServiceDraft, access: LarkNativeAccess) {
+        guard !uncertain, !busy, waiting == nil, online, let page,
+              access.allowed.contains(request.operation), request.input.text("resource") == access.resource,
+              let action = page.action(request.operation), let prepared = request.prepare(action,fields:previous.fields)
+        else { return }
+        launch {
+            guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                  access == LarkNativeAccess(client,binding:binding,page:page,fields:form.fields),
+                  previous.actionID == form.actionID, previous.fields == form.fields,
+                  previous.submittedRow == form.submittedRow, previous.result == form.result,
+                  let old = form.actionID, access.allowed.contains(old) else { return }
+            await apply { try await invoke(prepared.action,row:prepared.row,readOnly:false) }
+        }
+    }
+
     /// Native project controls supply a typed selection. Pin the displayed
     /// result through launch and reuse the standard approval and pickup path.
     private func performProjectAction(_ id: String, row: ComponentJSON, from previous: ComponentActionForm) {
@@ -1773,6 +1870,16 @@ struct ComponentPanel: View {
         if let operation = client.nativeHostOperation(action,page:binding),
            let profile = operation["execution"]?["profile"]?.fieldID,
            ProjectNativeAction.reserved(profile:profile,operation:operation.fieldID) { return }
+        // Only folder search accepts declarative input. Even a renamed
+        // action may not supply a row, document version or Base digest.
+        if let profile = client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID,
+           LarkNativeAccess.origins[profile] != nil {
+            guard let page, id == "search", action.text("operation") == id, row == .null,
+                  profile == binding.text("entry"), let lease = serviceDraft,
+                  lease.current(client,binding:binding,page:page,online:online),
+                  LarkNativeAccess(client,binding:binding,page:page,fields:form.fields)?.allowed.contains(id) == true
+            else { message = L10n.text("Permission denied."); return }
+        }
         guard ProjectRowSelection.permits(id,binding:binding,form:&form) else { return }
         let fields = form.fields, epoch = client.epoch
         launch {
@@ -1784,6 +1891,7 @@ struct ComponentPanel: View {
                 if route == .save { saveReceipt = nil }
             }
             fileReceipt = nil
+            cardReceipt = nil
             appleWrite = nil
             await apply { try await invoke(action, row: row, readOnly: false) }
         }
@@ -1970,12 +2078,34 @@ struct ComponentPanel: View {
                             binding: binding, page: page, form: form, approval: approval)
                         if metSelection != nil { return }
                     }
+                    if let action, let profile = client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID,
+                       LarkNativeAccess.origins[profile] != nil {
+                        guard let page, let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                              let access = LarkNativeAccess(client,binding:binding,page:page,fields:form.fields),
+                              access.source == profile, access.allowed.contains(action.fieldID),
+                              LarkSelection(form,source:profile) != nil else { discardPage(); return }
+                        // Explicit navigation replaces the previous response. A write
+                        // leaves only its receipt, never a reusable approval or draft.
+                        return
+                    }
                     comparisonApproval = form.actionID == "compare" ? approval : nil
                     if ProjectRowSelection.preservesResult(form,binding:binding,client:client,page:page) { return }
                     // A new list request can replace the selected row and its
                     // one-shot button. Keep it after a read, refresh after a write.
-                    if binding.text("entry") == "carddav", form.actionID == "emails" {
-                        if cardOffer?.accept(response, approval: approval, workspace: workspace) != true { cardOffer = nil }
+                    if binding.text("entry") == "carddav", let page, let action,
+                       let operation = client.nativeHostOperation(action, page: binding),
+                       let effect = CardDAVPage.received(&form, page: page, operation: operation) {
+                        switch effect {
+                        case .keepRead:
+                            if action.fieldID != "emails" ||
+                                cardOffer?.accept(response, approval: approval, workspace: workspace) != true {
+                                cardOffer = nil
+                            }
+                        case .refresh(let receipt):
+                            data["search"] = nil
+                            offers["search"] = nil
+                            await refresh(cardSave: receipt)
+                        }
                         return
                     }
                     if metPreview != nil || comparison != nil || serviceLinks?.links.readOnly == true { return }

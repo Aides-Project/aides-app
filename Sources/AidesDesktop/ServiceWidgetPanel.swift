@@ -1,0 +1,125 @@
+import AidesCore
+import SwiftUI
+
+/// Never keep an interactive View form, approval, offer or detail handle in a
+/// service widget. Navigation opens the separately authorized View.
+struct ServiceWidgetPanel: View {
+    let workspace: Workspace
+    let client: ComponentClient
+    let binding: ComponentJSON
+    let title: String
+    let navigate: (String) -> Bool
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.projectWidgetFocus) private var projectFocus
+    @ViewState private var unavailable = false
+    @ViewState private var visible = false
+    @ViewState private var session = ServiceWidgetSession()
+    @ViewState private var reload = UUID()
+
+    private var online: Bool {
+        workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition &&
+            !workspace.isConnectionBusy && !workspace.isPreview
+    }
+
+    private var scope: ServiceWidgetLease? {
+        if let workspaceID = workspace.currentWorkspaceID,
+           client.catalog?["workspaceID"] != .string(workspaceID.uuidString) { return nil }
+        return ServiceWidgetLease(client,binding:binding,online:online,active:phase == .active,visible:visible,
+                                  device:workspace.deviceID,connection:workspace.connectionRevision)
+    }
+
+    private struct Request: Equatable {
+        let lease: ServiceWidgetLease?
+        let reload: UUID
+    }
+
+    private func open(_ target: String) {
+        guard session.current(scope), let page = session.snapshot?.page,
+              page.content["target"] == .string(target) else { return }
+        if ProjectWidgetFocus.applies(binding,client:client) {
+            guard let projectFocus, projectFocus.stage(binding,page:page,client:client,device:workspace.deviceID),
+                  navigate(target) else {
+                projectFocus?.keepOnly(nil)
+                unavailable = true
+                return
+            }
+        } else { unavailable = !navigate(target) }
+    }
+
+    var body: some View {
+        let request = Request(lease:scope,reload:reload)
+        let current = session.current(request.lease)
+        let snapshot = current ? session.snapshot : nil
+        let deadline = session.deadline
+        VStack(alignment:.leading,spacing:12) {
+            HStack(spacing:8) {
+                let heading = Text(verbatim:title).desktopUIFont(.title3,weight:.semibold)
+                    .fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
+                if let target = snapshot?.page.content["target"]?.stringValue,
+                   client.pageDestination(target,from:binding) != nil {
+                    Button { open(target) } label: { heading }.help(L10n.text("Open view"))
+                } else { heading }
+                if current && session.busy { ProgressView().controlSize(.small) }
+                ComponentSourceButton(workspace:workspace,client:client,binding:binding)
+                Button { reload = UUID() } label: {
+                    Label(L10n.text("Reload"),systemImage:"arrow.clockwise")
+                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(request.lease == nil || session.busy)
+            }.buttonStyle(.plain)
+            if unavailable && current {
+                Text(L10n.text("Choose a compatible view in Area Settings.")).foregroundStyle(DesktopWarning())
+            }
+            if !online {
+                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+            } else if visible && phase == .active && request.lease == nil {
+                Label(L10n.text("Permission denied."),systemImage:"lock").foregroundStyle(.secondary)
+            } else if let snapshot {
+                contents(snapshot)
+            } else if let failure = session.failure {
+                Text(failure).foregroundStyle(DesktopWarning())
+            }
+        }
+        .privacySensitive()
+        .frame(maxWidth:.infinity,alignment:.leading)
+        .onScrollVisibilityChange(threshold:0.01) { shown in
+            if !shown { session.clear() }
+            visible = shown
+        }
+        .onDisappear { session.clear() }
+        .task(id:request) {
+            guard !Task.isCancelled else { return }
+            unavailable = false
+            guard let lease = request.lease else { session.clear(); return }
+            repeat {
+                guard !Task.isCancelled, scope == lease else { return }
+                await session.load(client,binding:binding,scope:{ scope })
+                guard session.current(scope), let seconds = session.snapshot?.page.content["refresh"]?.intValue,
+                      seconds > 0 else { return }
+                do { try await Task.sleep(for:.seconds(min(86_400,max(60,seconds)))) } catch { return }
+            } while !Task.isCancelled && session.current(scope)
+        }
+        .task(id:deadline) {
+            guard let deadline else { return }
+            do { try await Task.sleep(for:.seconds(max(0,deadline.timeIntervalSinceNow))) } catch { return }
+            if !Task.isCancelled { session.expire(at:deadline) }
+        }
+    }
+
+    @ViewBuilder private func contents(_ snapshot: ServiceWidgetSession.Snapshot) -> some View {
+        let issues = Set(snapshot.data.values.compactMap(ExternalServiceState.notice))
+        if !snapshot.failures.isEmpty {
+            Text(snapshot.failures.joined(separator:"\n")).foregroundStyle(DesktopWarning())
+        } else if issues.isEmpty && !snapshot.page.sources.isEmpty &&
+                    snapshot.data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
+            Text(snapshot.page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
+        }
+        ForEach(ExternalServiceState.allCases.filter(issues.contains),id:\.self) { issue in
+            Text(issue.message).foregroundStyle(DesktopWarning())
+        }
+        if snapshot.failures.isEmpty || !snapshot.data.isEmpty {
+            ComponentRenderer(page:snapshot.page,data:snapshot.data,state:.constant(snapshot.fields),
+                              result:nil,perform:{ _,_ in },navigate:open,binding:binding)
+                .environment(\.componentReference,nil)
+                .environment(\.recordOffer,nil)
+        }
+    }
+}
