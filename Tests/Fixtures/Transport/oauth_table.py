@@ -19,7 +19,7 @@ class TableHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         parts = urlsplit(self.path)
-        query = parse_qs(parts.query, strict_parsing=True)
+        query = parse_qs(parts.query, strict_parsing=True) if parts.query else {}
         if self.headers["Authorization"] != "Bearer access-sample" or self.headers["Accept"] != "application/json":
             return self.reply(401)
         if parts.path == "/api/v1/tasks":
