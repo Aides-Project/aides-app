@@ -46,6 +46,13 @@ private struct EditPreview {
                   afterBytes: input.kind == .move ? size : text?.utf8.count ?? 0,
                   status: .unavailable, reason: reason)
         }
+        // An enclosing directory's rename permission alone is insufficient
+        // to approve replacing a file the current account cannot write.
+        let writable = try root.withParent { fd in
+            faccessat(fd, ".", W_OK | X_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0 &&
+            (input.kind == .create || faccessat(fd, input.name, W_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0)
+        }
+        guard writable else { return disabled("unreadable") }
         var original: String?
         if input.kind != .create {
             guard let pin else { return disabled("unreadable") }

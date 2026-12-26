@@ -95,13 +95,16 @@ struct ProjectEditPlanTests {
         try Data([0, 1, 2, 3]).write(to: f.folder.appending(path: "binary.txt"))
         try Data(repeating: 65, count: 65_537).write(to: f.folder.appending(path: "large.txt"))
         try Data().write(to: f.folder.appending(path: "same.txt"))
-        let items = ["alias.txt", "symlink.txt", "binary.txt", "large.txt", "same.txt"].map {
+        let readOnly = f.folder.appending(path: "read-only.txt")
+        try Data("read only".utf8).write(to: readOnly)
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: readOnly.path)
+        let items = ["alias.txt", "symlink.txt", "binary.txt", "large.txt", "same.txt", "read-only.txt"].map {
             ProjectEditInput(kind: .modify, name: $0, text: "")
         } + [.init(kind: .create, name: "same-name.txt", text: "allowed")]
         var record = try f.editPlan(items, gateway: gateway, state: state, run: run)
         let blocked = record.plan.items.dropLast()
         #expect(blocked.allSatisfy { $0.status == .unavailable && $0.before == nil && $0.after == nil })
-        #expect(blocked.map(\.reason) == ["unreadable", "unreadable", "binary", "limit", "unchanged"])
+        #expect(blocked.map(\.reason) == ["unreadable", "unreadable", "binary", "limit", "unchanged", "unreadable"])
         let bad = ProjectEditDecision(id: record.plan.id, fingerprint: record.plan.fingerprint, sequence: 1,
                                       selected: items.map(\.id))
         #expect(throws: (any Error).self) {

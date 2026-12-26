@@ -68,6 +68,7 @@ struct ProjectEditRecord: Codable, Equatable, Sendable {
                 try FileSaveDisk.vacant(item.name, in: fd)
             } else {
                 guard let pin = pins[item.id], pin.size <= ProjectEditChoice.fileLimit,
+                      faccessat(fd, item.name, W_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0,
                       try root.child(item.name, at: fd) == pin,
                       let text = item.before, pin.size == item.beforeBytes else { throw ProjectIO.changed }
                 let data = try pin.chunk(0..<pin.size)
