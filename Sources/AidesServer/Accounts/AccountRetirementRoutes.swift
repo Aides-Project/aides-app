@@ -98,7 +98,22 @@ extension OAuthCoordinator {
             _ = try? await store.update { state in try state.cleanRetirement(id, vault:vault) }
             if !grants.isEmpty {
                 let statuses = await withTaskGroup(of:(UUID,String).self, returning:[UUID:String].self) { group in
-                    for grant in grants {
+                    let xero = grants.filter { $0.account.entry == "xero" }
+                    if let representative = xero.first, scope.xeroRevokeAll == true {
+                        // A single upstream action covers this entire user.
+                        // Never spend a token whose refresh result is uncertain.
+                        let rotating = xero.contains { grant in
+                            let key = Key(store:ObjectIdentifier(store), generation:grant.account.generation)
+                            return flights[key] != nil || refreshing[key] != nil || grant.prior?.refreshPending == true
+                        }
+                        if !rotating {
+                            group.addTask {
+                                let status = await self.withdrawXero(representative,scope:scope,receipt:id,store:store)
+                                return (representative.account.id,status)
+                            }
+                        }
+                    }
+                    for grant in grants where grant.account.entry != "xero" {
                         let key = Key(store:ObjectIdentifier(store), generation:grant.account.generation)
                         let flight = flights[key] ?? refreshing[key]
                         group.addTask {
@@ -113,6 +128,9 @@ extension OAuthCoordinator {
                     }
                     var outcomes = [UUID:String]()
                     for await (key,value) in group { outcomes[key] = value }
+                    if let first = xero.first, let status = outcomes[first.account.id] {
+                        for grant in xero { outcomes[grant.account.id] = status }
+                    }
                     return outcomes
                 }
                 try await store.update { state in
@@ -129,6 +147,29 @@ extension OAuthCoordinator {
         guard try Policy().page(scope.device, in:latest).workspace == scope.workspace,
               let row = latest.accountRetirements?[id] else { throw ComponentAdapterError.denied }
         return try RetirementReceipt.decode(row, id:id)
+    }
+
+    private func withdrawXero(_ grant: RetiredOAuthGrant, scope: RetirementScope, receipt: UUID,
+                              store: StateStore<ServerState>) async -> String {
+        let account = grant.account
+        guard scope.xeroRevokeAll == true, account.entry == "xero", let prior = grant.prior,
+              let provider = profile(for:account,in:await store.snapshot()),
+              provider.ecosystem?.family == .xero, provider.accepts(prior,for:account),
+              let digest = try? TaskBasis.fingerprint(scope) else { return "unconfirmed" }
+        return await GroupXeroOAuth.withdraw(prior,for:account,provider:provider,transport:transport) {
+            let state = await store.snapshot()
+            try provider.requireCurrent(for:account,in:state)
+            guard try Policy().page(scope.device,in:state).workspace == scope.workspace,
+                  state.components.connections[account.id] == nil,
+                  !state.components.connections.values.contains(where:{
+                      $0["entry"] == .string("xero") && $0["subject"] == .string(account.subject)
+                  }),
+                  let row = state.accountRetirements?[receipt],
+                  let record = try? RetirementReceipt.decode(row,id:receipt), record.scopeDigest == digest,
+                  record.results.contains(where:{
+                      $0.connection == account.id && $0.xero == true && $0.provider == "unconfirmed"
+                  }) else { throw ComponentAdapterError.denied }
+        }
     }
 
     private func withdrawRetired(_ grant: RetiredOAuthGrant, flight: Task<Rotation,Never>?,

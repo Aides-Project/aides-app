@@ -10,6 +10,15 @@ struct RetirementScope: Encodable, Sendable, Equatable {
     let identity: UUID
     let selection: [UUID]?
     let removing: Bool
+    // Absent in legacy requests and ordinary local disconnects. Keep the
+    // choice in the receipt digest and in-flight deduplication identity.
+    private(set) var xeroRevokeAll: Bool?
+
+    var previewScope: Self {
+        var copy = self
+        copy.xeroRevokeAll = nil
+        return copy
+    }
 
     init(_ p: CJ, device: UUID) throws {
         let action = try p.field("action")
@@ -21,7 +30,11 @@ struct RetirementScope: Encodable, Sendable, Equatable {
             guard let remove = p["remove"]?.boolValue else { throw ComponentAdapterError.invalid }
             removing = remove
         case "accountDisconnect", "accountRemove":
-            try p.fields(fields + "preview", action)
+            try p.fields(fields + "preview xeroRevokeAll", action)
+            if let decision = p["xeroRevokeAll"] {
+                guard decision == .bool(true) else { throw ComponentAdapterError.invalid }
+                xeroRevokeAll = true
+            }
             _ = try p.identifier("preview")
             removing = action == "accountRemove"
         default: throw ComponentAdapterError.invalid
@@ -94,7 +107,7 @@ actor RetirementReviews {
 
     func stamp(_ id: UUID, scope: RetirementScope, store: ObjectIdentifier,
                now: ContinuousClock.Instant = .now) -> String? {
-        guard let review = previews[id], review.store == store, review.scope == scope, now < review.expires
+        guard let review = previews[id], review.store == store, review.scope == scope.previewScope, now < review.expires
         else { return nil }
         return review.stamp
     }
@@ -107,9 +120,11 @@ struct RetirementReceipt: Codable, Sendable {
         // Old receipts and unrelated providers omit this flag. It must
         // survive removal of both the connection and the account.
         var nextcloud: Bool?
+        var xero: Bool?
 
         var projection: CJ {
             var fields: [String:CJ] = ["connection":.id(connection), "provider":.string(provider)]
+            if xero == true { fields["xero"] = .bool(true) }
             if nextcloud == true { fields["nextcloud"] = .bool(true) }
             return .object(fields)
         }

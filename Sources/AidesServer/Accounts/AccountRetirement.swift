@@ -23,6 +23,7 @@ struct AccountRetirement {
         var components: [UUID:String] = [:]
         var oauth = 0, manual = 0
         var nextcloud = [CJ]()
+        var xero = [CJ](), xeroSubjects = Set<String>()
         for id in selected {
             guard let link = state.accounts.links[id], link.account == scope.identity,
                   let row = state.components.connections[id] ?? link.recovery?["row"],
@@ -33,7 +34,14 @@ struct AccountRetirement {
             components[installation] = package?.manifest.name ?? row["entry"]?.text
             evidence.append(.array([.id(id), try .encoding(link), row, package?.generation.map(CJ.id) ?? .null]))
             if state.components.connections[id] != nil {
-                if row["method"] == .string("oauth") { oauth += 1 }
+                if row["method"] == .string("oauth") {
+                    oauth += 1
+                    if row["entry"] == .string("xero") {
+                        let account = try HostAccount.decode(row)
+                        xeroSubjects.insert(account.subject)
+                        xero.append(.object(["connection":.id(id),"entry":.string("xero"),"name":.string(account.name)]))
+                    }
+                }
                 else if let account = try? HostAccount.decode(row), account.isNextcloud {
                     nextcloud.append(.object(["connection":.id(id), "entry":.string(account.entry),
                                               "name":.string(account.name)]))
@@ -66,6 +74,21 @@ struct AccountRetirement {
         fields["oauth"] = .int(oauth)
         fields["manual"] = .int(manual)
         if !nextcloud.isEmpty { fields["nextcloud"] = .array(nextcloud) }
+        if !xero.isEmpty {
+            // Disconnecting only one of several grants must never invalidate
+            // an unselected sibling, even in a different identity group.
+            fields["xero"] = .array(xero)
+            let hasSibling = state.components.connections.contains { id,row in
+                !targets.contains(id) && row["entry"] == .string("xero") &&
+                    xeroSubjects.contains(row["subject"]?.text ?? "")
+            }
+            let singleUser = xeroSubjects.count == 1 &&
+                xeroSubjects.first?.wholeMatch(of:/[0-9a-f]{32}/) != nil
+            fields["xeroCanRevokeAll"] = .bool(singleUser && !hasSibling)
+        }
+        if scope.xeroRevokeAll == true, fields["xeroCanRevokeAll"] != .bool(true) {
+            throw ComponentAdapterError.denied
+        }
         evidence.append(.object(fields))
         ids = selected
         bindings = bindingIDs
@@ -123,7 +146,7 @@ extension ServerState {
         try purgeAccountContent(ids, removing:scope.removing)
         for key in plan.ids {
             var status = "notRequested"
-            var nextcloud: Bool?
+            var nextcloud: Bool?, xero: Bool?
             if let row = components.connections[key] {
                 let generation = row["generation"]?.uuid ?? row["httpGeneration"]?.uuid
                 if generation == nil {
@@ -131,7 +154,12 @@ extension ServerState {
                           row["method"] == nil, row["owner"] == nil else { throw ComponentAdapterError.invalid }
                 }
                 receipt.pending.append(.init(generation:generation ?? key, legacy:generation == nil))
-                if row["method"] == .string("oauth") || (try? HostAccount.decode(row).isNextcloud) == true {
+                if row["entry"] == .string("xero"), row["method"] == .string("oauth") { xero = true }
+                if xero == true, scope.xeroRevokeAll != true {
+                    // No remote withdrawal was requested. Do not even read
+                    // the credential into the post-commit cleanup task.
+                    status = "notRequested"
+                } else if row["method"] == .string("oauth") || (try? HostAccount.decode(row).isNextcloud) == true {
                     let account = try HostAccount.decode(row)
                     if account.isNextcloud { nextcloud = true }
                     // Even a user-approved local disconnect must not send
@@ -142,7 +170,7 @@ extension ServerState {
                 } else { status = "manual" }
                 retireAccount(key)
             }
-            receipt.results.append(.init(connection:key, provider:status, nextcloud:nextcloud))
+            receipt.results.append(.init(connection:key, provider:status, nextcloud:nextcloud, xero:xero))
             if scope.removing {
                 accounts.links[key] = nil
             } else if accounts.links[key]?.status != .disconnected {
