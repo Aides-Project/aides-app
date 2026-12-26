@@ -46,7 +46,10 @@ struct LocalModelCatalogModal: View {
         .accessibilityIdentifier("local-model-catalog")
         .disabled(submitting)
         .preference(key: SettingsBusyKey.self, value: submitting || library.isUpdating)
-        .onAppear { isSearchFocused = true }
+        .onAppear {
+            library.clearActionError()
+            isSearchFocused = true
+        }
         .onDisappear { paginationTask?.cancel() }
         .task(id: ModelHost(workspace)) { await library.watch(workspace) }
         .task(id: SearchRequest(query: query, retryCount: retryCount, target: ModelHost(workspace))) {
@@ -71,16 +74,7 @@ struct LocalModelCatalogModal: View {
                     .textFieldStyle(.plain)
                     .focused($isSearchFocused)
                     .accessibilityIdentifier("local-model-search")
-                if !query.isEmpty {
-                    Button {
-                        query = ""
-                        isSearchFocused = true
-                    } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.text("Clear search"))
-                }
+                DesktopClearSearch(text: $query) { isSearchFocused = true }
             }
             .desktopInput(.search)
         }
@@ -215,6 +209,12 @@ struct LocalModelCatalogModal: View {
                     Label(L10n.text("Downloaded"), systemImage: "checkmark.circle")
                 } else if existing.status == .downloading {
                     Label(L10n.text("Download in progress"), systemImage: "arrow.down.circle")
+                    Button(L10n.text("Cancel download")) {
+                        guard let target = ModelHost(workspace) else { return }
+                        Task { await library.cancel(item.id, on: workspace, target: target) }
+                    }
+                    .disabled(library.isUpdating || workspace.isPreview)
+                    .accessibilityIdentifier("local-catalog-cancel-download")
                 } else {
                     Text(existing.status == .failed ? L10n.text("Download failed") : L10n.text("Download cancelled"))
                     if let error = existing.error { ModelSettingsError(message: error) }

@@ -45,6 +45,11 @@ struct OperationReviewerSettings: View {
                     if let variant, installation?.status != .downloaded {
                         if installation?.status == .downloading {
                             Text(L10n.text("Download in progress"))
+                            Button(L10n.text("Cancel download")) {
+                                guard let target = scope else { return }
+                                Task { await library.cancel(variant.id, on: workspace, target: target) }
+                            }
+                            .accessibilityIdentifier("operation-reviewer-cancel-download")
                         } else {
                             Button(L10n.text("Download")) { download = variant }
                         }
@@ -65,17 +70,27 @@ struct OperationReviewerSettings: View {
             } else if failure == nil {
                 ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Loading reviewer…"))
             }
-            if let error = library.actionError ?? library.refreshError {
+            if let error = library.actionError { ModelSettingsError(message: error) }
+            if let error = library.refreshError {
                 ModelSettingsError(message: error)
                 Button(L10n.text("Retry")) { Task { await library.refresh(workspace) } }
             }
-            if let failure { ModelSettingsError(message: failure) }
+            if let failure {
+                ModelSettingsError(message: failure)
+                Button(L10n.text("Retry")) {
+                    guard let scope, !busy else { return }
+                    busy = true
+                    Task { await update(nil, for: scope) }
+                }
+                .disabled(busy)
+            }
         } header: {
             DesktopSectionHeader(L10n.text("Operation reviewer"))
         }
         .preference(key: SettingsBusyKey.self, value: busy)
         .task(id: scope) {
             download = nil
+            library.clearActionError()
             request = UUID()
             status = nil
             failure = nil
