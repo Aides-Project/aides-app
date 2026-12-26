@@ -3,8 +3,10 @@ import Foundation
 /// Host-authored, versioned schema fragments. Never interpolate the request,
 /// existing work, labels or data in system instructions.
 enum CanvasAuthoringGuidance {
-    static func forRequest(_ request: String) -> String {
-        var fragments = [base]
+    static func forRequest(_ request: String, includeExample: Bool = true) -> String {
+        var fragments = ["Create an offline canvas only for an explicit runnable work. Its payload is a version 1 object."]
+        if includeExample { fragments.append(examplePayload) }
+        fragments.append(base)
         if request.range(of: #"网页|原型|布局|界面|看板|图标|页面|html|css|svg|dashboard|prototype|layout|web ?page"#,
                          options: [.caseInsensitive, .regularExpression]) != nil {
             fragments.append(layout)
@@ -19,9 +21,9 @@ enum CanvasAuthoringGuidance {
         return fragments.joined(separator: "\n")
     }
 
+    static let examplePayload = #"{"version":1,"title":"Double","purpose":"Example","summary":"Double a number","interaction":"Move n","controls":[{"id":"n","label":"Number","kind":"slider","min":0,"max":10,"step":1}],"initialState":{"n":2,"result":4},"script":"if(event)state.n=event.value;state.result=2*state.n;return {state};"}"#
+
     private static let base = """
-    Create an offline canvas only for an explicit runnable work. Its payload is a version 1 object, e.g.
-    {"version":1,"title":"Double","purpose":"Example","summary":"Double a number","interaction":"Move n","controls":[{"id":"n","label":"Number","kind":"slider","min":0,"max":10,"step":1}],"initialState":{"n":2,"result":4},"script":"if(event)state.n=event.value;state.result=2*state.n;return {state};"}
     Use ASCII identifiers starting with a letter. Number and slider need min/max, select and tabs need options, toggle is boolean. \
     Initialize every control except buttons. Script is a synchronous JS function body with (input,state,event); event is null on first run, \
     otherwise {id,value,sequence}. Return {state}. Keep the entire reply below 128 KiB and each event under 500 ms. \

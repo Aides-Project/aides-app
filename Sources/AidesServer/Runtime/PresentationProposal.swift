@@ -37,6 +37,8 @@ struct PresentationOffer: Sendable {
         (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 95
     }
 
+    fileprivate var canvasDraft: Bool { kinds == ["canvas"] && sources.isEmpty }
+
     var instruction: String {
         guard !kinds.isEmpty else { return "" }
         if projectDrafts {
@@ -49,6 +51,14 @@ struct PresentationOffer: Sendable {
             Use one code block per requested file, in order, with its complete text including exact newlines. \
             Use a short plain summary in the user's language. No paths, IDs, commands, actions, approvals or status claims. \
             At most 16 drafts, 64 KiB per draft and 128 KiB for the entire response.
+            """
+        }
+        if canvasDraft {
+            return """
+            Return the exact first line below, then one JSON object with one complete canvas and no source, block ID or artifact ID:
+            \(header)
+            {"summary":"Adjust the number to see its double.","blocks":[{"kind":"canvas","fallback":"Double a number","payload":\(CanvasAuthoringGuidance.examplePayload)}]}
+            Use plain text for summary and fallback in the user's language. No fences, paths, tools or approvals.
             """
         }
         var lines = [
@@ -181,6 +191,7 @@ struct PresentationProposal: Sendable {
         let blocks = items.enumerated().map { offset, item in
             offer.block(item, id: offer.blockID(offset + 1))
         }
+        if offer.canvasDraft, blocks.count != 1 || blocks.first?.kind != "canvas" { return invalid }
         return Self(text: summary, blocks: blocks)
     }
 
@@ -208,13 +219,18 @@ private extension PresentationOffer {
         value.range(of: nonce, options: .caseInsensitive) != nil
     }
 
+    // An edit includes exactly one inert reference, not an authorized
+    // source. Its token still must not enter the new work or its fallback.
+    var reservedTokens: Set<String> { canvasDraft ? ["R1"] : sources }
+
     func removingSources(_ value: String) -> String {
-        guard !sources.isEmpty else { return value }
+        let tokens = reservedTokens
+        guard !tokens.isEmpty else { return value }
         let bytes = value.utf8
         var clean: [UInt8] = []
         var start = bytes.startIndex
         for token in bytes.split(whereSeparator: { !Self.tokenByte($0) }) {
-            if sources.contains(String(decoding: token, as: UTF8.self)) {
+            if tokens.contains(String(decoding: token, as: UTF8.self)) {
                 clean += bytes[start..<token.startIndex]
                 start = token.endIndex
             }
@@ -235,9 +251,10 @@ private extension PresentationOffer {
 
     func hasInternalText(_ value: String) -> Bool {
         if value.contains(Self.marker) || containsNonce(value) { return true }
-        guard !sources.isEmpty else { return false }
+        let tokens = reservedTokens
+        guard !tokens.isEmpty else { return false }
         return value.utf8.split(whereSeparator: { !Self.tokenByte($0) }).contains {
-            sources.contains(String(decoding: $0, as: UTF8.self))
+            tokens.contains(String(decoding: $0, as: UTF8.self))
         }
     }
 

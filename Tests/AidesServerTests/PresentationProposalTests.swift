@@ -131,6 +131,28 @@ struct PresentationProposalTests {
         #expect(PresentationProposal.parse(plain, offer: example).blocks.first?.kind == "canvas")
     }
 
+    @Test func canvasDraftExampleUsesOneCompleteSourceFreeWork() throws {
+        let draft = PresentationOffer(kinds: ["canvas"])
+        let example = try #require(draft.instruction.split(separator: "\n").first { $0.hasPrefix("{") })
+        let reply = draft.header + "\n" + example
+        let proposal = PresentationProposal.parse(String(reply), offer: draft)
+        #expect(proposal.blocks.map(\.kind) == ["canvas"])
+        #expect(proposal.blocks.first?.source == nil)
+        let payload = try #require(proposal.blocks.first?.payload)
+        let work = try CanvasWork.proposal(payload)
+        #expect(work.controls.first?.id == "n")
+        #expect(proposal.materialize()?.blocks.first?.kind == "fallback")
+        let invalid = [
+            reply.replacingOccurrences(of: "Adjust the number", with: "Adjust R1"),
+            reply.replacingOccurrences(of: #""kind":"canvas""#, with: #""kind":"canvas","source":"R1""#),
+            reply.replacingOccurrences(of: #""blocks":["#, with: #""blocks":[{"kind":"markdown","text":"extra"},"#)
+        ]
+        for text in invalid {
+            let refused = PresentationProposal.parse(text, offer: draft)
+            #expect(!refused.isPlainAnswer && refused.blocks.isEmpty)
+        }
+    }
+
     @Test func fakeActionsAndMalformedBlocksCannotReachResolver() throws {
         let response = envelope(#"""
             {"kind":"math","text":"x^2"},
