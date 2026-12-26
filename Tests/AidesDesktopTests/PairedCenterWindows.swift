@@ -90,6 +90,8 @@ final class PairedCenterWindows {
             info["enabled"] = .bool(client.areaEnabled)
             info["bindings"] = count(client.bindings.count)
             info["datasets"] = count(client.datasets.count)
+            info["rules"] = count(client.rules.count)
+            info["automationResults"] = count(client.rules.filter { $0["result"] != nil }.count)
             info["pages"] = count(client.destinations().count)
             info["pageOpen"] = .bool(client.destinations().contains { .component($0.id) == navigation.page })
             let visible = DashboardWidgetAccess.visible(client)

@@ -5,31 +5,34 @@ import Testing
 
 @MainActor
 struct AutomationResultCacheTests {
-    @Test func revocationClearsResultBeforeCatalogReturnsAndReconnectDoesNotRestoreIt() async {
+    @MainActor private final class Catalog {
         var version = 1
-        var hold: CheckedContinuation<Void, Never>?
+        weak var client: ComponentClient?
+    }
+
+    @Test func revocationClearsResultBeforeCatalogReturnsAndReconnectDoesNotRestoreIt() async {
+        let host = Catalog()
         let client = ComponentClient(area: UUID()) { payload in
             let action = payload["action"]?.stringValue
+            let version = host.version
             let revision = ComponentJSON.number(Double(version))
             if action == "revision" { return .object(["revision":revision]) }
-            if version == 2 { await withCheckedContinuation { hold = $0 } }
+            if version == 2 { #expect(host.client?.rules.isEmpty == true) }
             if version == 3 { throw URLError(.networkConnectionLost) }
             let fields: [String:ComponentJSON] = version == 1 ? ["result":.string("synthetic")] : [:]
             return .object(["revision":revision, "installations":.array([]), "rules":.array([.object(fields)])])
         }
+        host.client = client
         await client.refresh()
         #expect(client.rules.first?["result"] == .string("synthetic"))
-        version = 2
-        let pending = Task { await client.refresh() }
-        while hold == nil { await Task.yield() }
-        #expect(client.rules.isEmpty)
-        hold?.resume()
-        await pending.value
+        host.version = 2
+        await client.refresh()
+        #expect(client.revision == 2)
         #expect(client.rules.first?["result"] == nil)
-        version = 3
+        host.version = 3
         await client.refresh()
         #expect(client.rules.isEmpty)
-        version = 4
+        host.version = 4
         await client.refresh(force: true)
         #expect(client.rules.first?["result"] == nil)
     }
