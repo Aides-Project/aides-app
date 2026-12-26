@@ -84,7 +84,26 @@ enum CenterAreaStatus: Equatable {
                 }
             }
             let selected = Set(row.strings("operations"))
-            let operations = package["connectors"]?[row.text("entry")]?.items("operations") ?? []
+            let connector = package["connectors"]?[row.text("entry")]
+            let operations = connector?.items("operations") ?? []
+            if !operations.isEmpty && selected.isEmpty { return .review }
+            // An enabled legacy connector and widget can both exist with
+            // no usable data. Only inspect slots actually needed by a grant.
+            for operation in operations where selected.contains(operation.fieldID) {
+                guard let execution = operation["execution"], execution.text("adapter") == "storage",
+                      execution.text("action") != "documents" else { continue }
+                let datasets = connector?.items("datasets") ?? []
+                let key = execution["slot"]?.stringValue ?? (datasets.count == 1 ? datasets.first?.fieldID : nil)
+                guard let key else { return .review }
+                let grant = row["slots"]?[key]
+                guard let id = grant?["dataset"] ?? row["dataset"],
+                      let set = client.datasets.first(where: { $0["id"] == id && !$0.flag("quarantined") })
+                else { return .resource }
+                if ["commit","delete"].contains(execution.text("action")),
+                   set["manager"] != package["id"] || (grant != nil && grant?.strings("permissions").contains("manage") != true) {
+                    return .review
+                }
+            }
             if row["connection"]?.stringValue == nil &&
                operations.contains(where: { selected.contains($0.fieldID) && !$0.text("connection").isEmpty }) {
                 return .account

@@ -159,3 +159,83 @@ struct ComponentActivationClientTests {
         #expect(host.calls.filter { $0 == "activate" }.count == 1)
     }
 }
+
+extension ComponentActivationClientTests {
+    @Test func enabledLegacyCalendarWithMissingDataDoesNotAdvertiseReady() async throws {
+        let host = Host()
+        let client = host.makeClient()
+        await client.refresh()
+        let read = JSON.object(["id": .string("list"), "execution": .object([
+            "adapter": .string("storage"), "slot": .string("calendar"), "action": .string("list")
+        ])])
+        let item = host.item.updating("connectors", .object(["calendar": .object(["operations": .array([read])])]))
+        let legacy = host.connector.updating("slots", nil)
+        #expect(CenterAreaStatus.bindingStatus(legacy, package: item, client: client, pending: []) == .resource)
+        #expect(CenterAreaStatus.bindingStatus(legacy.updating("configuredEnabled", .bool(false)),
+                                               package: item, client: client, pending: []) == .disabled)
+        let empty = legacy.updating("operations", .array([]))
+        #expect(CenterAreaStatus.bindingStatus(empty, package: item, client: client, pending: []) == .review)
+    }
+
+    @Test func settingsProjectionRequiresOwnerScopeAndNeverClaimsAnotherManager() throws {
+        let host = Host()
+        let schema = JSON.object(["required": .array([.string("date")]), "properties": .object([
+            "date": .object(["type": .string("string"), "format": .string("date")]),
+            "private": .object(["type": .string("object")])
+        ])])
+        let spec = JSON.object(["collections": .array([.object(["id": .string("events"), "schema": schema])])])
+        let data = JSON.object(["id": .string(host.dataset.uuidString), "manager": .string(host.installation.uuidString),
+                                "area": .string(host.area.uuidString), "revision": .number(3), "definition": spec])
+        func candidate(_ row: JSON) -> ComponentActivationData? {
+            ComponentActivationData(row, area: host.area, item: host.item, spec: spec, documents: false)
+        }
+        let managed = try #require(candidate(data))
+        #expect(managed.managed)
+        #expect(managed.request["fields"] == nil)
+        let projection = try #require(candidate(data.updating("manager", .string(UUID().uuidString))))
+        #expect(!projection.managed)
+        #expect(projection.request["fields"]?.strings("events") == ["date"])
+        #expect(candidate(data.updating("area", .string(UUID().uuidString))) == nil)
+        #expect(candidate(data.updating("quarantined", .bool(true))) == nil)
+        #expect(candidate(data.updating("definition", .object([:]))) == nil)
+        #expect(candidate(data.updating("documents", .bool(true))) == nil)
+    }
+
+    @Test func sourcePreviewsProjectOnlyExplicitSelectionsAndPreserveOtherChoices() throws {
+        let host = Host()
+        let binding = host.connector.updating("projects", .array([])).updating("appleTicket", .string("synthetic"))
+            .updating("path", .string("private")).updating("eligible", .bool(false))
+            .updating("configuration", .object(["name": .string("private")]))
+        let initial = JSON.object(["operations": .object(["old": .array([])])])
+        let intent = try ComponentActivationSource.selection(binding, in: initial)
+        let source = try #require(intent["sources"]?["calendar"])
+        #expect(intent["operations"]?["old"] == .array([]))
+        #expect(intent["operations"]?["calendar"] == .array([.string("list")]))
+        #expect(AppleSourceScope.project(source) == AppleSourceScope.project(binding))
+        for key in ["path","configuration","slots","dataset","name","credential"] { #expect(source[key] == nil) }
+        for invalid in [binding.updating("eligible", .bool(true)), binding.updating("appleCloud", .bool(true)),
+                        binding.updating("enabled", .bool(false)), binding.updating("projects", .array([.string("other")]))] {
+            #expect(throws: ComponentActivationError.self) { try ComponentActivationSource.selection(invalid, in: initial) }
+        }
+    }
+
+    @Test func reviewCopyUsesAppLanguageAndSeparatesEntryKinds() throws {
+        let suite = "AidesActivationCopy." + UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let localization = DesktopLocalization(preferences: store)
+        DesktopLocalization.$shared.withValue(localization) {
+            let entry = JSON.object(["id": .string("same"), "name": .string("Agenda")])
+            let item = JSON.object(["manifest": .object(["skills": .array([entry]), "widgets": .array([entry])])])
+            let row = JSON.object(["kind": .string("widget"), "entry": .string("same")])
+            for language in [AppLanguage.english, .simplifiedChinese] {
+                localization.language = language
+                let skill = row.updating("kind", .string("skill"))
+                #expect(skill.activationKey != row.activationKey)
+                #expect(ComponentActivationCopy.title(row, item: item) != ComponentActivationCopy.title(skill, item: item))
+                let reason = ComponentActivationCopy.reason("directory")
+                #expect(reason.contains(language == .english ? "working folder" : "工作目录"))
+            }
+        }
+    }
+}
