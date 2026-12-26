@@ -1,0 +1,114 @@
+import Foundation
+
+struct DAVMissing: Error {}
+
+struct DAVRow: Sendable {
+    let path: [String]
+    let url: URL
+    let status: Int?
+    fileprivate(set) var properties: [String:String] = [:]
+    fileprivate(set) var failures: [String:Int] = [:]
+    fileprivate(set) var privileges = Set<String>()
+
+    var name: String { path.last ?? "" }
+    var etag: String? { properties["getetag"].flatMap { Self.strong($0) ? $0 : nil } }
+
+    static func strong(_ tag: String) -> Bool {
+        tag.utf8.count <= 512 && tag.wholeMatch(of: /"[\x21\x23-\x7E]+"/) != nil
+    }
+
+    func requireReadable() throws {
+        if status == 403 || status == 401 || failures.values.contains(403) || failures.values.contains(401) {
+            throw ComponentAdapterError.denied
+        }
+        guard status == nil, failures.values.allSatisfy({ $0 == 404 }) else {
+            throw ComponentAdapterError.invalid
+        }
+    }
+
+    var canRead: Bool { privileges.contains("all") || privileges.contains("read") }
+    var canCreate: Bool { canWrite || privileges.contains("bind") }
+    var canUpdate: Bool { canWrite || privileges.contains("write-content") }
+    var canDelete: Bool { canWrite || privileges.contains("unbind") }
+    private var canWrite: Bool { privileges.contains("all") || privileges.contains("write") }
+
+    fileprivate mutating func apply(_ propstat: DAVElement, site: ServiceInstance) throws {
+        let code = try propstat.one("d:status").status()
+        guard code == 200 || code >= 400 else { throw ComponentAdapterError.invalid }
+        let known: Set<String> = [
+            "d:displayname", "d:getetag", "d:getlastmodified", "d:getcontentlength", "d:getcontenttype",
+            "d:resourcetype", "d:current-user-principal", "d:current-user-privilege-set", "d:sync-token",
+            "c:calendar-home-set", "a:addressbook-home-set", "oc:fileid", "c:calendar-data", "a:address-data"
+        ]
+        for property in try propstat.one("d:prop").group() where known.contains(property.key) {
+            let name = String(property.key.split(separator:":")[1])
+            guard failures[name] == nil, properties[name] == nil else { throw ComponentAdapterError.invalid }
+            if code != 200 { failures[name] = code; continue }
+            let text: String
+            switch name {
+            case "resourcetype":
+                let parts = try property.group()
+                let types = Set(parts.map(\.key))
+                if parts.isEmpty { text = "" }
+                else if types == ["d:collection"] { text = "collection" }
+                else if types == ["d:collection", "c:calendar"] { text = "calendar" }
+                else if types == ["d:collection", "a:addressbook"] { text = "addressbook" }
+                else { text = "unsupported" }
+            case "current-user-privilege-set":
+                for privilege in try property.group() where privilege.key == "d:privilege" {
+                    let entries = try privilege.group()
+                    guard entries.count == 1, try entries[0].scalar().isEmpty else {
+                        throw ComponentAdapterError.invalid
+                    }
+                    if entries[0].key.hasPrefix("d:") { privileges.insert(String(entries[0].key.dropFirst(2))) }
+                }
+                text = privileges.sorted().joined(separator:" ")
+            case "current-user-principal", "calendar-home-set", "addressbook-home-set":
+                let href = try property.one("d:href").scalar()
+                text = try site.resolve(href, relativeTo:url).absoluteString
+            default:
+                text = try property.scalar()
+            }
+            properties[name] = text
+        }
+    }
+}
+
+struct DAVPage: Sendable {
+    let rows: [DAVRow]
+    let token: String?
+
+    static func parse(response: ServiceResponse, endpoint: ServiceEndpoint,
+                      path: [String], depth: Int, collection: Bool = true) throws -> Self {
+        guard response.status == 207 else {
+            if response.status == 404 { throw DAVMissing() }
+            try response.requireSuccess()
+            throw ComponentAdapterError.invalid
+        }
+        let document = try DAVElement.parse(response.body)
+        guard document.key == "d:multistatus", depth == 0 || depth == 1,
+              try document.group().allSatisfy({ ["d:response", "d:responsedescription", "d:sync-token"].contains($0.key) })
+        else { throw ComponentAdapterError.invalid }
+        let tokens = document.elements("d:sync-token")
+        guard tokens.count <= 1 else { throw ComponentAdapterError.invalid }
+        let site = try ServiceInstance(endpoint:endpoint)
+        let base = try endpoint.url(segments:path, trailingSlash:collection)
+        let prefix = try endpoint.url().path(percentEncoded:false).split(separator:"/").count
+        var seen = Set<[String]>()
+        var result = [DAVRow]()
+        for entry in document.elements("d:response") {
+            let href = try entry.one("d:href").scalar()
+            let url = try site.resolve(href, relativeTo:base)
+            let parts = url.path(percentEncoded:false).split(separator:"/").dropFirst(prefix).map(String.init)
+            guard parts.starts(with:path, by:{ $0.utf8.elementsEqual($1.utf8) }), parts.count <= path.count + depth,
+                  seen.insert(parts).inserted, result.count < 2049 else { throw ComponentAdapterError.invalid }
+            let status = entry.elements("d:status")
+            let groups = entry.elements("d:propstat")
+            guard status.count <= 1, status.isEmpty != groups.isEmpty else { throw ComponentAdapterError.invalid }
+            var row = DAVRow(path:parts, url:url, status:try status.first?.status())
+            for group in groups { try row.apply(group, site:site) }
+            result.append(row)
+        }
+        return Self(rows:result, token:try tokens.first?.scalar())
+    }
+}
