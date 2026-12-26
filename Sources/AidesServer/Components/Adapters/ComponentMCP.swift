@@ -20,7 +20,8 @@ extension ComponentAdapterHost {
                 guard request.url == url else { throw ComponentAdapterError.denied }
                 return try await deliver(request,write:mutation,mcp:true)
             }, check: { try await recheck(execution) })
-            return try await client.call(url:url,tool:tool,schemaDigest:pin,arguments:args,write:write)
+            // Legacy tool pins do not include a host-authored retry policy.
+            return try await client.call(url:url,tool:tool,schemaDigest:pin,arguments:args,write:write,retryReads:false)
         }
         let child: ComponentProcess
         var temporaryBinary: URL?

@@ -107,7 +107,13 @@ enum RemoteMCPTool {
             if let additional = schema["additionalProperties"], additional.boolValue == nil { throw invalid }
             if let properties = schema["properties"] {
                 guard let fields = properties.objectValue, fields.count <= 128 else { throw invalid }
-                for field in fields.values { try validate(field,depth:depth + 1) }
+                let required = Set(schema["required"]?.strings ?? [])
+                for (name,field) in fields {
+                    // Some device servers expose an unused optional field
+                    // without a type. Keep it pinned but never send a value.
+                    if field == .object([:]), !required.contains(name) { continue }
+                    try validate(field,depth:depth + 1)
+                }
             }
         case "array":
             allowed.formUnion(["items","minItems","maxItems"])
@@ -134,6 +140,7 @@ enum RemoteMCPTool {
 
     static func check(_ value: CJ, schema: CJ) throws {
         let invalid = ComponentAdapterError.invalid
+        guard schema != .object([:]) else { throw invalid }
         if let branches = schema["anyOf"]?.arrayValue {
             guard branches.contains(where:{ (try? check(value,schema:$0)) != nil }) else { throw invalid }
             return
