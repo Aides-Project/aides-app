@@ -15,7 +15,9 @@ extension ProjectEditHistory {
                 guard let receipt = record.results[item.id], receipt.status == .verified else { continue }
                 let step = ProjectEditStep(planID: plan.id, itemID: item.id)
                 if let before = record.pins[item.id], let key = before.version,
-                   let (previous, output) = outputs.removeValue(forKey: key), output == before {
+                   let (previous, output) = outputs.removeValue(forKey: key),
+                   output.identity == before.identity, output.root.path == before.root.path,
+                   output.name == before.name, output.size == before.size {
                     links.append(.init(from: previous, to: step))
                 } else if item.kind == .create, let original = plan.undoOf {
                     // A restoration consumed its original, verified recovery

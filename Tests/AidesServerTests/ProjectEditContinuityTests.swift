@@ -22,7 +22,13 @@ struct ProjectEditContinuityTests {
             return try AppJSON.decoder().decode(ProjectEditRecord.self, from: AppJSON.encoder().encode(record))
         }
 
-        let first = try commit(.init(kind: .create, name: "draft.txt", text: "first\n"))
+        var first = try commit(.init(kind: .create, name: "draft.txt", text: "first\n"))
+        // Foundation can encode a folder URL with or without a trailing
+        // slash. The path, root identity and complete file version still match.
+        let alternate = URL(fileURLWithPath: f.folder.path, isDirectory: false)
+        let root = try ComponentFilePin.choose(alternate, directory: true)
+        let output = try root.withParent { try root.child("draft.txt", at: $0) }
+        first.results[first.plan.items[0].id] = .init(status: .verified, pin: output)
         let second = try commit(.init(kind: .move, name: "draft.txt", destination: "final.txt"))
         let third = try commit(.init(kind: .modify, name: "final.txt", text: "first\nsecond\n"))
         // A user replaces the file with byte-identical content. A name or
