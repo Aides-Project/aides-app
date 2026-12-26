@@ -45,9 +45,68 @@ extension EcoUIQATests {
         }
     }
 
-    private func editField(_ node: ComponentJSON, on page: ComponentPage, narrow: Bool) async throws {
+    /// Exercise inputs nested inside package forms. Supply only synthetic values
+    /// for the other required fields so Return can reach the renderer callback.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_GROUP_UIQA_FIELDS"] != nil))
+    func groupFields() async throws {
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["AIDES_GROUP_UIQA_FIELDS"]))
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
+        let suite = "group.fields." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let localization = DesktopLocalization(preferences: defaults)
+        let forms = [
+            "art/views/met": ["query", "objectID"],
+            "blogger/views/blogger": ["label", "id"],
+            "confluence/views/confluence": ["parent", "query", "id", "version"],
+            "contacts/views/contacts": ["query"],
+            "encyclopedia/views/wikidata": ["query", "qid"],
+            "encyclopedia/views/wikipedia": ["query", "pageid"],
+            "lark/views/feishu": ["resource", "query", "page"],
+            "lark/views/lark": ["resource", "query", "page"],
+            "miro/views/miro": ["resource"],
+            "movies/views/reference": ["query", "page", "tmdbId"],
+            "music/views/music": ["query"],
+            "stripe/views/stripe": ["invoice", "payment"]
+        ]
+        func fields(_ nodes: [ComponentJSON]) -> [ComponentJSON] {
+            nodes.flatMap { node -> [ComponentJSON] in
+                if ["input", "search"].contains(node.text("type")), node["action"] != nil { return [node] }
+                return fields(node.items("children"))
+            }
+        }
+        try await DesktopLocalization.$shared.withValue(localization) {
+            for language in [AppLanguage.english, .simplifiedChinese] {
+                localization.language = language == .english ? .simplifiedChinese : .english
+                localization.componentLanguage = language.rawValue
+                for path in forms.keys.sorted() {
+                    let fixture = try ComponentPreview.Fixture(arguments: ["--component-preview",
+                        root.appending(path: path + ".json").path, "--component-language", language.rawValue])
+                    let page = fixture.page
+                    try #require(page.copy.languages.first == language.rawValue)
+                    let controls = fields(page.controls)
+                    try #require(controls.map(\.fieldID).sorted() == forms[path]?.sorted())
+                    var state = try #require(page.content["state"])
+                    for key in ["resource", "id", "query"] where state[key] == .string("") {
+                        state = state.updating(key, .string("42"))
+                    }
+                    for field in controls {
+                        print("UIQA field", language.rawValue, path, field.fieldID, page.localize(field.text("title")))
+                        try await editField(field, on: page, narrow: true, initial: state)
+                    }
+                }
+            }
+        }
+    }
+
+    private func editField(_ node: ComponentJSON, on page: ComponentPage, narrow: Bool,
+                           initial: ComponentJSON? = nil) async throws {
         let draft = FieldDraft()
-        draft.state = (page.content["state"] ?? .object([:])).updating(node.fieldID, .string("9876"))
+        draft.state = (initial ?? page.content["state"] ?? .object([:])).updating(node.fieldID, .string("9876"))
         var calls = [String]()
         let renderer = ComponentRenderer(page: page, data: [:],
             state: Binding(get: { draft.state }, set: { draft.state = $0 }),
@@ -71,6 +130,8 @@ extension EcoUIQATests {
             return parent.subviews.lazy.compactMap { find(in: $0) }.first
         }
         let input = try #require(find(in: host))
+        let bounds = input.convert(input.bounds, to: host)
+        #expect(bounds.width > 0 && bounds.minX >= 0 && bounds.maxX <= host.bounds.width)
         let title = page.localize(node.text("title"))
         try #require(!title.isEmpty && title != "—")
         try #require(window.makeFirstResponder(input))
