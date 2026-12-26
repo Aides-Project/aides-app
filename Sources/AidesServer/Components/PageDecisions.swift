@@ -106,7 +106,12 @@ extension ServerState {
     }
 
     mutating func keepPageResult(_ result: CJ, id: UUID, serviceView: ServiceDisplayUse? = nil) {
-        if let serviceView { offerComparisonExport(result, id: id, display: serviceView) }
+        if let serviceView {
+            offerComparisonExport(result, id: id, display: serviceView)
+            if let origin = components.receipts[id]?["device"], origin == components.receipts[id]?["approver"] {
+                offerServiceLinks(result, id: id, display: serviceView, until: serviceView.grant.expiresAt)
+            }
+        }
         guard let row = components.receipts[id], row["status"] == .string("ok"),
               row["page"] != nil, let origin = row["device"]?.uuid, let actor = row["approver"]?.uuid,
               actor != origin, let bytes = try? JSONEncoder.sortedComponent(result), bytes.count <= 1 << 20,
@@ -140,6 +145,9 @@ extension AidesService {
                   result.device == device, result.expires > .now, result.serviceView?.valid(in: state) != false,
                   try result.matches(latest)
             else { return .object(["status":status]) }
+            if let display = result.serviceView {
+                state.offerServiceLinks(result.data, id: key, display: display, until: result.expires)
+            }
             return .object(["status":status,"data":result.data])
         }
     }
