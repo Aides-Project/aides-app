@@ -25,7 +25,7 @@ struct ComponentMusicPanel: View {
                     .disabled(!connected || session?.busy == true || session?.waiting != nil)
             }
             if !connected {
-                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if let session, session.current {
                 ComponentMusicForm(workspace: workspace, session: session)
             } else if failed || session != nil {
@@ -163,7 +163,7 @@ struct ComponentMusicForm: View {
             if session.permits(.search) {
                 HStack {
                     HStack {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                        Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                         TextField(label("query"), text: query)
                             .focused($focused).onSubmit { session.browse(.search) }
                             .accessibilityLabel(label("query"))

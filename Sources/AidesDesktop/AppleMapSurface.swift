@@ -95,7 +95,7 @@ struct AppleMapSurface: View {
                 VStack(alignment:.leading,spacing:4) {
                     Text(verbatim:place.name).desktopUIFont(.body,weight:.medium)
                     if !place.address.isEmpty {
-                        Text(verbatim:place.address).desktopUIFont(.callout).foregroundStyle(.secondary)
+                        Text(verbatim:place.address).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                     Text(verbatim:place.point.label).desktopUIFont(.caption).monospacedDigit()
                     if let choose {

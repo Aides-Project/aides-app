@@ -33,14 +33,14 @@ struct ComponentPhotosPanel: View {
                     .disabled(!connected || session?.busy == true || session?.waiting != nil)
             }.buttonStyle(.plain).id("photos-heading")
             if !connected {
-                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if !workspace.state.devices.contains(where: { $0.id == target }) {
                 Text(L10n.text("Device no longer paired")).foregroundStyle(DesktopWarning())
             } else if let session, session.current {
                 if let source = AppleBindingSummary.label(session.connector, page: binding, deviceName: { id in
                     workspace.state.devices.contains(where: { $0.id == id }) ? workspace.deviceLabel(id) : nil
                 }) {
-                    Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(.secondary).privacySensitive()
+                    Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).privacySensitive()
                 }
                 ComponentPhotosForm(workspace: workspace, session: session)
                     .onChange(of: session.selection?.id) { scroll?.scrollTo("photos-heading", anchor: .top) }
@@ -159,7 +159,7 @@ struct ComponentPhotosForm: View {
     }
 
     private func hint(_ key: String) -> some View {
-        Text(verbatim: label(key)).desktopUIFont(.callout).foregroundStyle(.secondary)
+        Text(verbatim: label(key)).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -214,7 +214,7 @@ struct ComponentPhotosForm: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
                 if let position {
-                    Text(verbatim: "#\(position)").foregroundStyle(.secondary).monospacedDigit()
+                    Text(verbatim: "#\(position)").foregroundStyle(DesktopSecondary()).monospacedDigit()
                 }
                 if let date {
                     Text(verbatim: date + " UTC").accessibilityLabel(label("date") + " " + date)

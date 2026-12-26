@@ -21,12 +21,12 @@ struct ComponentMapPanel: View {
                     .disabled(session?.locked == true && session?.current == true)
             }
             if ChatSession(workspace) == nil {
-                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if let session, session.current {
                 let device = workspace.deviceLabel(session.target)
                 Text(L10n.text("Apple Maps · \(device)")).desktopUIFont(.headline)
                 Text(L10n.text("Requests use the selected Mac. This Mac displays the Apple map."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 ComponentMapForm(workspace:workspace,session:session)
                     .id(ObjectIdentifier(session))
             } else if session != nil || problem != nil {

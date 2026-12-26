@@ -26,7 +26,7 @@ struct ComponentTranslationPanel: View {
                 ComponentSourceButton(workspace: workspace, client: client, binding: binding)
             }
             if !connected {
-                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if let session, session.current {
                 ComponentTranslationForm(session:session, devices: approvalDevices(session),
                     target: session.appleDevice.map { workspace.deviceLabel($0) })
@@ -125,7 +125,7 @@ struct ComponentTranslationForm: View {
         let breakpoint = max(470,typography.uiSize * 33)
         VStack(alignment:.leading,spacing:14) {
             if let note = session.page.copy.message("guide.privacy") {
-                Text(verbatim:note).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(verbatim:note).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if let result = session.result {
                 comparison(result)
@@ -209,7 +209,7 @@ struct ComponentTranslationForm: View {
 
     @ViewBuilder private var files: some View {
         if let note = session.page.copy.message("guide.copy") {
-            Text(verbatim:note).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim:note).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         columns {
             Button(label("list")) { session.browse(0) }.buttonStyle(.desktopFlat)
@@ -220,7 +220,7 @@ struct ComponentTranslationForm: View {
                 Button(label("next")) { session.browse(next) }.buttonStyle(.desktopFlat)
             }
         }
-        if session.listing != nil && session.files.isEmpty { Text(label("empty")).foregroundStyle(.secondary) }
+        if session.listing != nil && session.files.isEmpty { Text(label("empty")).foregroundStyle(DesktopSecondary()) }
         if !session.files.isEmpty {
             let file = Binding(get: { draft.file?.text("handle") ?? "" }, set: { token in
                 session.clearSegments()
@@ -233,7 +233,7 @@ struct ComponentTranslationForm: View {
                           }, showsLabel: false)
             if draft.format == "pdf" {
                 field("pages",$session.draft.pages,prompt:"1,2").onChange(of:draft.pages) { session.clearSegments() }
-                Text(label("pdf")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(label("pdf")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             Button(label("inspect")) { pageIndex = 0; session.inspect() }.buttonStyle(.desktopFlat)
                 .disabled(draft.file == nil || (draft.format == "pdf" && draft.pageNumbers == nil) ||
@@ -261,7 +261,7 @@ struct ComponentTranslationForm: View {
                 if value { session.draft.selected.insert(unit.id) } else { session.draft.selected.remove(unit.id) }
             })) {
                 HStack(alignment:.firstTextBaseline) {
-                    Text(verbatim:unit.id).desktopCodeFont().foregroundStyle(.secondary)
+                    Text(verbatim:unit.id).desktopCodeFont().foregroundStyle(DesktopSecondary())
                     Text(verbatim:unit.source).desktopContentFont().fixedSize(horizontal:false,vertical:true)
                         .frame(maxWidth:.infinity,alignment:.leading)
                 }
@@ -296,7 +296,7 @@ struct ComponentTranslationForm: View {
                           options: [.init(nil, label("pickEngine"))] + engines)
                 .accessibilityIdentifier("translation-engine")
             if !session.allowsApple {
-                Text(label("appleUnavailable")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(label("appleUnavailable")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         }
         if session.engine == .apple {
@@ -335,7 +335,7 @@ struct ComponentTranslationForm: View {
         case .installed:
             Label(label("appleInstalled"), systemImage: "checkmark.circle").desktopUIFont(.callout)
         case .supported:
-            Text(label("appleMissing")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(label("appleMissing")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if session.permits("download") {
                 Button(label("appleDownload")) { session.checkLanguages(download: true) }
                     .buttonStyle(.desktopFlatProminent).accessibilityIdentifier("translation-download")
@@ -392,12 +392,12 @@ struct ComponentTranslationForm: View {
                 .disabled(locked)
         }
         if session.engine == .apple {
-            Text(label("appleScope")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(label("appleScope")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if session.languages == nil || (session.availability == .installed && !ready) {
-                Text(label("appleValidation")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(label("appleValidation")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         } else if !session.hasEnginePicker || session.engine != nil {
-            Text(label("scope")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(label("scope")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         if !ready && !draft.selected.isEmpty && draft.model != nil && !draft.target.isEmpty {
             Text(label("validation")).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
@@ -421,7 +421,7 @@ struct ComponentTranslationForm: View {
         ForEach(result.usage.indices,id:\.self) { i in
             let usage = result.usage[i]
             Text(verbatim:"\(i+1) · " + (usage.map { label("tokens") + " · \($0.0) / \($0.1)" } ?? label("unknown")))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         if draft.format == "pdf" && session.engine != .apple { Text(label("pdf")).desktopUIFont(.callout) }
         if !result.failed.isEmpty, let note = session.page.copy.message("guide.retry") { Text(verbatim:note).desktopUIFont(.callout) }
@@ -429,7 +429,7 @@ struct ComponentTranslationForm: View {
             Divider()
             columns {
                 VStack(alignment:.leading,spacing:6) {
-                    Text(verbatim:unit.id).desktopCodeFont().foregroundStyle(.secondary)
+                    Text(verbatim:unit.id).desktopCodeFont().foregroundStyle(DesktopSecondary())
                     SelectionText(unit.source,style:.content)
                         .fixedSize(horizontal:false,vertical:true)
                 }.frame(maxWidth:.infinity,alignment:.leading)

@@ -118,12 +118,12 @@ private struct TranslationProgress: View {
                     case .read: Text(L10n.text("Translating on this Mac")).desktopUIFont(.headline)
                     }
                     Text(verbatim: owner.pair.source + " → " + owner.pair.target)
-                        .desktopUIFont(.body).foregroundStyle(.secondary)
+                        .desktopUIFont(.body).foregroundStyle(DesktopSecondary())
                 }
             }
             if case .download = owner.mode {
                 Text(L10n.text("Cancelling may not stop a download already accepted by macOS."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button(L10n.text("Cancel"), role: .cancel) { owner.cancel() }

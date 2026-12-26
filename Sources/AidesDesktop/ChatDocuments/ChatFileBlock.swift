@@ -235,7 +235,7 @@ struct ChatLocalDocumentButton: View {
                     }
                 let size = Int64(document.size).formatted(.byteCount(style: .file).locale(L10n.locale))
                 Text(verbatim: [document.type, size, fileLabel("Only on this Mac", "仅本机")].joined(separator: " · "))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 ChatDocumentPreview(document: document)
             }
             .padding(16)

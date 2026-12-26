@@ -40,7 +40,7 @@ struct SourceListForm: View {
                     Text(L10n.text("These sources look identical. Rename one in the original app and try again."))
                         .foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
                 } else if list.readOnly.contains(index) {
-                    Text(L10n.lookup("Read only")).foregroundStyle(.secondary)
+                    Text(L10n.lookup("Read only")).foregroundStyle(DesktopSecondary())
                 }
             }
         } actions: {

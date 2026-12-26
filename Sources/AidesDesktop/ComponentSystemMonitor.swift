@@ -114,7 +114,7 @@ struct ComponentSystemMonitor: View {
             }.buttonStyle(.plain)
             if let active {
                 Text(L10n.text("Device · \(workspace.deviceLabel(active.target.device))"))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                 if let failure {
                     Text(failure).foregroundStyle(DesktopWarning()).textSelection(.enabled)
                 } else if let page {
@@ -126,7 +126,7 @@ struct ComponentSystemMonitor: View {
                 }
             } else if onScreen && inViewport {
                 Text(L10n.text("Device unavailable. Check access and reconnect."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

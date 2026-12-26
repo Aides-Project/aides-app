@@ -113,7 +113,7 @@ struct SelectionSheet: View {
             Text(verbatim:match.sourceLabel + (selected == nil ? " · " + L10n.text("This Mac") : ""))
                 .desktopUIFont(.headline)
             Text(verbatim:match.message).desktopContentFont().fixedSize(horizontal:false,vertical:true)
-            if truncated { Text(L10n.text("Only part of this definition is shown.")).foregroundStyle(.secondary) }
+            if truncated { Text(L10n.text("Only part of this definition is shown.")).foregroundStyle(DesktopSecondary()) }
             if !request.targets(.flashcards).isEmpty {
                 Button(SelectionCommand.card.title) {
                     selected = nil

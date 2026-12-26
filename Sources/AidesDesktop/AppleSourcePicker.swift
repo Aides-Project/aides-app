@@ -193,10 +193,10 @@ struct AppleSourcePicker: View {
                 .accessibilityLabel(L10n.text("System service") + " · " + AppleSourceCopy.title(profile))
             if profile == "apple.music" {
                 Text(verbatim: AppleMusicSetup.requirements)
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             } else if profile == WeatherSession.profile {
                 Text(verbatim: WeatherSetup.requirements)
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -222,7 +222,7 @@ struct AppleSourcePicker: View {
     @ViewBuilder private var selection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(L10n.text("Select a Mac for this service. System permissions are managed on that Mac."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             DesktopPicker(L10n.text("Execution Mac"), selection: $draft.appleTarget,
                           options: [.init(UUID?.none, L10n.text("Choose a Mac"))] + targets.map {
                               DesktopOption(Optional($0), workspace.deviceLabel($0))
@@ -234,7 +234,7 @@ struct AppleSourcePicker: View {
         if draft.value.flag("eligible") && agent {
             VStack(alignment: .leading, spacing: 6) {
                 Text(L10n.text("Choose cloud model access separately for each source."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 Toggle(L10n.text("Allow this source for cloud model approval"), isOn: Binding(
                     get: { draft.value.flag("appleCloud") },
                     set: { draft.value = draft.value.updating("appleCloud", .bool($0)) }
@@ -255,7 +255,7 @@ struct AppleSourcePicker: View {
                               systemImage: "checkmark.circle")
                     } else {
                         Text(L10n.text("Choose a source before saving. This binding is tied to the selected Mac."))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                     Button(L10n.text("Choose source…")) {
                         guard let session = ChatSession(workspace), problem == nil else { return }
@@ -288,7 +288,7 @@ struct AppleSourcePicker: View {
         } else if let service, let status {
             let access = profile == WeatherSession.profile ? WeatherSetup.candidate : AppleSourceAvailability.status(service.access)
             Text(verbatim: [status.capabilities.os, service.version, access]
-                .compactMap { $0 }.joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                .compactMap { $0 }.joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
     }
 
