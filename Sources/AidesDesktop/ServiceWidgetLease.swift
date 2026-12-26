@@ -1,0 +1,188 @@
+import AidesCore
+import Foundation
+import Observation
+
+/// Only account-backed service widgets use this path. A public query, local
+/// dataset or older host capability keeps its own offline and refresh rules.
+extension ComponentClient {
+    func usesServiceWidget(_ binding: ComponentJSON) -> Bool {
+        guard binding.text("kind") == "widget", let id = binding["connector"],
+              let source = bindings.first(where: { $0["id"] == id }),
+              let package = installations.first(where: { $0["id"] == binding["installation"] }),
+              let definition = package["connectors"]?[source.text("entry")] else { return false }
+        return definition.items("operations").contains { op in
+            guard op["connection"] != nil, op.strings("availability").contains("widget"),
+                  let execution = op["execution"], execution.text("capability") == "service" else { return false }
+            return HostCapability.isEcosystemProfile(execution["profile"]?.fieldID)
+        }
+    }
+}
+
+/// An identity for a visible read, not a credential. Host-only account
+/// generations stay on the server. Rotation invalidates the catalog epoch.
+struct ServiceWidgetLease: Equatable {
+    private let epoch: UUID
+    private let connection: Int
+    private let device: UUID
+    private let workspace, installationGeneration, binding, connector, account, definition: ComponentJSON
+    private let expires: Date?
+
+    @MainActor
+    init?(_ client: ComponentClient, binding: ComponentJSON, online: Bool, active: Bool, visible: Bool,
+          device: UUID?, connection: Int, now: Date = .now) {
+        guard online, active, visible, let device, client.areaEnabled,
+              client.project == nil, client.chatProject == nil, client.usesServiceWidget(binding),
+              let workspace = client.catalog?["workspaceID"], workspace.stringValue?.isEmpty == false,
+              let current = try? client.visibleWidget(matching:binding),
+              let package = client.members.first(where: { $0["id"] == current["installation"] }), package.canJoinArea,
+              let generation = package["generation"], generation.stringValue?.isEmpty == false,
+              let source = client.bindings.first(where: { $0["id"] == current["connector"] }),
+              let id = source["connection"]?.stringValue,
+              let account = client.connections.first(where: { $0.fieldID == id }),
+              client.catalog?["accountAccess"]?[id] != nil, client.accountStatus(id) == .active,
+              account["serviceOperations"]?.arrayValue != nil,
+              let definition = package["connectors"]?[source.text("entry")],
+              definition["purposeUses"]?.objectValue != nil,
+              source["dataPurposes"] == nil || source.strings("dataPurposes").contains("display")
+        else { return nil }
+        var dates = [Date]()
+        for value in [current["expires"], source["expires"], client.catalog?["accountAccess"]?[id]?["expiresAt"]] {
+            guard let value else { continue }
+            guard let seconds = value.intValue else { return nil }
+            dates.append(Date(timeIntervalSince1970:Double(seconds)))
+        }
+        expires = dates.min()
+        guard expires.map({ $0 > now }) != false else { return nil }
+        epoch = client.epoch
+        self.device = device
+        self.connection = connection
+        self.workspace = workspace
+        installationGeneration = generation
+        // Resizing or reordering alone must not trigger a second provider read.
+        self.binding = current.updating("widgetLayout",nil)
+        connector = source
+        self.account = account
+        self.definition = definition
+    }
+
+    func deadline(started: Date) -> Date {
+        min(expires ?? .distantFuture, started.addingTimeInterval(86_400))
+    }
+
+    func permits(_ name: String, input: ComponentJSON) -> Bool {
+        guard connector.strings("operations").contains(name), account.strings("serviceOperations").contains(name),
+              definition["purposeUses"]?.strings(name).contains("display") == true,
+              let op = definition.items("operations").first(where: { $0.fieldID == name }),
+              op["connection"] == connector["entry"], op.strings("availability").contains("widget"),
+              Set(op.strings("effects")) == ["read","outbound"],
+              let execution = op["execution"], execution.text("adapter") == "host",
+              execution["version"]?.intValue == 1, execution.text("capability") == "service",
+              execution.text("action") == "read", let profile = execution["profile"]?.fieldID,
+              HostCapability.isEcosystemProfile(profile),
+              profile == connector.text("entry") || profile == "oauth.v2." + connector.text("entry")
+        else { return false }
+        var roots = connector.strings("resources")
+        if let resource = input["resource"]?.stringValue {
+            guard roots.contains(where: { $0.utf8.elementsEqual(resource.utf8) }) else { return false }
+            roots = [resource]
+        } else if input["resource"] != nil || (!op.items("resources").isEmpty && roots.isEmpty) { return false }
+        guard let rules = connector["resourcePurposes"] else { return true }
+        return !roots.isEmpty && roots.allSatisfy { root in
+            rules.objectValue?.first(where: { $0.key.utf8.elementsEqual(root.utf8) })?.value.arrayValue?
+                .contains(.string("display")) == true
+        }
+    }
+}
+
+/// One in-memory projection per mounted card. A canceled read can finish after
+/// a replacement read (including A → B → A), so compare a per-read ID too.
+@MainActor @Observable
+final class ServiceWidgetSession {
+    struct Snapshot {
+        let page: ComponentPage
+        let fields: ComponentJSON
+        let data: [String:ComponentJSON]
+        let failures: [String]
+    }
+
+    private(set) var snapshot: Snapshot?
+    private(set) var failure: String?
+    private(set) var busy = false
+    private(set) var deadline: Date?
+    private var lease: ServiceWidgetLease?
+    private var read = UUID()
+
+    func clear() {
+        read = UUID()
+        lease = nil
+        deadline = nil
+        snapshot = nil
+        failure = nil
+        busy = false
+    }
+
+    func current(_ scope: ServiceWidgetLease?, now: Date = .now) -> Bool {
+        guard let deadline, let lease else { return false }
+        return now < deadline && scope == lease
+    }
+
+    func expire(at date: Date) {
+        guard date == deadline else { return }
+        clear()
+        failure = L10n.text("Access expired. Reload the page.")
+    }
+
+    func load(_ client: ComponentClient, binding: ComponentJSON, scope: () -> ServiceWidgetLease?) async {
+        guard !Task.isCancelled else { return }
+        clear()
+        guard let grant = scope() else { return }
+        let id = read
+        lease = grant
+        deadline = grant.deadline(started:.now)
+        busy = true
+        defer { if read == id { busy = false } }
+        func check() throws {
+            guard !Task.isCancelled, read == id, current(scope()) else { throw CancellationError() }
+        }
+        do {
+            let result = try await client.pageRequest("page",binding:binding)
+            try check()
+            let package = client.installations.first { $0["id"] == binding["installation"] }
+            let page = try ComponentPage(result["page"] ?? .null, assets:result["assets"]?.objectValue ?? [:],
+                                         tables:package?["locales"]?.objectValue ?? [:], preferences:client.componentPreferences)
+            guard page.editor == nil, page.content.items("actions").isEmpty else { throw ComponentPage.Invalid.unsupported }
+            var fields = page.content["state"] ?? .object([:])
+            for (key,value) in binding["configuration"]?.objectValue ?? [:] { fields = fields.updating(key,value) }
+            var revoked = false
+            let batch = try await PageReadBatch.load(page,fields:fields,accountBound:true,invoke:{ source in
+                try check()
+                let input = try ComponentPage.parameters(source,state:fields,row:.null)
+                guard !revoked, grant.permits(source.text("operation"),input:input) else {
+                    throw ServerError.response(status:403,message:"")
+                }
+                let response = try await client.pageRequest("invoke",binding:binding,fields:[
+                    "operation":source["operation"] ?? .null, "input":input, "source":.string(source.fieldID),
+                    "requestID":.string(UUID().uuidString), "readOnly":.bool(true)
+                ])
+                try check()
+                return response
+            },accept:{ response in
+                guard ["ok","success","empty"].contains(response.text("status")) else {
+                    throw ExternalServiceState.notice(response) ?? .unavailable
+                }
+                if let value = response["data"], let issue = ExternalServiceState.notice(value),
+                   [.signInRequired,.insufficientPermissions,.expired,.disconnected,.credentialUnavailable].contains(issue) {
+                    throw ServerError.response(status:403,message:"")
+                }
+                return true
+            },purge:{ _ in revoked = true })
+            try check()
+            guard !revoked else { throw ExternalServiceState.insufficientPermissions }
+            snapshot = Snapshot(page:page,fields:fields,data:batch.data,failures:batch.failures)
+        } catch {
+            guard read == id else { return }
+            if Task.isCancelled || error is CancellationError || !current(scope()) { clear(); return }
+            failure = ExternalServiceState.operationError(error)
+        }
+    }
+}
