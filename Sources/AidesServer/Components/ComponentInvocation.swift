@@ -831,9 +831,16 @@ extension AidesService {
             if ComponentCellMetric.supports(operation) {
                 try WorkbookMetric.checkCurrent(page, in: snapshot)
             }
-            // Host grants may depend on the origin device, even for the same binding.
-            let origin = operation["execution"]?["adapter"] == .string("host") ? CJ.id(device) : .null
-            let context = CJ.array([invocation.input,payload["timeZone"] ?? .null,payload["locale"] ?? .null,origin])
+            // A refresh may read a legacy device-only snapshot, even if it
+            // arrived after joining the flight. Never share that flight across
+            // readers. Each can still hit the same authorized workspace cache.
+            let refresh = operation["execution"]?["refresh"] == .bool(true)
+            let scoped = refresh || operation["execution"]?["adapter"] == .string("host")
+            let origin = scoped ? CJ.id(device) : .null
+            let cached = refresh ? snapshot.networkCache(for: binding, operation: name, input: invocation.input,
+                                                         device: device) : nil
+            let context = CJ.array([invocation.input,payload["timeZone"] ?? .null,payload["locale"] ?? .null,
+                                    origin,cached ?? .null])
             return try WidgetReads.key(page:page,connector:binding,operation:operation,input:context,state:snapshot)
         }
         let key = try authorizedKey(state)

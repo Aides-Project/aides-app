@@ -166,6 +166,59 @@ struct ScheduledComponentTests {
         #expect(try state.notices(poll,device:f.device.id,now:time+7210)["items"]?.list.count == 0)
     }
 
+    @Test(.enabled(if: folder != nil)) func concurrentWidgetReadersCannotJoinAPrivateCacheFlight() async throws {
+        let f = try await Sandbox("weather")
+        defer { f.dispose() }
+        let registry = ComponentRegistry(workspace: f.service.host.directory)
+        let (widget, id) = try await f.service.store.update { state in
+            try state.saveBinding(.object(["installation":.string(f.binding.component), "area":.id(f.area.id),
+                "kind":.string("widget"), "entry":.string("current"), "connector":.id(f.binding.id)]), registry:registry)
+            let widget = try #require(state.bindings?.last)
+            var p = f.request("forecast", "schedule")
+            p["schedule"] = .string("08:00")
+            p["network"] = .bool(true)
+            try state.editAutomation(.object(p), device:f.device.id)
+            return (widget, try #require(state.components.rules.keys.first))
+        }
+        let mock = ForecastSource([200])
+        let io = ComponentDelivery(transport:{ try await mock.reply($0) })
+        let service = f.service
+        let gateway = ModelGateway(host:service.host,store:service.store,chatGPT:service.chatGPT,
+                                   localModels:service.localModels,client:ModelClient())
+        _ = try await service.triggerAutomation(.object(["action":.string("runRule"), "rule":.id(id),
+            "requestID":.id(UUID())]), device:f.peer.id)
+        try await service.automationTick(gateway:gateway,delivery:io)
+        @Sendable func read(_ device: UUID) async throws -> CJ {
+            let response = try await service.invokePage(.object(["action":.string("invoke"), "binding":.id(widget.id),
+                "version":.int(widget.version), "area":.id(widget.area), "operation":.string("forecast"),
+                "readOnly":.bool(true), "input":.object([:]), "presentationVersion":.int(4),
+                "requestID":.id(UUID()), "hostCapabilities":HostCapability.advertisement]), device:device, delivery:io)
+            return try #require(response["data"])
+        }
+        async let shared = read(f.device.id)
+        async let peer = read(f.peer.id)
+        let (first, second) = try await (shared, peer)
+        #expect(first == second && first["cacheState"] == .string("cached"))
+        #expect(await mock.calls == 1)
+
+        // Simulate a pre-upgrade cache. The other reader has its own ordinary
+        // View grant to fetch a fresh forecast, never the private cached value.
+        try await service.store.update { state in
+            var fields = try #require(state.components.rules[id]?.objectValue)
+            fields["workspaceResultPin"] = nil
+            var result = try #require(fields["result"]?.objectValue)
+            result["temp"] = .number(-25)
+            fields["result"] = .object(result)
+            state.components.rules[id] = .object(fields)
+        }
+        async let original = read(f.device.id)
+        async let independent = read(f.peer.id)
+        let (cached, live) = try await (original, independent)
+        #expect(cached["temp"] == .number(-25) && cached["cacheState"] == .string("cached"))
+        #expect(live["temp"] == .number(18.2) && live["cacheState"] == .string("live"))
+        #expect(await mock.calls == 2)
+    }
+
     @Test(.enabled(if: folder != nil)) func fixedReadCacheAndBudget() async throws {
         let f = try await Sandbox("weather")
         defer { f.dispose() }
