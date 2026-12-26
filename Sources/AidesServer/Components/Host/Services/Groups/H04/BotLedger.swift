@@ -97,6 +97,7 @@ struct BotStream: Codable, Sendable {
     let generation: UUID
     var checkpoint = BotCheckpoint(value: nil, gap: false)
     var status = "connecting"
+    var lease: UUID?
     var updated: Date
     var stopped: Bool { status == "conflict" || status == "paused" }
 }
