@@ -109,6 +109,8 @@ public actor StateStore<State: Codable & Sendable> {
 
     public func snapshot() -> State { state }
 
+    package var storageDirectory: URL { url.deletingLastPathComponent() }
+
     /// Inspects an existing database without creating or migrating the workspace.
     public static func readExisting(directory: URL) throws -> State? {
         // SQLite's no-follow flag rejects symbolic links in all path components.
