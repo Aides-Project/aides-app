@@ -249,7 +249,8 @@ struct ActivationPlanner {
         })
         let limited = Set(reads + actions).subtracting(permitted)
         if !limited.isEmpty { row["limited"] = .array(limited.sorted().map(CJ.string)) }
-        if !Set(reads).isSubset(of: permitted) || (reads.isEmpty && !actions.isEmpty && permitted.isDisjoint(with: actions)) {
+        if !package.activationReadsAvailable(page, kind: kind, entry: entry.id, connector: connector, permitted: permitted)
+            || (reads.isEmpty && !actions.isEmpty && permitted.isDisjoint(with: actions)) {
             return status(row, "unavailable", "operation")
         }
         if let existing {

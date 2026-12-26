@@ -192,13 +192,14 @@ extension ServerState {
                 let source = try pageConnector(current)
                 guard source.entry == connector, let body = package.definition(source) else { throw Abort(.conflict) }
                 let active = Set(components.settings[source.id]?["operations"]?.strings ?? [])
-                for read in definition["dataSources"]?.list ?? [] {
-                    guard let operation = read["operation"]?.stringValue else { continue }
-                    guard active.contains(operation),
-                          let op = body["operations"]?.list.first(where: { $0["id"] == .string(operation) }),
-                          OperationEligibility.permits(op, current.kind.rawValue)
-                    else { throw Abort(.conflict) }
-                }
+                let permitted = Set((body["operations"]?.list ?? []).compactMap { op -> String? in
+                    guard let id = op["id"]?.stringValue, active.contains(id),
+                          OperationEligibility.permits(op, current.kind.rawValue) else { return nil }
+                    return id
+                })
+                guard package.activationReadsAvailable(definition, kind: current.kind, entry: current.entry,
+                                                       connector: source.entry, permitted: permitted)
+                else { throw Abort(.conflict) }
             }
             return
         }
