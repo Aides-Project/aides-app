@@ -225,6 +225,13 @@ extension ComponentActivationClientTests {
     }
 
     #if DEBUG
+    @MainActor private final class RepairCatalog {
+        var grants: [JSON]
+        var datasets = [JSON]()
+
+        init(_ grants: [JSON]) { self.grants = grants }
+    }
+
     @Test func calendarRepairIsDistinctFromRevokedResourcesAcrossAreaAndCenter() async throws {
         let host = Host()
         let read = JSON.object(["id": .string("list"), "execution": .object([
@@ -240,13 +247,13 @@ extension ComponentActivationClientTests {
             "area": .string(host.area.uuidString), "installation": .string(host.installation.uuidString),
             "version": .number(1), "enabled": .bool(true)
         ])
-        var grants = [legacy, widget]
-        var datasets = [JSON]()
+        let catalog = RepairCatalog([legacy, widget])
         let client = ComponentClient(area: host.area) { fields in
             #expect(fields["action"] == .string("catalog"))
             return .object(["workspaceID": .string(host.workspace.uuidString), "revision": .number(1),
                             "memberships": .bool(true), "areaEnabled": .bool(true), "installations": .array([item]),
-                            "bindings": .array(grants), "datasets": .array(datasets), "fileTargets": .object([:])])
+                            "bindings": .array(catalog.grants), "datasets": .array(catalog.datasets),
+                            "fileTargets": .object([:])])
         }
         await client.refresh()
         let suite = UUID().uuidString
@@ -273,13 +280,13 @@ extension ComponentActivationClientTests {
             ([legacy, widget, file.updating("id", .string(UUID().uuidString))], .resource)
         ]
         for (bindings, expected) in cases {
-            grants = bindings
+            catalog.grants = bindings
             await client.refresh(force: true)
             #expect(CenterAreaStatus.resolve(item, client: client) == expected)
             #expect(row.summary == expected.label)
         }
-        grants = [host.connector, widget]
-        datasets = [.object(["id": .string(host.dataset.uuidString), "area": .string(host.area.uuidString)])]
+        catalog.grants = [host.connector, widget]
+        catalog.datasets = [.object(["id": .string(host.dataset.uuidString), "area": .string(host.area.uuidString)])]
         await client.refresh(force: true)
         #expect(CenterAreaStatus.resolve(item, client: client) == .available)
         #expect(row.summary == CenterAreaStatus.available.label)
