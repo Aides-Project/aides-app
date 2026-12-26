@@ -87,13 +87,16 @@ struct LocationSessionTests {
         session.perform(.preview)
         await session.task?.value
         #expect(session.preview?.name == peer.file.name)
+        #expect(session.canReadPreview)
         switch change {
         case "renew": peer.revision = "2"
         case "pause": peer.status = .paused
         case "disconnect": peer.connected = false
         default: peer.client.invalidate()
         }
+        if change == "disconnect" || change == "epoch" { #expect(!session.canReadPreview) }
         await session.revalidate()
+        #expect(!session.canReadPreview)
         #expect(session.preview == nil && session.content == nil && session.selected == nil)
         #expect(session.directory == nil && session.pending == nil)
         #expect(session.sourceView == nil)
