@@ -1,0 +1,22 @@
+{
+  "Case #[[1]] · Error": "用例 #[[1]] · 错误",
+  "Case #[[1]] · Failure": "用例 #[[1]] · 失败",
+  "XML line [[1]] · Reported source line [[2]]": "XML 第 [[1]] 行 · 报告标注的源码行 [[2]]",
+  "XML line [[1]]": "XML 第 [[1]] 行",
+  "No complete test report is available for this command.": "没有可核对的本次执行报告。",
+  "This command’s output · JUnit": "本次命令输出 · JUnit",
+  "Passed [[1]] · Failed [[2]] · Skipped [[3]]": "通过 [[1]] · 失败 [[2]] · 跳过 [[3]]",
+  "Failed cases": "失败用例",
+  "Show more failures": "显示更多失败用例",
+  "Only the first [[1]] failures are listed.": "仅列出前 [[1]] 个失败用例。",
+  "The JUnit XML is incomplete or unsupported.": "这份 JUnit XML 不完整或格式不受支持。",
+  "The report exceeds the size, nesting or case limit.": "报告过大、层级过深或用例过多。",
+  "Conflicting totals or case outcomes prevent confirming these results.": "报告中的计数或用例状态互相矛盾，无法确认结果。",
+  "The exit code disagrees with the XML. Review the command before relying on these reported counts.": "退出码与报告不一致。下列计数仅来自 XML，执行结果需复核。",
+  "View local test report…": "查看本机测试报告…",
+  "Local import · JUnit": "本地导入 · JUnit",
+  "Choose one XML file on this Mac (up to 1 MiB). It stays here, outside chat history and command results.": "仅读取在这台 Mac 上选择的 XML（最多 1 MiB）。不会上传、加入聊天或关联到任何执行记录。",
+  "Couldn’t read this file. Choose an unchanged regular file up to 1 MiB, without links.": "无法读取。请确认文件不超过 1 MiB、没有被替换且不是链接。",
+  "Choose XML…": "选取 XML…",
+  "No JUnit test cases found.": "未找到 JUnit 测试用例。"
+}
