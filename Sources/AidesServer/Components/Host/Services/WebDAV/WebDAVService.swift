@@ -85,6 +85,9 @@ enum WebDAVService: ServiceAdapter {
                 fields?["summary"]?["items"]?["properties"]?["status"]?["enum"]?.strings.contains("offline") == true
             output = .object(client.result(canReportOffline && failure == .connection ? "offline" : "unavailable"))
         }
+        if client.agent, client.nextcloud != nil {
+            return try NextcloudAgentMetadata.project(output)
+        }
         guard session.request.caller == "view", var fields = output.objectValue else { return output }
         // Render a status row even when the directory or the result is empty.
         // No descriptor, opaque file handle or nested row is copied here.
@@ -214,14 +217,6 @@ struct WebDAVClient: Sendable {
             }
         }
         var fields = result(partial ? "partial" : page.isEmpty ? "empty" : "ok", rows: page.map(\.row))
-        if agent, nextcloud != nil {
-            fields["path"] = .string("")
-            fields["items"] = .array(page.map {
-                var item = $0.row.objectValue ?? [:]
-                for key in ["etag", "path", "detail"] { item[key] = .string("") }
-                return .object(item)
-            })
-        }
         if more { fields["next"] = .int(start + page.count) }
         return .object(fields)
     }
