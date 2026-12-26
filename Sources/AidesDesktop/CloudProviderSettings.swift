@@ -329,7 +329,7 @@ struct CloudProviderModal: View {
                 .padding(16)
             }
             .scrollBounceBehavior(.basedOnSize)
-            Divider()
+            Divider().overlay(palette.edge.color)
             footer
         }
         .accessibilityElement(children: .contain)

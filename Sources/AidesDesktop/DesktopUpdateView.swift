@@ -54,7 +54,7 @@ struct DesktopUpdateView: View {
             }
             .formStyle(.desktopSettings)
             .textSelection(.enabled)
-            Divider()
+            Divider().overlay(palette.edge.color)
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Check Again"), action: check)
                     .disabled(updates.appStatus == .checking || updates.componentResult(for: host) == .checking)

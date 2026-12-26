@@ -126,7 +126,7 @@ private struct MemorySettingsPage: View {
             } else {
                 ContentUnavailableView(L10n.text("This memory scope is no longer available."), systemImage: "exclamationmark.triangle")
             }
-            Divider()
+            Divider().overlay(palette.edge.color)
             if let problem = failure ?? readFailure {
                 ScrollView {
                     Text(verbatim: problem).foregroundStyle(DesktopWarning()).desktopUIFont(.callout)

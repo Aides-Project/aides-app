@@ -34,13 +34,13 @@ struct LocalModelCatalogModal: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
+            Divider().overlay(palette.edge.color)
             if let selectedModel {
                 variantDetail(selectedModel)
             } else {
                 catalog
             }
-            Divider()
+            Divider().overlay(palette.edge.color)
             footer
         }
         .accessibilityElement(children: .contain)
@@ -122,7 +122,7 @@ struct LocalModelCatalogModal: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("local-catalog-model-\(model.id)")
                     .id(model.id)
-                    if model.id != models.last?.id { Divider() }
+                    if model.id != models.last?.id { Divider().overlay(palette.edge.color) }
                 }
                 if let error = catalogError {
                     ModelSettingsError(message: error)
