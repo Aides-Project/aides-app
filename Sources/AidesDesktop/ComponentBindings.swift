@@ -261,6 +261,10 @@ struct ComponentBindingEditor: View {
     @ViewState private var sourceReview: ComponentConfirmation?
     @ViewState private var reviewingSource = false
     @ViewState private var switchedOff = Set<String>()
+    @ViewState private var mastodonChoice: MastodonResourceChoice?
+    private var mastodonResource: String? {
+        mastodonChoice?.current(client:client,selected:selectedAccount)
+    }
     @ViewState private var original: ComponentJSON?
     @ViewState private var confirmDiscard = false
 
@@ -555,7 +559,7 @@ struct ComponentBindingEditor: View {
             }
             if EcosystemFilePicker.handles(entry.fieldID),
                !EcosystemFilePicker.valid(draft,account:selectedAccount) { return true }
-            return !serviceResources.valid(fileBinding,account:selectedAccount)
+            return !serviceResources.valid(fileBinding,account:selectedAccount,mastodonResource:mastodonResource)
         }
         if cloudflare {
             let selected = Set(draft.value.strings("operations"))
@@ -657,7 +661,9 @@ struct ComponentBindingEditor: View {
                 if kind == "connector", let connector {
                     if WeatherSetup.usesOpenMeteo(connector) { OpenMeteoTerms() }
                     access(connector)
-                    ComponentDataPurposeSection(connector: connector, draft: $draft.value, selectingSource: activation != nil)
+                    if entry.fieldID != "mastodon" || mastodonResource.map({ draft.value.strings("resources") == [$0] }) == true {
+                        ComponentDataPurposeSection(connector: connector, draft: $draft.value, selectingSource: activation != nil)
+                    }
                 }
                 if let profile = appleProfile, let connector {
                     AppleSourcePicker(workspace: workspace, client: client, revision: revision,
@@ -953,6 +959,12 @@ struct ComponentBindingEditor: View {
                             selectNextcloud(choice, account: selectedAccount)
                         }.id(selectedAccount.fieldID + client.epoch.uuidString)
                     }
+                } else if entry.fieldID == "mastodon" {
+                    if let selectedAccount, !scopeChanged {
+                        MastodonResourcePicker(client:client,revision:revision,service:serviceResources,account:selectedAccount,
+                                               choice:$mastodonChoice,draft:$draft.value)
+                            .id(selectedAccount.fieldID + client.epoch.uuidString)
+                    }
                 } else if EcosystemFilePicker.handles(entry.fieldID) {
                     if let selectedAccount {
                         EcosystemFilePicker(workspace:workspace, client:client, revision:revision, account:selectedAccount,
@@ -1182,6 +1194,7 @@ struct ComponentBindingEditor: View {
                 fileChoices.removed = Set(draft.value["fileSelections"]?.objectValue?.keys.map { $0 } ?? [])
                 draft.ecosystemFile = nil
                 nextcloudReadOnly = false
+                mastodonChoice = nil
                 draft.value = serviceResources.switching(draft.value,to:value)
                 return
             }

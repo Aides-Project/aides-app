@@ -4,6 +4,7 @@ import Vapor
 
 extension ServerState {
     func componentCatalog(_ query:CJ, invalid:Set<String> = [], iconRegistry:ComponentRegistry? = nil, device:UUID? = nil) throws -> CJ {
+        if query["mastodonChoice"] != nil { return try mastodonBindingChoice(query,device:device) }
         let area = query["area"]?.uuid, project = query["project"]?.uuid
         guard (query["area"] == nil || area != nil), (query["project"] == nil || (project != nil && area != nil))
         else { throw Abort(.badRequest) }
@@ -92,6 +93,7 @@ extension ServerState {
                     }
                 }
                 if kind == .connector {
+                    keys.insert(identity + ".resourceHint")
                     var display = body.objectValue ?? [:]
                     display["purposeUses"] = DataPurposePolicy.catalog(body, entry: entry.id, package: package, state: self)
                     display["supportsDocuments"] = .bool(body["resources"]?.list.contains { $0["type"] == .string("documents") } == true)
