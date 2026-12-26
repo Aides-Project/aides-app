@@ -151,29 +151,9 @@ struct AppleSourcePicker: View {
 
     var body: some View {
         Section {
-            Label(AppleSourceCopy.title(profile), systemImage: "desktopcomputer")
-                .accessibilityLabel(L10n.text("System service") + " · " + AppleSourceCopy.title(profile))
-            if profile == "apple.music" {
-                Text(verbatim: AppleMusicSetup.requirements)
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } else if profile == WeatherSession.profile {
-                Text(verbatim: WeatherSetup.requirements)
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+            overview
             if let source = draft.value["apple"] {
-                let target = UUID(uuidString: source.text("device"))
-                let name = workspace.state.devices.contains(where: { $0.id == target }) ?
-                    workspace.deviceLabel(target) : L10n.text("Device no longer paired")
-                Text(verbatim: [L10n.text("Saved source"), source.text("label"), name].joined(separator: " · "))
-                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
-                if actions.isEmpty || !draft.value.flag("enabled") {
-                    Text(L10n.text("The source will be detached when you save. Choose it again to restore access."))
-                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                } else {
-                    Button(L10n.text("Revoke source access"), role: .destructive) {
-                        draft.revokeAppleSource(connector)
-                    }.help(L10n.text("Applies only to this binding. Saving revokes its current source without changing macOS permissions."))
-                }
+                savedSource(source)
             }
             if draft.value.flag("enabled") {
                 if actions.isEmpty {
@@ -207,55 +187,86 @@ struct AppleSourcePicker: View {
         .onDisappear { cancelPending() }
     }
 
-    @ViewBuilder private var selection: some View {
-        Text(L10n.text("Select a Mac for this service. System permissions are managed on that Mac."))
-            .desktopUIFont(.callout).foregroundStyle(.secondary)
-        SettingsField(L10n.text("Execution Mac")) {
-            // SettingsField already supplies the visible and accessibility label.
-            Picker("", selection: $draft.appleTarget) {
-                Text(L10n.text("Choose a Mac")).tag(UUID?.none)
-                ForEach(targets, id: \.self) { device in
-                    Text(verbatim: workspace.deviceLabel(device)).tag(Optional(device))
-                }
+    private var overview: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(AppleSourceCopy.title(profile), systemImage: "desktopcomputer")
+                .accessibilityLabel(L10n.text("System service") + " · " + AppleSourceCopy.title(profile))
+            if profile == "apple.music" {
+                Text(verbatim: AppleMusicSetup.requirements)
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if profile == WeatherSession.profile {
+                Text(verbatim: WeatherSetup.requirements)
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            .labelsHidden()
-            .desktopSelectionControl()
-            .disabled(pending != nil)
-            .help(draft.appleTarget.map { workspace.deviceLabel($0) } ?? L10n.text("Choose a Mac"))
-            .accessibilityIdentifier("apple-source-device")
+        }
+    }
+
+    private func savedSource(_ source: ComponentJSON) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            let target = UUID(uuidString: source.text("device"))
+            let name = workspace.state.devices.contains(where: { $0.id == target }) ?
+                workspace.deviceLabel(target) : L10n.text("Device no longer paired")
+            Text(verbatim: [L10n.text("Saved source"), source.text("label"), name].joined(separator: " · "))
+                .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+            if actions.isEmpty || !draft.value.flag("enabled") {
+                Text(L10n.text("The source will be detached when you save. Choose it again to restore access."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            } else {
+                Button(L10n.text("Revoke source access"), role: .destructive) {
+                    draft.revokeAppleSource(connector)
+                }.help(L10n.text("Applies only to this binding. Saving revokes its current source without changing macOS permissions."))
+            }
+        }
+    }
+
+    @ViewBuilder private var selection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(L10n.text("Select a Mac for this service. System permissions are managed on that Mac."))
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
+            DesktopPicker(L10n.text("Execution Mac"), selection: $draft.appleTarget,
+                          options: [.init(UUID?.none, L10n.text("Choose a Mac"))] + targets.map {
+                              DesktopOption(Optional($0), workspace.deviceLabel($0))
+                          })
+                .accessibilityIdentifier("apple-source-device")
+                .disabled(pending != nil)
+                .help(draft.appleTarget.map { workspace.deviceLabel($0) } ?? L10n.text("Choose a Mac"))
         }
         if draft.value.flag("eligible") && agent {
-            Text(L10n.text("Choose cloud model access separately for each source."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
-            Toggle(L10n.text("Allow this source for cloud model approval"), isOn: Binding(
-                get: { draft.value.flag("appleCloud") },
-                set: { draft.value = draft.value.updating("appleCloud", .bool($0)) }
-            )).toggleStyle(.switch)
-        }
-        Button(L10n.text("Refresh devices")) { retry = UUID() }.disabled(refreshing || pending != nil)
-        if let target = draft.appleTarget, !refreshing {
-            details
-            if pending != nil {
-                ProgressView(L10n.text("Complete the selection on the chosen Mac, then return here to review and save."))
-                    .controlSize(.small)
-                Button(L10n.text("Cancel selection")) { cancelPending() }
-            } else {
-                if let choice = draft.appleTicket {
-                    Label([L10n.text("Selected source"), choice.label, workspace.deviceLabel(choice.target)].joined(separator: " · "),
-                          systemImage: "checkmark.circle")
-                } else {
-                    Text(L10n.text("Choose a source before saving. This binding is tied to the selected Mac."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
-                }
-                Button(L10n.text("Choose source…")) {
-                    guard let session = ChatSession(workspace), problem == nil else { return }
-                    reset()
-                    pending = Request(session: session, target: target, workspace: workspaceID, scope: scope)
-                }.disabled(problem != nil || client.busy || client.revision != revision)
-                    .accessibilityIdentifier("apple-source-select")
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.text("Choose cloud model access separately for each source."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                Toggle(L10n.text("Allow this source for cloud model approval"), isOn: Binding(
+                    get: { draft.value.flag("appleCloud") },
+                    set: { draft.value = draft.value.updating("appleCloud", .bool($0)) }
+                )).toggleStyle(.switch)
             }
         }
-        if let failure { Text(failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning()) }
+        VStack(alignment: .leading, spacing: 6) {
+            Button(L10n.text("Refresh devices")) { retry = UUID() }.disabled(refreshing || pending != nil)
+            if let target = draft.appleTarget, !refreshing {
+                details
+                if pending != nil {
+                    ProgressView(L10n.text("Complete the selection on the chosen Mac, then return here to review and save."))
+                        .controlSize(.small)
+                    Button(L10n.text("Cancel selection")) { cancelPending() }
+                } else {
+                    if let choice = draft.appleTicket {
+                        Label([L10n.text("Selected source"), choice.label, workspace.deviceLabel(choice.target)].joined(separator: " · "),
+                              systemImage: "checkmark.circle")
+                    } else {
+                        Text(L10n.text("Choose a source before saving. This binding is tied to the selected Mac."))
+                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    }
+                    Button(L10n.text("Choose source…")) {
+                        guard let session = ChatSession(workspace), problem == nil else { return }
+                        reset()
+                        pending = Request(session: session, target: target, workspace: workspaceID, scope: scope)
+                    }.disabled(problem != nil || client.busy || client.revision != revision)
+                        .accessibilityIdentifier("apple-source-select")
+                }
+            }
+            if let failure { Text(failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning()) }
+        }
     }
 
     @ViewBuilder private var details: some View {

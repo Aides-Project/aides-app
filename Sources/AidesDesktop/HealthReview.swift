@@ -70,6 +70,7 @@ private struct HealthReviewSheet: View {
     let choices: [HealthReviewChoice]
     let finish: () -> Void
     @Environment(\.appearsActive) private var active
+    @Environment(\.desktopPalette) private var palette
     @Environment(\.scenePhase) private var phase
     @ViewState private var filter = HealthReviewFilter()
     @ViewState private var ticket: UUID?
@@ -117,6 +118,7 @@ private struct HealthReviewSheet: View {
         }
         .padding(20)
         .frame(minWidth: 420, idealWidth: 720, minHeight: 400, idealHeight: 650)
+        .background(palette.surface.color)
         .onAppear {
             if !choices.contains(where: { $0.metric == "sleep" }) { filter.metric = choices.first?.metric ?? "sleep" }
         }
@@ -132,31 +134,27 @@ private struct HealthReviewSheet: View {
     }
 
     @ViewBuilder private var metricControls: some View {
-        Picker(ccText("Metric", "指标"), selection: $filter.metric) {
-            if choices.contains(where: { $0.metric == "sleep" }) { Text(ccText("Sleep", "睡眠")).tag("sleep") }
-            if choices.contains(where: { $0.metric == "activity" }) { Text(ccText("Exercise", "运动")).tag("activity") }
-            if choices.contains(where: { $0.metric == "weight" }) { Text(ccText("Weight", "体重")).tag("weight") }
+        let metrics = [HealthTileSession.Metric.sleep, .activity, .weight].filter { metric in
+            choices.contains { $0.metric == metric.rawValue }
         }
-        Picker(ccText("Primary account", "主账户"), selection: $filter.primary) {
-            Text(ccText("Choose an account", "选择账户")).tag("")
-            ForEach(primary) { choice in Text(verbatim: choice.label).tag(choice.id) }
-        }
+        DesktopPicker(ccText("Metric", "指标"), selection: $filter.metric,
+                      options: metrics.map { DesktopOption($0.rawValue, $0.name) })
+        DesktopPicker(ccText("Primary account", "主账户"), selection: $filter.primary,
+                      options: [.init("", ccText("Choose an account", "选择账户"))] +
+                          primary.map { DesktopOption($0.id, $0.label) })
         if !secondary.isEmpty {
-            Picker(ccText("Compare separately", "并列查看"), selection: $filter.secondary) {
-                Text(ccText("None", "无")).tag("")
-                ForEach(secondary) { choice in Text(verbatim: choice.label).tag(choice.id) }
-            }
+            DesktopPicker(ccText("Compare separately", "并列查看"), selection: $filter.secondary,
+                          options: [.init("", ccText("None", "无"))] +
+                              secondary.map { DesktopOption($0.id, $0.label) })
         }
         if filter.metric == "weight" {
-            Picker(ccText("Unit", "单位"), selection: $filter.unit) {
-                Text("kg").tag("kg")
-                Text("lb").tag("lb")
-            }
-            Picker(ccText("Origin", "来源"), selection: $filter.origin) {
-                Text(ccText("Scale and manual", "体重秤与手填")).tag("both")
-                Text(ccText("Scale", "体重秤")).tag("scale")
-                Text(ccText("Manual", "手填")).tag("manual")
-            }
+            DesktopPicker(ccText("Unit", "单位"), selection: $filter.unit,
+                          options: [.init("kg", "kg"), .init("lb", "lb")])
+            DesktopPicker(ccText("Origin", "来源"), selection: $filter.origin, options: [
+                .init("both", ccText("Scale and manual", "体重秤与手填")),
+                .init("scale", ccText("Scale", "体重秤")),
+                .init("manual", ccText("Manual", "手填"))
+            ])
         }
         if filter.metric == "activity", selected.contains(where: { $0.provider == "polar" }) {
             Toggle(ccText("Include Polar training heart rate (bpm)", "显示 Polar 训练平均心率（次/分）"),
@@ -165,11 +163,11 @@ private struct HealthReviewSheet: View {
     }
 
     @ViewBuilder private var periodControls: some View {
-        Picker(ccText("Period", "区间"), selection: $filter.period) {
-            Text(ccText("7 days", "7 天")).tag(7)
-            Text(ccText("30 days", "30 天")).tag(30)
-            Text(ccText("Custom", "自定")).tag(0)
-        }
+        DesktopPicker(ccText("Period", "区间"), selection: $filter.period, options: [
+            .init(7, ccText("7 days", "7 天")),
+            .init(30, ccText("30 days", "30 天")),
+            .init(0, ccText("Custom", "自定"))
+        ])
         if filter.period == 0 {
             DatePicker(ccText("From", "开始"), selection: $filter.from, in: ...Date.now, displayedComponents: .date)
         }

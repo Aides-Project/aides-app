@@ -222,16 +222,15 @@ struct ComponentTranslationForm: View {
         }
         if session.listing != nil && session.files.isEmpty { Text(label("empty")).foregroundStyle(.secondary) }
         if !session.files.isEmpty {
-            Picker(label("choose"),selection:Binding(get:{ draft.file?.text("handle") ?? "" },set:{ token in
+            let file = Binding(get: { draft.file?.text("handle") ?? "" }, set: { token in
                 session.clearSegments()
                 session.draft.file = session.files.first { $0.text("handle") == token }
                 pageIndex = 0
-            })) {
-                Text(label("choose")).tag("")
-                ForEach(session.files,id:\.translationHandle) { item in
-                    Text(verbatim:item.fieldName).tag(item.text("handle"))
-                }
-            }.desktopSelectionControl().labelsHidden().accessibilityLabel(label("choose"))
+            })
+            DesktopPicker(label("choose"), selection: file,
+                          options: [.init("", label("choose"))] + session.files.map {
+                              DesktopOption($0.text("handle"), $0.fieldName)
+                          }, showsLabel: false)
             if draft.format == "pdf" {
                 field("pages",$session.draft.pages,prompt:"1,2").onChange(of:draft.pages) { session.clearSegments() }
                 Text(label("pdf")).desktopUIFont(.callout).foregroundStyle(.secondary)
@@ -279,7 +278,7 @@ struct ComponentTranslationForm: View {
 
     private func field(_ key: String, _ value: Binding<String>, prompt: String = "") -> some View {
         VStack(alignment:.leading,spacing:5) {
-            Text(label(key)).desktopUIFont(.callout,weight:.medium)
+            Text(label(key)).desktopUIFont(.callout)
             TextField("",text:value,prompt:Text(verbatim:prompt)).desktopInput().accessibilityLabel(label(key))
         }.frame(maxWidth:.infinity,alignment:.leading)
     }
@@ -287,15 +286,15 @@ struct ComponentTranslationForm: View {
     @ViewBuilder private var preferences: some View {
         if session.hasEnginePicker {
             let selection = Binding(get: { session.engine }, set: { session.choose($0) })
-            Picker(label("engine"), selection: selection) {
-                Text(label("pickEngine")).tag(TranslationSession.Engine?.none)
-                ForEach(TranslationSession.Engine.allCases, id: \.self) { engine in
-                    Text(label(engine.rawValue)).tag(Optional(engine))
-                        .disabled((engine == .cloudAI && !session.permitsCloudSelection) ||
-                            (engine == .apple ? !session.allowsApple :
-                            !session.permits(document ? "translate-file" : "translate-text")))
-                }
-            }.desktopSelectionControl().accessibilityIdentifier("translation-engine")
+            let engines = TranslationSession.Engine.allCases.map { engine in
+                let disabled = (engine == .cloudAI && !session.permitsCloudSelection) ||
+                    (engine == .apple ? !session.allowsApple :
+                        !session.permits(document ? "translate-file" : "translate-text"))
+                return DesktopOption(Optional(engine), label(engine.rawValue), disabled: disabled)
+            }
+            DesktopPicker(label("engine"), selection: selection,
+                          options: [.init(nil, label("pickEngine"))] + engines)
+                .accessibilityIdentifier("translation-engine")
             if !session.allowsApple {
                 Text(label("appleUnavailable")).desktopUIFont(.callout).foregroundStyle(.secondary)
             }
@@ -303,21 +302,19 @@ struct ComponentTranslationForm: View {
         if session.engine == .apple {
             appleSource
             columns {
-                field("appleSource", $session.draft.source, prompt: "en, fr…")
-                field("target", $session.draft.target, prompt: "zh-Hans, en, fr…")
+                DesktopEditableField(label("appleSource"), text: $session.draft.source, placeholder: "en, fr…")
+                DesktopEditableField(label("target"), text: $session.draft.target, placeholder: "zh-Hans, en, fr…")
             }
             appleControls
         } else if !session.hasEnginePicker || session.engine != nil {
             columns {
-                field("source",$session.draft.source,prompt:"auto")
-                field("target",$session.draft.target,prompt:"zh-Hans, en, fr…")
+                DesktopEditableField(label("source"), text: $session.draft.source, placeholder: "auto")
+                DesktopEditableField(label("target"), text: $session.draft.target, placeholder: "zh-Hans, en, fr…")
             }
             columns {
-                Picker(label("tone"),selection:$session.draft.tone) {
-                    ForEach(["neutral","formal","casual"],id:\.self) { value in Text(label(value)).tag(value) }
-                }.desktopSelectionControl()
+                DesktopPicker(label("tone"), selection: $session.draft.tone,
+                              options: ["neutral", "formal", "casual"].map { DesktopOption($0, label($0)) })
                 Stepper("\(label("limit")) · \(draft.limit)",value:$session.draft.limit,in:128...4096,step:128)
-                    .desktopSelectionControl()
             }
             glossary
             modelPicker
@@ -356,8 +353,8 @@ struct ComponentTranslationForm: View {
         DisclosureGroup(label("glossary")) {
             ForEach($session.draft.terms) { $term in
                 columns {
-                    field("term",$term.source)
-                    field("replacement",$term.target)
+                    DesktopEditableField(label("term"), text: $term.source)
+                    DesktopEditableField(label("replacement"), text: $term.target)
                     Button(label("remove")) { session.draft.terms.removeAll { $0.id == term.id } }
                         .buttonStyle(.desktopFlat)
                 }
@@ -372,13 +369,13 @@ struct ComponentTranslationForm: View {
         if models.isEmpty {
             Text(label("unavailable")).foregroundStyle(DesktopWarning())
         } else {
-            Picker(label("model"),selection:$session.draft.model) {
-                Text(label("pick")).tag(UUID?.none)
-                ForEach(models) { model in
-                    Text(verbatim:"\(model.name) · \(label(model.kind.isLocal ? "local" : "cloud")) · \(model.id.uuidString.prefix(8))")
-                        .tag(Optional(model.id))
-                }
-            }.desktopSelectionControl().accessibilityIdentifier("translation-model")
+            let options = models.map { model in
+                let kind = label(model.kind.isLocal ? "local" : "cloud")
+                return DesktopOption(Optional(model.id), "\(model.name) · \(kind) · \(model.id.uuidString.prefix(8))")
+            }
+            DesktopPicker(label("model"), selection: $session.draft.model,
+                          options: [.init(nil, label("pick"))] + options)
+                .accessibilityIdentifier("translation-model")
                 .onChange(of:models.map(\.id),initial:true) {
                     if !models.contains(where:{ $0.id == draft.model }) { session.draft.model = nil }
                 }
@@ -392,7 +389,7 @@ struct ComponentTranslationForm: View {
                 .desktopUIFont(.callout).textSelection(.enabled)
             glossary.disabled(locked)
             Stepper("\(label("limit")) · \(draft.limit)",value:$session.draft.limit,in:128...4096,step:128)
-                .desktopSelectionControl().disabled(locked)
+                .disabled(locked)
         }
         if session.engine == .apple {
             Text(label("appleScope")).desktopUIFont(.callout).foregroundStyle(.secondary)
@@ -448,10 +445,8 @@ struct ComponentTranslationForm: View {
             Divider()
             columns {
                 field("name",$session.outputName)
-                Picker(label("format"),selection:$session.outputFormat) {
-                    Text(verbatim:"TXT").tag("text")
-                    Text(verbatim:"DOCX").tag("docx")
-                }.desktopSelectionControl()
+                DesktopPicker(label("format"), selection: $session.outputFormat,
+                              options: [.init("text", "TXT"), .init("docx", "DOCX")])
             }.disabled(locked)
             columns {
                 Button(label("copy")) { copy(result.plain) }.buttonStyle(.desktopFlat)
@@ -484,8 +479,4 @@ struct ComponentTranslationForm: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text,forType:.string)
     }
-}
-
-private extension ComponentJSON {
-    var translationHandle: String { text("handle") }
 }

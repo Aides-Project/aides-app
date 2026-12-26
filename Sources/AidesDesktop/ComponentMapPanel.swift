@@ -109,10 +109,10 @@ struct ComponentMapForm: View {
                 }
             }
             if routes {
-                Picker(L10n.text("Select a point for"),selection:$session.draft.endpoint) {
-                    Text(label("from","Route start")).tag(MapDraft.Endpoint.from)
-                    Text(label("to","Destination")).tag(MapDraft.Endpoint.to)
-                }.desktopSelectionControl()
+                DesktopPicker(L10n.text("Select a point for"), selection: $session.draft.endpoint, options: [
+                    .init(.from, label("from", "Route start")),
+                    .init(.to, label("to", "Destination"))
+                ])
             }
             if session.operations.contains("locate") {
                 action("locate",L10n.text("Use current location on \(workspace.deviceLabel(session.target))"))
@@ -124,10 +124,10 @@ struct ComponentMapForm: View {
             if let point = draft.from { Text(L10n.text("Start · \(point.label)")).monospacedDigit() }
             if let point = draft.to { Text(L10n.text("Destination · \(point.label)")).monospacedDigit() }
             if routes {
-                Picker(L10n.text("Travel mode"),selection:$session.draft.mode) {
-                    Text(label("walking","Walking")).tag("walking")
-                    Text(label("driving","Driving")).tag("driving")
-                }.desktopSelectionControl()
+                DesktopPicker(L10n.text("Travel mode"), selection: $session.draft.mode, options: [
+                    .init("walking", label("walking", "Walking")),
+                    .init("driving", label("driving", "Driving"))
+                ])
                 action("route",label("route","Preview route"))
             }
             if session.operations.contains("open") {

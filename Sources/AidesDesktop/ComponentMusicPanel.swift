@@ -152,11 +152,10 @@ struct ComponentMusicForm: View {
     private var browse: some View {
         VStack(alignment: .leading, spacing: 10) {
             columns {
-                Picker(label("kind"), selection: Binding(get: { session.kind }, set: { session.category($0) })) {
-                    ForEach([LibraryMusicKind.song, .album, .artist, .playlist], id: \.self) { kind in
-                        Text(label(kind.rawValue)).tag(kind)
-                    }
-                }.desktopSelectionControl().accessibilityLabel(label("kind"))
+                DesktopPicker(label("kind"), selection: Binding(get: { session.kind }, set: { session.category($0) }),
+                              options: [LibraryMusicKind.song, .album, .artist, .playlist].map {
+                                  DesktopOption($0, label($0.rawValue))
+                              })
                 if session.permits(.list) {
                     Button(label("list")) { session.browse(.list) }.buttonStyle(.desktopFlatProminent)
                 }
