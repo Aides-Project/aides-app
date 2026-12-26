@@ -194,6 +194,7 @@ struct BindingDraft: Identifiable {
     }
     var sourceDefaults: AdditionalSourceDefaults?
     var vercelTarget: VercelTarget?
+    var ecosystemFile: EcosystemPickedFile?
     var appleTarget: UUID?
     var appleTicket: AppleSourceTicket?
     init(existing: ComponentJSON) {
@@ -468,6 +469,8 @@ struct ComponentBindingEditor: View {
         }
         if let standard { return !standard.valid(draft.value,account:selectedAccount) }
         if let serviceResources {
+            if EcosystemFilePicker.handles(entry.fieldID),
+               !EcosystemFilePicker.valid(draft,account:selectedAccount) { return true }
             return !serviceResources.valid(fileBinding,account:selectedAccount)
         }
         if cloudflare {
@@ -824,7 +827,13 @@ struct ComponentBindingEditor: View {
                     CloudflareResource(account:selectedAccount,draft:$draft).id(selectedAccount.fieldID)
                 }
             } else if let serviceResources {
-                if !serviceResources.resourceOperations.isEmpty &&
+                if EcosystemFilePicker.handles(entry.fieldID) {
+                    if let selectedAccount {
+                        EcosystemFilePicker(workspace:workspace, client:client, revision:revision, account:selectedAccount,
+                                            draft:$draft, choosing:$choosingDrive)
+                            .id(selectedAccount.fieldID + client.epoch.uuidString)
+                    }
+                } else if !serviceResources.resourceOperations.isEmpty &&
                     (selectedAccount != nil || !serviceResources.resourceOperations.isDisjoint(with:serviceResources.permitted(nil))) {
                     ServiceResourceEditor(service:serviceResources,
                         hint:item.componentCopy.message("connector." + entry.fieldID + ".resourceHint"),value:$draft.value)
@@ -993,6 +1002,7 @@ struct ComponentBindingEditor: View {
                 guard value != draft.value.text("connection") else { return }
                 fileChoices = ComponentFileChoices()
                 fileChoices.removed = Set(draft.value["fileSelections"]?.objectValue?.keys.map { $0 } ?? [])
+                draft.ecosystemFile = nil
                 draft.value = serviceResources.switching(draft.value,to:value)
                 return
             }
