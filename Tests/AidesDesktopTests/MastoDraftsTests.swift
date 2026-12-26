@@ -149,4 +149,18 @@ struct MastoDraftsTests {
             #expect(store.count(client:initial,binding:widget) == nil)
         }
     }
+
+    @Test func revokeWhileLockedCannotResurrectDraftWhenReenabled() async throws {
+        let keys = DraftMemoryKeys(), store = MastoDrafts(store:keys)
+        let initial = await open(catalog())
+        try store.save(draft,client:initial,binding:view)
+        keys.locked = true
+        store.reconcile(client:await open(catalog([],2)))
+        let restored = await open(catalog(nil,3))
+        store.reconcile(client:restored)
+        #expect(store.count(client:restored,binding:widget) == nil)
+        keys.locked = false
+        #expect(try store.load(client:restored,binding:view) == nil)
+        #expect(keys.rows.values.allSatisfy { $0.isEmpty })
+    }
 }

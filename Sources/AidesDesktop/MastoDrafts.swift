@@ -13,6 +13,9 @@ final class MastoDrafts {
     private var change = UUID()
     @ObservationIgnored private var latest = [String:Int]()
     @ObservationIgnored private var empty = Set<String>()
+    // If a locked Keychain blocks retirement, intersect permissions across
+    // intervening snapshots. Do not re-expose a removed slot on unlock.
+    @ObservationIgnored private var pending = [String:Set<String>]()
 
     init(store: any MastoDraftStorage) { self.store = store }
 
@@ -29,41 +32,22 @@ final class MastoDrafts {
         return service
     }
 
-    private func slot(_ client: ComponentClient, _ page: ComponentJSON) -> String? {
-        guard client.areaEnabled, page.text("entry") == "mastodon", page.items("projects").isEmpty,
-              UUID(uuidString:page.fieldID) != nil, let version = page["version"]?.intValue,
-              let source = client.bindings.first(where:{ $0["id"] == page["connector"] }),
-              source.text("entry") == "mastodon", UUID(uuidString:source.fieldID) != nil,
-              let sourceVersion = source["version"]?.intValue,
-              let item = client.members.first(where:{ $0["id"] == page["installation"] }),
-              item.canJoinArea, item["manifest"]?.fieldID == "mastodon",
-              let generation = UUID(uuidString:item.text("generation")),
-              let definition = item["connectors"]?["mastodon"],
-              let service = ServiceResourceSelection(connector:definition,entry:"mastodon",installation:item.fieldID),
-              service.profile == "mastodon", service.origin == MastodonSignIn.origin,
-              let account = client.availableAccounts.first(where:{ $0["id"] == source["connection"] }),
-              service.accepts(account), account.strings("scopes").contains("profile"),
-              account.strings("serviceOperations").contains("preview"),
-              client.catalog?["accountAccess"]?[account.fieldID]?["status"] == .string("active"),
-              let resource = source.strings("resources").first, source["resources"] == .array([.string(resource)]),
-              service.validID(resource), let policy = ComponentDataPurposeSelection(connector:definition,draft:source),
-              policy.choices(for:resource).contains(.display),
-              source["availableOperations"] == nil || source.strings("availableOperations").contains("preview"),
-              let op = client.nativeHostOperation(.object(["operation":.string("preview")]),page:page),
-              policy.limit(for:op) == [.display], op.text("connection") == "mastodon",
-              op.strings("availability") == ["view"], op.strings("resources") == ["resource"],
-              let execution = op["execution"], execution.text("capability") == "service",
-              execution["profile"]?.fieldID == "mastodon", execution.text("action") == "read"
-        else { return nil }
-        let deadlines = [page["expires"]?.intValue, source["expires"]?.intValue, client.accountExpiry(for:source)]
-        guard deadlines.compactMap({ $0 }).allSatisfy({ Double($0) > Date.now.timeIntervalSince1970 }) else { return nil }
-        return identifier([item.fieldID,generation.uuidString,page.fieldID,String(version),
-                           source.fieldID,String(sourceVersion),account.fieldID,resource])
+    private func slot(_ access: MastoLocalAccess?) -> String? {
+        guard let access, access.canDraft else { return nil }
+        let grant = access.grant
+        return identifier([access.installation,grant.generation.uuidString,grant.view.uuidString,
+                           String(grant.viewVersion),grant.connector.uuidString,String(grant.connectorVersion),
+                           grant.account.uuidString,access.resource])
     }
 
-    private func vault(_ client: ComponentClient, _ binding: ComponentJSON) throws -> MastoDraftVault {
-        guard client.chatProject == nil, let service = service(client), let slot = slot(client,binding)
-        else { throw MastoDraftError.denied }
+    private func vault(_ client: ComponentClient, _ binding: ComponentJSON,
+                       countOnly: Bool = false) throws -> MastoDraftVault {
+        guard client.chatProject == nil, let service = service(client) else { throw MastoDraftError.denied }
+        let access = countOnly && binding.text("kind") == "widget"
+            ? client.mastoTileAccess(binding)
+            : MastoLocalAccess(client,view:binding,now:.now)
+        guard let slot = slot(access) else { throw MastoDraftError.denied }
+        if pending[service] != nil { try clean(service) }
         return MastoDraftVault(store:store,service:service,slot:slot)
     }
 
@@ -91,18 +75,7 @@ final class MastoDrafts {
     /// Widget callers can only obtain a count. Never read the draft chunks.
     func count(client: ComponentClient, binding: ComponentJSON) -> Int? {
         _ = change
-        var page = binding
-        if binding.text("kind") == "widget" {
-            guard binding.text("entry") == "mastodon", (try? client.visibleWidget(matching:binding)) != nil,
-                  Double(binding["expires"]?.intValue ?? Int.max) > Date.now.timeIntervalSince1970,
-                  let id = client.pageDestination("mastodon",from:binding),
-                  let target = client.bindings.first(where:{ $0.fieldID == id }),
-                  let item = client.members.first(where:{ $0["id"] == binding["installation"] }),
-                  item["manifest"]?.items("widgets").first(where:{ $0.fieldID == "mastodon" })?.strings("requires")
-                    == ["connector:mastodon"] else { return nil }
-            page = target
-        }
-        return try? vault(client,page).count()
+        return try? vault(client,binding,countOnly:true).count()
     }
 
     /// Only a complete, authenticated Area catalog can retire slots. Session
@@ -113,16 +86,25 @@ final class MastoDrafts {
               catalog["connections"]?.arrayValue != nil, catalog["accountAccess"]?.objectValue != nil,
               catalog["installations"]?.arrayValue != nil, catalog["unavailablePages"]?.arrayValue != nil
         else { return }
-        latest[service] = client.revision
-        guard !empty.contains(service) else { return }
-        // Cache only the absence of items. Retry a locked Keychain on refresh.
-        guard let names = try? store.names(service) else { return }
-        if names.isEmpty { empty.insert(service); return }
-        let live = Set(client.bindings.compactMap { slot(client,$0) })
-        for name in names where !live.contains(String(name.prefix(while:{ $0 != "." }))) {
-            try? store.delete(service,name)
+        if latest[service] != client.revision {
+            latest[service] = client.revision
+            if !empty.contains(service) { change = UUID() }
         }
-        for name in live {
+        guard !empty.contains(service) else { return }
+        let live = Set(client.bindings.compactMap { slot(MastoLocalAccess(client,view:$0,now:.now)) })
+        pending[service] = pending[service]?.intersection(live) ?? live
+        try? clean(service)
+    }
+
+    private func clean(_ service: String) throws {
+        guard let live = pending[service] else { return }
+        let names = try store.names(service)
+        if names.isEmpty { empty.insert(service) }
+        for name in names where !live.contains(String(name.prefix(while:{ $0 != "." }))) {
+            try store.delete(service,name)
+        }
+        pending[service] = nil
+        for name in live where !names.isEmpty {
             try? MastoDraftVault(store:store,service:service,slot:name).prune()
         }
     }
