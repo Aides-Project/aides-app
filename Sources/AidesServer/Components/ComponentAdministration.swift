@@ -401,6 +401,7 @@ extension ServerState {
                     }
                     for op in definition["operations"]?.list ?? [] where raw["operations"]?.strings.contains(op["id"]?.text ?? "") == true {
                         try checkConnection(owner,id:connection,operation:op,definition:definition)
+                        try ServiceSourceGrant.validateSelection(raw,operation:op,entry:entry)
                     }
                 }
             }

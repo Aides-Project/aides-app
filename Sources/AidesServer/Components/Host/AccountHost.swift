@@ -37,6 +37,7 @@ extension HostRequest {
         let account = try HostAccount.decode(row)
         try account.validateOwner(in:state)
         try account.validateAuthorization(in:state,operation:operation)
+        try ServiceSourceGrant.validateSelection(settings,operation:operation,entry:account.entry)
         guard target == state.devices?.host, (credentialOwner ?? target) == account.owner,
               id == account.id, .string(account.declaration) == declaration,
               account.installation.uuidString == binding.component, account.entry == binding.entry
@@ -58,6 +59,13 @@ extension HostRequest {
             secret = try HostAccountVault(host:host).read(principal)
         }
         guard !secret.expired else { throw ComponentAdapterError.unavailable }
+        if HostCapability.isEcosystemProfile(profile) {
+            // A paused or replaced connection must not disclose a credential
+            // to an adapter resumed after refresh, even with an old lease.
+            guard try await account() == principal, !principal.expired, secret.refreshPending != true,
+                  try HostAccountVault(host:host).read(principal).version == secret.version
+            else { throw ComponentAdapterError.denied }
+        }
         try await check()
         return secret.access
     }

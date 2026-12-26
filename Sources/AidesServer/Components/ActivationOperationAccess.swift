@@ -58,6 +58,9 @@ extension ActivationSource {
                   row["entry"] == .string(binding.entry), row["installation"] == .string(binding.component),
                   (try? state.checkConnection(row,id:id,operation:operation,definition:definition)) != nil
             else { return "account" }
+            if (try? ServiceSourceGrant.validateSelection(settings,operation:operation,entry:binding.entry)) == nil {
+                return "resource"
+            }
             if let url = execution["url"]?.stringValue, let origin = row["origin"]?.stringValue,
                !url.hasPrefix(origin + "/") { return "authorization" }
             if row["origin"] == .string(GitHubAppOAuth.origin), row["generation"] != nil {

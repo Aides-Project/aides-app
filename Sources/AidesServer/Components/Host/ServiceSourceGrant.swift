@@ -108,3 +108,26 @@ extension HostAccount {
         }
     }
 }
+
+extension ServiceSourceGrant {
+    /// Resource IDs remain opaque to the host. The native adapter further
+    /// validates their service-specific grammar and tenant at dispatch.
+    static func validateSelection(_ settings: CJ, operation: CJ, entry: String) throws {
+        guard let profile = operation["execution"]?["profile"]?["id"]?.stringValue,
+              HostCapability.isEcosystemProfile(profile), operation["connection"] != nil else { return }
+        guard operation["connection"] == .string(entry), settings["connection"]?.uuid != nil,
+              profile == entry || profile == "oauth.v2." + entry,
+              settings["apple"] == nil else { throw ComponentAdapterError.denied }
+        let resources = settings["resources"]?.strings ?? []
+        guard settings["resources"] == nil || settings["resources"] == .array(resources.map(CJ.string)),
+              Set(resources).count == resources.count,
+              resources.allSatisfy({ (try? HostAccount.validate($0,limit:512)) != nil }) else {
+            throw ComponentAdapterError.invalid
+        }
+        if profile.hasPrefix("oauth.v2.") {
+            guard resources == [entry] else { throw ComponentAdapterError.denied }
+        } else if operation["resources"]?.list.isEmpty == false && resources.isEmpty {
+            throw ComponentAdapterError.denied
+        }
+    }
+}

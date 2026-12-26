@@ -113,3 +113,29 @@ struct ServiceSourceGrantTests {
         #expect(!HostAccount.reservedService(entry:"webdav",declaration:"webdav",origin:"https://webdav.invalid"))
     }
 }
+
+extension ServiceSourceGrantTests {
+    @Test func selectedResourcesAreExplicitAndScopedToConnection() throws {
+        func validate(_ entry: String, profile: String, resources: [String], connected: Bool = true) throws {
+            let operation = CJ.object(["connection":.string(entry),"resources":.array([.string("service")]),
+                "execution":.object(["profile":.object(["id":.string(profile)])])])
+            let settings = CJ.object(["connection":connected ? .id(UUID()) : .null,
+                "resources":.array(resources.map(CJ.string))])
+            try ServiceSourceGrant.validateSelection(settings,operation:operation,entry:entry)
+        }
+        try validate("paperless",profile:"paperless",resources:["bank","receipts"])
+        for resources in [[],["folder","folder"],[""],["a\nb"],[" root"],[String(repeating:"a",count:513)]] {
+            #expect(throws:(any Error).self) { try validate("paperless",profile:"paperless",resources:resources) }
+        }
+        #expect(throws:ComponentAdapterError.denied) {
+            try validate("readwise",profile:"reader",resources:["library"])
+        }
+        try validate("todoist",profile:"oauth.v2.todoist",resources:["todoist"])
+        #expect(throws:ComponentAdapterError.denied) {
+            try validate("todoist",profile:"oauth.v2.todoist",resources:["todoist","extra"])
+        }
+        #expect(throws:ComponentAdapterError.denied) {
+            try validate("todoist",profile:"oauth.v2.todoist",resources:["todoist"],connected:false)
+        }
+    }
+}
