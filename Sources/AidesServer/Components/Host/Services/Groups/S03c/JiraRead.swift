@@ -71,7 +71,7 @@ struct JiraAPI: Sendable {
     func output(_ site: JiraSite, _ rows: [CJ], partial: Bool = false, next: String = "",
                 form: String? = nil, verified: Bool = false) -> CJ {
         var result: [String:CJ] = [
-            "status":.string(partial ? "partial" : rows.isEmpty ? "empty" : "ok"),
+            "status":.string(partial ? "partial" : rows.isEmpty && form == nil ? "empty" : "ok"),
             "resource":.string(scope.resource),"items":.array(rows),"project":.string(site.name),
             "site":.string(site.url),"asOf":.string(now.ISO8601Format()),"next":.string(next)
         ]
