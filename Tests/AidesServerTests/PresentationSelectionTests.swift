@@ -132,7 +132,8 @@ extension PresentationSelectionTests {
                 return "Hello!"
             }
             let token = try #require(header)
-            #expect(instructions.contains("Use only these kinds: markdown, math."))
+            let expected = PresentationOffer(kinds: ["markdown", "math"], chinese: true)
+            #expect(instructions.contains(expected.instruction.replacingOccurrences(of: expected.header, with: String(token))))
             if route == .plainReply { return "**x = 2**" }
             return String(token) + "\n" + #"{"summary":"x = 2","blocks":[{"kind":"markdown","text":"Solution"},{"kind":"math","text":"x = 2"}]}"#
         }
