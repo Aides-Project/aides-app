@@ -77,7 +77,7 @@ struct CenterRow: View {
     private var details: some View {
         Button(action: open) {
             HStack(spacing: gap) {
-                CenterArt(entry: item.entry, kind: "color", size: iconSize, fallback: item.symbol)
+                CenterArt(entry: model.artworkEntry(for: item), kind: "color", size: iconSize, fallback: item.symbol)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: item.name)
                         .font(.system(size: typography.uiSize + 1, weight: .semibold))

@@ -27,7 +27,8 @@ private struct CenterDestination: Equatable {
 final class CenterModel {
     let workspace: Workspace
     let client: ComponentClient
-    let media = CenterMedia()
+    let media: CenterMedia
+    @ObservationIgnored var artworkScale = 2
     var sourceArea: UUID?
     private(set) var catalog: ComponentJSON?
     private(set) var notices: [ComponentJSON] = []
@@ -48,7 +49,8 @@ final class CenterModel {
     @ObservationIgnored var presentReview: ((OfficialInstallRequest) -> Void)?
     var draft: ((String) -> Void)?
 
-    init(workspace: Workspace, client: ComponentClient) {
+    init(workspace: Workspace, client: ComponentClient, media: CenterMedia = CenterMedia()) {
+        self.media = media
         self.workspace = workspace
         self.client = client
     }
@@ -127,6 +129,7 @@ final class CenterModel {
 
     func start(on page: CenterPage) {
         guard page.stable else { return }
+        if page == .discover { media.resumeLayout() }
         location = CenterDestination(page: page)
         restore()
     }
@@ -142,6 +145,7 @@ final class CenterModel {
     }
 
     func navigate(_ page: CenterPage) {
+        if page == .discover { media.resumeLayout() }
         visit(CenterDestination(page: page), replace: location.detailID == nil && self.page == page)
     }
 
@@ -230,9 +234,9 @@ final class CenterModel {
         client.invalidate()
     }
 
-    func load() async {
+    func load(force: Bool = false, onCatalog: (() -> Void)? = nil) async {
         guard connected, !checking else { return }
-        await refresh(fresh: nil)
+        await refresh(fresh: nil, force: force, onCatalog: onCatalog)
     }
 
     func checkUpdates() async {
@@ -247,7 +251,7 @@ final class CenterModel {
         #endif
         let result = await ComponentUpdateResult.fresh(target, client: client)
         guard token == session else { return }
-        defer { checking = false }
+        checking = false
         guard ComponentUpdateHost.current(workspace) == host, !Task.isCancelled else { return }
         switch result {
         case .checked(let rows): await refresh(fresh: rows)
@@ -256,7 +260,30 @@ final class CenterModel {
         }
     }
 
-    private func refresh(fresh: [ComponentJSON]?) async {
+    private func readNotices(_ fresh: [ComponentJSON]?, token: UUID, host: ComponentUpdateHost) async {
+        func valid() -> Bool {
+            token == loadID && !Task.isCancelled && host == ComponentUpdateHost.current(workspace) && connected
+        }
+        guard valid() else { return }
+        if let fresh {
+            notices = fresh
+            checkedAt = Date()
+            return
+        }
+        do {
+            let rows = try await ComponentUpdateResult.cached(client, includeManual: true)
+            guard valid() else { return }
+            notices = rows
+            checkedAt = ComponentUpdateResult.checkedAt(rows)
+        } catch {
+            guard valid() else { return }
+            notices = []
+            checkedAt = nil
+            checkFailure = ccText("Update history unavailable.", "无法读取更新检查记录。")
+        }
+    }
+
+    private func refresh(fresh: [ComponentJSON]?, force: Bool = false, onCatalog: (() -> Void)? = nil) async {
         guard connected, let host = ComponentUpdateHost.current(workspace) else { return }
         let token = UUID()
         loadID = token
@@ -267,26 +294,14 @@ final class CenterModel {
         }
         failure = nil
         checkFailure = nil
+        let language = locale, scale = artworkScale
+        async let prepared: Void = media.prepare(locale: language, scale: scale)
         await client.refresh(force: true)
         guard valid() else { return }
         do {
             guard client.revision != nil else { throw ServerError.invalidResponse }
-            if let fresh {
-                notices = fresh
-                checkedAt = Date()
-            } else {
-                do {
-                    let rows = try await ComponentUpdateResult.cached(client, includeManual: true)
-                    guard valid() else { return }
-                    notices = rows
-                    checkedAt = ComponentUpdateResult.checkedAt(rows)
-                } catch {
-                    guard valid() else { return }
-                    notices = []
-                    checkedAt = nil
-                    checkFailure = ccText("Update history unavailable.", "无法读取更新检查记录。")
-                }
-            }
+            let epoch = client.epoch
+            async let updates: Void = readNotices(fresh, token: token, host: host)
             let index = try await client.request("index")
             guard valid() else { return }
             guard let revision = client.revision, index["revision"]?.intValue == revision,
@@ -296,15 +311,24 @@ final class CenterModel {
                   index["catalogRevision"]?.intValue != nil, index["cached"]?.boolValue != nil,
                   let entries = index["entries"]?.arrayValue,
                   Set(entries.map(\.fieldID)).count == entries.count else { throw ServerError.invalidResponse }
+            await prepared
+            guard valid(), epoch == client.epoch, language == locale else { return }
+            await media.bind(client: client, catalog: index, locale: language, scale: scale, force: force)
+            guard valid(), epoch == client.epoch, language == locale else { return }
+            // Publish authenticated content, the matching layout and local
+            // artwork together. Neither host media nor notices gate interaction.
             catalog = index
             loading = false
-            await media.load(client: client, catalog: index, locale: locale)
+            reconcile()
+            onCatalog?()
+            await media.refresh()
+            await updates
         } catch {
             guard valid() else { return }
             media.reset()
             catalog = nil
             failure = client.message ?? L10n.error(error.localizedDescription)
+            reconcile()
         }
-        if valid() { reconcile() }
     }
 }

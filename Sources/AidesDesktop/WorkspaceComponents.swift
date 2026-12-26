@@ -32,6 +32,7 @@ struct WorkspaceComponents: View {
     let workspace: Workspace
     @Binding var review: OfficialInstallRequest?
     @Environment(DesktopUpdates.self) private var updates: DesktopUpdates?
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.dismiss) private var dismiss
     @Environment(\.componentSetupNavigation) private var navigation
     @Environment(\.desktopTypography) private var type
@@ -107,6 +108,8 @@ struct WorkspaceComponents: View {
                minHeight: 260, idealHeight: preferred.height, maxHeight: .infinity)
         .presentationSizing(.fitted)
         .environment(model).environment(model.media)
+        .environment(\.componentArtworkPending, model.loading && model.catalog == nil)
+        .onChange(of: displayScale, initial: true) { model.artworkScale = displayScale > 1 ? 2 : 1 }
         .onAppear {
             model.presentReview = { target in if review == nil { review = target } }
             model.draft = draft
@@ -120,12 +123,14 @@ struct WorkspaceComponents: View {
         .task(id: refresh) {
             if !rendered && model.catalog != nil { rendered = true; return }
             rendered = true
-            await model.load()
-            guard !Task.isCancelled, let id = installedID else { return }
-            installedID = nil
-            if let row = model.installed.first(where: { $0.installation?.fieldID == id }) {
-                model.open(row, tab: .manage)
-            } else { model.navigate(.installed) }
+            model.artworkScale = displayScale > 1 ? 2 : 1
+            await model.load {
+                guard let id = installedID else { return }
+                installedID = nil
+                if let row = model.installed.first(where: { $0.installation?.fieldID == id }) {
+                    model.open(row, tab: .manage)
+                } else { model.navigate(.installed) }
+            }
         }
         .onChange(of: updates?.noticeStamp) { if review == nil { refresh += 1 } }
         .onChange(of: model.locale) { refresh += 1 }
@@ -181,7 +186,7 @@ struct WorkspaceComponents: View {
             CenterDetail(item: current, width: layout.bodyWidth).id(current.id)
         } else if [.installed, .updates, .sources].contains(model.page) {
             CenterWorkspacePages(width: layout.bodyWidth)
-        } else if model.loading && model.catalog == nil {
+        } else if (!rendered || model.loading) && model.catalog == nil {
             ProgressView().frame(maxWidth: .infinity, minHeight: 160)
         } else {
             CenterBrowse(width: layout.bodyWidth, windowWidth: layout.width)

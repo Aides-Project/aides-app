@@ -42,7 +42,7 @@ struct CenterWorkspacePages: View {
     }
 
     private var reload: some View {
-        Button(ccText("Reload", "重新载入")) { Task { await model.load() } }
+        Button(ccText("Reload", "重新载入")) { Task { await model.load(force: true) } }
             .buttonStyle(.desktopFlat).disabled(!model.connected || model.loading || model.checking)
     }
 
