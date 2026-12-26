@@ -93,6 +93,7 @@ extension ServerState {
                 }
                 if kind == .connector {
                     var display = body.objectValue ?? [:]
+                    display["purposeUses"] = DataPurposePolicy.catalog(body, entry: entry.id, package: package, state: self)
                     display["supportsDocuments"] = .bool(body["resources"]?.list.contains { $0["type"] == .string("documents") } == true)
                     metadata[entry.id] = .object(display)
                     if let area, project == nil, componentsEnabled(area),

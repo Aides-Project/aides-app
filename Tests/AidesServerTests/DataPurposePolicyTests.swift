@@ -37,3 +37,75 @@ struct DataPurposePolicyTests {
         }
     }
 }
+
+#if DEBUG
+extension DataPurposePolicyTests {
+    @Test func publicOperationPinsOnlyTheLiveResourceAndInstalledGrant() throws {
+        let route = ServiceRoute(profile: "fixture.public", operation: "read", action: "read",
+            origin: "", endpoint: .anonymous, methods: [], scopes: [], callers: ["view", "agent"],
+            inputs: ["resource"], uses: [.display, .localModel, .index])
+        let area = Area(name: "Fixture", icon: .book, sortOrder: 0)
+        let installation = UUID()
+        let manifest = try JSONDecoder().decode(ComponentManifest.self, from: Data(#"""
+        {"id":"fixture","name":"Fixture","schemaVersion":1,"minAidesVersion":"0.8.3","version":"1.0.0",
+         "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}]}
+        """#.utf8))
+        let definition = try JSONDecoder().decode(CJ.self, from: Data(#"""
+        {"resources":[{"id":"root","type":"resource"}],"operations":[
+            {"id":"read","name":"Read","effects":["read","outbound"],"availability":["view","agent"],
+             "resources":["root"],"input":{"type":"object","additionalProperties":false},
+             "output":{"type":"object","additionalProperties":true},"execution":{
+             "adapter":"host","capability":"service","action":"read","profile":{"id":"fixture.public"},"version":1}}]}
+        """#.utf8))
+        let op = try #require(definition["operations"]?.arrayValue?.first)
+        let package = InstalledComponent(manifest: manifest, source: "sample", hashes: [:],
+            installation: installation, definitions: ["connector/source.json": definition])
+        var binding = ComponentBinding(area: area.id, component: package.storageKey, kind: .connector, entry: "source")
+        binding.generation = UUID()
+        var state = ServerState()
+        state.workspaceID = UUID()
+        state.app.areas = [area]
+        state.installed = [package.storageKey: package]
+        state.components.areaMembers = [area.id: [package.storageKey]]
+        state.bindings = [binding]
+        let both = CJ.array([.string("display"), .string("localModel")])
+        var settings: [String:CJ] = ["operations": .array([.string("read")]),
+            "resources": .array([.string("one"), .string("two")]),
+            "resourcePurposes": .object(["one": both, "two": .array([.string("display")])]),
+            "dataPurposes": .array(DataPurpose.allCases.map { .string($0.rawValue) })]
+        state.components.settings[binding.id] = .object(settings)
+
+        func live(_ root: String?) throws -> DataPurposeGrant {
+            let value = try DataPurposePolicy.grant(for: op, binding: binding, state: state, resource: root)
+            return try #require(value)
+        }
+        try DataPurposePolicy.$fixtureRoutes.withValue([route]) {
+            let catalog = DataPurposePolicy.catalog(definition, entry: binding.entry, package: package, state: state)
+            #expect(catalog?["read"]?.strings == ["display", "index", "localModel"])
+            let first = try live("one")
+            #expect(first.allowed == [.display, .localModel])
+            #expect(try live(nil).allowed == [.display])
+            #expect(try !first.permits(.display, current: live("two").sources))
+            #expect(try first.permits(.localModel, current: live("one").sources))
+            #expect(throws: ComponentAdapterError.denied) { try live("other") }
+            settings["dataPurposes"] = .array([.string("display")])
+            state.components.settings[binding.id] = .object(settings)
+            let narrowed = try live("one")
+            #expect(!first.permits(.display, current: narrowed.sources))
+            #expect(narrowed.allowed == [.display])
+            state.installed?[package.storageKey]?.generation = UUID()
+            #expect(try !narrowed.permits(.display, current: live("one").sources))
+            state.components.settings[binding.id] = .object([:])
+            #expect(throws: ComponentAdapterError.denied) { try live("one") }
+        }
+        state.components.settings[binding.id] = .object(settings)
+        var empty = route
+        empty.uses = []
+        for invalid in [[empty], [route, route]] {
+            DataPurposePolicy.$fixtureRoutes.withValue(invalid) {
+                #expect(throws: ComponentAdapterError.denied) { try live("one") }
+            }
+        }
+    }
+}
+#endif
