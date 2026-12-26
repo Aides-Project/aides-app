@@ -4,6 +4,12 @@ import Vapor
 
 func registerProjectOperations(_ api: RoutesBuilder, service: AidesService) {
     registerResourceChoices(api, service: service)
+    api.post("tasks", ":id", "commands") { req in
+        let device = try await service.authenticatedDevice(req)
+        let displays = try await service.commandDisplays(id(req), request: decode(CommandDisplayRequest.self, req), device: device)
+        guard try await service.authenticatedDevice(req) == device else { throw Abort(.forbidden) }
+        return try json(displays)
+    }
     api.get("tasks", ":id", "operations") { req in
         let device = try await service.authenticatedDevice(req)
         let details = try await service.operationDetails(id(req), device: device,

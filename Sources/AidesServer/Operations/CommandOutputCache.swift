@@ -1,0 +1,77 @@
+import AidesCore
+import Foundation
+import os
+
+/// Short-lived native projections. A new workspace session has a new cache.
+/// No raw bytes, paths, XML, process handles or deferred work go into this cache.
+final class CommandOutputCache: Sendable {
+    struct Record: Sendable {
+        let task: UUID
+        let fingerprint: String
+        let digest: String?
+        let display: CommandDisplay
+        let deadline: ContinuousClock.Instant
+    }
+
+    private let rows = OSAllocatedUnfairLock(initialState: [UUID: Record]())
+    static let lifetime = 300
+    private static let capacity = 64
+
+    func record(task: UUID, operation: UUID, fingerprint: String, program: CommandDisplay.Program,
+                started: ContinuousClock.Instant, outcome: CommandDisplay.Outcome, code: Int32? = nil,
+                output: Data = Data(), standardError: Data? = nil) {
+        let now = ContinuousClock.now
+        let elapsed = started.duration(to: now).components
+        let milliseconds = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
+        let project = program == .macCheck || program == .linuxCheck
+        let complete = outcome == .exited && code != nil
+        let stdout = CommandSnippet(complete ? output : Data(), hidePath: program == .physicalLocation || program == .location)
+        let stderr = CommandSnippet(complete ? standardError ?? Data() : Data())
+        let display = CommandDisplay(id: operation, program: program, outcome: outcome,
+            milliseconds: max(0, milliseconds), exitCode: code, output: stdout.text,
+            standardError: project ? nil : stderr.text, truncated: stdout.truncated || stderr.truncated,
+            redacted: stdout.redacted || stderr.redacted, expiresAt: Date.now.addingTimeInterval(Double(Self.lifetime)),
+            junit: project && complete ? JUnitReport.read(output, exitCode: code) : nil)
+        let deadline = now + .seconds(Self.lifetime)
+        let record = Record(task: task, fingerprint: fingerprint,
+            digest: project && complete ? LocalImport.digest(output) : nil, display: display, deadline: deadline)
+        rows.withLock { records in
+            if records.count >= Self.capacity, let oldest = records.min(by: { $0.value.deadline < $1.value.deadline }) {
+                records[oldest.key] = nil
+            }
+            records[operation] = record
+        }
+        // Capture only the opaque key. A cancelled or disconnected caller cannot extend this lease.
+        Task { [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            self?.rows.withLock { records in
+                if records[operation]?.deadline == deadline { records[operation] = nil }
+            }
+        }
+    }
+
+    func read(_ operation: UUID, task: UUID, fingerprint: String, now: Date) -> Record? {
+        rows.withLock { records in
+            guard let row = records[operation], row.task == task, row.fingerprint == fingerprint else { return nil }
+            guard row.deadline > .now, row.display.expiresAt > now else {
+                records[operation] = nil
+                return nil
+            }
+            return row
+        }
+    }
+}
+
+struct ComponentCommandCapture: Sendable {
+    let cache: CommandOutputCache
+    let task: UUID
+    let operation: UUID
+    let fingerprint: String
+    let program: CommandDisplay.Program
+
+    func record(_ started: ContinuousClock.Instant, _ outcome: CommandDisplay.Outcome, code: Int32? = nil,
+                stdout: Data = Data(), stderr: Data = Data()) {
+        cache.record(task: task, operation: operation, fingerprint: fingerprint, program: program,
+                     started: started, outcome: outcome, code: code, output: stdout, standardError: stderr)
+    }
+}

@@ -21,6 +21,7 @@ extension KeyedEncodingContainer {
 
 struct ContextRows: Sendable {
     // Ephemeral coverage markers. These are never encoded as context rows.
+    let commandOutputs = CommandOutputCache()
     var pendingChatCards = [UUID:[ChatCardRecord]]()
     var chatCards = [UUID:[ChatCardRecord]]()
     var artifacts = [UUID: ArtifactRecord]()

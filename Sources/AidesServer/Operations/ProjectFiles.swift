@@ -268,8 +268,29 @@ extension OperationGateway {
                                      environment: op.environment, digest: dispatched.payloadDigest, until: .now + .seconds(12))
         var result = dispatched
         if op.action == .validate {
-            let value = try await manager.run(proposal.payload, linux: op.environment == .linuxVM,
+            let cache = await store.snapshot().context.commandOutputs
+            let program: CommandDisplay.Program = op.environment == .linuxVM ? .linuxCheck : .macCheck
+            let started = ContinuousClock.now
+            let value: SandboxResult
+            do {
+                value = try await manager.run(proposal.payload, linux: op.environment == .linuxVM,
                                               permit: permit, validate: validate)
+            } catch {
+                let outcome: CommandDisplay.Outcome
+                switch error {
+                case SandboxError.timedOut: outcome = .timedOut
+                case SandboxError.exceededLimit: outcome = .limit
+                case is CancellationError: outcome = .cancelled
+                default: outcome = .unavailable
+                }
+                cache.record(task: claim.run.id, operation: op.id, fingerprint: proposal.fingerprint,
+                             program: program, started: started, outcome: outcome)
+                throw error
+            }
+            // A projection is inert until the matching receipt commits.
+            cache.record(task: claim.run.id, operation: op.id, fingerprint: proposal.fingerprint,
+                         program: program, started: started, outcome: .exited,
+                         code: value.exitCode, output: value.output)
             result.exitCode = value.exitCode
             result.outputBytes = value.output.count
             result.outputDigest = LocalImport.digest(value.output)
