@@ -54,7 +54,8 @@ enum WorkspaceAdapters {
     static let all: [any WorkspaceSearchAdapter] = [
         MemoryWorkspaceAdapter(),
         RecordWorkspaceAdapter(),
-        DocumentWorkspaceAdapter()
+        DocumentWorkspaceAdapter(),
+        ExternalWorkspaceAdapter()
     ]
 
     static func adapter(for source: WorkspaceSource) throws -> any WorkspaceSearchAdapter {
