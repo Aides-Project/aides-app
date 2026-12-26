@@ -76,6 +76,8 @@ struct ServiceResourceSelection {
         return ["create"]
     }
 
+    var singleResource: Bool { isAirtable || ["stripe","hubspot","shopify"].contains(profile) }
+
     var isAirtable: Bool { profile == "airtable" || profile == "airtableagent" }
 
     var fixed: String? {
@@ -92,6 +94,7 @@ struct ServiceResourceSelection {
         let list: String
         switch profile {
         case "xero": list = "organisations"
+        case "blogger": list = "blogs"
         case "ga4": list = "properties"
         case "searchconsole": list = "sites"
         default: return nil
@@ -120,7 +123,7 @@ struct ServiceResourceSelection {
               account.map(accepts) ?? true else { return false }
         if uploadSource { return ServiceUploadSelection.resource(binding) != nil }
         let resources = binding.strings("resources")
-        guard !isAirtable || resources.count == 1,
+        guard !singleResource || resources.count == 1,
               resources.count == binding.items("resources").count, Set(resources).count == resources.count,
               resources.allSatisfy(validID) else { return false }
         if let metrics = healthMetrics(selected) {
@@ -152,6 +155,22 @@ struct ServiceResourceSelection {
         case "searchconsole", "searchconsoleagent": return false
         case "ga4", "ga4agent": return id.wholeMatch(of: #/[1-9][0-9]{0,18}/[1-9][0-9]{0,18}/#) != nil
         case "asana": return id.wholeMatch(of: /asana\.[1-9][0-9]{0,23}\.[1-9][0-9]{0,23}/) != nil
+        case "blogger": return id.wholeMatch(of: /[1-9][0-9]{0,19}/) != nil
+        case "trello": return id.wholeMatch(of: /trello\.[0-9a-f]{24}\.[0-9a-f]{24}/) != nil
+        case "jira","confluence":
+            let fields = id.components(separatedBy:".")
+            return fields.count == (profile == "jira" ? 3 : 4) && fields[0] == profile &&
+                UUID(uuidString:fields[1])?.uuidString.lowercased() == fields[1] &&
+                fields.dropFirst(2).allSatisfy(Self.numeric)
+        case "miro": return id.wholeMatch(of: /miro\.[1-9][0-9]{0,23}\.[A-Za-z0-9_-]{1,64}={0,2}/) != nil
+        case "feishu","lark":
+            let fields = id.components(separatedBy:".")
+            return fields.count == 3 && fields[0] == profile &&
+                fields.dropFirst().allSatisfy { $0.wholeMatch(of: /[A-Za-z0-9_-]{1,128}/) != nil }
+        case "stripe": return id.wholeMatch(of: /acct_[A-Za-z0-9]{1,128}/) != nil
+        case "shopify": return id.wholeMatch(of: /[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com/) != nil
+        case "hubspot": return id.wholeMatch(of: /[1-9][0-9]{0,18}/) != nil
+        case "sentry": return Self.validSentry(id)
         case "googlehealth": return ["sleep", "activity", "weight"].contains(id)
         case "polar": return ["sleep", "training"].contains(id)
         case "paperless","wordpress","immich": return ServiceUploadSelection.validID(id,entry:profile)
@@ -174,19 +193,38 @@ struct ServiceResourceSelection {
         }
     }
 
-    /// Search Console uses an exact site identifier. Never navigate to it or
-    /// normalize the scheme, port, path, case or trailing slash before saving.
+    private static func numeric(_ value: String) -> Bool {
+        guard let number = Int64(value), number > 0 else { return false }
+        return String(number) == value
+    }
+
+    /// Accept only complete project, repository or pinned deployment mappings.
+    private static func validSentry(_ id: String) -> Bool {
+        let parts = id.components(separatedBy:"/")
+        guard [3,5,9].contains(parts.count), numeric(parts[0]), numeric(parts[1]),
+              parts[2].wholeMatch(of: /[a-zA-Z0-9_-]{1,64}/) != nil, parts[2] != "None" else { return false }
+        if parts.count == 3 { return true }
+        guard parts[3].wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/) != nil,
+              parts[4].wholeMatch(of: /[a-zA-Z0-9_.-]{1,100}/) != nil, ![".",".."].contains(parts[4]) else { return false }
+        if parts.count == 5 { return true }
+        return parts[5...6].allSatisfy { $0.wholeMatch(of: /[a-z0-9][a-z0-9_-]{0,99}/) != nil } &&
+            parts[7].wholeMatch(of: /dpl_[a-zA-Z0-9]{1,96}/) != nil && parts[8].wholeMatch(of: /[a-f0-9]{40}/) != nil
+    }
+
+    /// Search Console treats this as an opaque identifier. Preserve exact
+    /// scheme, case, path and trailing slash. Never open it as a link.
     private static func validSite(_ site: String) -> Bool {
-        if site.hasPrefix("sc-domain:") {
-            let host = String(site.dropFirst("sc-domain:".count))
-            return host.utf8.count <= 253 &&
-                host.wholeMatch(of: /[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+/) != nil
-        }
-        guard let parts = URLComponents(string: site, encodingInvalidCharacters: false),
-              ["https", "http"].contains(parts.scheme), parts.host?.isEmpty == false,
-              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
-              (1...65535).contains(parts.port ?? 443), !site.contains("\\") else { return false }
-        return true
+        let domain = site.hasPrefix("sc-domain:")
+        let input = domain ? "https://" + String(site.dropFirst("sc-domain:".count)) : site
+        guard !input.contains("%"), let parts = URLComponents(string:input, encodingInvalidCharacters:false),
+              let scheme = parts.scheme, ["http","https"].contains(scheme), let host = parts.host,
+              parts.port == nil, parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              input == scheme + "://" + host + parts.path, !domain || parts.path.isEmpty,
+              host.utf8.count <= 253, !host.lowercased().hasSuffix(".localhost"),
+              host.wholeMatch(of: /[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+/) != nil,
+              host.split(separator:".").last?.contains(where:\.isLetter) == true else { return false }
+        return !parts.path.contains("//") && !parts.path.contains(";") && !parts.path.contains("\\") &&
+            !parts.path.split(separator:"/").contains { $0 == "." || $0 == ".." }
     }
 
     var help: String {
@@ -202,6 +240,22 @@ struct ServiceResourceSelection {
                    "请照原样复制 Search Console 站点标识，例如 sc-domain:example.org 或 https://example.org/News/。保留原前缀和末尾斜杠。")
         case "asana":
             ccText("Enter the workspace and project IDs as asana.123.456.", "按 asana.123.456 格式输入工作区和项目 ID。")
+        case "trello":
+            ccText("Use trello.WORKSPACE_ID.BOARD_ID with two lowercase 24-digit hexadecimal IDs.",
+                   "按 trello.工作区ID.看板ID 填写，两个 ID 都是 24 位小写十六进制数。")
+        case "jira": ccText("Use jira.CLOUD_UUID.PROJECT_ID.", "按 jira.云端UUID.项目数字ID 填写。")
+        case "confluence": ccText("Use confluence.CLOUD_UUID.SPACE_ID.ROOT_PAGE_ID.", "按 confluence.云端UUID.空间ID.根页面ID 填写。")
+        case "miro": ccText("Use miro.TEAM_ID.BOARD_ID and keep any final equals sign.", "按 miro.团队ID.看板ID 填写，保留末尾的等号。")
+        case "feishu","lark":
+            ccText("Use " + profile + ".TENANT_KEY.FOLDER_TOKEN for the selected region.",
+                   "按 " + profile + ".租户密钥.文件夹标识 填写，须与所选区域一致。")
+        case "blogger": ccText("Copy each numeric blog ID from the blog list.", "从博客列表复制每个博客的数字 ID。")
+        case "stripe": ccText("Enter the connected sandbox account ID, such as acct_Demo.", "输入已连接的沙箱账户 ID，例如 acct_Demo。")
+        case "shopify": ccText("Enter only the approved store domain ending in .myshopify.com.", "仅填写已获准的店铺域名，以 .myshopify.com 结尾。")
+        case "hubspot": ccText("Enter the numeric portal ID of the connected HubSpot account.", "填写已连接 HubSpot 账户的数字门户 ID。")
+        case "sentry":
+            ccText("Use ORG_ID/PROJECT_ID/ENVIRONMENT. For external links append /OWNER/REPO, then optionally /TEAM/PROJECT/DEPLOYMENT_ID/COMMIT_SHA.",
+                   "按 组织ID/项目ID/环境 填写。需要外链时追加 /所有者/仓库，还可追加 /团队/项目/部署ID/提交摘要。")
         case "immich": L10n.text("Enter the Immich user ID and album ID separated by a slash. To add photos to a different album, append a slash and its ID. Use lowercase UUIDs. Changing IDs clears file access.")
         case "wordpress": L10n.text("Enter the numeric ID of the signed-in WordPress user. Changing the ID clears file access.")
         case "paperless": L10n.text("Enter one numeric tag ID from Paperless. Changing the tag clears file access for this connection.")
@@ -270,6 +324,12 @@ struct ServiceResourceEditor: View {
                 Text(fixed == "library" ? L10n.text("Use this account’s library") : L10n.text("Use this service with the selected account"))
                 Text(verbatim:fixed).desktopUIFont(.caption).foregroundStyle(.secondary)
             }.toggleStyle(.switch)
+        } else if service.singleResource && !service.isAirtable {
+            TextField("",text:Binding(get:{ selection.joined(separator:" ") },set:{ update($0.isEmpty ? [] : [$0]) }))
+                .desktopInput(label:ccText("Resource identifier", "资源标识"))
+                .accessibilityIdentifier("service-resource-" + service.entry)
+            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         } else if service.isAirtable {
             TextField("",text:Binding(get:{ selection.joined(separator:" ") },set:{ update($0.isEmpty ? [] : [$0]) }),
                       prompt:Text(verbatim:"app…/tbl…/viw…/fld…"))
@@ -284,7 +344,7 @@ struct ServiceResourceEditor: View {
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         }
         if (service.uploadSource && selection.count != 1) || !selection.allSatisfy(service.validID) || Set(selection).count != selection.count ||
-            (service.isAirtable && selection.count > 1) {
+            (service.singleResource && selection.count > 1) {
             Text(L10n.text("Check for empty or repeated IDs, extra spaces and invalid formats."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
         } else if selection.isEmpty && !service.resourceOperations.isDisjoint(with:value.strings("operations")) {
