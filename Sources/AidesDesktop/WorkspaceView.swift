@@ -333,6 +333,15 @@ struct WorkspaceView: View {
             .modifier(AreaSubscription(workspace: workspace, scope: scope, lease: $areaSession, navigation: $navigation))
     }
 
+    private var searchChat: Chat? {
+        switch navigation.page {
+        case .chat(let id): scopedChats.first(where: { $0.id == id })
+        case .compose(let draft): unsentChats[draft]
+        case nil where navigation.location == .home: unsentChats[.home]
+        default: nil
+        }
+    }
+
     private var layeredWorkspace: some View {
         workspaceShell
         .overlay {
@@ -345,8 +354,15 @@ struct WorkspaceView: View {
         .accessibilityHidden(showsSettings || showsChatSearch)
         .overlay {
             if showsChatSearch {
-                ChatSearchOverlay(chats: scopedChats, scope: currentArea?.name ?? L10n.text("Home"), close: { showsChatSearch = false }) { id in
+                let lease = routeLease
+                ChatSearchOverlay(workspace: workspace, chat: searchChat, area: currentArea?.id,
+                                  chats: scopedChats, scope: currentArea?.name ?? L10n.text("Home"),
+                                  close: { showsChatSearch = false }) { id in
+                    guard showsChatSearch, lease == routeLease, workspace.isConnected,
+                          let destination = WorkspaceLocation.searchDestination(chat: id, in: workspace.state)
+                    else { return }
                     showsChatSearch = false
+                    navigate(to: destination)
                     selectChat(id)
                 }
                 .accessibilityAddTraits(.isModal)
