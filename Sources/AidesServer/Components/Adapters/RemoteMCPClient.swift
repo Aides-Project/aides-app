@@ -145,6 +145,7 @@ struct RemoteMCPClient: Sendable {
                 cursor = value
             } while true
             guard let descriptor = reviewed, let input = descriptor["inputSchema"] else { throw ComponentAdapterError.conflict }
+            if !write, descriptor["annotations"]?["readOnlyHint"] == .bool(false) { throw ComponentAdapterError.denied }
             try RemoteMCPTool.validate(input)
             try RemoteMCPTool.check(.object(arguments),schema:input)
             if let schema = descriptor["outputSchema"] { try RemoteMCPTool.validate(schema) }

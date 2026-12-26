@@ -184,6 +184,16 @@ extension RemoteMCPTests {
         }
     }
 
+    @Test func untypedDeviceFieldMustBeOmitted() throws {
+        let raw = #"{"type":"object","properties":{"color":{},"brightness":{"type":"integer","minimum":0,"maximum":100}}}"#
+        let input = try ComponentJSONDocument.decode(Data(raw.utf8),path:"device")
+        try RemoteMCPTool.validate(input)
+        try RemoteMCPTool.check(.object(["brightness":.number(70)]),schema:input)
+        for fields: [String:CJ] in [["color":.string("red")],["brightness":.number(101)]] {
+            #expect(throws:ComponentAdapterError.invalid) { try RemoteMCPTool.check(.object(fields),schema:input) }
+        }
+    }
+
     @Test func eventChunkBoundariesAndEnvelope() throws {
         let data = Data("id: 23\r\ndata: {\"jsonrpc\":\"2.0\",\r\ndata: \"id\":4,\"result\":{\"text\":\"测试\"}}\r\n\r\n".utf8)
         for index in 0...data.count {
