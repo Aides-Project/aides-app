@@ -86,6 +86,12 @@ struct PageColumn {
         }
     }
 
+    private static func timestamp(_ value: String) -> Date? {
+        let parser = ISO8601DateFormatter()
+        if value.contains(".") { parser.formatOptions.insert(.withFractionalSeconds) }
+        return parser.date(from:value)
+    }
+
     func display(_ value: ComponentJSON?, locale: Locale = L10n.locale) -> String {
         guard let value, value != .null else { return "—" }
         let text = value.printable
@@ -124,7 +130,7 @@ struct PageColumn {
         if format == "date", let date = CivilDate.parse(text) {
             return date.formatted(.dateTime.year().month(.abbreviated).day().locale(locale))
         }
-        if format == "dateTime", let date = ISO8601DateFormatter().date(from: text) {
+        if format == "dateTime", let date = Self.timestamp(text) {
             let utc = spec.text("timeZone") == "UTC"
             let formatter = DateFormatter()
             formatter.locale = locale

@@ -187,3 +187,47 @@ extension ChatCardViewTests {
         #expect(labels(page:other)["columns"]?["items.modified"]?["timeZone"] == .string("UTC"))
     }
 }
+
+extension ChatCardViewTests {
+    @Test func chatOnlyDateFormatRequiresSameDeclaredFieldLabelAndSchema() throws {
+        let manifest = try JSONDecoder().decode(ComponentManifest.self,from:Data(#"""
+          {"schemaVersion":1,"id":"mail","version":"1.0.0","name":"Mail","connectors":[
+            {"id":"manual","name":"Inbox","entry":"connector/manual.json"},
+            {"id":"agent","name":"Find","entry":"connector/agent.json"}],
+           "views":[{"id":"inbox","name":"Mail","entry":"views/mail.json","requires":["connector:manual"]}]}
+          """#.utf8))
+        let source = try object(#"""
+          {"operations":[{"id":"inbox","output":{"type":"object","properties":{
+           "items":{"type":"array","items":{"type":"object","properties":{
+           "date":{"type":"string","maxLength":64},"sent":{"type":"string"}}}}}}}]}
+          """#)
+        let page = try object(#"""
+          {"dataSources":[{"id":"rows","operation":"inbox","input":{"secret":"private"}}],
+           "chat":[{"connector":"agent","operation":"find","fields":["items.date","items.sent"]}],
+           "emptyState":"Inbox empty","layout":[{"type":"list","source":"rows","columns":{
+             "date":{"label":"@l10n:field.date","format":"dateTime","timeZone":"local","detail":true},
+             "sent":{"label":"@l10n:other","format":"dateTime","timeZone":"UTC"}}}]}
+          """#)
+        let output = try #require(source["operations"]?.arrayValue?.first?["output"])
+        let definitions: [String:ComponentJSON] = ["views/mail.json":page,"connector/manual.json":source,
+            "locales/en.json":.object(["other":.string("Other"),"field.sent":.string("Sent"),
+                                       "field.date":.string("Received")])]
+        func labels(_ schema: ComponentJSON, operation: String = "find") -> ComponentJSON {
+            ServerState.chatLabels(.null,definitions:definitions,operation:operation,
+                 fields:["items.date","items.sent"],connector:"agent",
+                 output:schema,manifest:manifest,declaration:"views/mail.json")
+        }
+        let result = labels(output)
+        #expect(result["columns"]?["items.date"] == .object(["format":.string("dateTime"),
+              "timeZone":.string("local"),"label":.string("@l10n:field.date")]))
+        #expect(result["columns"]?["items.sent"]?["format"] == nil)
+        #expect(result["empty"] == nil && result["dataSources"] == nil)
+        #expect(result["locales"]?["en"]?["other"] == nil)
+        #expect(labels(output,operation:"read")["columns"]?["items.date"]?["format"] == nil)
+        let mismatch = try object(#"""
+          {"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{
+           "date":{"type":"string","maxLength":256}}}}}}
+          """#)
+        #expect(labels(mismatch)["columns"]?["items.date"]?["format"] == nil)
+    }
+}

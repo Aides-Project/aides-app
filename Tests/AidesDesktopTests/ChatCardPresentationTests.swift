@@ -97,3 +97,29 @@ extension ChatCardPresentationTests {
         #expect(!leased.hasRecordLink(1,metadata:links))
     }
 }
+
+extension ChatCardPresentationTests {
+    @Test func repeatedComponentPrefixLeavesVerbatimMailboxNameAndFractionalDateIsTyped() {
+        func source(_ name: String) -> String {
+            let message = ComponentChatCard(id:UUID(),task:UUID(),installation:UUID(),binding:UUID(),page:nil,
+                component:"Email",operation:"find",source:name,layout:"list",fields:["items.date"],
+                rows:[],partial:true,createdAt:.now,expires:.distantFuture,action:nil)
+            return message.sourceLabel(metadata:.null)
+        }
+        #expect(source("Email · Hidden mailbox alias") == "Email · Hidden mailbox alias")
+        #expect(source("Email") == "Email")
+        #expect(source("Email Plus") == "Email · Email Plus")
+        #expect(source("@l10n:field.name") == "Email · @l10n:field.name")
+        let spec: ComponentJSON = .object(["format":.string("dateTime"),"timeZone":.string("local")])
+        let metadata: ComponentJSON = .object(["columns":.object(["items.date":spec])])
+        let received = PageColumn(path:"items.date",labels:metadata)
+        let raw = "2026-01-01T01:00:00.125Z"
+        for locale in [Locale(identifier:"en"),Locale(identifier:"zh-Hans")] {
+            let full = received.display(.string(raw),locale:locale)
+            #expect(full != raw)
+            #expect(full == received.display(.string("2026-01-01T01:00:00Z"),locale:locale))
+        }
+        #expect(received.display(.string("Jan?")) == "Jan?")
+        #expect(PageColumn(path:"items.date",labels:.null).display(.string(raw)) == raw)
+    }
+}

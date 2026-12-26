@@ -71,7 +71,7 @@ extension ServerState {
         let linked = (entry.requires ?? []).filter { $0.hasPrefix("connector:") } == ["connector:" + binding.entry]
         let metadata = Self.chatLabels(linked ? page : .null, definitions:definitions, operation:card.operation,
                                        fields:card.fields, connector:source.id, name:source.name, output:output,
-                                       manifest:package.manifest)
+                                       manifest:package.manifest, declaration:result.declaration)
         guard let link = chatCardViewLink(result), !link.rows.isEmpty,
               var labels = metadata.objectValue else { return metadata }
         labels["recordLinks"] = .array(link.rows.map(CJ.int))
@@ -82,13 +82,13 @@ extension ServerState {
     /// templates, actions and other operations' labels never join a card.
     static func chatLabels(_ page: CJ, definitions: [String:CJ], operation: String, fields: [String],
                            connector: String? = nil, name: String? = nil, output: CJ = .null,
-                           manifest: ComponentManifest? = nil) -> CJ {
+                           manifest: ComponentManifest? = nil, declaration: String? = nil) -> CJ {
         let english = definitions["locales/en.json"]
         func fixed(_ key: String) -> CJ? {
             guard let text = english?[key]?.stringValue, !text.isEmpty, !text.contains("{") else { return nil }
             return .string(ComponentMessages.marker + key)
         }
-        func matchingNodes(in definition: CJ) -> [CJ] {
+        func matchingNodes(in definition: CJ, operation: String) -> [CJ] {
             func matchingIDs(_ key: String) -> Set<String> {
                 Set((definition[key]?.list ?? []).filter { $0["operation"] == .string(operation) }
                     .compactMap { $0["id"]?.stringValue })
@@ -105,7 +105,7 @@ extension ServerState {
             for node in definition["layout"]?.list ?? [] { visit(node) }
             return nodes
         }
-        let nodes = matchingNodes(in:page)
+        let nodes = matchingNodes(in:page,operation:operation)
         // Chat summaries need not be configured for automatic reads in their
         // declaring view. A sibling widget may already describe the same output.
         // Reuse only a unanimous date format, never its labels, state or input.
@@ -113,9 +113,14 @@ extension ServerState {
             guard kind == .view || kind == .widget, let connector,
                   (entry.requires ?? []).filter({ $0.hasPrefix("connector:") }) == ["connector:" + connector],
                   let definition = definitions[entry.entry] else { return [] }
-            return matchingNodes(in:definition)
+            return matchingNodes(in:definition,operation:operation)
         }
 
+        // A chat-only operation can share a typed result column with the
+        // declaring page's normal inbox, even if they use different grants.
+        // Compare static schemas only. No source is run or sent to the client.
+        let templates = dateTemplates(manifest:manifest, definitions:definitions,
+                                      declaration:declaration, connector:connector, operation:operation)
         var columns = [String:CJ](), choices = [String:CJ](), arrays = [String:CJ]()
         for path in fields {
             let parts = path.split(separator: ".").map(String.init)
@@ -147,7 +152,15 @@ extension ServerState {
                 var spec = [String:CJ]()
                 spec["label"] = fixed("field." + leaf)
                 if shape["type"] == .string("string") {
-                    let formats = peers.filter(matchesPath).compactMap { $0["columns"]?[leaf] }
+                    var formats = peers.filter(matchesPath).compactMap { $0["columns"]?[leaf] }
+                    if formats.isEmpty, parent == "items", arrays[path] == .string(parent),
+                       let label = spec["label"] {
+                        formats = templates.compactMap { template in
+                            guard template.items[leaf] == shape, let column = template.columns[leaf],
+                                  column["label"] == label else { return nil }
+                            return column
+                        }
+                    }
                     if let first = formats.first, formats.allSatisfy({
                         $0["format"] == first["format"] && $0["timeZone"] == first["timeZone"]
                     }) {
@@ -206,5 +219,34 @@ extension ServerState {
         }
         metadata["locales"] = .object(tables)
         return .object(metadata)
+    }
+
+    private static func dateTemplates(manifest: ComponentManifest?, definitions: [String:CJ],
+                                      declaration: String?, connector: String?, operation: String)
+    -> [(items:CJ, columns:CJ)] {
+        guard let manifest, let declaration, let connector,
+              let page = definitions[declaration], page["chat"]?.list.contains(where: {
+                  $0["connector"] == .string(connector) && $0["operation"] == .string(operation)
+              }) == true,
+              let entry = manifest.entries.first(where: { ($0.0 == .view || $0.0 == .widget) && $0.1.entry == declaration })?.1
+        else { return [] }
+        let required = (entry.requires ?? []).filter { $0.hasPrefix("connector:") }
+        guard required.count == 1,
+              let manual = manifest.connectors?.first(where: { "connector:" + $0.id == required[0] }),
+              let operations = definitions[manual.entry]?["operations"]?.list else { return [] }
+
+        var result = [(items:CJ, columns:CJ)]()
+        func visit(_ node: CJ) {
+            defer { for child in node["children"]?.list ?? [] { visit(child) } }
+            guard ["list","table","calendar","chart"].contains(node["type"]?.stringValue ?? ""),
+                  let columns = node["columns"], let source = node["source"],
+                  let id = page["dataSources"]?.list.first(where: { $0["id"] == source })?["operation"],
+                  let items = operations.first(where: { $0["id"] == id })?["output"]?["properties"]?["items"],
+                  items["type"] == .string("array"), let properties = items["items"]?["properties"]
+            else { return }
+            result.append((properties,columns))
+        }
+        for node in page["layout"]?.list ?? [] { visit(node) }
+        return result
     }
 }
