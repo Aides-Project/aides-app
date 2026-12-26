@@ -112,7 +112,7 @@ extension ServerState {
               destination.messages.contains(where: { $0.id == record.targetMessageID && $0.role == .user })
         else { throw StorageError("Review this request in its original Area.") }
         _ = try origin.acceptedInput(in: source, request: pin)
-        try validateWorkspaceSource(proposal.source)
+        try validateWorkspaceSource(proposal.source, for: pin)
     }
 
     /// Must be repeated by the target executor at each approval/dispatch boundary.
@@ -131,6 +131,12 @@ extension ServerState {
         else { throw StorageError("The handoff no longer matches the target task.") }
         try claim.validate(in: self, model: model, status: status)
         try validateHandoffEndpoints(record)
+        if let bindingID = record.proposal.source.binding {
+            let binding = try activeBinding(bindingID)
+            guard binding.area == record.targetAreaID, binding.generation == record.proposal.source.generation,
+                  let package = installed?[binding.component], request.basis?.allows(binding, package: package) == true,
+                  connectionEnabled(for: bindingID) else { throw StorageError("Review the destination authorization.") }
+        }
         return record
     }
 
