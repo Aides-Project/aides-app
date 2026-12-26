@@ -129,7 +129,8 @@ final class ComponentReceiptInbox {
                 guard !info.needsReview, row["needsReview"] == nil || row["needsReview"]?.boolValue != nil,
                       !row.flag("needsReview") || devices.origin != nil else { return nil }
                 return Item(id: id, status: status, operation: row.text("operation"), summary: row.appleGatewayNotice ?? row.text("summary"),
-                            detail: row.flag("needsReview") ? nil : row["review"], binding: page, source: info.label,
+                            detail: row.flag("needsReview") ? nil : row["review"], binding: page,
+                            source: client.botReviewSource(info.label, binding: page, operation: row.text("operation")),
                             timestamp: row["timestamp"]?.intValue.map { Date(timeIntervalSince1970: Double($0)) },
                             expires: row["expires"]?.intValue.map { Date(timeIntervalSince1970: Double($0)) },
                             devices: devices, needsReview: row.flag("needsReview"),

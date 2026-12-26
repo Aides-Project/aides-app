@@ -87,6 +87,15 @@ struct BotChannelData {
 
     static var now: Int { Int(Date.now.timeIntervalSince1970) }
 
+    func needsPruning(now: Int) -> Bool {
+        if let code, (code["expires"]?.intValue ?? 0) <= now { return true }
+        if let lastDelivery, (lastDelivery["updatedAt"]?.intValue ?? 0) <= now - 86_400 { return true }
+        return messages.contains { ($0["expires"]?.intValue ?? 0) <= now } ||
+            proposals.contains { ($0["expires"]?.intValue ?? 0) <= now } ||
+            subscriptions.contains { ($0["expiresAt"]?.intValue ?? 0) <= now } ||
+            deliveries.contains { ($0["updatedAt"]?.intValue ?? 0) <= now - 86_400 }
+    }
+
     mutating func prune(now: Int = Self.now) {
         if (code?["expires"]?.intValue ?? 0) <= now { code = nil }
         if let inbox {
