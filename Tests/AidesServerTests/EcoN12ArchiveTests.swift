@@ -42,6 +42,9 @@ struct EcoN12ArchiveTests {
                 #expect(!HostContract.permits(operation,"agent"))
             }
         }
+        // Archive inspection remains available without enabling an unapproved service.
+        let search = CJ.object(["installation": .string(key), "entry": .string("youtubepublic")])
+        #expect(snapshot.manualServiceScopes(search) == nil)
         var stale = install
         stale["installation"] = .string(key)
         stale["hostCapabilities"] = HostCapability.capabilities(for:"0.8.2")

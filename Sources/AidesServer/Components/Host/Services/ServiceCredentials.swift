@@ -84,7 +84,9 @@ enum ServiceCredentials {
         case "pubmed": roots = ["/entrez/eutils/esearch.fcgi", "/entrez/eutils/esummary.fcgi"]
         case "tmdb": roots = ["/3/"]
         case "googlebooks": roots = ["/books/v1/volumes"]
-        case "youtubepublic": roots = ["/youtube/v3/"]
+        case "youtubepublic":
+            guard account.scopes == ["search"] else { throw denied }
+            return try YouTubeSearchApproval.current().apply(secret, method: method, url: url, headers: &headers)
         default: throw denied
         }
         guard roots.contains(where: { path == $0 || path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") })
@@ -97,7 +99,7 @@ enum ServiceCredentials {
         case "wordpress":
             headers["Authorization"] = try basic(account.subject, secret.replacingOccurrences(of: " ", with: ""))
         case "toggl": headers["Authorization"] = try basic(secret, "api_token")
-        case "openalex", "pubmed", "googlebooks", "youtubepublic":
+        case "openalex", "pubmed", "googlebooks":
             let key = ["openalex", "pubmed"].contains(source.id) ? "api_key" : "key"
             guard let value = secret.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { throw denied }
             let query = parts.percentEncodedQuery.map { $0 + "&" } ?? ""

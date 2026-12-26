@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import NIOHTTP1
 import Testing
 @testable import AidesServer
 
@@ -14,6 +15,42 @@ struct EcoN12bTests {
     private static func response(_ body: String, status: Int = 200) -> ServiceResponse {
         .init(status: status, headers: ["content-type":"application/json; charset=UTF-8", "retry-after":"12"],
               body: Data(body.utf8))
+    }
+
+    private static func approval(project: String = "88001", repository: Int = 901,
+                                 oauthReference: Int = 25, expiry: Date = .now.addingTimeInterval(300),
+                                 audited: Bool = true, environment: TrustedOAuth.Environment = .testing,
+                                 key: String = "fixture-only") throws -> YouTubeSearchApproval {
+        let row = EcosystemGoogleOAuth.Registration(product: .youtube, agent: false, environment: .testing,
+            repositoryID: 901, clientID: "88001-fixture.apps.googleusercontent.com", reference: 25,
+            checks: [.publicClient,.loopbackPKCE,.identity,.refresh,.revocation,.distribution,.limitedUse,
+                     .regionalAccess,.apiPermissions,.scopeMapping,.verifiedDeletion,.humanOnly],
+            scopes: ["openid","https://www.googleapis.com/auth/youtube.readonly"])
+        let review = YouTubeSearchApproval.Review(environment: environment, reference: 91,
+            oauthReference: oauthReference, repositoryID: repository, projectNumber: project,
+            keySHA256: ComponentAdapterHost.digest(Data(key.utf8)),
+            checks: audited ? [.soleProject,.operatorCustody,.dataAPIOnly,.quotaAndAudit,.privacyAndBranding] : [],
+            expires: expiry)
+        return try YouTubeSearchApproval(review, environment: .testing,
+            providers: EcosystemGoogleOAuth.profiles([row], environment: .testing))
+    }
+
+    @Test func onlyTheReviewedProjectAndCurrentKeyAreEligible() throws {
+        #expect(throws: ComponentAdapterError.unavailable) { try Self.approval(project: "88002") }
+        #expect(throws: ComponentAdapterError.unavailable) { try Self.approval(repository: 902) }
+        #expect(throws: ComponentAdapterError.unavailable) { try Self.approval(oauthReference: 24) }
+        #expect(throws: ComponentAdapterError.unavailable) { try Self.approval(expiry: .distantPast) }
+        #expect(throws: ComponentAdapterError.unavailable) { try Self.approval(audited: false) }
+        #expect(throws: ComponentAdapterError.unavailable) { try Self.approval(environment: .production) }
+        let approval = try Self.approval()
+        try approval.requireKey("fixture-only")
+        #expect(throws: ComponentAdapterError.denied) { try approval.requireKey("personal") }
+        #expect(throws: ComponentAdapterError.denied) {
+            try approval.requireKey("fixture-only", now: .distantFuture)
+        }
+        let rotated = try Self.approval(key: "rotated")
+        #expect(throws: ComponentAdapterError.denied) { try rotated.requireKey("fixture-only") }
+        try rotated.requireKey("rotated")
     }
 
     @Test func hostKeyIsAddedOnlyToTheFixedSearchRequest() async throws {
@@ -38,11 +75,42 @@ struct EcoN12bTests {
             #expect(parameters.map(\.name) == ["part","type","maxResults","q","fields"])
             #expect(parameters.compactMap(\.value).prefix(4) == ["snippet","video","10","C++ & 练习"])
             var headers: [String:String] = [:]
-            try ServiceCredentials.apply("fixture+only", account: account, endpoint: endpoint,
-                                         url: &url, headers: &headers)
+            // The ordinary development host has no operator or project review.
+            #if DEBUG && !AIDES_OAUTH_TESTING && !AIDES_RELEASE_BUILD
+            #expect(throws: ComponentAdapterError.unavailable) {
+                try ServiceCredentials.apply("fixture-only", account: account, endpoint: endpoint,
+                                             url: &url, headers: &headers)
+            }
             #expect(headers.isEmpty)
+            #endif
+            let approval = try Self.approval()
+            try approval.apply("fixture-only", method: "GET", url: url, headers: &headers)
+            let wire = try ServiceTransport.fields(endpoint, url: url, method: "GET", headers: headers, size: nil)
+            #expect(wire.first(name: "x-goog-api-key") == "fixture-only")
+            #expect(wire.first(name: "authorization") == nil)
             let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
-            #expect(query == parameters + [.init(name: "key", value: "fixture+only")])
+            #expect(query == parameters)
+            let foreign = try ServiceEndpoint(official: "https://other.example/youtube/v3")
+            let badPath = try endpoint.url(segments: ["search", "other"], query: parameters)
+            let other = try foreign.url(segments: path, query: parameters)
+            for (verb, target) in [("POST",url), ("GET",badPath), ("GET",other)] {
+                var result = [String:String]()
+                #expect(throws: ComponentAdapterError.denied) {
+                    try approval.apply("fixture-only", method: verb, url: target, headers: &result)
+                }
+                #expect(result.isEmpty)
+                #expect(throws: ServiceTransportError.request) {
+                    try ServiceTransport.fields(endpoint, url: target, method: verb, headers: headers, size: nil)
+                }
+            }
+            for field in ["key", "$key", "quotaUser", "access_token"] {
+                let injected = try endpoint.url(segments: path, query: parameters + [.init(name: field, value: "other")])
+                var result = [String:String]()
+                #expect(throws: ComponentAdapterError.denied) {
+                    try approval.apply("fixture-only", method: "GET", url: injected, headers: &result)
+                }
+                #expect(result.isEmpty)
+            }
             return Self.response(#"{"items":[]}"#)
         }
         let empty = try await client.page(Self.input)
