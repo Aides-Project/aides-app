@@ -63,6 +63,11 @@ struct PresentationSelectionTests {
 
     @Test func onlyRequestRelevantFormats() {
         #expect(plan("Create an interactive calculator").presentationOffer?.kinds == ["markdown", "canvas"])
+        #expect(!plan("Create an interactive calculator").input.applicationInstructions.contains("Three.js"))
+        let scene = plan("制作一个可调参数的 3D 轨道模拟")
+        #expect(scene.presentationOffer?.kinds == ["markdown", "canvas"])
+        #expect(scene.input.applicationInstructions.contains("Three.js"))
+        #expect(!scene.input.applicationInstructions.contains("轨道模拟"))
         #expect(plan("列成表格").presentationOffer?.kinds == ["markdown", "table"])
         #expect(plan("画一幅流程图").presentationOffer?.kinds == ["markdown", "mermaid"])
         #expect(plan("展示一个 LaTeX 公式").presentationOffer?.kinds == ["markdown", "math"])

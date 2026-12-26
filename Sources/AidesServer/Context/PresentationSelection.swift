@@ -41,7 +41,8 @@ struct PresentationSelection {
             // The artifact owner must check purpose independently at creation.
             guard !needsSource, !plan.trace.restricted, sources.isEmpty, plan.coverage.missing == 0 else { return missing }
             kinds.insert("canvas")
-            rules.append(canvasGuidance)
+            rules.append(CanvasAuthoringGuidance.forRequest(intent))
+            rules.append("Use only examples or public values supplied in this message. No real-source substitution.")
         } else {
             if let chart = BuiltinVisualizationSkill.guidance(for: intent, chinese: chinese) {
                 kinds.insert("chart")
@@ -107,18 +108,8 @@ struct PresentationSelection {
         guard let text = intent(in: question),
               text.matches(#"制作|生成|构建|做|创建|设计|搭建|改成|开发|运行|演示|给我|\b(?:make|build|create|generate|design|run|simulate|turn .{0,80} into)\b"#)
         else { return false }
-        return text.matches(#"画布|网页原型|交互(?:式)?(?:作品|原型|网页|模拟|看板|界面|应用)|调(?:整)?参数|滑块|模拟器|动画|计算器|\b(?:canvas|interactive (?:work|page|demo|prototype|simulation|dashboard|calculator|app)|web prototype|slider|simulator|simulation|animation|calculator|webgl|three\.js)\b"#)
+        return text.matches(#"画布|网页原型|交互(?:式)?(?:作品|原型|网页|模拟|看板|界面|应用)|调(?:整)?参数|滑块|模拟器|动画|计算器|数据看板|调参|可筛选看板|模拟|可视化演示|3d场景|webgl|three\.js|\b(?:canvas|interactive (?:work|page|demo|prototype|simulation|dashboard|calculator|app)|web prototype|slider|simulator|simulation|animation|calculator|dashboard|webgl|three\.js)\b"#)
     }
-
-    private static let canvasGuidance = """
-    Create an offline canvas only for an explicit runnable work. Its payload is a version 1 object, e.g.
-    {"version":1,"title":"Double","purpose":"Example","summary":"Double a number","interaction":"Move n","controls":[{"id":"n","label":"Number","kind":"slider","min":0,"max":10,"step":1}],"initialState":{"n":2,"result":4},"script":"if(event)state.n=event.value;state.result=2*state.n;return {state};"}
-    Use ASCII identifiers starting with a letter. Number and slider need min/max, select and tabs need options, toggle is boolean. \
-    Initialize every control except buttons. Script is a synchronous JS function body with (input,state,event); event is null on first run, \
-    otherwise {id,value,sequence}. Return {state}. Keep the entire reply below 128 KiB and each event under 500 ms. \
-    Never use host APIs, external resources, network, files, credentials, modules, approvals or tool calls. \
-    Use only examples or public values supplied in this message. No real-source substitution. Explain interaction in the summary.
-    """
 }
 
 private extension String {
