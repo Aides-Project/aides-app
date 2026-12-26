@@ -249,6 +249,10 @@ extension ComponentInvocation {
             return try await GoogleDrive.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
         if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("dropbox") {
+            return try await EcoN09.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
            op["execution"]?["profile"]?["id"] == .string("onedrive") {
             return try await OneDrive.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
