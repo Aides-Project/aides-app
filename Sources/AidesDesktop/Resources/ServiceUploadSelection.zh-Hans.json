@@ -1,4 +1,7 @@
 {
+  "Allow document search for this category in Area Settings.": "请在领域设置中允许搜索此分类的文档。",
+  "Allow category counts in Area Settings to verify the upload destination.": "请在领域设置中允许读取分类数量，以核对上传目标。",
+  "To upload, choose a source in Area Settings and allow listing, reading and uploading files.": "请在领域设置中选择来源，并允许列出、读取和上传文件。",
   "WordPress user ID": "WordPress 用户 ID",
   "Enter the numeric ID of the signed-in WordPress user. Changing the ID clears file access.": "请输入当前登录的 WordPress 用户的数字 ID。更改 ID 会清除文件授权。",
   "Paperless category tag ID": "Paperless 分类标签 ID",
