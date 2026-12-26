@@ -48,8 +48,13 @@ struct EcoServiceCommandTests {
         let path = ["api", "documents", "post_document"]
         #expect(try target.url(segments: path, trailingSlash: true).absoluteString ==
                 "https://paper.test/tenant/api/documents/post_document/")
-        for (name, action) in [("file.pdf", "read"), ("file\r\nx: test", "create")] {
-            let command = ServiceCommand.paperlessUpload(name: name, mime: "application/pdf", data: Data([1]))
+        let upload = ServiceCommand.paperlessUpload(name: "file.pdf", mime: "application/pdf", data: Data([1]), tag: 73)
+        let plan = try upload.prepare(on: target, path: path, action: "create", headers: [:], profile: "paperless")
+        let wire = String(decoding: try #require(plan.body), as: UTF8.self)
+        #expect(wire.contains("name=\"tags\"\r\n\r\n73\r\n--"))
+        for (name, action, tag) in [("file.pdf", "read", 3), ("file\r\nx: test", "create", 3),
+                                    ("file.pdf", "create", 0), ("file.pdf", "create", Int.max)] {
+            let command = ServiceCommand.paperlessUpload(name: name, mime: "application/pdf", data: Data([1]), tag: tag)
             #expect(throws: ComponentAdapterError.denied) {
                 try command.prepare(on: target, path: path, action: action, headers: [:], profile: "paperless")
             }
