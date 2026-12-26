@@ -1,0 +1,114 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+@MainActor
+struct GroupShopNativeTests {
+    typealias J = ComponentJSON
+    let shop = "test-1.myshopify.com"
+    let other = "test-2.myshopify.com"
+
+    func submit(_ read: ShopNativeRead?, _ rows: [J], _ extra: [String:J] = [:]) throws -> ComponentActionForm {
+        let request = try #require(read)
+        let keys = try #require(ShopNativeAccess.inputs[request.name])
+        let refs = Dictionary(uniqueKeysWithValues:keys.map { ($0,J.string("$state." + $0)) })
+        let action = J.object(["id":.string(request.name),"operation":.string(request.name),"input":.object(refs)])
+        let prepared = try #require(request.prepare(action))
+        #expect(request.prepare(action.updating("operation",.string("write"))) == nil)
+        #expect(request.prepare(action.updating("input",request.input)) == nil)
+        var form = ComponentActionForm()
+        let input = try form.begin(prepared.action,row:prepared.row,data:[:])
+        #expect(input == request.input && input["_selection"] == nil)
+        var result = J.object(["source":.string("Shopify"),"resource":.string(shop),"page":.number(Double(request.page)),
+                               "status":.string("ok"),"items":.array(rows)])
+        for (key,value) in extra { result = result.updating(key,value) }
+        form.result = result
+        return form
+    }
+
+    @Test func productVariantLevelLocationAndLow() throws {
+        let product = J.object(["id":.string("18446744073709551615"),"title":.string("Tea")])
+        let list = try submit(.first("products",shop:shop),[product],["status":.string("partial"),"next":.number(2)])
+        let products = try #require(ShopNativeSelection(list,shop:shop))
+        #expect(products.turn(to:0) == nil && products.turn(to:2)?.page == 2 && products.turn(to:3) == nil)
+        #expect(products.open(product.updating("id",.string("1"))) == nil)
+        let variant = J.object(["id":.string("2"),"product":.string(product.fieldID),"item":.string("3"),
+                                "sku":.string("same"),"tracked":.bool(true)])
+        let sibling = variant.updating("id",.string("4")).updating("item",.string("5"))
+        let form = try submit(products.open(product),[variant,sibling])
+        let variants = try #require(ShopNativeSelection(form,shop:shop))
+        #expect(variants.open(variant)?.input.text("item") == "3")
+        #expect(variants.open(sibling)?.input.text("item") == "5")
+        let level = J.object(["id":.string("6"),"location":.string("6"),"item":.string("5"),
+                             "available":.number(-1),"onHand":.number(4),"tracked":.bool(true),"active":.bool(true)])
+        let next = level.updating("id",.string("7")).updating("location",.string("7")).updating("available",nil)
+        let levelsForm = try submit(variants.open(sibling),[level,next],["tracked":.bool(true)])
+        let levels = try #require(ShopNativeSelection(levelsForm,shop:shop))
+        #expect(levels.rows[0]["available"] == .number(-1) && levels.rows[1]["available"] == nil)
+        #expect(levels.open(next)?.input["location"] == .string("7"))
+        let low = sibling.updating("location",.string("6")).updating("available",.number(-1))
+        let info: [String:J] = ["threshold":.number(0),"location":.string("6"),"next":.number(2),"status":.string("partial")]
+        let query = levels.open(level,threshold:"0")
+        let filtered = try submit(query,[low],info)
+        let result = try #require(ShopNativeSelection(filtered,shop:shop))
+        #expect(result.turn(to:2)?.input["threshold"] == .number(0))
+        #expect(result.open(low)?.input["item"] == .string("5"))
+        for mismatch in [low.updating("available",.number(0)),low.updating("available",nil),
+                         low.updating("tracked",.bool(false)),low.updating("location",.string("7"))] {
+            let wrong = try submit(query,[mismatch],info)
+            #expect(ShopNativeSelection(wrong,shop:shop) == nil)
+        }
+        let empty = try submit(query,[],info)
+        #expect(ShopNativeSelection(empty,shop:shop)?.turn(to:2) != nil)
+    }
+
+    @Test func rejectsStalePagesAndForeignRows() throws {
+        let row = J.object(["id":.string("1"),"location":.string("1"),"active":.bool(false)])
+        let read = ShopNativeRead.first("locations",shop:shop)
+        var form = try submit(read,[row])
+        let selection = try #require(ShopNativeSelection(form,shop:shop))
+        #expect(selection.open(row) == nil)
+        #expect(ShopNativeSelection(form,shop:other) == nil)
+        for mismatch in [["resource":J.string(other)],["next":.number(4)],["page":.number(2)],
+                         ["source":.string("other")],["items":.array([row,row])]] {
+            let wrong = try submit(read,[row],mismatch)
+            #expect(ShopNativeSelection(wrong,shop:shop) == nil)
+        }
+        for status in ["offline","rateLimited"] {
+            let failed = try submit(read,[],["status":.string(status)])
+            #expect(ShopNativeSelection(failed,shop:shop)?.ready == false)
+            let stale = try submit(read,[row],["status":.string(status)])
+            #expect(ShopNativeSelection(stale,shop:shop) == nil)
+        }
+        form.fields = form.fields.updating("resource",.string(other))
+        #expect(ShopNativeSelection(form,shop:shop) == nil)
+        for invalid in ["","https://" + shop,shop + "/","x.y.myshopify.com","-x.myshopify.com",shop.uppercased()] {
+            #expect(ShopNativeRead.first("products",shop:invalid) == nil)
+        }
+        for invalid in ["0","01","-1","18446744073709551616","$row.id","1.0"] {
+            #expect(ShopNativeRead.low(shop:shop,location:invalid,threshold:"5") == nil)
+        }
+        for invalid in ["5.0","1000000","-1000000","05",""] {
+            #expect(ShopNativeRead.low(shop:shop,location:"1",threshold:invalid) == nil)
+        }
+    }
+
+    @Test func separateOrdersAndInventory() throws {
+        for days in ["0","61","1.1","all"] { #expect(ShopNativeRead.first("orders",shop:shop,days:days) == nil) }
+        let order = J.object(["id":.string("1"),"number":.number(42),"currency":.string("JPY"),"amount":.string("500"),
+                              "createdAt":.string("2026-12-01"),"updatedAt":.string("2026-12-02"),"fulfillment":.string("FULFILLED")])
+        let read = ShopNativeRead.first("orders",shop:shop)
+        let form = try submit(read,[order],["status":.string("partial")])
+        let result = try #require(ShopNativeSelection(form,shop:shop))
+        #expect(result.read.input["days"] == .number(60) && result.rows[0]["payment"] == nil)
+        #expect(result.open(order) == nil)
+        let sensitive = try submit(read,[order.updating("customer",.string("hidden"))])
+        #expect(ShopNativeSelection(sensitive,shop:shop) == nil)
+        let inventory = J.object(["id":.string("7"),"item":.string("7"),"tracked":.bool(false)])
+        let items = try submit(.first("inventory",shop:shop),[inventory])
+        let item = try #require(ShopNativeSelection(items,shop:shop))
+        let levels = try submit(item.open(inventory),[],["tracked":.bool(false),"status":.string("empty")])
+        #expect(ShopNativeSelection(levels,shop:shop)?.result["tracked"] == .bool(false))
+    }
+}
