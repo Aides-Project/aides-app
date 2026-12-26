@@ -413,6 +413,7 @@ extension OperationGateway {
                 assets[path] = .string(try ComponentRead.entry(package,path:path,registry:registry).base64EncodedString())
             }
             return .object(["page":definition,"assets":.object(assets)])
+        case "healthReview": return try await healthReview(p,device:device,service:service)
         case "websiteComparison": return try await websiteComparison(p,device:device,service:service)
         case "invoke","approve": return try await service.invokePage(p,device:device)
         case "notices","noticeReceipt","openNotice","noticePermission":

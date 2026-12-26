@@ -62,6 +62,9 @@ struct AreaDashboard: View {
                                 RSSGroups(client:client,current:selected) { show(.component($0)) }.id(client.epoch)
                             }
                             if workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition {
+                                HealthReview(workspace: workspace, client: client, selected: selected,
+                                             configure: { configure(selected.text("installation")) })
+                                    .id(client.epoch)
                                 AnalyticsComparison(client: client, selected: selected,
                                                     configure: { configure(selected.text("installation")) })
                                     .id(client.epoch)
@@ -415,6 +418,10 @@ struct ComponentPanel: View {
     @ViewState private var fileCopy: ComponentFileCopy?
     @ViewState private var contentPreview: ComponentContentPreview?
     @ViewState private var rss: RSSSnapshot?
+    private var isHealthReview: Bool {
+        binding.text("kind") == "view" && ["polar", "googlehealth"].contains(binding.text("entry")) &&
+            client.members.contains { $0["id"] == binding["installation"] && $0["manifest"]?.fieldID == "health" }
+    }
     private var isRSS: Bool { client.rssConnector(for:binding) != nil }
     private var online: Bool { workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition }
 
@@ -619,7 +626,7 @@ struct ComponentPanel: View {
                     }
                 }
                 let allowsEmptyMessage = documents?.notice(on:binding) == nil && issues.isEmpty && (driveActions == nil || ["ok","empty"].contains(data["browse"]?.text("status") ?? ""))
-                if allowsEmptyMessage && inbox == nil && standaloneWriter == nil && !page.sources.isEmpty && !busy && message == nil &&
+                if !isHealthReview && allowsEmptyMessage && inbox == nil && standaloneWriter == nil && !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
                 }
@@ -1317,6 +1324,9 @@ struct ComponentPanel: View {
             }
             let initialLoad = page == nil
             page = loaded
+            // Health dataSources authorize the explicit native review only.
+            // Render the package instructions without ever autoloading records.
+            if isHealthReview { data = [:]; message = nil; return }
             if initialLoad, let source = templateSource {
                 // Neither package defaults nor binding configuration can supply an ID.
                 templateChoice.invalidate(source.field, form: &form)
