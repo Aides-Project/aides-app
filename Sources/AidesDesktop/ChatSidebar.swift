@@ -11,6 +11,7 @@ struct ChatSidebar: View {
     let canEdit: Bool
     let search: () -> Void
     var area: ChatSidebarArea? = nil
+    var lease: WorkspaceRouteLease? = nil
     let newChat: (UUID?) -> Void
     let archiveChat: (UUID) -> Void
     let openChat: (UUID) -> Void
@@ -26,7 +27,7 @@ struct ChatSidebar: View {
                     VStack(spacing: 0) {
                         sections
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listContentHeight = $0 }
-                        SidebarContextMenu(items: contextMenuItems)
+                        SidebarContextMenu(items: contextMenuItems, scope: .init(lease: lease, area: area?.id))
                         .frame(maxWidth: .infinity)
                         .frame(height: max(14, viewport.size.height - listContentHeight))
                         .accessibilityHidden(true)
@@ -272,15 +273,16 @@ struct SidebarActionHint: PreferenceKey {
     @MainActor
     func overlay(in geometry: GeometryProxy) -> some View {
         let point = geometry[bounds]
-        return Text(caption)
+        let below = point.minY < 44
+        return Text(verbatim: caption)
             .desktopUIFont(.callout, weight: .medium)
             .foregroundStyle(.white)
             .padding(.horizontal, 11)
             .padding(.vertical, 6)
             .background(.black.opacity(0.92), in: .capsule)
             .fixedSize()
-            .frame(width: 0, height: 0, alignment: .bottom)
-            .offset(x: point.midX, y: point.minY - 5)
+            .frame(width: 0, height: 0, alignment: below ? .top : .bottom)
+            .offset(x: point.midX, y: below ? point.maxY + 5 : point.minY - 5)
     }
 }
 

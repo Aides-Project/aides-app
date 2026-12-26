@@ -100,7 +100,13 @@ final class SelectionMenuItem: NSMenuItem {
 
     required init(coder: NSCoder) { fatalError("Programmatic menu item") }
 
+    func discard() {
+        execute = nil
+        isEnabled = false
+    }
+
     @objc func performSelection() {
+        guard isEnabled else { return }
         let action = execute
         execute = nil
         action?()
@@ -122,6 +128,12 @@ struct SelectionMenu {
     }
 
     func menu(_ native: NSMenu?, in view: NSTextView) -> NSMenu? {
+        // AppKit can reuse the same native menu for a new selection.
+        // Leave disabled native commands alone, retire only our own actions.
+        for case let previous as SelectionMenuItem in native?.items ?? [] {
+            previous.discard()
+            native?.removeItem(previous)
+        }
         guard let excerpt = Self.excerpt(view) else { return native }
         let menu = native ?? NSMenu()
         // Keep AppKit copy, spelling and editing commands. Use one explicit
@@ -140,8 +152,8 @@ struct SelectionMenu {
         for command in [SelectionCommand.lookup,.translate,.ask,.card,.note] {
             let request = SelectionRequest(excerpt,command:command,source:source,context:context)
             guard request.allowed else { continue }
-            let item = SelectionMenuItem(command) { [weak view] in
-                guard let view, view.window != nil, Self.excerpt(view) == excerpt, request.allowed else { return }
+            let item = SelectionMenuItem(command) { [weak view, weak window = view.window] in
+                guard let view, let window, view.window === window, Self.excerpt(view) == excerpt, request.allowed else { return }
                 present(request)
             }
             menu.insertItem(item,at:index)

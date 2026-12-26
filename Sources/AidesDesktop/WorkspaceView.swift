@@ -629,7 +629,7 @@ struct WorkspaceView: View {
             selection: navigation.page?.chatID,
             canEdit: canCreate,
             search: { showsChatSearch = true },
-            area: area,
+            area: area, lease: routeLease,
             newChat: { projectID in showComposer(at: .init(location: location, projectID: projectID)) },
             archiveChat: { id in Task { await workspace.archive(id) } },
             openChat: selectChat,
@@ -793,7 +793,7 @@ struct WorkspaceView: View {
 
             SidebarContextMenu(items: [
                 .init(title: L10n.text("New Area"), symbol: "plus", action: canCreate ? { creationSheet = .area } : nil)
-            ])
+            ], scope: .init(lease: routeLease, area: nil))
                 .frame(maxWidth: .infinity, minHeight: 28, maxHeight: .infinity)
                 .accessibilityHidden(true)
 
