@@ -33,6 +33,24 @@ final class Workspace {
         client = peer
         syncCursor = cursor
     }
+
+    @ObservationIgnored var testingAppleRegistry: (() -> AppleServiceRegistry)?
+
+    /// Exercise the real subscription and device lifecycle with an isolated
+    /// transport and synthetic Apple adapters. Never open a saved connection.
+    func activateTestPeer(_ initial: SyncBootstrap, device: UUID) throws {
+        guard !isPreview, previewHost == nil, !hasRestored, client == nil,
+              ServerClient.testSession != nil, testingAppleRegistry != nil else {
+            throw ServerError.invalidAddress
+        }
+        let endpoint = try ServerEndpoint("https://\(device.uuidString).example.invalid")
+        hasRestored = true
+        connection = WorkspaceConnection(mode: .remote(endpoint.url.absoluteString),
+                                         workspaceID: initial.cursor.workspaceID)
+        isConnectionBusy = false
+        activate(endpoint, credential: AccountCredential(token: "synthetic", deviceID: device),
+                 state: .init(state: initial.state, sync: WorkspaceSync(initial)))
+    }
     #endif
 
     func stopContextPreview() {
@@ -53,6 +71,9 @@ final class Workspace {
     var deviceID: UUID?
     private(set) var isConnectionBusy = true
     private(set) var workspaceResetRevision = 0
+    /// Also changes on a new lease for the same workspace and device. Keep
+    /// navigation intact while readers discard responses from the old lease.
+    private(set) var connectionRevision = 0
     private(set) var localServerStatus = "Starting local App Server…"
     private var connection = WorkspaceConnection(mode: .local)
     private var hasLoadedConnection = false
@@ -469,9 +490,13 @@ final class Workspace {
         address = endpoint.url.absoluteString
         isConnected = true
         connectionError = nil
+        connectionRevision += 1
         subscribe(service, after: initial.sync)
         if previewHost == nil, !isPreview, let id = currentWorkspaceID {
+            // start stops the old poller, bridge and scoped file access first.
             files.start(self,id:id,device:credential.deviceID)
+        } else if previewHost == nil, !isPreview {
+            files.stop()
         }
     }
 
@@ -514,6 +539,7 @@ final class Workspace {
         serviceReviews.values.forEach { $0.discard() }
         serviceReviews.removeAll()
         client?.requests?.invalidate()
+        if client != nil { connectionRevision += 1 }
         client = nil
         drafts = ReplyDrafts()
         taskProgress = nil
@@ -531,8 +557,8 @@ final class Workspace {
     private func receive(_ update: WorkspaceSubscriptions.Update) {
         switch update {
         case .baseline(let initial):
-            guard let client else { return }
-            if let expected = connection.workspaceID, initial.sync?.cursor.workspaceID != expected {
+            guard let client, let credential = client.credential else { return }
+            if let expected = connection.workspaceID ?? currentWorkspaceID, initial.sync?.cursor.workspaceID != expected {
                 disconnect()
                 workspaceResetRevision += 1
                 connectionError = ConnectionChangeError.invalidProgress.localizedDescription
@@ -547,11 +573,9 @@ final class Workspace {
                 replyOrigins = initial.sync?.origins
                 draftOwners = taskProgress?.filter { $0.value.status == .running }
             } else {
-                // Restart the draft cursor as well on rollback or a new log.
-                var service = client
-                service.requests = nil
-                replaceSession(service, with: initial)
-                subscribe(service, after: initial.sync)
+                // Rollback or a new log retires every connection-scoped
+                // service, even if both the address and device are unchanged.
+                activate(client.endpoint, credential: credential, state: initial)
             }
             connectionError = nil
         case .merged(let merge):
