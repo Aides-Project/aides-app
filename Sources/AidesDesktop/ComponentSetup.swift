@@ -168,11 +168,18 @@ struct ComponentNextStep: View {
     let client: ComponentClient
     let target: ComponentSetupTarget
     let open: (WorkspacePage) -> Void
+    var ready: [ComponentJSON]? = nil
     @ViewState private var layout: WidgetLayoutDraft?
 
     var body: some View {
-        let active = client.bindings.filter {
-            $0.text("installation") == target.id.uuidString && $0.flag("enabled") && $0.items("projects").isEmpty
+        let active = client.bindings.filter { binding in
+            guard binding.text("installation") == target.id.uuidString, binding.flag("enabled"),
+                  binding.items("projects").isEmpty, client.accountIssue(for: binding) == nil else { return false }
+            guard let ready else { return true }
+            return ready.contains { row in
+                row["binding"] == binding["id"] && row["version"] == binding["version"] &&
+                    row.text("status") == "ready" && row.flag("unchanged")
+            }
         }
         let pages = active.filter { $0.text("kind") == "view" && !client.pagePresentation($0).needsReview }
         let widgets = active.filter { $0.text("kind") == "widget" && !client.pagePresentation($0).needsReview }

@@ -18,7 +18,7 @@ struct ComponentActivationSection: View {
 
     @ViewState private var intent = ComponentJSON.object([:])
     @ViewState private var review: ComponentActivationReview?
-    @ViewState private var loading = false
+    @ViewState private var loading = true
     @ViewState private var writing = false
     @ViewState private var changed = false
     @ViewState private var failure: String?
@@ -28,6 +28,8 @@ struct ComponentActivationSection: View {
     @ViewState private var source: ComponentActivationSource?
     @ViewState private var account: Account?
     @ViewState private var draftRevision: Int?
+    @ViewState private var fields = [String: ComponentJSON]()
+    @ViewState private var writeFailure: String?
 
     private struct Account: Identifiable {
         let id = UUID()
@@ -41,15 +43,20 @@ struct ComponentActivationSection: View {
         let intent: ComponentJSON
         let retry: UUID
         let writing: Bool
+        let available: Bool
     }
     private var key: Key {
-        Key(epoch: client.epoch, connection: workspace.connectionRevision, intent: intent, retry: retry, writing: writing)
+        Key(epoch: client.epoch, connection: workspace.connectionRevision, intent: intent, retry: retry, writing: writing,
+            available: valid && !client.busy)
     }
     private var journal: ComponentActivationJournal {
         ComponentActivationJournal(client: client, target: target, store: workspace.isPreview ? nil : .standard)
     }
     private var joined: Bool { client.isMember(item) }
-    private var dirty: Bool { intent != .object([:]) }
+    private var dirty: Bool { intent != .object([:]) || hasEdits }
+    private var hasEdits: Bool {
+        fields.contains { key, value in value != (intent["configurations"]?[key] ?? .object([:])) }
+    }
     private var valid: Bool {
         target.valid(in: workspace) && client.areaEnabled && client.supportsActivation &&
             client.installations.contains(item) && target.matches(item)
@@ -69,39 +76,38 @@ struct ComponentActivationSection: View {
 
     var body: some View {
         let stamp = key
-        Group {
-            if joined, let open, valid, !dirty, !writing {
-                ComponentNextStep(client: client, target: target, open: open)
+        if joined, let open, valid, !dirty, !writing, !loading, failure == nil, writeFailure == nil,
+           let review, review.epoch == client.epoch {
+            ComponentNextStep(client: client, target: target, open: open, ready: rows)
+        }
+        Section {
+            if writing { ProgressView(ccText("Saving setup…", "正在保存设置…")).controlSize(.small) }
+            if let failure = writeFailure ?? failure {
+                Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
+                Button(L10n.text("Retry")) { writeFailure = nil; retry = UUID() }.disabled(writing || loading)
             }
-            Section {
-                if writing { ProgressView(ccText("Saving setup…", "正在保存设置…")).controlSize(.small) }
-                if let failure {
-                    Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
-                    Button(L10n.text("Retry")) { retry = UUID() }.disabled(writing || loading)
+            if changed {
+                Text(ccText("This Area changed on another device. Your choices are still here. Review them again.",
+                            "其他设备更改了此领域，已保留你的选择，请重新核对。"))
+                    .foregroundStyle(DesktopWarning())
+                Button(ccText("Review changes", "复核变更")) {
+                    changed = false
+                    draftRevision = client.revision
+                    retry = UUID()
                 }
-                if changed {
-                    Text(ccText("This Area changed on another device. Your choices are still here. Review them again.",
-                                "其他设备更改了此领域，已保留你的选择，请重新核对。"))
-                        .foregroundStyle(DesktopWarning())
-                    Button(ccText("Review changes", "复核变更")) {
-                        changed = false
-                        draftRevision = client.revision
-                        retry = UUID()
-                    }
-                }
-                if saved != nil && saved == client.revision {
-                    Label(ccText("Saved in this Area", "已在此领域保存"), systemImage: "checkmark.circle")
-                }
-                if loading { ProgressView(ccText("Checking setup…", "正在检查设置…")).controlSize(.small) }
-                if let review, valid, client.epoch == review.epoch {
-                    summary(review).disabled(loading || writing || changed)
-                }
-                if dirty {
-                    Button(ccText("Reset choices", "重置本次选择")) { reset() }.disabled(writing)
-                }
-            } header: {
-                DesktopSectionHeader(ccText("Setup and access", "设置与权限"))
             }
+            if saved != nil && saved == client.revision {
+                Label(ccText("Saved in this Area", "已在此领域保存"), systemImage: "checkmark.circle")
+            }
+            if loading { ProgressView(ccText("Checking setup…", "正在检查设置…")).controlSize(.small) }
+            if let review, valid, client.epoch == review.epoch {
+                summary(review).disabled(loading || writing || changed)
+            }
+            if dirty {
+                Button(ccText("Reset choices", "重置本次选择")) { reset() }.disabled(writing)
+            }
+        } header: {
+            DesktopSectionHeader(ccText("Setup and access", "设置与权限"))
         }
         .fixedSize(horizontal: false, vertical: true)
         .preference(key: ActivationMembershipKey.self, value: joined)
@@ -119,6 +125,12 @@ struct ComponentActivationSection: View {
             ComponentBindingEditor(workspace: workspace, client: client, revision: selection.revision,
                 item: item, entry: selection.entry, draft: selection.draft,
                 activation: selection.editor(client: client, item: item, target: target, intent: proposed, confirm: save))
+                .managementSheetSize()
+        }
+        if valid, review?.epoch == client.epoch, !changed {
+            ForEach(rows, id: \.activationKey) { row in
+                configuration(row)
+            }
         }
     }
 
@@ -130,6 +142,8 @@ struct ComponentActivationSection: View {
 
     private func reset() {
         intent = .object([:])
+        fields = [:]
+        writeFailure = nil
         draftRevision = nil
         changed = false
         failure = nil
@@ -138,7 +152,7 @@ struct ComponentActivationSection: View {
     }
 
     private func load(_ stamp: Key) async {
-        guard valid, !writing, !client.busy else { return }
+        guard valid, !writing, !client.busy, writeFailure == nil else { return }
         if dirty, let draftRevision, draftRevision != client.revision {
             changed = true
             review = nil
@@ -176,7 +190,7 @@ struct ComponentActivationSection: View {
             reset()
             expanded = false
         } catch {
-            failure = ComponentActivationError.message(error)
+            writeFailure = ComponentActivationError.message(error)
             review = nil
             throw error
         }
@@ -185,7 +199,13 @@ struct ComponentActivationSection: View {
     @ViewBuilder private func summary(_ review: ComponentActivationReview) -> some View {
         let effects = ComponentActivationCopy.effects(rows)
         if !effects.isEmpty {
-            Text(verbatim: effects).desktopUIFont(.body, weight: .medium)
+            Text(verbatim: ccText("Requested actions", "请求的操作") + " · " + effects)
+                .desktopUIFont(.body, weight: .medium)
+        }
+        if rows.contains(where: { $0.text("history") == "legacy" && !$0.flag("unchanged") }) {
+            Text(ccText("Recommended repairs are shown below. Review new permissions before saving.",
+                        "下方列出推荐补齐项。请在保存前核对新增权限。"))
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
         }
         ForEach(rows, id: \.activationKey) { row in
             rowSummary(row)
@@ -200,7 +220,7 @@ struct ComponentActivationSection: View {
             Button(action) { Task { try? await save(review) } }
                 .buttonStyle(.desktopFlatProminent)
                 .accessibilityIdentifier("activation-confirm")
-                .disabled(failure != nil || review.consumed || client.busy || review.fields["intent"] != proposed)
+                .disabled(failure != nil || writeFailure != nil || hasEdits || review.consumed || client.busy || review.fields["intent"] != proposed)
         }
     }
 
@@ -209,6 +229,18 @@ struct ComponentActivationSection: View {
         let pending = row.text("status") != "ready" || !row.items("pendingOperations").isEmpty
         VStack(alignment: .leading, spacing: 5) {
             Text(verbatim: name + " · " + ComponentActivationCopy.status(row))
+            if let binding = client.bindings.first(where: { $0["id"] == row["binding"] }) {
+                let detail = client.bindingSource(binding, workspace: workspace)
+                if !detail.isEmpty { Text(verbatim: detail).desktopUIFont(.callout).foregroundStyle(.secondary) }
+                let prior = Set(binding.strings("operations"))
+                let current = Set(row.strings("operations"))
+                if row.text("kind") == "connector", row.text("status") == "ready" || row.flag("shouldDisable") {
+                    let added = current.subtracting(prior)
+                    let removed = prior.subtracting(current)
+                    if !added.isEmpty { delta(added, row: row, prefix: ccText("New access", "新增权限")) }
+                    if !removed.isEmpty { delta(removed, row: row, prefix: ccText("Turn off", "将关闭")) }
+                }
+            }
             if !row.items("pendingOperations").isEmpty {
                 Text(verbatim: ccText("Pending connection", "待连接") + " · " + ComponentActivationCopy.reason(row.text("reason")))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
@@ -230,6 +262,14 @@ struct ComponentActivationSection: View {
         }
     }
 
+    private func delta(_ ids: Set<String>, row: ComponentJSON, prefix: String) -> some View {
+        let names = ids.sorted().map { id in
+            row.items("options").first { $0.fieldID == id }.map { item.componentCopy.resolve($0.fieldName) } ?? id
+        }
+        return Text(verbatim: prefix + " · " + names.joined(separator: ", "))
+            .desktopUIFont(.callout).foregroundStyle(.secondary)
+    }
+
     @ViewBuilder private func sourceActions(_ row: ComponentJSON) -> some View {
         let entry = row.text("entry")
         SettingsActions {
@@ -247,6 +287,10 @@ struct ComponentActivationSection: View {
     }
 
     private func edit(_ name: String, key: String, value: ComponentJSON?) {
+        if name == "operations", value == .array([]), intent["datasets"]?[key] != nil {
+            let sets = intent["datasets"]?.updating(key, nil)
+            intent = intent.updating("datasets", sets == .object([:]) ? nil : sets)
+        }
         let map = (intent[name] ?? .object([:])).updating(key, value)
         intent = intent.updating(name, map == .object([:]) ? nil : map)
         draftRevision = client.revision
@@ -258,7 +302,8 @@ struct ComponentActivationSection: View {
         let options = row.items("options")
         let selected = Set(row.strings("selected"))
         let ids = options.map(\.fieldID)
-        let editable = !(row["binding"] != nil && ["disabled","expired","projectRestricted"].contains(row.text("reason")))
+        let editable = row.flag("shouldDisable") || row["binding"] == nil ||
+            !["disabled","expired","projectRestricted"].contains(row.text("reason"))
         if !options.isEmpty {
             Toggle(name + " · " + ccText("Select all", "全选"), isOn: Binding(get: { selected == Set(ids) }, set: { on in
                 edit("operations", key: row.text("entry"), value: .array(on ? ids.map(ComponentJSON.string) : []))
@@ -275,6 +320,10 @@ struct ComponentActivationSection: View {
                     .accessibilityIdentifier("activation-" + row.activationKey + "-" + option.fieldID)
                 if let reason = option["reason"]?.stringValue {
                     Text(ComponentActivationCopy.reason(reason)).desktopUIFont(.caption).foregroundStyle(.secondary)
+                }
+                if !option.strings("availability").isEmpty {
+                    let callers = option.strings("availability").map { L10n.lookup($0 == "view" ? "Page" : $0.capitalized) }
+                    Text(verbatim: callers.joined(separator: " · ")).desktopUIFont(.caption).foregroundStyle(.secondary)
                 }
             }
         } else if row.text("kind") != "connector" {
@@ -300,29 +349,67 @@ struct ComponentActivationSection: View {
         }.desktopSelectionControl()
     }
 
+    @ViewBuilder private func configuration(_ row: ComponentJSON) -> some View {
+        let key = row.activationKey
+        if row["binding"] == nil, row.text("reason") == "configuration" || intent["configurations"]?[key] != nil,
+           let schema = ComponentSettingsEntry.configuration(item, kind: row.text("kind"), entry: row.text("entry")) {
+            let original = intent["configurations"]?[key] ?? ComponentJSON.object([:])
+            let value = fields[key] ?? original
+            let references = references(row)
+            Text(verbatim: ComponentActivationCopy.title(row, item: item)).desktopUIFont(.body, weight: .semibold)
+            ComponentConfiguration(schema: schema, value: Binding(get: { fields[key] ?? original }, set: {
+                fields[key] = $0
+                draftRevision = client.revision
+            }), references: references, copy: item.componentCopy)
+            Button(ccText("Review these settings", "预览这些设置")) {
+                edit("configurations", key: key, value: value)
+            }
+            .disabled(writing || loading || original == value ||
+                      !ComponentConfiguration.validReferences(schema: schema, value: value, references: references))
+        }
+    }
+
+    private func references(_ row: ComponentJSON) -> [String:[ComponentJSON]] {
+        let connector = row.text("kind") == "connector" ? row.text("entry") : row.text("connector")
+        let accounts = client.availableAccounts.filter {
+            $0["installation"] == item["id"] && $0.text("entry") == connector
+        }.map { $0.updating("name", .string(client.accountLabel($0))) }
+        let provider = rows.first { $0.text("kind") == "connector" && $0.text("entry") == connector }
+        let resources = client.bindings.first { $0["id"] == provider?["binding"] && $0["installation"] == item["id"] }?
+            .strings("resources").map { ComponentJSON.object(["id": .string($0)]) } ?? []
+        return ["account": accounts, "connection": accounts, "credential": accounts,
+                "resource": resources, "dataset": client.datasets.filter { !$0.flag("quarantined") }]
+    }
+
     @ViewBuilder private func resourcePicker(_ row: ComponentJSON, resource: ComponentJSON) -> some View {
         let entry = row.text("entry")
         let slot = resource.text("key")
         let spec = item["connectors"]?[entry]?.items("datasets").first { $0.fieldID == slot }
-        let choices = client.datasets.filter { value in
-            !value.flag("quarantined") && value["manager"] == item["id"] &&
-                (resource.text("type") == "documents" ? value.flag("documents") : spec != nil && value["definition"] == spec)
+        let choices = client.datasets.compactMap {
+            ComponentActivationData($0, area: client.area, item: item, spec: spec, documents: resource.text("type") == "documents")
         }
+        let area = workspace.state.areas.first { $0.id == client.area }?.name ?? ""
         let selected = intent["datasets"]?[entry]?[slot]
         let change = resource.flag("create") ? ccText("New empty collection", "新建空集合") : ccText("Use", "使用")
-        Text(verbatim: change + " · " + resource.fieldName).desktopUIFont(.callout).foregroundStyle(.secondary)
+        let access = resource.strings("permissions").contains("manage") ? ccText("Read and manage", "读取和管理") : ccText("Read only", "只读")
+        Text(verbatim: [change, resource.fieldName, access].joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
+        if let projection = resource["fields"]?.objectValue {
+            DisclosureGroup(L10n.text("Read-only fields")) {
+                ForEach(projection.keys.sorted(), id: \.self) { key in
+                    Text(verbatim: key + " · " + (resource["fields"]?.strings(key).joined(separator: ", ") ?? ""))
+                        .desktopUIFont(.caption)
+                }
+            }
+        }
         if (resource.flag("create") || selected != nil) && !choices.isEmpty {
             Picker(ccText("Use existing data", "使用已有数据"), selection: Binding(get: { selected?.fieldID ?? "" }, set: { id in
-                let pick = choices.first { $0.fieldID == id }.map { choice in
-                    ComponentJSON.object((choice.objectValue ?? [:]).filter { ["id","revision"].contains($0.key) })
-                }
+                let pick = choices.first { $0.id == id }?.request
                 let values = (intent["datasets"]?[entry] ?? .object([:])).updating(slot, pick)
                 edit("datasets", key: entry, value: values == .object([:]) ? nil : values)
             })) {
                 Text(ccText("Create new", "新建")).tag("")
-                ForEach(choices, id: \.fieldID) { choice in
-                    Text(verbatim: choice.fieldName + " · " + item.componentName + " · " + String(choice.fieldID.prefix(8)))
-                        .tag(choice.fieldID)
+                ForEach(choices) { choice in
+                    Text(verbatim: choice.title(area: area, managers: client.installations, alternatives: choices)).tag(choice.id)
                 }
             }.desktopSelectionControl()
         }
