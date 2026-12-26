@@ -1,3 +1,4 @@
+import AidesCore
 import Darwin
 import Foundation
 import Testing
@@ -262,5 +263,32 @@ extension OAuthLoopbackReceiverTests {
         #expect(response.contains("200 OK") && !response.contains("Ab_cd") && !response.contains("synthetic"))
         #expect(try await listener.receive().rawTarget == target)
         #expect(browser.get(target)?.contains("200 OK") != true)
+    }
+}
+
+extension OAuthLoopbackReceiverTests {
+    @Test func officePickerRejectsOtherProjectsAndDriveConsent() async throws {
+        for product in GoogleOfficeFile.allCases {
+            let listener = try await Listener(.officePicker(product),timeout:.seconds(10))
+            defer { listener.close() }
+            let scope = "https://www.googleapis.com/auth/drive.file"
+            let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=72001-test.apps.googleusercontent.com&state=" + state +
+                "&response_type=code&code_challenge_method=S256&code_challenge=" + String(repeating:"a",count:43) +
+                "&redirect_uri=http://127.0.0.1:\(listener.port)" + product.callback + "&scope=" + scope +
+                "&prompt=consent&trigger_onepick=true&allow_folder_selection=false" +
+                "&access_type=online&allow_multiple=false&include_granted_scopes=false"
+            for bad in [url.replacingOccurrences(of:product.callback,with:"/oauth/googledrive-picker"),
+                        url.replacingOccurrences(of:"allow_folder_selection=false",with:"allow_folder_selection=true"),
+                        url.replacingOccurrences(of:scope,with:scope + "+openid")] {
+                let target = try #require(URL(string:bad))
+                #expect(throws:Listener.Failure.invalidRequest) { try listener.arm(authorizationURL:target) }
+            }
+            try listener.arm(authorizationURL:#require(URL(string:url)))
+            let browser = Browser(port:listener.port)
+            let query = "?state=" + state + "&scope=" + scope + "&code=ok&picked_file_ids=Ab_cd"
+            #expect(browser.get("/oauth/googledrive-picker" + query)?.contains("400") == true)
+            #expect(browser.get(product.callback + query)?.contains("200 OK") == true)
+            #expect(try await listener.receive().rawTarget == product.callback + query)
+        }
     }
 }
