@@ -27,9 +27,9 @@ extension CloudBoundary {
 
 extension DispatchPolicy {
     /// The route, original message, selected sources and purpose are verified
-    /// again after credential refresh. Only the final reservation checks for a
-    /// spent consent, atomically with recording the dispatch (also on retries).
-    func validateMaterial(_ state: ServerState, reserving: Bool = false) throws {
+    /// again after credential refresh. Check for a spent consent both before
+    /// contacting the provider and atomically with recording the dispatch.
+    func validateMaterial(_ state: ServerState) throws {
         let pin = state.context.requests[claim.owner.taskID]
         let local = plan.purpose == .extraction || model.kind.isLocal
         do {
@@ -38,9 +38,9 @@ extension DispatchPolicy {
                       pin.connectionID == consent.route.connectionID, pin.credentialRevision == consent.route.credentialRevision,
                       let route = ChatModelRoute(model, in: state.app), route.available(in: state.app),
                       consent.matches(text: plan.input.currentMessage.text, chatID: claim.chatID, route: route),
-                      !reserving || (consent.current() && !state.context.calls.values.contains(where: {
+                      consent.current(), !state.context.calls.values.contains(where: {
                           $0.taskID == claim.owner.taskID && $0.purpose == .reply && $0.dispatchedAt != nil
-                      })) else {
+                      }) else {
                     throw StorageError("Review this message and the receiving model again.")
                 }
             }

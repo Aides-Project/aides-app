@@ -73,7 +73,8 @@ import Testing
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func capturesOnlyTheExplicitlyApprovedReply() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func capturesOnlyTheExplicitlyApprovedReply(lost: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let host = try Host(environment: ["AIDES_DATA_DIR": root.path])
@@ -98,6 +99,7 @@ import Testing
         let client = ModelClient(exchange: { request in
             let data = try #require(request.httpBody)
             bodies.withLock { $0.append(String(decoding: data, as: UTF8.self)) }
+            if lost { throw ModelExecutionError.unavailable }
             return HTTPPayload(statusCode: 200, body: Data(#"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Synthetic answer"}]}]}"#.utf8))
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
         let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
@@ -118,6 +120,21 @@ import Testing
         try await send(sensitive, grant, to: route)
         let claim = try #require(try await service.store.claimQueuedReply())
         let agent = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(), registry: registry)
+        if lost {
+            try #require(await agent.run() == .waiting)
+            let reopened = try await AidesService(host: host)
+            _ = try await reopened.resumeTask(claim.run.id, deviceID: device)
+            let retry = try #require(try await reopened.store.claimQueuedReply())
+            let newGateway = ModelGateway(host: host, store: reopened.store, chatGPT: reopened.chatGPT,
+                                          localModels: reopened.localModels, client: client)
+            let resumed = AgentRuntime(retry, gateway: newGateway, notifications: ReplyNotifications(), registry: registry)
+            #expect(await resumed.run() == .waiting)
+            let snapshot = await reopened.store.snapshot()
+            #expect(snapshot.context.requests[claim.run.id]?.needsNewApproval == true)
+            #expect(snapshot.context.calls.count == 1 && snapshot.context.summaries.isEmpty)
+            #expect(bodies.withLock { $0.count } == 1)
+            return
+        }
         try #require(await agent.run() == .completed)
         await #expect(throws: (any Error).self) { try await send(sensitive, grant, to: route) }
         let state = await service.store.snapshot()
