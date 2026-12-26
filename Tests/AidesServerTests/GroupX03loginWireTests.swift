@@ -190,8 +190,10 @@ struct GroupX03loginWireTests {
             let mismatched: [String:CJ] = ["workspaceID":.id(file.workspace), "entry":.string(cal.entry),
                 "installation":.id(cal.installation), "connection":.id(file.id)]
             await #expect(throws:(any Error).self) { try await f.manage("nextcloudChoices",mismatched) }
-            // Fourth login attempts to reuse the files password for contacts.
-            await #expect(throws:(any Error).self) { try await authorize(linkedContacts,in:f,as:f.owner.id) }
+            // A fresh identity and trailing slash cannot turn the files
+            // password into an independently revocable contacts credential.
+            let alias = contacts.merging(["endpoint":.string(site + "/")]) { _,v in v }
+            await #expect(throws:ComponentAdapterError.denied) { try await authorize(alias,in:f,as:f.owner.id) }
             #expect(await f.service.store.snapshot().components.connections.count == 3)
 
             let scope: [String:CJ] = ["workspaceID":.id(cal.workspace), "account":.id(group),"connections":.array([.id(calID)])]
