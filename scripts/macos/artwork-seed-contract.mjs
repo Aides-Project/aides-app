@@ -177,14 +177,18 @@ export function slim(index, locale, signed) {
   return {...index, entries}
 }
 
-export function detail(row, locale, read) {
+export function detailReference(row) {
   const ref = row.detail
   fields(ref, ['path','sha256','bytes'])
   hash(ref.sha256)
   assert.equal(ref.path, '/component-center/v1/details/' + ref.sha256 + '.json')
   natural(ref.bytes)
   assert(ref.bytes <= 512 * 1024)
-  const content = parse(read(ref))
+  return ref
+}
+
+export function detail(row, locale, read) {
+  const content = parse(read(detailReference(row)))
   assert(content.schemaVersion === 1 && content.locale === locale && same(content, row), 'Detail mismatch')
 }
 

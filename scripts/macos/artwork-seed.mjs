@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
-  lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync,
+  lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync,
   rmSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -121,20 +121,28 @@ function verifySeed(output, lock, full = false) {
   return {pin, files:selected, rows}
 }
 
-function generate(folder, registry, digest, output, lock) {
-  directory(folder)
-  hash(digest)
-  const record = parse(read(join(folder,'publication.json'), 131072, digest), 2)
+export function readPublication(bytes) {
+  const record = parse(bytes, 2)
   const {digest:expected,...fields} = record
   assert.equal(expected, sha(JSON.stringify(fields)), 'Invalid publication digest')
   assert(!record.registryExpired)
   if (Object.hasOwn(record, 'artwork')) hash(record.artwork)
   const {commit,center,artwork = null,registryV2} = record
-  const publication = {sha256:digest, commit, center, artwork, registryV2}
+  const publication = {sha256:sha(bytes), commit, center, artwork, registryV2}
   validateSource(publication)
-  const signed = catalog(read(registry, 5 * MiB), registryV2, keys, Date.now())
   hash(record.content)
-  const snapshot = parse(read(join(folder,'publication-content.json'),16 * MiB,record.content))
+  return {publication, content:record.content}
+}
+
+export const signedCatalog = (bytes, stamp) => catalog(bytes, stamp, keys, Date.now())
+
+function generate(folder, registry, digest, output, lock) {
+  directory(folder)
+  hash(digest)
+  const {publication, content} = readPublication(read(join(folder,'publication.json'), 131072, digest))
+  const {center, artwork, registryV2} = publication
+  const signed = signedCatalog(read(registry, 5 * MiB), registryV2)
+  const snapshot = parse(read(join(folder,'publication-content.json'),16 * MiB,content))
   history(snapshot, signed)
   const v1 = join(folder, 'component-center/v1')
   directory(join(folder, 'component-center'))
@@ -199,6 +207,28 @@ function diff(previous, candidate) {
   }
 }
 
+// Only compare in the caller's disposable directory. This path has no
+// replacement operation and never stages a file in a reviewed checkout.
+export function compareCandidate(folder, registry, digest, stage, output = defaultOutput, lock = defaultLock) {
+  const previous = verifySeed(output, lock)
+  const next = join(stage, 'candidate')
+  mkdirSync(next)
+  const candidate = generate(folder, registry, digest, next, join(stage, 'candidate.json'))
+  checkRevision(previous, candidate)
+  return {
+    reviewed:previous.pin.publication, observed:candidate.pin.publication,
+    sameIndexes:locales.concat('artwork').every(key => previous.pin.indexes[key] === candidate.pin.indexes[key]),
+    ...diff(previous, candidate),
+  }
+}
+
+function checkRevision(previous, candidate) {
+  const current = candidate.pin.publication.registryV2, prior = previous.pin.publication.registryV2
+  assert(current.revision > prior.revision ||
+    (current.revision === prior.revision && current.digest === prior.digest),
+    'Catalog rollback or equivocation')
+}
+
 function prepare(command, args) {
   const options = Object.fromEntries(['public','registry','publication-sha256','output','lock']
     .map(name => [name, {type:'string'}]))
@@ -219,13 +249,7 @@ function prepare(command, args) {
     mkdirSync(next)
     const candidate = generate(resolve(values.public), resolve(values.registry),
       values['publication-sha256'], next, stagedLock)
-    const current = candidate.pin.publication.registryV2
-    if (previous) {
-      const prior = previous.pin.publication.registryV2
-      assert(current.revision > prior.revision ||
-        (current.revision === prior.revision && current.digest === prior.digest),
-        'Catalog rollback or equivocation')
-    }
+    if (previous) checkRevision(previous, candidate)
     console.log(JSON.stringify(diff(previous, candidate)))
     if (command === 'check') {
       assert.deepEqual(previous?.pin, candidate.pin, 'Seed differs from the pinned publication')
@@ -263,7 +287,12 @@ function run([command,...args]) {
   return prepare(command, args)
 }
 
-try {
+// Node 22 before 22.18 lacks import.meta.main.
+export function isMain(meta) {
+  return meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === meta.filename)
+}
+
+if (isMain(import.meta)) try {
   assert(Number(process.versions.node.split('.')[0]) >= 22, 'Node.js 22 or later required')
   const {pin,files} = run(process.argv.slice(2))
   console.log('Verified artwork seed', JSON.stringify({

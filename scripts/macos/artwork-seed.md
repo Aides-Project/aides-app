@@ -70,3 +70,45 @@ repeat `check` with trusted build inputs before packaging. At runtime the host
 must authorize each current catalog identity again. Newer verified presentation
 data supersedes seed data. A removed or unauthorized entry cannot reappear
 through a local cache hit.
+
+## Compare the current official publication
+
+The release workflow first runs the required offline verification. A separate,
+read-only step then runs this comparison with no credentials or source options.
+
+```sh
+node scripts/macos/artwork-audit.mjs
+```
+
+It reads only `https://aides.dev/publication.json`, the official v2 catalog
+and the matching static content on `https://aides.dev`. The first record pins
+the candidate for that run. It is not approval to distribute it. Redirects
+are rejected. The catalog must be signed and current. Both heads must stay
+byte-identical through download. Six workers fetch at most 4096 distinct
+detail and image files within a 256 MiB budget. Timeouts, missing objects,
+mixed revisions, invalid signatures, rollback and image errors fail the
+comparison. The candidate is rebuilt with the offline verifier in a private
+temporary directory and discarded after comparison.
+
+The log lists reviewed and observed publication stamps, changed component
+IDs and added or removed files. A change to the publication alone can leave
+all three shipped indexes identical. Check `sameIndexes` as well as the
+component lists for layout-only changes. A failed comparison or a difference
+is advisory. Neither replaces reviewed files, uploads a candidate nor skips
+the mandatory offline checks. Investigate removals promptly. Refresh only
+from an independently approved snapshot using the procedure above. When an
+older site omits the artwork manifest, its PNG projection cannot demonstrate
+that a new WebP deployment is live.
+
+Replay the same transport and decoding path without contacting either host.
+Use a complete static output matching the reviewed pair and a currently
+valid v2 envelope. The test checks both mutable records again, injects
+changes at the end of the download and corrupts image bytes. These test-only
+variables have no effect on the release comparison. For a private test
+snapshot, set `ARTWORK_REPLAY_PAIR` to the directory containing both
+`ComponentArtworkSeed/` and `artwork-seed-lock.json`.
+
+```sh
+ARTWORK_REPLAY_PUBLIC="$STATIC_OUTPUT" ARTWORK_REPLAY_V2="$SIGNED_V2" \
+  node --test scripts/macos/artwork-{seed,audit}.test.mjs
+```

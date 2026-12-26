@@ -101,7 +101,7 @@ jobs:
             bash -n "$script"
           done
           plutil -lint scripts/macos/Info.plist
-          node --test scripts/macos/artwork-seed.test.mjs scripts/macos/deliver/*.test.mjs
+          node --test scripts/macos/artwork-{seed,audit}.test.mjs scripts/macos/deliver/*.test.mjs
       - name: Run package tests
         run: |
           swift build --product AidesComponentRunner
