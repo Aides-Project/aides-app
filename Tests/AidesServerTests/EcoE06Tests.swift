@@ -218,3 +218,21 @@ extension EcoE06Tests {
         }
     }
 }
+
+extension EcoE06Tests {
+    @Test func approvalDescribesOnlyTheActualTarget() throws {
+        var edit = Self.edit("text","box_p","Brief\n预算").objectValue ?? [:]
+        let review = String(repeating:"x",count:44)
+        edit["review"] = .string(review)
+        let message = try EcoE06.summary(.object(edit),account:"Work",id:Self.file,operation:"commit",agent:true)
+        #expect(message.contains("Local Chat"))
+        #expect(message.contains("box_p"))
+        #expect(message.contains("Brief\\n预算"))
+        #expect(!message.contains(review))
+        let create = CJ.object(["title":.string("Draft")])
+        #expect(throws:ComponentAdapterError.self) {
+            try EcoE06.summary(create,account:"Work",id:nil,operation:"create",agent:true)
+        }
+        #expect(try EcoE06.summary(create,account:"Work",id:nil,operation:"create",agent:false).contains("Draft"))
+    }
+}
