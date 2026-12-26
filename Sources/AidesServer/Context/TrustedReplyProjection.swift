@@ -15,6 +15,7 @@ struct TrustedReplyProjection: Sendable {
     private let owner: AttemptToken
     private let chinese: Bool
     private let exportRequested: Bool
+    private let geography: String?
     private let offer: PresentationOffer?
     private var sources = [Source]()
     private var canvasInput: CanvasInputGrant?
@@ -26,6 +27,8 @@ struct TrustedReplyProjection: Sendable {
             (plan.input.currentMessage.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil)
         exportRequested = plan.presentationOffer?.kinds.contains("file") == true &&
             PresentationSelection.requestsFile(plan.input.currentMessage.text)
+        geography = plan.presentationOffer?.kinds.contains("chart") == true && plan.coverage.missing == 0
+            ? PresentationSelection.requestedGeography(plan.input.currentMessage.text) : nil
         guard plan.purpose == .reply, !plan.dependencies.mail, plan.input.attachments.isEmpty,
               plan.dependencies.taskID == owner.taskID, plan.dependencies.attemptID == owner.attemptID,
               let request = state.context.requests[owner.taskID], request.origin == claim.origin,
@@ -183,8 +186,9 @@ struct TrustedReplyProjection: Sendable {
                 ("pie", #"饼图|饼状图|\bpie chart\b"#),
                 ("donut", #"环形图|\b(?:donut|doughnut) chart\b"#)
             ]
-            let charts = names.filter { question.range(of: $0.1, options: .regularExpression) != nil }
-            if charts.count == 1, let kind = charts.first?.0 {
+            var charts = names.filter { question.range(of: $0.1, options: .regularExpression) != nil }.map { $0.0 }
+            if let geography, case .document = origin { charts.append(geography) }
+            if charts.count == 1, let kind = charts.first {
                 requests.append(.init(id: "source-chart", kind: "chart", fallback: "Chart",
                                      payload: .object(["kind": .string(kind)]), source: item.key))
             }
@@ -199,10 +203,24 @@ struct TrustedReplyProjection: Sendable {
         guard allowed(block)?.table != nil else { return nil }
         switch block.kind {
         case "canvas": return chinese ? "汇总数据画布" : "Summary canvas"
-        case "chart": return chinese ? "来源图表" : "Chart from source"
+        case "chart":
+            switch block.payload?["kind"]?.stringValue {
+            case "map": return chinese ? "所选 CSV 中的地点（离线地图）" : "Offline map of places in the selected CSV"
+            case "route": return chinese ? "按所选 CSV 行序连线，仅作示意。" : "Offline route in CSV order, for illustration only."
+            default: return chinese ? "来源图表" : "Chart from source"
+            }
         case "file": return chinese ? "数据.csv" : "Data.csv"
         default: return nil
         }
+    }
+
+    func unavailableMap(_ block: PresentationProposal.Block) -> MessageBlock? {
+        guard block.kind == "chart", let kind = block.payload?["kind"]?.stringValue,
+              kind == "map" || kind == "route", block.source != nil || geography != nil else { return nil }
+        let message = chinese
+            ? "无法绘制离线地图。请核对所选 CSV 的地点名称、纬度和经度列，每条路线至少需要两个地点。"
+            : "Offline map unavailable. Check the label, latitude and longitude columns of the selected CSV. Each route needs at least two stops."
+        return MessageBlock(id: block.id, kind: "chart", fallback: message)
     }
 
     func attachment(_ block: PresentationProposal.Block) -> ReplyAttachment? {
@@ -215,7 +233,12 @@ struct TrustedReplyProjection: Sendable {
             guard canvasInput == nil, exportRequested, block.payload == nil else { return nil }
             return ReplyAttachment(data: table.csv, format: .csv, source: source)
         case "chart":
-            guard canvasInput == nil, let request = block.payload, let value = table.chart(request),
+            guard canvasInput == nil, let request = block.payload else { return nil }
+            if let kind = request["kind"]?.stringValue, kind == "map" || kind == "route" {
+                // No storage results, temporary Maps receipts or inferred locations.
+                guard case .document = source, kind == geography else { return nil }
+            }
+            guard let value = table.chart(request),
                   let chart = try? ChatChart(value), !chart.sample,
                   let bytes = try? JSONEncoder().encode(chart) else { return nil }
             return ReplyAttachment(data: bytes, format: .chart, source: source)

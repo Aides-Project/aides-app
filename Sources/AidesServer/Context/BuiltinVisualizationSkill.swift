@@ -11,18 +11,30 @@ enum BuiltinVisualizationSkill {
             .joined(separator: "\n")
     }
 
+    /// Apply to the visible request only. A request for directions or
+    /// optimization is not a request to connect the source rows as a route.
+    static func geography(in intent: String) -> String? {
+        guard Family.select(intent) == .geography,
+              intent.range(of: #"导航|规划|最短|最快|优化|不(?:需要|用|必)|无需|禁止|\b(?:directions|navigate|plan|fastest|shortest|optimi[sz]e|without|no|not)\b"#,
+                           options: .regularExpression) == nil else { return nil }
+        if intent.range(of: #"路线|路径|轨迹|\broutes?\b"#, options: .regularExpression) != nil { return "route" }
+        if intent.range(of: #"地图|(?:绘制|画|标出).{0,24}经纬度|\b(?:map|plot .{0,32}coordinates)\b"#,
+                        options: .regularExpression) != nil { return "map" }
+        return nil
+    }
+
     private static let englishRules = """
     Prefer one sentence for one fact, a small table for exact values. Propose a native chart only if helpful or requested. No scripts, actions or permission grants.
     Verify scope, units and data. Use only this turn's authorized source token on the block for real records. Never invent missing data or reuse prior access. Ask for missing inputs or explain errors in text.
     Provide a readable fallback with the finding, range and any filters or estimates. Label series for the legend, use text alongside color. Explain how to inspect values. On edits preserve unchanged data and recheck access.
-    Chart payload requires kind and title. Optional unit, xLabel, yLabel, timeZone. With a source omit points and sample. Use exact column names for xLabel and yLabel. Only line, area, bar variants, pie and donut support a source. Without a source always set sample=true, including functions. Use points with optional series. Omit missing values, never insert zeros or null.
+    Chart payload requires kind and title. Optional unit, xLabel, yLabel, timeZone. With a source omit points and sample. Use exact column names for xLabel and yLabel. Sources support line, area, bar variants, pie, donut and offline maps. Without a source always set sample=true, including functions. Use points with optional series. Omit missing values, never insert zeros or null.
     """
 
     private static let chineseRules = """
     单一事实用一句话，精确数值用小表。仅在有帮助或明确要求时提议原生图表。不写脚本、不执行操作、不授予权限。
     核对范围、单位和数据。真实记录只用本轮获准的块级 source 标记。不得编造或沿用旧授权，缺数据先问，失败用文字解释。
     fallback 要有可读结论、范围及筛选或估算说明。用系列名作图例，颜色配文字。说明如何查值。后续修改保留未改数据并重新核验授权。
-    chart 的 payload 必填 kind、title，可加 unit、xLabel、yLabel、timeZone。有 source 时省略 points 和 sample，xLabel、yLabel 用原列名。仅 line、area、各类柱形图、pie 和 donut 支持来源。无来源时必标 sample=true，含函数和自带数值。用 points，每点可带 series。缺失值省略，不补零或 null。
+    chart 的 payload 必填 kind、title，可加 unit、xLabel、yLabel、timeZone。有 source 时省略 points 和 sample，xLabel、yLabel 用原列名。来源支持 line、area、各类柱形图、pie、donut 和离线地图。无来源时必标 sample=true，含函数和自带数值。用 points，每点可带 series。缺失值省略，不补零或 null。
     """
 
     private enum Family {
@@ -68,7 +80,7 @@ enum BuiltinVisualizationSkill {
         )
         private static let topics: [(Family, NSRegularExpression)] = [
             (.function, pattern(#"函数|曲线|正弦|余弦|[xy]\s*=|\b(?:function|sin|cos|tan|sine|cosine|curve)\b"#)),
-            (.geography, pattern(#"地图|地点|经纬度|路线|\b(?:map|locations?|coordinates|route)\b"#)),
+            (.geography, pattern(#"地图|地点|经纬度|路线|轨迹|\b(?:map|locations?|coordinates|route)\b"#)),
             (.schedule, pattern(#"时间线|时间轴|项目排期|打卡记录|\b(?:timeline|schedule|habit tracker)\b"#)),
             (.distribution, pattern(#"分布|异常点|相关性|\b(?:distribution|outliers|correlation)\b"#)),
             (.composition, pattern(#"占比|构成|比例|\b(?:proportions?|composition|breakdown)\b"#)),
@@ -100,8 +112,8 @@ enum BuiltinVisualizationSkill {
                     : "Use timeline for events, gantt for intervals. Supply label, start and interval end. Use calendarHeatmap with start and y for daily intensity. Use ISO8601 with offsets and IANA timeZone."
             case .geography:
                 return chinese
-                    ? "地点用 map，已知有序路径用 route。只用获准的 latitude、longitude、label，不定位、不推测路线、不外发坐标。"
-                    : "Use map for places or route for an ordered known path. Use only authorized latitude, longitude and label. Never locate, infer routes or send coordinates elsewhere."
+                    ? "地点用 map，已知有序路径用 route。所选 CSV 必须有 label、latitude、longitude，可有 series。只提交 source 及 kind、title，由主机按原行序离线绘制。缺列先问，不定位、不推测路线、不外发坐标。"
+                    : "Use map for places or route for an ordered known path. Selected CSV needs label, latitude, longitude and optional series. Submit only source with kind and title. Host draws offline in row order. Ask for missing columns. Never locate, infer routes or send coordinates elsewhere."
             case .function:
                 return chinese
                     ? "函数用 function，参数曲线用 parametric。用 sampling 代替 points，例如 {\"y\":\"sin(x)\",\"lower\":-3.14,\"upper\":3.14,\"count\":201}。参数曲线给 x、y 两个关于 t 的算式。仅用受限数学运算，由主机采样并断开间断点。"

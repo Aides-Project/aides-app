@@ -53,10 +53,21 @@ struct PresentationSelection {
         } else {
             guard plan.canvasInput == nil else { return missing }
             if let chart = BuiltinVisualizationSkill.guidance(for: intent, chinese: chinese) {
+                if BuiltinVisualizationSkill.geography(in: intent) != nil,
+                   !sources.isEmpty || intent.matches(#"csv|所选文件|所选文档|\bselected (?:file|document)\b"#) {
+                    // Passive matches and excerpts may also have R tokens.
+                    // Only offer a source map for a selected full document.
+                    let selected = sources.contains { key in
+                        guard let uses = plan.dependencies.blocks[key], uses.count == 1,
+                              case .document(_, _, .full) = uses.first else { return false }
+                        return true
+                    }
+                    guard selected, plan.coverage.missing == 0 else { return missing }
+                }
                 kinds.insert("chart")
                 rules.append(chart)
                 if !sources.isEmpty {
-                    rules.append("For real tabular data set source on the block and omit points. Choose xLabel and yLabel from the supplied column names. Use line, area, bar, horizontalBar, stackedBar, pie or donut.")
+                    rules.append("For real tabular data set source on the block and omit points. For line, area, bar, horizontalBar, stackedBar, pie or donut choose xLabel and yLabel from the supplied column names. For map or route omit both axes.")
                 }
             }
             if intent.matches(#"代码|\bcode\b"#) {
@@ -110,6 +121,11 @@ struct PresentationSelection {
         else { return nil }
         return text.replacingOccurrences(of: #"(?m)^[ \t]*>.*$|`[^`]*`|“[^”]*”|「[^」]*」|"[^"]*""#,
                                          with: " ", options: .regularExpression)
+    }
+
+    static func requestedGeography(_ question: String) -> String? {
+        guard let text = intent(in: question) else { return nil }
+        return BuiltinVisualizationSkill.geography(in: text)
     }
 
     static func requestsFile(_ question: String) -> Bool {

@@ -104,7 +104,9 @@ extension ServerState {
                       let staged = try? files.prepare(data: attachment.data, format: attachment.format,
                           workspaceID: scope.workspaceID, chatID: scope.chatID, messageID: id,
                           areaID: scope.areaID, projectID: scope.projectID, source: attachment.source,
-                          expiresAt: attachment.expiresAt, replacing: attachment.replacing) else { return nil }
+                          expiresAt: attachment.expiresAt, replacing: attachment.replacing) else {
+                    return projection.unavailableMap(block)
+                }
                 remaining -= attachment.data.count
                 objects.append(staged)
                 return MessageBlock(id: block.id, kind: block.kind, fallback: fallback, artifact: staged.record.ref)
