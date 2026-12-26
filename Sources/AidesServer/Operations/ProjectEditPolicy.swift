@@ -85,7 +85,7 @@ struct ProjectEditRecord: Codable, Equatable, Sendable {
                       LocalImport.digest(data) == item.afterDigest else { throw ProjectIO.changed }
                 if plan.undoOf != nil && (item.kind == .modify || item.kind == .create) {
                     guard let saved = results[item.id]?.recovery, saved.size == data.count,
-                          try saved.chunk(0..<saved.size) == data else { throw ProjectIO.changed }
+                          try saved.chunk(0..<saved.size, recovery: true) == data else { throw ProjectIO.changed }
                 }
             } else if item.kind != .delete { throw ProjectIO.changed }
         }

@@ -63,8 +63,8 @@ package struct ComponentFilePin: Codable, Equatable, Sendable {
         return Self(root: root, identity: identity, name: name, version: current.stamp, size: current.size)
     }
 
-    package func withParent<T>(_ body: (Int32) throws -> T) throws -> T {
-        try ChatAttachmentFiles.withDirectory(in: root) { parent in
+    package func withParent<T>(recovery: Bool = false, _ body: (Int32) throws -> T) throws -> T {
+        func checked(_ parent: Int32) throws -> T {
             guard try Self.directoryID(parent) == identity else { throw ChatAttachmentFileError.invalidPath }
             if let name {
                 let fd = try Self.openLeaf(name, at: parent)
@@ -73,13 +73,28 @@ package struct ComponentFilePin: Codable, Equatable, Sendable {
             }
             return try body(parent)
         }
+        if !recovery { return try ChatAttachmentFiles.withDirectory(in: root, operation: checked) }
+        // A generic pin, even if decoded from disk, cannot opt itself into
+        // private storage. Only the host's recovery code enables this branch.
+        let parts = root.pathComponents
+        guard parts.count > 4, let workspaceID = UUID(uuidString: parts[parts.count - 2]),
+              let operation = UUID(uuidString: parts[parts.count - 1]) else {
+            throw ChatAttachmentFileError.invalidPath
+        }
+        let workspace = (0..<4).reduce(root) { url, _ in url.deletingLastPathComponent() }
+        guard let value = try Self.withRecoveryFolder(workspace: workspace, workspaceID: workspaceID,
+                                                       operation: operation, create: false, { folder, _, fd in
+            guard folder.root.path == root.path else { throw ChatAttachmentFileError.invalidPath }
+            return try checked(fd)
+        }) else { throw ChatAttachmentFileError.invalidPath }
+        return value
     }
 
-    package func chunk(_ range: Range<Int>) throws -> Data {
+    package func chunk(_ range: Range<Int>, recovery: Bool = false) throws -> Data {
         guard let name, range.lowerBound >= 0, range.upperBound <= size, range.count <= 256 << 10 else {
             throw ChatAttachmentFileError.invalidPath
         }
-        return try withParent { parent in
+        return try withParent(recovery: recovery) { parent in
             let leaf = try Self.openLeaf(name, at: parent)
             defer { close(leaf) }
             guard try Self.inspect(leaf).stamp == version else { throw ChatAttachmentFileError.invalidPath }
@@ -118,5 +133,45 @@ package struct ComponentFileGrant: Codable, Sendable {
         self.issued = issued
         self.metric = metric
         self.target = target
+    }
+}
+
+extension ComponentFilePin {
+    /// The .aides- prefix blocks attachment, import and component paths.
+    /// Open a fixed chain, never a supplied relative path. Return nil only
+    /// for an absent recovery directory when opening without creation.
+    package static func withRecoveryFolder<T>(
+        workspace: URL, workspaceID: UUID, operation: UUID, create: Bool,
+        _ body: (Self, Int32, Int32) throws -> T
+    ) throws -> T? {
+        try ChatAttachmentFiles.withDirectory(in: workspace) { directory in
+            var root = stat()
+            guard fstat(directory, &root) == 0, root.st_uid == geteuid(),
+                  root.st_mode & 0o022 == 0 else { throw ChatAttachmentFileError.invalidPath }
+            var descriptors = [Int32]()
+            defer { for fd in descriptors { close(fd) } }
+            var url = workspace
+            for part in ["Projects", ".aides-edit-recovery", workspaceID.uuidString, operation.uuidString] {
+                let parent = descriptors.last ?? directory
+                if create {
+                    if mkdirat(parent, part, 0o700) == 0 {
+                        guard fsync(parent) == 0 else { throw ChatAttachmentFileError.io }
+                    } else if errno != EEXIST { throw ChatAttachmentFileError.io }
+                }
+                let fd = openat(parent, part, O_CLOEXEC | O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+                if fd < 0 && errno == ENOENT && !create { return nil }
+                guard fd >= 0 else { throw ChatAttachmentFileError.invalidPath }
+                descriptors.append(fd)
+                var info = stat()
+                guard fstat(fd, &info) == 0, info.st_uid == root.st_uid, info.st_dev == root.st_dev,
+                      info.st_mode & 0o777 == 0o700 else { throw ChatAttachmentFileError.invalidPath }
+                url.append(path: part, directoryHint: .isDirectory)
+            }
+            guard let folder = descriptors.last, let parent = descriptors.dropLast().last else {
+                throw ChatAttachmentFileError.invalidPath
+            }
+            let pin = Self(root: url, identity: try directoryID(folder), name: nil, version: nil, size: 0)
+            return try body(pin, parent, folder)
+        }
     }
 }

@@ -34,7 +34,7 @@ extension OperationGateway {
                 if inverse.kind == .create || inverse.kind == .modify {
                     guard let root = try? vault.root(create: false),
                           (try? verifyEditObject(result.recovery, in: root, name: item.id.uuidString + ".txt",
-                                                 size: inverse.afterBytes, digest: inverse.afterDigest)) != nil else {
+                                                 size: inverse.afterBytes, digest: inverse.afterDigest, recovery: true)) != nil else {
                         throw ProjectIO.missing
                     }
                 }
@@ -55,7 +55,7 @@ extension OperationGateway {
         let vault = EditRecovery(workspace: registry.workspace, record: record)
         return try record.root.withParent { project in
             let root = try vault.root(create: true)
-            try root.withParent { folder in
+            try root.withParent(recovery: true) { folder in
                 var a = stat(), b = stat()
                 guard fstat(project, &a) == 0, fstat(folder, &b) == 0,
                       a.st_dev == b.st_dev, a.st_ino != b.st_ino else { throw ProjectIO.unavailable }
@@ -69,9 +69,7 @@ extension OperationGateway {
     func purgeEditRecovery(_ record: ProjectEditRecord) throws {
         guard record.plan.recoveryExpires <= .now else { return }
         try FileSaveDisk.commitLock.withLock {
-            do {
-                try EditRecovery(workspace: registry.workspace, record: record).purge(record)
-            } catch ProjectIO.missing { return }
+            try EditRecovery(workspace: registry.workspace, record: record).purge(record)
         }
     }
 }
@@ -93,59 +91,42 @@ private extension ProjectEditItem {
 }
 
 private func verifyEditObject(_ pin: ComponentFilePin?, in root: ComponentFilePin, name: String,
-                              size: Int, digest: String?) throws {
+                              size: Int, digest: String?, recovery: Bool = false) throws {
     guard let pin, pin.root.path == root.root.path, pin.identity == root.identity, pin.name == name,
           (0...ProjectEditChoice.fileLimit).contains(size), pin.size == size, let digest,
-          try LocalImport.digest(pin.chunk(0..<size)) == digest else { throw ProjectIO.changed }
+          try LocalImport.digest(pin.chunk(0..<size, recovery: recovery)) == digest else { throw ProjectIO.changed }
 }
 
 /// Open each directory relative to a verified descriptor. Only the writer
 /// creates directories. Reading a missing recovery area must remain read-only.
 private struct EditRecovery {
     let workspace: URL
-    let path: [String]
+    let workspaceID: UUID
+    let operation: UUID
 
     init(workspace: URL, record: ProjectEditRecord) {
         self.workspace = workspace
-        path = ["Projects", ".edit-recovery", record.workspace.uuidString,
-                (record.plan.undoOf ?? record.plan.id).uuidString]
+        workspaceID = record.workspace
+        operation = record.plan.undoOf ?? record.plan.id
     }
 
     func root(create: Bool) throws -> ComponentFilePin {
-        try access(create: create) { root, _, _ in root }
-    }
-
-    private func access<T>(create: Bool, _ body: (ComponentFilePin, Int32, Int32) throws -> T) throws -> T {
-        try ChatAttachmentFiles.withDirectory(in: workspace) { directory in
-            var descriptors = [Int32]()
-            defer { for fd in descriptors { close(fd) } }
-            var url = workspace
-            for part in path {
-                let parent = descriptors.last ?? directory
-                if create, mkdirat(parent, part, 0o700) != 0, errno != EEXIST { throw ProjectIO.unavailable }
-                let fd = openat(parent, part, O_CLOEXEC | O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-                guard fd >= 0 else { throw errno == ENOENT ? ProjectIO.missing : ProjectIO.changed }
-                descriptors.append(fd)
-                var info = stat()
-                guard fstat(fd, &info) == 0, info.st_uid == geteuid(),
-                      info.st_mode & 0o777 == 0o700 else { throw ProjectIO.changed }
-                url.append(path: part, directoryHint: .isDirectory)
-            }
-            let root = try ComponentFilePin.choose(url, directory: true)
-            guard let folder = descriptors.last, let parent = descriptors.dropLast().last,
-                  try ComponentFilePin.directoryID(folder) == root.identity else { throw ProjectIO.changed }
-            return try body(root, parent, folder)
-        }
+        guard let root = try ComponentFilePin.withRecoveryFolder(
+            workspace: workspace, workspaceID: workspaceID, operation: operation, create: create,
+            { root, _, _ in root }
+        ) else { throw ProjectIO.missing }
+        return root
     }
 
     func purge(_ record: ProjectEditRecord) throws {
-        try access(create: false) { root, parent, folder in
+        _ = try ComponentFilePin.withRecoveryFolder(workspace: workspace, workspaceID: workspaceID,
+                                                     operation: operation, create: false) { root, parent, folder in
             for item in record.plan.items where item.status == .verified {
                 let name = item.id.uuidString + ".txt"
                 guard let result = record.results[item.id], result.status == .verified,
                       let pin = result.recovery,
                       (try? verifyEditObject(pin, in: root, name: name, size: item.beforeBytes,
-                                             digest: item.beforeDigest)) != nil,
+                                             digest: item.beforeDigest, recovery: true)) != nil,
                       let info = try? FileSaveDisk.pinnedInfo(folder, pin) else { continue }
                 // Quarantine before unlinking so even a last-moment name swap
                 // cannot destroy a foreign file. Never clobber on rollback.
@@ -160,7 +141,7 @@ private struct EditRecovery {
                     throw ProjectIO.changed
                 }
             }
-            guard let leaf = path.last else { return }
+            let leaf = operation.uuidString
             var entry = stat(), opened = stat()
             guard fstatat(parent, leaf, &entry, AT_SYMLINK_NOFOLLOW) == 0, fstat(folder, &opened) == 0,
                   entry.st_dev == opened.st_dev, entry.st_ino == opened.st_ino else { throw ProjectIO.changed }
