@@ -45,6 +45,7 @@ struct OAuthProvider: Sendable {
     let authorizationURL: String
     let github: GitHubAppOAuth.Client?
     let mcp: MCPAuthorization?
+    let ecosystem: EcosystemOAuthReview?
     var connectorEntry: String { github == nil ? id : GitHubAppOAuth.entry }
     private let service: OAuthStandardService?
     var standard: OAuthServiceProfile? { service?.profile }
@@ -66,6 +67,7 @@ struct OAuthProvider: Sendable {
          scopes: Set<String>, rotating: Bool = true, parameters: [String:String] = [:],
          service: OAuthStandardService? = nil, github: GitHubAppOAuth.Client? = nil,
          mcp: MCPAuthorization? = nil,
+         ecosystem: EcosystemOAuthReview? = nil,
          requested: @escaping @Sendable (Set<String>) throws -> Set<String> = { $0 },
          granted: @escaping @Sendable (CJ, Set<String>) throws -> Set<String> = Self.standardScopes,
          verify: @escaping @Sendable (OAuthProof) async throws -> String) throws {
@@ -76,7 +78,10 @@ struct OAuthProvider: Sendable {
         }
         guard id.wholeMatch(of:/[a-z][a-z0-9-]{0,62}/) != nil, PackageContract.validID(declaration),
               origin == "https://" + (try ServiceEndpoint(official:origin)).host, Self.valid(scopes),
-              Set(parameters.keys).isSubset(of:["prompt","access_type","response_mode","resource","audience","include_granted_scopes"]),
+              Set(parameters.keys).isSubset(of:["prompt","access_type","response_mode","resource","audience",
+                                               "include_granted_scopes","token_access_type"]),
+              parameters["token_access_type"] == nil ||
+                (id == "dropbox" && service?.profile.native == true && parameters["token_access_type"] == "offline"),
               (parameters["response_mode"] ?? "query") == "query"
         else { throw ComponentAdapterError.invalid }
         if let issuer { _ = try endpoint(issuer) }
@@ -91,6 +96,12 @@ struct OAuthProvider: Sendable {
                   parameters["resource"]?.utf8.elementsEqual(mcp.resource.utf8) == true,
                   try endpoint(mcp.resource).scheme == "https" else { throw ComponentAdapterError.invalid }
         }
+        if let ecosystem {
+            guard service == nil, github == nil, mcp == nil, case .registered = client,
+                  ecosystem.permits(id:id,origin:origin,declaration:declaration,scopes:scopes)
+            else { throw ComponentAdapterError.invalid }
+        }
+        self.ecosystem = ecosystem
         self.mcp = mcp
         self.github = github
         self.service = service
@@ -121,7 +132,7 @@ struct OAuthProvider: Sendable {
         guard id == other.id, origin == other.origin, declaration == other.declaration,
               authorizationURL == other.authorizationURL, issuer == other.issuer, scopes == other.scopes,
               registeredClientID == other.registeredClientID, parameters == other.parameters,
-              rotating == other.rotating, mcp == other.mcp
+              rotating == other.rotating, mcp == other.mcp, ecosystem == other.ecosystem
         else { return false }
         switch (service,other.service) {
         case (nil,nil): return true // The adapter registry is immutable for this coordinator.
@@ -153,6 +164,10 @@ struct OAuthProvider: Sendable {
         }
         try service?.validate(account)
         let result = try requested(account.scopes)
+        if let ecosystem {
+            guard account.entry == id, result == (try ecosystem.requested(account.scopes))
+            else { throw ComponentAdapterError.denied }
+        }
         guard Self.valid(result) else { throw ComponentAdapterError.denied }
         if service == nil, let route = TrustedOAuth.Service(rawValue:id) {
             // Only an isolated unit-test adapter can run without a selected
@@ -202,6 +217,10 @@ struct OAuthProvider: Sendable {
             fields += [try mcp.digest(),account.workspace.uuidString,account.installation.uuidString,
                        account.owner.uuidString,account.generation.uuidString,account.scopes.sorted().joined(separator:" ")]
         }
+        if let ecosystem {
+            fields += [try ecosystem.digest(),account.workspace.uuidString,account.installation.uuidString,
+                       account.owner.uuidString,account.generation.uuidString,account.scopes.sorted().joined(separator:" ")]
+        }
         var trusted: OAuthRegistration.Standard?
         if let service {
             let revision = prior?.standard?.revision ?? service.profile.revision
@@ -224,7 +243,7 @@ struct OAuthProvider: Sendable {
         guard let stored = secret.oauth,
               let actual = try? registration(stored.client,account:account,preserving:stored), actual == stored
         else { return false }
-        if standard?.minimumCapability == 2 {
+        if standard?.minimumCapability == 2 || ecosystem != nil {
             guard let refresh = secret.refresh, refresh != secret.access, secret.expiresAt != nil,
                   (try? HostAccount.validate(refresh,limit:32768)) != nil else { return false }
         }
@@ -239,7 +258,7 @@ struct OAuthProvider: Sendable {
 
     private func matchesSubject(_ stored: OAuthRegistration, account: HostAccount) -> Bool {
         // Pre-existing adapter accounts pin the verified subject in the vault envelope.
-        guard let subject = stored.verifiedSubject else { return service == nil && mcp == nil && id != "vercel" }
+        guard let subject = stored.verifiedSubject else { return service == nil && mcp == nil && ecosystem == nil && id != "vercel" }
         return subject.utf8.elementsEqual(account.subject.utf8)
     }
 
@@ -253,7 +272,7 @@ struct OAuthProvider: Sendable {
                check: @escaping @Sendable () async throws -> Void = {}) async throws -> (URL, OAuthRegistration) {
         try await check()
         try callback.requireProvider(self)
-        guard github == nil, (service == nil && mcp == nil) || account.subject == "oauth" else { throw ComponentAdapterError.denied }
+        guard github == nil, (service == nil && mcp == nil && ecosystem == nil) || account.subject == "oauth" else { throw ComponentAdapterError.denied }
         let remote = try permissions(account)
         let value: String
         var requestedScopes = remote
@@ -281,7 +300,7 @@ struct OAuthProvider: Sendable {
         let registration = try registration(value,account:account)
         fields["client_id"] = value
         fields["response_type"] = "code"
-        fields["scope"] = requestedScopes.sorted().joined(separator:" ")
+        fields["scope"] = requestedScopes.sorted().joined(separator:standard?.scopeSeparator ?? " ")
         fields["redirect_uri"] = callback.redirect
         fields["state"] = callback.state
         fields["code_challenge"] = Self.challenge(callback.verifier)
@@ -352,7 +371,7 @@ struct OAuthProvider: Sendable {
         switch grant {
         case let .code(code,callback):
             try callback.requireProvider(self)
-            guard registration.verifiedSubject == nil, (service == nil && mcp == nil) || account.subject == "oauth"
+            guard registration.verifiedSubject == nil, (service == nil && mcp == nil && ecosystem == nil) || account.subject == "oauth"
             else { throw ComponentAdapterError.denied }
             fields["grant_type"] = "authorization_code"
             fields["code"] = code
@@ -364,7 +383,7 @@ struct OAuthProvider: Sendable {
             fields["refresh_token"] = old
             // Entra refresh tokens can cover earlier consents. Ask only for
             // this connection's scopes and verify the returned set again.
-            if id == "outlook" || id == "onedrive" {
+            if id == "outlook" || id == "onedrive" || ecosystem?.family == .microsoft {
                 fields["scope"] = remote.sorted().joined(separator:" ")
             }
         }
@@ -375,7 +394,7 @@ struct OAuthProvider: Sendable {
             throw ComponentAdapterError.unavailable
         }
         if case .code = grant, [400,401,403].contains(reply.status),
-           id == "outlook" || id == "onedrive", let refusal = EntraRefusal.token(body) {
+           id == "outlook" || id == "onedrive" || ecosystem?.family == .microsoft, let refusal = EntraRefusal.token(body) {
             throw refusal
         }
         if [400,401].contains(reply.status), body["error"] == .string("invalid_grant") {
@@ -389,7 +408,7 @@ struct OAuthProvider: Sendable {
         }
         guard reply.status == 200 else { throw ComponentAdapterError.unavailable }
         do {
-            guard (service == nil && mcp == nil && id != "fastmail") || OAuthStandardService.isJSON(reply)
+            guard (service == nil && mcp == nil && ecosystem == nil && id != "fastmail") || OAuthStandardService.isJSON(reply)
             else { throw ComponentAdapterError.denied }
             try await check()
             return try await verified(body,grant:grant,account:account,registration:registration,
@@ -425,9 +444,9 @@ struct OAuthProvider: Sendable {
                 guard let refresh, (!rotating && service == nil) || refresh != old
                 else { throw ComponentAdapterError.denied }
             }
-            if service != nil, access == old { throw ComponentAdapterError.denied }
+            if service != nil || ecosystem != nil, access == old { throw ComponentAdapterError.denied }
         }
-        if service != nil {
+        if service != nil || ecosystem != nil {
             guard let refresh, refresh != access else { throw ComponentAdapterError.denied }
         }
         guard body["refresh_token"] == nil || refresh != nil else { throw ComponentAdapterError.denied }
@@ -460,6 +479,10 @@ struct OAuthProvider: Sendable {
 
     private func revokeGrant(access: String?, refresh: String?, registration: OAuthRegistration,
                              transport: ServiceTransport) async -> String {
+        if standard?.native == true, id == "dropbox" {
+            guard let access, (try? HostAccount.validate(access,limit:32768)) != nil else { return "unconfirmed" }
+            return await Task { await EcoN09.revoke(access,transport:transport) }.value
+        }
         guard let revoke else { return "unsupported" }
         // Even a malformed success response can contain one usable token.
         let validRefresh = refresh.flatMap { (try? HostAccount.validate($0,limit:32768)) != nil ? $0 : nil }
@@ -482,7 +505,7 @@ struct OAuthProvider: Sendable {
         guard response.status == 200 else { return false }
         // Keep the v1 status-only contract. For v2 and dedicated providers
         // never treat an HTML interstitial or error payload as acceptance.
-        guard standard?.minimumCapability == 2 || mcp != nil || id == "cloudflare" ||
+        guard standard?.minimumCapability == 2 || mcp != nil || ecosystem != nil || id == "cloudflare" ||
               ComponentOAuthService(rawValue:id) != nil else { return true }
         if id == "vercel", !usedAccess { return false }
         if response.body.isEmpty { return true }

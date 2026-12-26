@@ -63,6 +63,14 @@ extension OAuthProvider {
                   let host = URL(string:standard.issuer)?.host else { return nil }
             return .init(provider:host, domain:"standard-\(standard.semanticDigest)-\(epoch)")
         }
+        if let ecosystem {
+            // Identity hints only. Grants and client registrations remain
+            // isolated even for a verified subject reused across products.
+            switch ecosystem.family {
+            case .google: return .init(provider:"Google",domain:"google")
+            case .microsoft: return .init(provider:"Microsoft",domain:"microsoft-graph")
+            }
+        }
         if let github {
             return .init(provider:"GitHub",domain:"github-app-" + github.identityDomain)
         }
