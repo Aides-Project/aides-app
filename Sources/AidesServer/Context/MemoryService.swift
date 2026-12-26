@@ -70,7 +70,7 @@ extension ServerState {
             var record = proposal
             record.value = try AidesService.required(record.value, max: 2000)
             record.topic = try AidesService.optional(record.topic, max: 100)
-            guard Self.safeNote(record.value + " " + record.topic) else {
+            guard record.modelContentLevel != .credential, Self.safeNote(record.value + " " + record.topic) else {
                 throw Abort(.badRequest, reason: "Remove credentials before saving memory.")
             }
             if record.type == .instruction {
@@ -144,6 +144,10 @@ extension ServerState {
 }
 
 extension ContextNote {
+    var modelContentLevel: CloudBoundary.Level {
+        CloudBoundary.classify(value, field: topic, inherited: CloudBoundary.classify(topic))
+    }
+
     func availableForRead(through revision: Int) -> Bool {
         status == .confirmed && self.revision <= revision && (expires ?? .distantFuture) > .now
     }

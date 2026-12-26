@@ -39,6 +39,16 @@ import Testing
         }
     }
 
+    @Test func interpretsSameScopeMemoryLabelsBeforeAssembly() {
+        var note = ContextNote(scope: .global, topic: "passportNumber", value: "12345")
+        note.eligible = true
+        #expect(note.modelContentLevel == .sensitive)
+        note.topic = "refresh_token"
+        #expect(note.modelContentLevel == .credential)
+        note.topic = "meeting"
+        #expect(note.modelContentLevel == .ordinary)
+    }
+
     @Test func projectsNestedRecordsBeforeCapturingAnExcerpt() throws {
         let visible = CJ.object(["name": .string("Anna")])
         let restricted = CJ.object(["private": .bool(true), "value": .string("local")])

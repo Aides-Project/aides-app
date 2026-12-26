@@ -132,10 +132,16 @@ struct TurnCatalog: Sendable {
         let visible = candidates.filter {
             scope.path.contains($0.scope) && $0.status == .confirmed && ($0.expires ?? .distantFuture) > Date()
         }
-        excludedRequirements = !local && visible.contains { $0.type == .instruction && (!$0.eligible || !allowed.contains($0.id)) }
-        notes = visible.filter {
-            basis?.allows($0) != false && (local || ($0.eligible && allowed.contains($0.id)))
-        }.sorted { $0.updated > $1.updated }
+        let permitted = visible.filter { note in
+            guard basis?.allows(note) != false,
+                  local || (note.eligible && allowed.contains(note.id)) else { return false }
+            let level = note.modelContentLevel
+            return level != .credential && (local || level == .ordinary)
+        }
+        excludedRequirements = !local && visible.contains { note in
+            note.type == .instruction && !permitted.contains { $0.id == note.id }
+        }
+        notes = permitted.sorted { $0.updated > $1.updated }
     }
 
     func resource(_ id: UUID, version: Int) throws -> Resource {
@@ -154,7 +160,7 @@ struct TurnCatalog: Sendable {
 
     func options() -> [TurnOption] {
         var options = notes.map { TurnOption($0.id, $0.type == .instruction ? .instruction : .memory,
-            $0.topic, "", eligible: $0.eligible) }
+            $0.topic, "", eligible: $0.eligible && $0.modelContentLevel == .ordinary) }
         for item in skills {
             options.append(TurnOption(item.binding.id, .skill, item.entry.name,
                 item.entry.description ?? "", eligible: item.binding.eligible))
