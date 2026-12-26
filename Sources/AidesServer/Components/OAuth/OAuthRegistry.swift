@@ -67,7 +67,10 @@ extension OAuthProvider {
 
     func requireCurrent(for account: HostAccount, in state: ServerState) throws {
         try account.validateOwner(in:state)
-        if isMastodon { try GroupMastodonOAuth.requireCurrent(self,account:account,in:state) }
+        if isMastodon {
+            do { try GroupMastodonOAuth.requireCurrent(self,account:account,in:state) }
+            catch is GroupMastodonOAuth.Failure { throw ComponentAdapterError.denied }
+        }
         if let review = ecosystem { try review.requireCurrent(self,account:account,in:state) }
         if let mcp { try mcp.requireCurrent(self,account:account,in:state) }
         if id == "cloudflare" || ComponentOAuthService(rawValue:id) != nil {
