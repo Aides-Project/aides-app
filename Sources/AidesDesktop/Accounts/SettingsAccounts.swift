@@ -32,6 +32,7 @@ struct AccountsPane: View {
     let location: AccountLocation?
     let navigate: (AccountLocation?) -> Void
     @FocusedValue(\.manageComponents) private var components
+    @Environment(\.scenePhase) private var phase
     @ViewState private var client: ComponentClient
     @ViewState private var snapshot: AccountsSnapshot?
     @ViewState private var filter = AccountsSnapshot.Filter.all
@@ -47,6 +48,7 @@ struct AccountsPane: View {
     @ViewState private var loading = false
     @ViewState private var editingMetadata = false
     @ViewState private var refresh = UUID()
+    @ViewState private var pendingRead = false
 
     init(workspace: Workspace, workspaceID: UUID, client: ComponentClient? = nil, location: AccountLocation?,
          navigate: @escaping (AccountLocation?) -> Void) {
@@ -93,15 +95,15 @@ struct AccountsPane: View {
         .formStyle(.grouped)
         .componentArtwork(client: client)
         .buttonStyle(.desktopFlat)
-        .disabled(client.busy || loading)
+        .disabled(client.busy || (loading && !editingMetadata))
         .task(id: refresh) { await load() }
-        .onChange(of: workspace.state.revision) {
-            if !editingMetadata && !client.busy && accountEditor == nil && retirement == nil && recovery == nil { reload() }
-        }
+        .onChange(of: workspace.state.revision) { reload() }
+        .onChange(of: workspace.files.board.accessSequence) { reload() }
+        .onChange(of: phase) { if phase == .active { reload() } }
         .onChange(of: client.busy) {
-            // Nested editors can replace the catalog before their sheet dismisses.
-            if !editingMetadata, !client.busy, let snapshot, snapshot.directory.revision != client.revision,
-               accountEditor == nil, retirement == nil, recovery == nil { reload() }
+            // A failed write can leave the catalog revision unchanged. The
+            // invalidation that arrived during that write still needs a read.
+            if !client.busy, pendingRead || snapshot?.directory.revision != client.revision { reload() }
         }
         .onDisappear { client.invalidate() }
         .sheet(item: $accountEditor, onDismiss: reload) { target in
@@ -139,8 +141,8 @@ struct AccountsPane: View {
                 AccountDetails(workspace: workspace, client: client, directory: value.directory, account: account,
                                highlighted: highlighted, pause: confirmPause, recover: { recovery = $0 },
                                retire: { retirement = $0 }, reload: reload) { active in
-                    // Refresh after closing. A remote edit must not unmount an open
-                    // draft. The host still checks the original revision at save.
+                    // Keep the same sheet identity as incoming metadata merges.
+                    // Closing always reconciles the final host state.
                     editingMetadata = active
                     if !active { reload() }
                 }
@@ -221,16 +223,33 @@ struct AccountsPane: View {
         }
     }
 
-    private func reload() { refresh = UUID() }
+    private var readBlocked: Bool {
+        // Sign-in and destructive reviews own their own frozen revision until
+        // dismissal. Only the field editor can merge a new account snapshot.
+        client.busy || accountEditor != nil || retirement != nil || recovery != nil
+    }
+
+    private func reload() {
+        pendingRead = true
+        if !readBlocked { refresh = UUID() }
+    }
 
     private func load() async {
-        guard !client.busy else { return }
+        guard !Task.isCancelled else { return }
+        guard !readBlocked else { pendingRead = true; return }
+        pendingRead = false
         let ticket = refresh
         loading = true
         defer { if ticket == refresh { loading = false } }
         do {
-            let current = try await client.loadAccounts(workspace: workspaceID)
+            let current = try await client.loadSettingsAccounts(workspace: workspaceID,
+                minimumRevision: snapshot?.directory.revision)
             guard ticket == refresh, !Task.isCancelled else { return }
+            guard !readBlocked else { pendingRead = true; return }
+            if let location, current.account(at: location) == nil {
+                editingMetadata = false
+                pause = nil
+            }
             snapshot = current
             error = nil
             do {
@@ -246,11 +265,39 @@ struct AccountsPane: View {
             }
         } catch {
             guard ticket == refresh, !Task.isCancelled else { return }
+            guard !readBlocked else { pendingRead = true; return }
             snapshot = nil
+            receipts = []
+            latest = nil
+            pause = nil
+            editingMetadata = false
             self.error = error is ComponentClient.DirectoryError
                 ? L10n.text("Update the App Server to manage workspace accounts.")
                 : (PageReadBatch.connectionMessage(for: error) ??
                    L10n.text("Could not check account access. Reload to confirm the workspace and permissions."))
         }
+    }
+}
+
+extension ComponentClient {
+    /// The revision, catalog and directory are separate reads. A peer can
+    /// commit in between. Retry only that read race, never a mutation.
+    func loadSettingsAccounts(workspace: UUID, minimumRevision: Int?) async throws -> AccountsSnapshot {
+        let result: AccountsSnapshot
+        do {
+            result = try await loadAccounts(workspace: workspace)
+        } catch ServerError.invalidResponse, ServerError.response(409, _) {
+            try Task.checkCancellation()
+            guard !busy, let revision, UUID(uuidString: catalog?.text("workspaceID") ?? "") == workspace else {
+                throw ServerError.invalidResponse
+            }
+            let stamp = try await request("revision")
+            guard let next = stamp["revision"]?.intValue, next > revision else {
+                throw ServerError.invalidResponse
+            }
+            result = try await loadAccounts(workspace: workspace)
+        }
+        if let minimumRevision, result.directory.revision < minimumRevision { throw ServerError.invalidResponse }
+        return result
     }
 }

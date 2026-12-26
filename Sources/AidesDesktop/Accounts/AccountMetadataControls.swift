@@ -46,6 +46,7 @@ struct AccountMetadataControls: View {
     let completion: () -> Void
     var editingChanged: (Bool) -> Void = { _ in }
     @ViewState private var edit: AccountMetadataDraft?
+    @ViewState private var synced: AccountMetadataDraft?
     @ViewState private var permission = ""
 
     private var eligible: Bool {
@@ -92,6 +93,7 @@ struct AccountMetadataControls: View {
             }
             Button(L10n.text("Edit account details…")) {
                 guard let id = workspace.currentWorkspaceID else { return }
+                synced = nil
                 edit = AccountMetadataDraft(account, workspace: id, revision: revision)
             }
             .accessibilityIdentifier("account-edit-metadata")
@@ -102,10 +104,15 @@ struct AccountMetadataControls: View {
             Task { await checkPermission() }
         }
         .onChange(of: edit != nil) { editingChanged(edit != nil) }
+        .onChange(of: revision) {
+            guard let edit, edit.scope.workspace == workspace.currentWorkspaceID,
+                  edit.id == account.id else { return }
+            synced = AccountMetadataDraft(account, workspace: edit.scope.workspace, revision: revision)
+        }
         .sheet(item: $edit) { initial in
             AccountMetadataEditor(client: client, initial: initial, currentWorkspace: {
                 workspace.isConnected ? workspace.currentWorkspaceID : nil
-            }, completion: completion)
+            }, synced: $synced, completion: completion)
         }
     }
 
@@ -118,40 +125,41 @@ struct AccountMetadataControls: View {
 struct AccountMetadataEditor: View {
     let currentWorkspace: () -> UUID?
     let client: ComponentClient
-    let initial: AccountMetadataDraft
+    @Binding var synced: AccountMetadataDraft?
     let completion: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @ViewState private var draft: AccountMetadataDraft
+    @ViewState private var fields: AccountMetadataFields
+    private var draft: AccountMetadataDraft { fields.draft }
     @ViewState private var discard = false
     @ViewState private var saving = false
     @ViewState private var failed = false
 
     init(client: ComponentClient, initial: AccountMetadataDraft, currentWorkspace: @escaping () -> UUID?,
-         completion: @escaping () -> Void) {
+         synced: Binding<AccountMetadataDraft?> = .constant(nil), completion: @escaping () -> Void) {
         self.currentWorkspace = currentWorkspace
         self.client = client
-        self.initial = initial
+        self._synced = synced
         self.completion = completion
-        _draft = ViewState(initialValue: initial)
+        _fields = ViewState(initialValue: AccountMetadataFields(initial))
     }
 
-    private var dirty: Bool { draft != initial }
+    private var dirty: Bool { draft != fields.base }
     private var current: Bool {
-        currentWorkspace() == initial.scope.workspace && client.revision == initial.scope.revision
+        currentWorkspace() == fields.base.scope.workspace && client.revision == fields.base.scope.revision
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L10n.text("Edit account details")).desktopUIFont(.body, weight: .semibold)
             Form {
-                TextField(L10n.text("Display name"), text: $draft.name)
+                TextField(L10n.text("Display name"), text: $fields.name.value)
                     .desktopInput(.name, label: L10n.text("Display name"))
                     .accessibilityIdentifier("account-display-name")
                 if AccountDisplayName.validated(draft.name) == nil {
                     Text(L10n.text("Use a single line with 1 to 120 characters.")).desktopUIFont(.callout)
                         .foregroundStyle(DesktopWarning())
                 }
-                Picker(L10n.text("Purpose"), selection: $draft.category) {
+                Picker(L10n.text("Purpose"), selection: $fields.category.value) {
                     Text(L10n.text("Uncategorized")).tag(AccountCategory?.none)
                     ForEach(AccountCategory.allCases, id: \.self) { value in
                         Text(verbatim: value.localizedTitle).tag(Optional(value))
@@ -159,19 +167,26 @@ struct AccountMetadataEditor: View {
                 }.desktopSelectionControl().accessibilityIdentifier("account-purpose")
                 if let day = draft.expectedExpiry.flatMap(AccountExpiryDay.init) {
                     DatePicker(L10n.text("Estimated expiry"), selection: Binding(
-                        get: { day.pickerDate }, set: { draft.expectedExpiry = AccountExpiryDay.day($0, in: .gmt) }),
+                        get: { day.pickerDate }, set: { fields.expiry.value = AccountExpiryDay.day($0, in: .gmt) }),
                         displayedComponents: [.date])
                         .environment(\.timeZone, .gmt)
                         .environment(\.calendar, Calendar(identifier: .gregorian))
                         .desktopSelectionControl().accessibilityIdentifier("account-expiry")
-                    Button(L10n.text("Clear estimated date")) { draft.expectedExpiry = nil }
-                    Toggle(L10n.text("Remind me 7 days in advance"), isOn: $draft.reminderEnabled)
+                    Button(L10n.text("Clear estimated date")) { fields.expiry.value = nil }
+                    Toggle(L10n.text("Remind me 7 days in advance"), isOn: $fields.reminder.value)
                         .toggleStyle(.switch).accessibilityIdentifier("account-reminder")
                 } else {
                     Button(L10n.text("Set estimated expiry…")) {
-                        draft.expectedExpiry = AccountExpiryDay.day(.now, in: .current)
+                        fields.expiry.value = AccountExpiryDay.day(.now, in: .current)
                     }
                 }
+                SettingsConflictNotice(field: $fields.name, label: L10n.text("Display name"),
+                                       summary: fields.name.latest)
+                SettingsConflictNotice(field: $fields.category, label: L10n.text("Purpose"),
+                                       summary: fields.category.latest?.localizedTitle ?? L10n.text("Uncategorized"))
+                SettingsConflictNotice(field: $fields.expiry, label: L10n.text("Estimated expiry"),
+                                       summary: fields.expiry.latest ?? L10n.text("None"))
+                SettingsConflictNotice(field: $fields.reminder, label: L10n.text("Remind me 7 days in advance"))
                 Text(L10n.text("The date is for reminders only. It won’t change your credentials or disconnect this account."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
             }.formStyle(.grouped).disabled(saving)
@@ -185,10 +200,16 @@ struct AccountMetadataEditor: View {
                 Spacer()
                 Button(L10n.text("Save")) { save() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!dirty || !draft.valid || !current || client.busy || saving || failed)
+                    .disabled(!dirty || !draft.valid || fields.conflict || !current || client.busy || saving)
             }
         }
         .padding(20).frame(minWidth: 370, idealWidth: 480, minHeight: 410, idealHeight: 540)
+        .onChange(of: synced, initial: true) {
+            if let synced {
+                fields.receive(synced)
+                if current { failed = false }
+            }
+        }
         .interactiveDismissDisabled(dirty || saving)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $discard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}
@@ -202,17 +223,19 @@ struct AccountMetadataEditor: View {
     }
 
     private func save() {
-        guard !saving, current, dirty, draft.valid else { return }
+        guard !saving, current, dirty, draft.valid, !fields.conflict, !client.busy else { return }
+        let submitted = draft
         saving = true
         Task {
             do {
-                try await draft.save(client)
+                try await submitted.save(client)
                 dismiss()
                 completion()
                 NotificationCenter.default.post(name: RecordNotifications.enabled, object: nil)
             } catch {
                 saving = false
                 failed = true
+                completion()
             }
         }
     }
