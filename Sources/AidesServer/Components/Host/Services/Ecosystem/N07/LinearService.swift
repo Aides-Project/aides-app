@@ -1,7 +1,15 @@
 import AidesCore
 import Foundation
 
-enum EcoN07: ServiceAdapter {
+enum EcoN07: MCPAuthorizationSource {
+    static var reviewedMCP: [MCPAuthorization] {
+        guard let review = LinearMCP.reviewed,
+              review.oauth.id == "linearagent", review.oauth.scopes == ["read":"read"],
+              review.oauth.resource == "https://mcp.linear.app/mcp/readonly",
+              review.pin.wholeMatch(of: /[a-f0-9]{64}/) != nil else { return [] }
+        return [review.oauth]
+    }
+
     static func route(_ op: String, _ fields: Set<String>, action: String = "read",
                       scope: String? = nil) -> ServiceRoute {
         var scopes: Set<String> = ["read"]
@@ -30,6 +38,9 @@ enum EcoN07: ServiceAdapter {
         let principal = try session.principal()
         let route = session.route
         guard principal.entry == route.profile, principal.declaration == route.profile,
+              principal.origin == route.origin, !principal.expired,
+              session.request.binding.entry == route.profile,
+              session.request.caller != "agent" || session.request.localModel == true,
               principal.method == "oauth", principal.scopes.isSuperset(of:route.scopes),
               let selector = session.request.selector else { throw ComponentAdapterError.denied }
         if route.profile == "linearagent" { return try await LinearMCP.search(session, team:selector) }
