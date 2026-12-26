@@ -1,0 +1,16 @@
+{
+  "Retry 3D preview": "重试三维预览",
+  "Interactive 3D scene": "交互式三维场景",
+  "Drag to rotate or use the camera controls.": "拖动以旋转场景，或使用镜头控制按钮。",
+  "Rotate camera left": "向左旋转镜头",
+  "Rotate camera right": "向右旋转镜头",
+  "Raise camera": "升高镜头",
+  "Lower camera": "降低镜头",
+  "Move camera away": "拉远镜头",
+  "Move camera closer": "拉近镜头",
+  "Reset camera and scene time": "重置镜头和场景时间",
+  "The scene contains unsupported graphics. The summary is still available.": "场景包含不支持的图形，仍可阅读摘要。",
+  "The 3D renderer is missing or could not be verified.": "三维渲染器缺失或无法通过验证。",
+  "Close another 3D preview to view this scene.": "请关闭一个其他三维预览后再查看此场景。",
+  "WebGL 2 is unavailable or the renderer stopped. The summary is still available.": "WebGL 2 不可用或渲染器已停止，仍可阅读摘要。"
+}
