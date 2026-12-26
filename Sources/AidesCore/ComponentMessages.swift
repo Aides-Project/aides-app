@@ -133,10 +133,10 @@ package struct ComponentMessages: Sendable {
             return ["status":["ok","empty","partial","restricted","rateLimited","unavailable","verified",
                               "pending","unknown","offline","unsupported"], "kind":["file","folder","error"]]
         }
-        guard profile == "googledrive" || profile == "onedrive" else { return [:] }
+        guard ["googledrive","onedrive","dropbox"].contains(profile) else { return [:] }
         return ["status":["ok","empty","partial","restricted","rateLimited","unavailable","verified","pending","unknown"],
                 "kind":["external","managed","staged","directory"], "downloadable":["true","false"],
-                "type":profile == "onedrive" ? ["file","folder","version"] : ["file","folder"]]
+                "type":profile != "googledrive" ? ["file","folder","version"] : ["file","folder"]]
     }
 
     package func validate(pages: [ComponentJSON], manifest: ComponentJSON? = nil,

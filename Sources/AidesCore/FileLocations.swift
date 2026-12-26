@@ -3,7 +3,7 @@ import Foundation
 /// The trusted native picker speaks this protocol. No paths, provider
 /// selectors, credentials, bookmarks or source operations cross this boundary.
 package enum FileLocationProvider: String, Codable, Sendable, CaseIterable {
-    case host, apple, onedrive, webdav, googledrive
+    case host, apple, onedrive, webdav, googledrive, dropbox
 }
 
 package enum FileLocationAction: String, Codable, Sendable, CaseIterable {

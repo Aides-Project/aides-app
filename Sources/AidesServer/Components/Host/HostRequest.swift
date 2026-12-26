@@ -92,6 +92,23 @@ extension ComponentInvocation {
         var pins = [workspace.uuidString, generation.uuidString, package.manifest.version, package.digest ?? "",
                     state.devices?.host?.uuidString ?? "", device.uuidString, source.name, areaEpoch?.uuidString ?? "",
                     try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(binding), try state.agentGrant(binding,settings)]
+        if binding.entry == "dropbox", execution["capability"] == .string("file") {
+            guard case .page(let page) = source, page.kind == .view, !binding.eligible,
+                  let selector, settings["resources"] == .array([.string(selector)]),
+                  let connection = settings["connection"]?.uuid, let row = state.components.connections[connection],
+                  let browse = definition["operations"]?.list.first(where:{ $0["id"] == .string("browse") }),
+                  settings["operations"]?.strings.contains("browse") == true,
+                  let grant = try purposeGrant(browse,in:state,selector:selector), grant.allowed.contains(.display),
+                  let action = execution["action"]?.stringValue, ["list","read"].contains(action)
+            else { throw ComponentAdapterError.denied }
+            try state.checkConnection(row,id:connection,operation:browse,definition:definition)
+            let account = try HostAccount.decode(row)
+            guard account.installation.uuidString == binding.component, account.entry == binding.entry,
+                  EcoN09.content.isSubset(of:account.scopes), action == "list" || EcoN09.write.isSubset(of:account.scopes)
+            else { throw ComponentAdapterError.denied }
+            _ = try DropboxRoot(selector,subject:account.subject)
+            pins += grant.sources.sorted()
+        }
         if let authority = try purposeGrant(op, in: state, selector: selector) {
             // Exclude the rolling retention deadline from the approval digest.
             // Lease expiry is checked separately against the original request.
@@ -228,7 +245,7 @@ extension ComponentInvocation {
                              check:@escaping @Sendable () async throws -> Void) throws -> HostRequest {
         guard case .page(let page) = source, page.kind == .view, let execution = op["execution"],
               execution["adapter"] == .string("host"), execution["capability"] == .string("service"),
-              ["onedrive", "webdav", "googledrive"].contains(execution["profile"]?["id"]?.stringValue),
+              ["onedrive", "webdav", "googledrive", "dropbox"].contains(execution["profile"]?["id"]?.stringValue),
               try resolve(state,name:op.field("id")) == op else { throw ComponentAdapterError.denied }
         return try hostRequest(op,state:state,grant:hostGrant(op,in:state),reviewing:true,additionalCheck:check)
     }

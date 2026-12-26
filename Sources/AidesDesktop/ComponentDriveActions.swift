@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import SwiftUI
 
 /// A snapshot for rendering. Invocation takes a fresh one from the live
 /// connector. Service capabilities never grant access to files on the Mac.
@@ -25,7 +26,7 @@ struct ComponentDriveActions {
         }
         let reads = actions("source")
         source = reads.contains("read") && reads.isSubset(of:["list","read"]) &&
-            permitted.isSuperset(of:["read","upload"])
+            permitted.contains("read") && (permitted.contains("upload") || (profile == .dropbox && permitted.contains("replace")))
         output = actions("output") == ["create"] && !permitted.isDisjoint(with:["download","export"])
     }
 
@@ -55,7 +56,7 @@ struct ComponentDriveActions {
     }
 
     private func canUpload(_ browse: ComponentJSON?) -> Bool {
-        source && (profile == .onedrive || browse?.flag("canAdd") == true)
+        source && (profile == .onedrive || profile == .dropbox || browse?.flag("canAdd") == true)
     }
 
     /// Only request a local listing after the matching remote browse has
@@ -84,6 +85,12 @@ struct ComponentDriveActions {
     func shows(_ node: ComponentJSON, page: ComponentPage, row: ComponentJSON,
                data: [String:ComponentJSON], fields: ComponentJSON) -> Bool {
         let browse = data["browse"]
+        if profile == .dropbox {
+            if node.fieldID == "replaceversion" { return false } // Shown with the selected destination.
+            if ["replacing","replaceid"].contains(node.fieldID) || node.text("visibleWhen") == "replacing" && node.text("type") == "group" {
+                return permitted.contains("replace") && canUpload(browse) && current(browse,fields:fields)
+            }
+        }
         if node.fieldID == "uploads" || node.text("source") == "list" ||
             node.text("text") == "@l10n:send.help" ||
             (node.text("type") == "row" && node.items("children").contains(where:{ $0.text("source") == "list" })) {
@@ -117,6 +124,12 @@ struct ComponentDriveActions {
         } else if name != action.fieldID { return false }
         switch name {
         case "mkdir": return row == .null && !browse.text("version").isEmpty
+        case "replace":
+            guard profile == .dropbox, canUpload(browse), row.text("handle").utf8.count == 64,
+                  let target = replacementTargets(browse,fields:fields).first(where:{
+                      $0.id == fields.text("replaceid") && $0.version == fields.text("replaceversion")
+                  }) else { return false }
+            return target.name.utf8.elementsEqual(row.text("name").utf8)
         case "read","upload":
             return canUpload(browse) && row.text("handle").utf8.count == 64 && !row.text("name").isEmpty
         default: break
@@ -140,6 +153,34 @@ struct ComponentDriveActions {
         }
     }
 
+    /// The review identifies a specific version in this page. A pasted
+    /// object ID, previous search result or same name alone cannot select it.
+    func replacementTargets(_ browse: ComponentJSON?, fields: ComponentJSON) -> [DriveReplacementPicker.Target] {
+        guard profile == .dropbox, permitted.contains("replace"), canUpload(browse), fields.flag("replacing"),
+              let browse, current(browse,fields:fields) else { return [] }
+        let folder = browse.text("folder")
+        var items = [DriveReplacementPicker.Target](), seen = Set<String>()
+        for row in browse.items("items") where row.text("type") == "file" && row.flag("downloadable") {
+            let id = row.fieldID, version = row.text("version"), name = row.text("title")
+            guard id.wholeMatch(of:/id:[A-Za-z0-9_-]{1,128}/) != nil, version.wholeMatch(of:/[a-f0-9]{64}/) != nil,
+                  row.text("path") == (folder.isEmpty ? id : folder + "/" + id), seen.insert(id).inserted,
+                  !name.isEmpty, !name.contains("/"), !name.contains("\\"),
+                  name.rangeOfCharacter(from:.controlCharacters) == nil,
+                  !name.unicodeScalars.contains(where:{ $0.properties.isBidiControl }) else { return [] }
+            items.append(.init(id:id,name:name,version:version))
+        }
+        return items
+    }
+
+    @MainActor func replacementPicker(for node: ComponentJSON, page: ComponentPage,
+                                      data: [String:ComponentJSON], state: Binding<ComponentJSON>) -> DriveReplacementPicker? {
+        guard profile == .dropbox, node.text("type") == "input", node.fieldID == "replaceid",
+              page.action("replace")?["input"]?["id"] == .string("$state.replaceid"),
+              page.action("replace")?["input"]?["version"] == .string("$state.replaceversion")
+        else { return nil }
+        return DriveReplacementPicker(targets:replacementTargets(data["browse"],fields:state.wrappedValue),state:state)
+    }
+
     /// Revalidate resolved values, including row identity and the consumed
     /// review. Never turn a service-supplied title into another expression.
     func request(_ action: ComponentJSON, row: ComponentJSON, data: [String:ComponentJSON],
@@ -150,7 +191,7 @@ struct ComponentDriveActions {
         let invalid = ComponentPage.Invalid.missingValue
         guard allows(action,row:row,data:data,fields:form.fields), let browse = data["browse"] else { throw invalid }
         let name = action.text("operation")
-        if name == "read" || name == "upload" {
+        if name == "read" || name == "upload" || name == "replace" {
             guard data["list"]?.items("items").contains(row) == true, input["handle"] == row["handle"] else { throw invalid }
             if name == "read" {
                 guard input == .object(["handle":.string(row.text("handle"))]) else { throw invalid }
@@ -172,7 +213,11 @@ struct ComponentDriveActions {
             return input
         }
         guard input["folder"] == browse["folder"] else { throw invalid }
-        if name == "mkdir" || name == "upload" {
+        if name == "mkdir" || name == "upload" || name == "replace" {
+            if name == "replace" {
+                guard input["id"] == form.fields["replaceid"], input["version"] == form.fields["replaceversion"],
+                      input["name"]?.stringValue?.utf8.elementsEqual(row.text("name").utf8) == true else { throw invalid }
+            }
             guard input["folderVersion"] == browse["version"] else { throw invalid }
             return input
         }

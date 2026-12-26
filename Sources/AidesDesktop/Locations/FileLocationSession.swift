@@ -63,7 +63,7 @@ final class FileLocationSession {
     /// The source's specialized page handles exports. Navigation hands it
     /// neither the selected ticket nor content from this session.
     var sourceView: String? {
-        guard current, let location, [.onedrive,.webdav,.googledrive].contains(location.provider),
+        guard current, let location, [.onedrive,.webdav,.googledrive,.dropbox].contains(location.provider),
               let page = try? scope.reviewPage(location.id.page,location:location,client:client) else { return nil }
         return page.fieldID
     }

@@ -109,7 +109,11 @@ extension ServerState {
                   let row = components.connections[key], let account = try? HostAccount.decode(row),
                   account.id == key, account.workspace == workspace, account.installation == package.installation,
                   account.entry == binding.entry, let provider = FileLocationProvider(rawValue: account.declaration),
-                  [.onedrive,.webdav,.googledrive].contains(provider) else { continue }
+                  [.onedrive,.webdav,.googledrive,.dropbox].contains(provider) else { continue }
+            if provider == .dropbox {
+                guard binding.entry == "dropbox", !binding.eligible,
+                      (try? DropboxRoot(resource,subject:account.subject)) != nil else { continue }
+            }
             if provider == .onedrive {
                 let parts = resource.components(separatedBy:"/")
                 guard parts.count == 2, parts.allSatisfy(OneDrive.validID), parts[1].lowercased() != "root" else { continue }
@@ -131,7 +135,7 @@ extension ServerState {
             if provider == .webdav, let endpoint = account.endpoint, let url = URL(string:endpoint),
                !url.lastPathComponent.isEmpty && url.lastPathComponent != "/" {
                 root = LocationScope.label(url.lastPathComponent, fallback:"•••") + " · " + shortID
-            } else if provider == .onedrive || provider == .googledrive, let folder = resource.split(separator:"/").last {
+            } else if [.onedrive,.googledrive,.dropbox].contains(provider), let folder = resource.split(separator:"/").last {
                 root = "…" + String(folder.suffix(6)) + " · " + shortID
             } else { root = shortID }
             if let location = try? scope.resolve(provider, root: root, resource: resource, account: account, status:status) {
@@ -247,7 +251,7 @@ private struct LocationScope {
         case .apple:
             guard capability == "apple", profile == "apple.files" else { return nil }
             return FileLocationAction(rawValue:name)
-        case .onedrive, .webdav, .googledrive:
+        case .onedrive, .webdav, .googledrive, .dropbox:
             guard let account, capability == "service", profile == provider.rawValue,
                   op["connection"] == .string(account.declaration),
                   let route = ServiceHost.adapters.lazy.flatMap({ $0.routes }).first(where:{

@@ -52,7 +52,7 @@ struct ResolvedLocationItem: Equatable, Sendable {
             }
             kind = type
             status = nil
-        case .onedrive, .googledrive, .apple:
+        case .onedrive, .googledrive, .apple, .dropbox:
             let token = try row.field("id")
             guard Self.leaf(token), let stamp = row["version"]?.stringValue, !stamp.isEmpty, stamp.utf8.count <= 1024,
                   ["folder","file","package"].contains(type), row["shortcut"] == nil,
@@ -69,7 +69,19 @@ struct ResolvedLocationItem: Equatable, Sendable {
                 let limit = min(FilePreviewSupport.maximumBytes(for:name) ?? -1, OneDrive.byteLimit)
                 if size == nil || (size ?? 0) > limit { actions.remove(.preview) }
             }
-            if provider == .googledrive {
+            if provider == .dropbox {
+                let parents = folder.isEmpty ? [] : folder.components(separatedBy:"/")
+                guard parents.count <= 5, parents.allSatisfy(DropboxRoot.validID),
+                      Set(parents).count == parents.count, !parents.contains(token),
+                      DropboxRoot.validID(token), stamp.wholeMatch(of:/[a-f0-9]{64}/) != nil,
+                      row["path"] == .string((parents + [token]).joined(separator:"/")),
+                      row["title"] == .string(name), row["type"] == .string(type)
+                else { throw ComponentAdapterError.invalid }
+                if type == "folder" && parents.count == 5 {
+                    actions.subtract([.browse, .create, .mkdir])
+                }
+            }
+            if provider == .googledrive || provider == .dropbox {
                 guard type != "package" else { throw ComponentAdapterError.invalid }
                 if row["downloadable"] == .bool(true), let size {
                     if size > FileCopyPlan.maximumBytes { actions.remove(.read) }

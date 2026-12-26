@@ -154,6 +154,9 @@ extension ActivationSource {
                 return parts.first == account.subject && parts.count == (page ? 3 : 4) &&
                     parts[1] == (page ? "page" : "source") && parts.dropFirst(2).allSatisfy(NotionAPI.valid)
             }) else { return "resource" }
+        case "dropbox":
+            guard resources.count == 1, let resource = resources.first,
+                  (try? DropboxRoot(resource,subject:account.subject)) != nil else { return "resource" }
         case "onedrive":
             guard resources.allSatisfy({ raw in
                 let parts = raw.components(separatedBy:"/")

@@ -8,6 +8,9 @@ protocol FileCopyService: ServiceAdapter {
                          authorize: @Sendable (CJ) async throws -> ServiceSession) async throws -> FileCopyResult
 }
 
+// Dropbox opts in only through its separate, create-only transfer path.
+extension EcoN09: FileCopyService {}
+
 enum FileCopyOperation: Sendable {
     case inspect(name: String)
     case read
