@@ -38,6 +38,7 @@ private struct OnePhotoPicker: View {
         Button { choice = nil; presented = true } label: {
             Label(L10n.lookup("Select one photo"), systemImage: "photo")
         }
+        .buttonStyle(.desktopFlat)
         .photosPicker(isPresented: $presented, selection: $choice, matching: .images,
                       preferredItemEncoding: .compatible)
         .onChange(of: presented) { _, visible in

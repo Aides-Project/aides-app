@@ -119,6 +119,7 @@ private struct HealthReviewSheet: View {
         .padding(20)
         .frame(minWidth: 420, idealWidth: 720, minHeight: 400, idealHeight: 650)
         .background(palette.surface.color)
+        .buttonStyle(.desktopFlat)
         .onAppear {
             if !choices.contains(where: { $0.metric == "sleep" }) { filter.metric = choices.first?.metric ?? "sleep" }
         }
