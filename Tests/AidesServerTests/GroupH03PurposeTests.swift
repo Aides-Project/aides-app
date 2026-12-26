@@ -67,3 +67,38 @@ struct GroupH03PurposeTests {
         }
     }
 }
+
+extension GroupH03PurposeTests {
+    @Test func checkOnlySelectedRecipientsWithoutDroppingAReviewerOrStorage() throws {
+        let models: Set<DataPurpose> = [.display, .localModel, .cloudModel]
+        let all = Set(DataPurpose.allCases)
+        func grant(_ selected: Set<DataPurpose>) -> DataPurposeGrant {
+            DataPurposeGrant(source: "articles", expiresAt: .distantFuture, platform: all, user: all,
+                             resource: all, selection: selected, sensitivity: all)
+        }
+        var route = ServiceRoute(profile: "wikipedia", operation: "find", action: "read",
+            origin: "", endpoint: .anonymous, methods: [], scopes: [], callers: ["view", "agent"],
+            inputs: ["resource"], uses: models)
+        let local = grant([.display, .localModel])
+        let cloud = grant([.display, .cloudModel])
+        let reviewed = grant(models)
+        try route.requireSelectedPurposes(local, caller: "agent", localModel: true)
+        try route.requireSelectedPurposes(cloud, caller: "agent", localModel: false)
+        try route.requireSelectedPurposes(reviewed, caller: "agent", localModel: false)
+        try route.requireSelectedPurposes(grant([.display]), caller: "view", localModel: nil)
+        #expect(throws: ComponentAdapterError.denied) {
+            try route.requireSelectedPurposes(local, caller: "agent", localModel: false)
+        }
+        #expect(throws: ComponentAdapterError.denied) {
+            try route.requireSelectedPurposes(cloud, caller: "view", localModel: nil)
+        }
+        route.uses.remove(.localModel)
+        #expect(throws: ComponentAdapterError.denied) {
+            try route.requireSelectedPurposes(reviewed, caller: "agent", localModel: false)
+        }
+        route.uses.insert(.storage)
+        #expect(throws: ComponentAdapterError.denied) {
+            try route.requireSelectedPurposes(cloud, caller: "agent", localModel: false)
+        }
+    }
+}
