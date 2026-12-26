@@ -630,6 +630,16 @@ struct ComponentPanel: View {
                         .disabled(!online || busy || waiting != nil || uncertain)
                 }
                 let shown = displayData
+                if !isWidget, online, let serviceDraft,
+                   serviceDraft.current(client,binding:binding,page:page,online:online),
+                   binding.text("entry") == "trello" {
+                    let current = form
+                    ProjectTrelloBoard(client:client,binding:binding,page:page,form:current,
+                                       working:busy || waiting != nil || work != nil,
+                                       perform:{ performProjectAction($0,row:$1,from:current) },
+                                       reload:{ perform("cards",row:.null) })
+                        .disabled(busy || waiting != nil || uncertain)
+                }
                 let credit = OpenMeteoAttribution(client: client, binding: binding, page: page, data: shown)
                 if let metPreview, form.actionID == "object", let result = form.result,
                    metPreview.detail == MetPreviewDetail(result), metPreview.active() {
@@ -1595,12 +1605,31 @@ struct ComponentPanel: View {
         appleWrite = AppleWriteReceipt(form,operation:operation,confirmed:true)
     }
 
+    /// Native project controls supply a typed selection. Pin the displayed
+    /// result through launch and reuse the standard approval and pickup path.
+    private func performProjectAction(_ id: String, row: ComponentJSON, from previous: ComponentActionForm) {
+        guard !uncertain, !busy, waiting == nil, online, let page, let lease = serviceDraft,
+              let action = page.action(id), let selected = ProjectNativeAction.selected(action,row:row,fields:previous.fields),
+              ProjectNativeAction.reserved(profile:binding.text("entry"),operation:id) ||
+                (binding.text("entry") == "trello" && ["sections","detail"].contains(id)) else { return }
+        launch {
+            guard lease.current(client,binding:binding,page:page,online:online),
+                  client.projectGrant(action,binding:binding,resource:row.text("resource")),
+                  previous.actionID == form.actionID, previous.fields == form.fields,
+                  previous.submittedRow == form.submittedRow, previous.result == form.result else { return }
+            await apply { try await invoke(selected,row:row,readOnly:false) }
+        }
+    }
+
     private func perform(_ id: String, row: ComponentJSON) {
         guard !uncertain, !busy, waiting == nil, row != .null || completedAppleWrite != id,
               let action = page?.action(id),
               client.cloudflareOperations(binding)?.contains(action.text("operation")) != false,
               client.vercelOperations(binding)?.contains(action.text("operation")) != false,
               (inbox ?? standaloneWriter)?.operations.contains(action.text("operation")) != false else { return }
+        if let operation = client.nativeHostOperation(action,page:binding),
+           let profile = operation["execution"]?["profile"]?.fieldID,
+           ProjectNativeAction.reserved(profile:profile,operation:operation.fieldID) { return }
         let fields = form.fields, epoch = client.epoch
         launch {
             guard client.epoch == epoch, fields == form.fields else { return }

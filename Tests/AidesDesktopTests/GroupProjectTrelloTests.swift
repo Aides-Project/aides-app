@@ -129,3 +129,16 @@ extension GroupProjectTrelloTests {
         #expect(permitted == (change == "valid"))
     }
 }
+
+extension GroupProjectTrelloTests {
+    @Test func dragIsPrivateToItsRenderedBoard() throws {
+        let board = try #require(ProjectTrelloSnapshot(fields:fields,cards:cards,sections:sections))
+        let original = ProjectTrelloDrag(board)
+        let token = try #require(original.token(for:card))
+        #expect(!token.contains(card))
+        #expect(original.resolve([token]) == card)
+        #expect(original.resolve([card]) == nil)
+        #expect(original.resolve([token,token]) == nil)
+        #expect(ProjectTrelloDrag(board).resolve([token]) == nil)
+    }
+}
