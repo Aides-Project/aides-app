@@ -16,16 +16,19 @@ struct AnalyticsQuery: Sendable {
     let area: UUID
     let project: UUID?
     let window: AnalyticsWindow
+    let presentations: Set<Int>
     let selections: [Source: Selection]
 
     init?(_ body: ComponentJSON) {
         let allowed: Set<String> = ["action", "workspaceID", "area", "project", "installation", "generation",
-                                    "hostCapabilities", "presentationVersion", "days", "endDate", "sources"]
+                                    "hostCapabilities", "presentationVersions", "days", "endDate", "sources"]
         guard let fields = body.objectValue, Set(fields.keys).isSubset(of: allowed),
               body["action"] == .string("websiteComparison"),
               let workspace = UUID(uuidString: body["workspaceID"]?.stringValue ?? ""),
               let installation = UUID(uuidString: body["installation"]?.stringValue ?? ""),
               let generation = UUID(uuidString: body["generation"]?.stringValue ?? ""),
+              let versions = body["presentationVersions"]?.arrayValue, (1...16).contains(versions.count),
+              versions.allSatisfy({ ($0.intValue ?? -1) > 0 }),
               let area = UUID(uuidString: body["area"]?.stringValue ?? ""),
               let days = body["days"]?.intValue, let end = body["endDate"]?.stringValue,
               let window = AnalyticsWindow(days: days, end: end),
@@ -45,6 +48,7 @@ struct AnalyticsQuery: Sendable {
         self.installation = installation.uuidString
         self.workspace = workspace
         self.generation = generation
+        self.presentations = Set(versions.compactMap(\.intValue))
         self.area = area
         self.project = project
         self.window = window

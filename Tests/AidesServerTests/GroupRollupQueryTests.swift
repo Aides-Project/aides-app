@@ -13,6 +13,7 @@ struct GroupRollupQueryTests {
     private func request(_ edits: [String:ComponentJSON] = [:]) -> ComponentJSON {
         let fields: [String:ComponentJSON] = [
             "action": .string("websiteComparison"), "days": .number(7), "endDate": .string("2026-03-02"),
+            "presentationVersions": .array([.number(3), .number(4)]),
             "workspaceID": .string(workspace.uuidString), "installation": .string(installation.uuidString),
             "generation": .string(generation.uuidString), "area": .string(area.uuidString),
             "sources": .object(["ga4": selection(page, resource: "10/20"),
@@ -24,6 +25,7 @@ struct GroupRollupQueryTests {
     @Test func independentInputs() throws {
         let query = try #require(AnalyticsQuery(request()))
         #expect(query.workspace == workspace && query.generation == generation)
+        #expect(query.presentations == [3, 4])
         #expect(query.selections[.ga4]?.page == page)
         #expect(query.selections[.searchconsole]?.page == other)
         let ga = query.input(for: .ga4, resource: "10/20")
@@ -37,7 +39,7 @@ struct GroupRollupQueryTests {
 
     @Test func rejectAlteredAuthority() {
         for key in ["agent", "input", "execution", "url", "hostGrant", "project", "workspaceID", "generation",
-                    "approval", "operation", "requestID", "caller", "readOnly", "action", "area", "installation"] {
+                    "approval", "operation", "requestID", "caller", "readOnly", "action", "area", "installation", "presentationVersions"] {
             #expect(AnalyticsQuery(request([key: .string("invalid")])) == nil)
         }
         let same = selection(page, resource: "10/20")

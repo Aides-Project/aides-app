@@ -79,7 +79,17 @@ private struct AnalyticsRead: Sendable {
             "workspaceID": .id(query.workspace), "requestID": .id(id), "input": input, "source": .string(sourceID)
         ]
         fields["hostCapabilities"] = body["hostCapabilities"]
-        fields["presentationVersion"] = body["presentationVersion"]
+        if let version = definition["presentationVersion"] {
+            guard let required = version.intValue, query.presentations.contains(required) else {
+                throw ComponentAdapterError.denied
+            }
+            fields["presentationVersion"] = version
+        }
+        if let configured = state.components.settings[page.id]?["configuration"]?["resource"] {
+            guard configured.stringValue?.utf8.elementsEqual(selection.resource.utf8) == true else {
+                throw ComponentAdapterError.denied
+            }
+        }
         fields["project"] = query.project.map(CJ.id)
         let invocation = ComponentInvocation(device: device, source: .page(page), binding: connector,
             payload: .object(fields), settings: settings, id: id, store: service.store, gateway: gateway,
