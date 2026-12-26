@@ -273,6 +273,9 @@ struct BoundComponentPanel: View {
         } else if client.usesLogs(item) {
             ComponentLogPanel(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .id(client.epoch.uuidString + item.fieldID)
+        } else if let package = client.healthTilePackage(item) {
+            HealthTile(workspace: workspace, client: client, binding: item, item: package, title: title, navigate: navigate)
+                .id(client.epoch.uuidString + item.fieldID)
         } else if client.botPackage(for: item) != nil {
             BotChannelPanel(workspace: workspace, client: client, binding: item, alias: title, show: show)
                 .id(client.epoch.uuidString + item.fieldID)
