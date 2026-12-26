@@ -76,7 +76,8 @@ enum ChatFilePicker {
             viewer.documentView = view
             alert.accessoryView = viewer
             let cancel = alert.addButton(withTitle: L10n.text("Cancel"))
-            cancel.keyEquivalent = "\r"
+            cancel.keyEquivalent = "\u{1b}"
+            alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
             alert.addButton(withTitle: L10n.text("Attach text")).keyEquivalent = ""
             let response = await withTaskCancellationHandler {
                 await alert.beginSheetModal(for: parent)

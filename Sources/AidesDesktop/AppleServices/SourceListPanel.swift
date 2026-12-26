@@ -50,6 +50,7 @@ struct SourceListForm: View {
             }
         } actions: {
             Button(L10n.lookup("Cancel"), role: .cancel) { finish(nil) }.keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("source-list-cancel")
             Button(list.confirm) {
                 if list.unique(index) { finish(index) }
             }

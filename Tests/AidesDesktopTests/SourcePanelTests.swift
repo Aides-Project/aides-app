@@ -82,6 +82,11 @@ struct SourcePanelTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let local = DesktopLocalization(preferences: defaults)
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
         try await DesktopLocalization.$shared.withValue(local) {
             for language in [AppLanguage.english, .simplifiedChinese] {
                 local.language = language
@@ -95,7 +100,8 @@ struct SourcePanelTests {
                             : L10n.lookup("Only this account and calendar will be available for the selected actions."),
                         options: compact ? [L10n.lookup("System calendar · Add only")] : ["Work › Team", "Home › Team"],
                         confirm: L10n.lookup("Use this calendar"), locked: compact)
-                    let form = SourceListForm(list: list) { _ in Issue.record("Unexpected selection") }
+                    var replies = [Int?]()
+                    let form = SourceListForm(list: list) { replies.append($0) }
                         .defaultAppStorage(defaults)
                         .environment(\.colorScheme, dark ? .dark : .light)
                         .environment(\.locale, Locale(identifier: language.rawValue))
@@ -103,8 +109,9 @@ struct SourcePanelTests {
                         .background(Color(nsColor: .windowBackgroundColor))
                     let view = NSHostingView(rootView: form)
                     let window = NSPanel(contentRect: NSRect(origin: .zero, size: size),
-                                         styleMask: .titled, backing: .buffered, defer: false)
+                                         styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
                     window.isReleasedWhenClosed = false
+                    window.alphaValue = 0
                     window.ignoresMouseEvents = true
                     window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                     window.contentView = view
@@ -117,6 +124,33 @@ struct SourcePanelTests {
                     view.cacheDisplay(in: view.bounds, to: bitmap)
                     let image = try #require(bitmap.representation(using: .png, properties: [:]))
                     try image.write(to: root.appending(path: "source-\(language.rawValue)-\(Int(size.width)).png"))
+                    // AX actions are limited to this test's synthetic panel.
+                    // Never activate the app or post physical input.
+                    window.orderBack(nil)
+                    let wanted = compact ? "source-list-confirm" : "source-list-cancel"
+                    let deadline = ContinuousClock.now + .seconds(3)
+                    var pressed = false
+                    repeat {
+                        try await Task.sleep(for: .milliseconds(90))
+                        view.layoutSubtreeIfNeeded()
+                        _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+                        _ = view.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
+                        var nodes: [AnyObject] = [view]
+                        var visited = Set<ObjectIdentifier>()
+                        while let node = nodes.popLast(), visited.count < 500 {
+                            guard visited.insert(ObjectIdentifier(node)).inserted else { continue }
+                            if node.accessibilityIdentifier?() == wanted,
+                               node.accessibilityPerformPress?() == true {
+                                pressed = true
+                                break
+                            }
+                            nodes += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+                        }
+                    } while !pressed && ContinuousClock.now < deadline
+                    try #require(pressed)
+                    try await Task.sleep(for: .milliseconds(100))
+                    let expected: [Int?] = compact ? [0] : [nil]
+                    #expect(replies == expected)
                 }
             }
         }
