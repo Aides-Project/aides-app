@@ -58,6 +58,16 @@ struct ArtWidgetTests {
         }
     }
 
+    @Test func deniedAndMixedSourceSnapshotsCannotRepopulateTheWidget() throws {
+        let saved = try json(#"{"revision":4,"items":[{"source":"met","objectID":"123"}]}"#)
+        let record = try #require(saved.items("items").first)
+        #expect(ArtWidget.acceptsSnapshot(saved))
+        #expect(ArtWidget.acceptsSnapshot(saved.updating("items", .array([]))))
+        #expect(!ArtWidget.acceptsSnapshot(saved.updating("status", .string("restricted"))))
+        #expect(!ArtWidget.acceptsSnapshot(saved.updating("items", .array([record, record.updating("source", .string("other"))]))))
+        #expect(!ArtWidget.acceptsSnapshot(saved.updating("items", .array(Array(repeating: record, count: 21)))))
+    }
+
     @Test func dashboardGrantRecheckedWithoutPolling() async throws {
         let area = UUID()
         let widget = try json(#"""

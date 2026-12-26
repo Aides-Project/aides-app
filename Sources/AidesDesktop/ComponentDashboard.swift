@@ -1324,7 +1324,12 @@ struct ComponentPanel: View {
                     }
                 }
             }
-            if isArtWidget && !canRead { return }
+            if isArtWidget {
+                guard canRead else { return }
+                if let snapshot = batch.data["saved"], !ArtWidget.acceptsSnapshot(snapshot) {
+                    throw ServerError.invalidResponse
+                }
+            }
             if isMetric {
                 guard canRead else { return }
                 if !batch.data.isEmpty { metricLease = UUID() }
