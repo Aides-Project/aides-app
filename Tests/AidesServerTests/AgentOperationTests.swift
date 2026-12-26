@@ -379,6 +379,13 @@ extension AgentOperationTests {
                                                                         device: f.base.peer).first)
             #expect(result.program == .entries && result.output.contains("check.sh"))
             #expect(result.standardError == "" && result.exitCode == 0 && result.junit == nil)
+            var legacy = await f.latest()
+            var original = try #require(legacy.components.receipts[result.id]?.objectValue)
+            original["evidence"] = .object(["exitCode": .int(0), "output": .string("private-output")])
+            legacy.components.receipts[result.id] = .object(original)
+            let recovered = legacy.agentReceipts(f.request.taskID).first { $0.0 == result.id }
+            #expect(recovered?.1["evidence"] == .object(["exitCode": .int(0)]))
+            #expect(legacy.components.receipts[result.id]?["evidence"] == original["evidence"])
             let copy = CommandDisplayRequest(chatID: f.base.chat.id, operationID: result.id, purpose: .copy)
             try await f.service.store.update { $0.uninstallComponent(f.binding.component) }
             await #expect(throws: (any Error).self) {

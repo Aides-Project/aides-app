@@ -28,6 +28,18 @@ extension ServerState {
                 if row["status"] == .string("ok") { fields["evidence"] = turn.evidence[id] }
                 return (id,.object(fields))
             }
+            // A pending pre-upgrade task can still carry raw CLI evidence.
+            // Keep the historical receipt unchanged and expose only status
+            // on recovery, including to the local model and card projector.
+            if row["evidence"]?["output"] != nil, row["evidence"]?["exitCode"] != nil,
+               let key = row["binding"]?.uuid, let binding = bindings?.first(where: { $0.id == key }),
+               let operations = installed?[binding.component]?.definition(binding)?["operations"]?.list,
+               operations.contains(where: {
+                   $0["id"] == row["operation"] && $0["execution"]?["adapter"] == .string("cli")
+               }), var fields = row.objectValue {
+                fields["evidence"] = row["evidence"]?["exitCode"] == .int(0) ? .object(["exitCode": .int(0)]) : nil
+                return (id, .object(fields))
+            }
             return (id,row)
         }.sorted { ($0.1["timestamp"]?.intValue ?? 0) < ($1.1["timestamp"]?.intValue ?? 0) }
     }
