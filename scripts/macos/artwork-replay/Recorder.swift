@@ -71,11 +71,10 @@ import Testing
         let mode = ProcessInfo.processInfo.environment["SCENARIO"] ?? "seed"
         try #require(["seed", "offline", "disk", "empty", "png"].contains(mode))
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
-        let suite = "aides.artwork.trace." + UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let local = DesktopLocalization(preferences: defaults)
-        local.componentLanguage = "follow"
+        let local = DesktopLocalization.shared
+        let domain = UserDefaults.argumentDomain
+        let original = local.preferences.volatileDomain(forName: domain)
+        defer { local.preferences.setVolatileDomain(original, forName: domain) }
         let host = try CenterEvidenceHost(snapshot: URL(filePath: args[1]), feed: URL(filePath: args[2]),
                                           mode: mode == "png" ? .pngOnly : .normal)
         let updates = DesktopUpdates()
@@ -87,14 +86,17 @@ import Testing
             return CenterModel(workspace: host.workspace, client: host.client(), media: media)
         }
 
-        try await DesktopLocalization.$shared.withValue(local) {
+        do {
             language(.simplifiedChinese, local)
             if mode == "disk" || mode == "png" {
                 // Match a valid layout without populating a single pixel.
-                let known = model()
-                await known.load()
-                try #require(known.media.index != nil && host.imageRequests.isEmpty)
-                known.reset()
+                for selection in [AppLanguage.english, .simplifiedChinese] {
+                    language(selection, local)
+                    let known = model()
+                    await known.load()
+                    try #require(known.media.index != nil && host.imageRequests.isEmpty)
+                    known.reset()
+                }
             }
             trace.attach(to: host, pipeline: pipeline, offline: mode == "offline")
             let first = model()
@@ -117,8 +119,11 @@ import Testing
             let second = makeWindow(host, next, updates)
             try await sample(second, next, 1950)
             trace.start("language")
+            let before = host.requests.count
             language(.english, local)
             try await sample(second, next, 1950)
+            try #require(host.requests.dropFirst(before).contains { $0["action"] == .string("index") })
+            try #require(next.media.index?.text("locale") == "en" || mode == "offline")
             trace.start("notice")
             let oldStamp = updates.noticeStamp
             let session = try #require(ComponentUpdateHost.current(host.workspace))
@@ -139,11 +144,14 @@ import Testing
     }
 
     static func language(_ language: AppLanguage, _ local: DesktopLocalization) {
-        let defaults = UserDefaults.standard, domain = UserDefaults.argumentDomain
+        // An AppKit layout can run outside the recorder's TaskLocal scope.
+        // Notify the very same observable seen there, with process-only defaults.
+        let defaults = local.preferences, domain = UserDefaults.argumentDomain
         var options = defaults.volatileDomain(forName: domain)
         options["aides.language"] = language.rawValue
-        defaults.setVolatileDomain(options, forName: domain)
-        local.language = language
+        local.withMutation(keyPath: \.language) {
+            defaults.setVolatileDomain(options, forName: domain)
+        }
     }
 
     static func makeWindow(_ host: CenterEvidenceHost, _ model: CenterModel, _ updates: DesktopUpdates) -> NSWindow {
