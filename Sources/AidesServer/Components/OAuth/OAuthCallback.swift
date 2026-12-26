@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 import NIOCore
 import NIOHTTP1
@@ -33,7 +34,8 @@ struct OAuthCallback: Sendable {
     }
 
     init(provider: OAuthProvider, port: Int, expiry: ContinuousClock.Instant) throws {
-        guard (1024...65535).contains(port), (provider.standard?.fixedCallbackPort ?? port) == port
+        guard provider.standard?.callbackType != "appLink",
+              (1024...65535).contains(port), (provider.standard?.fixedCallbackPort ?? port) == port
         else { throw ComponentAdapterError.invalid }
         path = provider.callbackPath
         registration = provider
@@ -44,7 +46,24 @@ struct OAuthCallback: Sendable {
         redirect = "http://127.0.0.1:\(port)" + path
     }
 
+    /// A verified HTTPS return must not fall back to a port or local server.
+    /// Keep the absolute URI as the parsing prefix, including the exact host.
+    init(provider: OAuthProvider, appLink: Bool, expiry: ContinuousClock.Instant) throws {
+        guard appLink, let profile = provider.standard, profile.native, profile.id == "trakt",
+              profile.callbackType == "appLink", provider.registeredClientID == profile.clientID
+        else { throw ComponentAdapterError.denied }
+        try profile.validateNativeRegistration()
+        path = TraktAppLink.redirect
+        registration = provider
+        self.expiry = expiry
+        slot = OSAllocatedUnfairLock(initialState:Slot())
+        state = Self.random()
+        listener = nil
+        redirect = TraktAppLink.redirect
+    }
+
     init(provider: OAuthProvider, expiry: ContinuousClock.Instant) async throws {
+        guard provider.standard?.callbackType != "appLink" else { throw ComponentAdapterError.denied }
         let slot = OSAllocatedUnfairLock(initialState:Slot())
         let state = Self.random()
         let path = provider.callbackPath
@@ -127,13 +146,17 @@ struct OAuthCallback: Sendable {
     }
 
     private static func parse(_ target: String, path: String, state: String, issuer: String?) -> Response? {
-        guard target.utf8.count <= 12_288, target.hasPrefix(path + "?"), !target.contains("#"),
+        guard target.utf8.count <= 12_288, target.utf8.starts(with:(path + "?").utf8), !target.contains("#"),
               let parts = URLComponents(string:target.replacingOccurrences(of:"+",with:"%20"), encodingInvalidCharacters:false),
               let pairs = parts.queryItems else { return nil }
         var input = [String:String]()
         for pair in pairs {
             guard input[pair.name] == nil, let value = pair.value else { return nil }
             input[pair.name] = value
+        }
+        if path == TraktAppLink.redirect {
+            guard Set(input.keys).isSubset(of:["state","code","error","error_description","error_uri"]),
+                  input["error"] != nil || input.count == 2 else { return nil }
         }
         // These are protocol identifiers, not human-readable text. Swift's
         // canonical Unicode equality must not turn another nonce into ours.
