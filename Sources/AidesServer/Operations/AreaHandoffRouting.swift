@@ -88,6 +88,7 @@ extension AreaHandoffIntent {
             let source = hit.source
             guard source.kind == action.kind, area == nil || source.area == area,
                   selected == nil || selected == source else { return nil }
+            if case .markRead = action, !ExternalWorkspaceAdapter.isMail(source) { return nil }
             if case .shiftEvent = action {
                 guard let row = try? RecordWorkspaceAdapter.calendarEvent(source, in: state),
                       matchesCalendarEvent(row, reference: reference) else { return nil }

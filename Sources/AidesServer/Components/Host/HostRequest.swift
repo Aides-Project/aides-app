@@ -196,6 +196,19 @@ extension ComponentInvocation {
         return request
     }
 
+    /// A workspace search may reuse only the authenticated person's existing
+    /// automatic metadata list. This is not an action or review endpoint.
+    func workspaceList(_ op: CJ, state: ServerState,
+                       check: @escaping @Sendable () async throws -> Void) throws -> HostRequest {
+        guard case .page(let page) = source, page.kind == .view,
+              let profile = WorkspaceListProfile(op), !profile.apple,
+              payload["readOnly"] == .bool(true), !Self.needsApproval(op, payload: payload),
+              input == profile.input(resource: input["resource"]?.stringValue),
+              try resolve(state, name: profile.operation) == op else { throw ComponentAdapterError.denied }
+        return try hostRequest(op, state: state, grant: hostGrant(op, in: state),
+                               reviewing: false, additionalCheck: check)
+    }
+
     /// A copy plan owns both resource grants and a single business decision.
     /// This narrow interface never constructs a general service or script request.
     func transferHostRequest(_ op:CJ, state:ServerState,

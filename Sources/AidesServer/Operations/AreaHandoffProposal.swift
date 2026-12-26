@@ -44,6 +44,7 @@ struct AreaHandoffProposal: Codable, Equatable, Sendable {
                   try state.resolve(target).areaID == targetAreaID else { throw Issue.target }
         }
         try state.validateHandoffSource(source, for: pin)
+        if case .markRead = action, !ExternalWorkspaceAdapter.isMail(source) { throw Issue.target }
         let input = try claim.run.acceptedInput(in: chat, request: pin).message
         try CloudBoundary.validate(input.text, local: model.kind.isLocal)
         guard let intent = try AreaHandoffIntent.parse(input.text, areas: state.app.areas),
