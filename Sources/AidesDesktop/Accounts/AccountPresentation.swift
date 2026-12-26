@@ -120,8 +120,10 @@ struct AccountsIndex: View {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(verbatim: account.name).desktopUIFont(.body, weight: .medium)
-                                Text(verbatim: [account.id.accountTag, account.category?.localizedTitle ?? L10n.text("Uncategorized")]
-                                    .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                                let duplicate = group.accounts.contains { $0.id != account.id && $0.name == account.name }
+                                let category = account.category?.localizedTitle ?? L10n.text("Uncategorized")
+                                Text(verbatim: duplicate ? category + " · " + account.id.accountTag : category)
+                                    .desktopUIFont(.callout).foregroundStyle(.secondary)
                                 Text(verbatim: account.connectionSummary).desktopUIFont(.callout)
                             }
                             .fixedSize(horizontal: false, vertical: true)

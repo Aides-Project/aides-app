@@ -1,12 +1,14 @@
 import AidesCore
 import SwiftUI
 
-/// Keep the sheet mounted while a child signs in. A successful login changes
-/// the catalog revision. Reload this identity before offering any next action.
+/// One recovery page in the current settings history. A credential step
+/// replaces it temporarily. Always reread the identity when returning.
 struct AccountRecoverySheet: View {
     let workspace: Workspace
     let client: ComponentClient
     let target: AccountRecoveryTarget
+    var finish: (() -> Void)?
+    var presentEditor: ((AccountEditorSession) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @ViewState private var snapshot: AccountRecoveryTarget.Snapshot?
@@ -35,19 +37,25 @@ struct AccountRecoverySheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
             Divider()
-            HStack {
+            SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Reload"), action: reload)
                     .disabled(client.busy || loading || checking)
                     .accessibilityIdentifier("account-recovery-reload")
-                Spacer()
-                Button(L10n.text("Done")) { dismiss() }
+                Button(L10n.text("Back to account")) {
+                    if let finish { finish() } else { dismiss() }
+                }
+                    .disabled(checking || presenting || client.busy)
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("account-recovery-close")
             }
         }
         .desktopUIFont(.body)
         .padding(20)
-        .frame(minWidth: 350, idealWidth: 480, maxWidth: 640, minHeight: 320, idealHeight: 500, maxHeight: 680)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .preference(key: SettingsBusyKey.self, value: checking || presenting || client.busy)
+        .onChange(of: workspace.files.board.accessSequence) {
+            if !checking && !presenting && !client.busy { reload() }
+        }
         .task(id: refresh) { await load() }
         .onChange(of: workspace.state.revision) {
             // A remote change can hide a connection. Keep a child confirmation
@@ -82,6 +90,9 @@ struct AccountRecoverySheet: View {
                         .desktopUIFont(.caption).foregroundStyle(.secondary)
                 }
                 switch value.availability(for: row) {
+                case .custodyUnavailable:
+                    Text(L10n.text("The server cannot verify this connection. Reopen the original workspace on its server. Removing a device does not transfer credentials."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 case .accountPaused:
                     if row.paused { Text(L10n.text("Also paused individually.")).desktopUIFont(.callout) }
                 case .connectionPaused:
@@ -96,7 +107,7 @@ struct AccountRecoverySheet: View {
                 case .signIn, .review:
                     AccountRecoveryControls(workspace: workspace, client: client, workspaceID: target.workspace,
                                             revision: value.revision, account: account, connection: row,
-                                            completion: reload, impactInProgress: $checking,
+                                            completion: reload, presentEditor: presentEditor, impactInProgress: $checking,
                                             flowPresented: { presenting = $0 })
                 }
             }

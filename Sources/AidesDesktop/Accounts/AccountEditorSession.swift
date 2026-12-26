@@ -17,10 +17,6 @@ struct AccountEditorSession: Identifiable {
     }
 }
 
-extension EnvironmentValues {
-    @Entry var presentAccountEditor: (@MainActor (AccountEditorSession) -> Void)?
-}
-
 extension View {
     /// The same editor can run as a temporary step in settings or as a
     /// separate credential prompt while a binding draft is still mounted.

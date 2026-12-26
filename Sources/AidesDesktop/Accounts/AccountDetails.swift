@@ -21,6 +21,8 @@ struct AccountDetails: View {
     let directory: WorkspaceAccountDirectory
     let account: WorkspaceAccountSummary
     let highlighted: UUID?
+    let navigate: (AccountLocation?) -> Void
+    let presentEditor: (AccountEditorSession) -> Void
     let pause: (AccountActionScope, Bool, String) -> Void
     let recover: (AccountRecoveryTarget) -> Void
     let retire: (AccountRetirementRequest) -> Void
@@ -28,10 +30,28 @@ struct AccountDetails: View {
     let editingMetadata: (Bool) -> Void
 
     var body: some View {
+        if let highlighted, let row = account.connections.first(where: { $0.id == highlighted }) {
+            Section {
+                Button { navigate(.init(workspace: directory.workspaceID, destination: .account(account.id))) } label: {
+                    Label(L10n.text("Back to account"), systemImage: "chevron.left")
+                }.accessibilityIdentifier("account-back-to-details")
+                Text(verbatim: account.name).desktopUIFont(.body, weight: .semibold)
+                Text(verbatim: [account.provider, account.category?.localizedTitle ?? L10n.text("Uncategorized")]
+                    .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
+            Section {
+                connectionDetail(row)
+            } header: { installationHeading(row) }
+        } else {
+            accountOverview
+        }
+    }
+
+    @ViewBuilder private var accountOverview: some View {
         Section {
             VStack(alignment: .leading, spacing: 5) {
                 Text(verbatim: account.name).desktopUIFont(.body, weight: .semibold)
-                Text(verbatim: [account.provider, account.id.accountTag, account.category?.localizedTitle ?? L10n.text("Uncategorized")]
+                Text(verbatim: [account.provider, account.category?.localizedTitle ?? L10n.text("Uncategorized")]
                     .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
                 Text(verbatim: account.connectionSummary).desktopUIFont(.callout)
             }
@@ -43,6 +63,9 @@ struct AccountDetails: View {
             installationSection(installation)
         }
         Section {
+            DisclosureGroup(L10n.text("Technical details")) {
+                Text(verbatim: account.id.uuidString).desktopUIFont(.caption).textSelection(.enabled)
+            }
             Button(L10n.text("Permanently remove account…"), role: .destructive) {
                 request(.all, remove: true)
             }
@@ -52,9 +75,7 @@ struct AccountDetails: View {
 
     private var installations: [UUID] {
         var seen = Set<UUID>()
-        let ids = account.connections.map(\.installation).filter { seen.insert($0).inserted }
-        guard let id = account.connections.first(where: { $0.id == highlighted })?.installation else { return ids }
-        return [id] + ids.filter { $0 != id }
+        return account.connections.map(\.installation).filter { seen.insert($0).inserted }
     }
 
     @ViewBuilder private var accountActions: some View {
@@ -74,13 +95,42 @@ struct AccountDetails: View {
         }
     }
 
+    private func installationHeading(_ row: AccountConnectionSummary) -> some View {
+        let item = client.installations.first { UUID(uuidString: $0.fieldID) == row.installation }
+        let name = item?.componentCopy.message("component.name") ?? row.component
+        let duplicate = account.connections.contains { $0.component == row.component && $0.installation != row.installation }
+        return Label {
+            DesktopSectionHeader(duplicate ? name + " · " + row.installation.accountTag : name)
+        } icon: {
+            InstalledComponentIcon(item: item, size: 16)
+        }
+    }
+
     @ViewBuilder private func installationSection(_ id: UUID) -> some View {
-        let item = client.installations.first { UUID(uuidString: $0.fieldID) == id }
-        let rows = account.connections(in: id, highlighting: highlighted)
-        let name = item?.componentCopy.message("component.name") ?? rows.first?.component ?? L10n.text("Unknown")
+        let rows = account.connections(in: id)
         Section {
             ForEach(rows) { connection in
-                connectionDetail(connection)
+                let duplicate = rows.contains { $0.id != connection.id && $0.name == connection.name }
+                Button {
+                    navigate(.init(workspace: directory.workspaceID, destination: .connection(connection.id)))
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: connection.status == .active && !connection.pendingRecovery ? "link" : "exclamationmark.circle")
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: connection.name + (duplicate ? " · " + connection.id.accountTag : ""))
+                            Text(verbatim: connection.accessLabel).desktopUIFont(.callout).foregroundStyle(.secondary)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                    }
+                    .padding(.vertical, 5)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .focusable(true, interactions: .activate)
+                .accessibilityIdentifier("account-open-connection-" + connection.id.uuidString)
             }
             if rows.contains(where: { $0.status != .disconnected }) {
                 Button(L10n.text("Disconnect only this component…"), role: .destructive) {
@@ -89,18 +139,14 @@ struct AccountDetails: View {
                 .accessibilityIdentifier("account-disconnect-installation-" + id.uuidString)
             }
         } header: {
-            Label {
-                DesktopSectionHeader(name + " · " + id.accountTag)
-            } icon: {
-                InstalledComponentIcon(item: item, size: 16)
-            }
+            if let first = rows.first { installationHeading(first) }
         }
     }
 
     private func connectionDetail(_ connection: AccountConnectionSummary) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label {
-                Text(verbatim: connection.name + " · " + connection.id.accountTag).desktopUIFont(.body, weight: .medium)
+                Text(verbatim: connection.name).desktopUIFont(.body, weight: .medium)
             } icon: {
                 Image(systemName: connection.id == highlighted ? "arrow.right.circle" : "link")
             }
@@ -133,9 +179,15 @@ struct AccountDetails: View {
             } else {
                 ForEach(connection.bindings) { binding in bindingSummary(binding, connection:connection) }
             }
-            AccountRecoveryControls(workspace: workspace, client: client, workspaceID: directory.workspaceID,
-                                    revision: directory.revision,
-                                    account: account, connection: connection, completion: reload)
+            if connection.custodyUnavailable != true {
+                AccountRecoveryControls(workspace: workspace, client: client, workspaceID: directory.workspaceID,
+                                        revision: directory.revision,
+                                        account: account, connection: connection, completion: reload, presentEditor: presentEditor)
+            }
+            DisclosureGroup(L10n.text("Technical details")) {
+                SettingsDetail(L10n.text("Installation ID"), connection.installation.uuidString)
+                SettingsDetail(L10n.text("Connection ID"), connection.id.uuidString)
+            }
             SettingsActions { connectionActions(connection) }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -167,10 +219,13 @@ struct AccountDetails: View {
         if row.status != .disconnected {
             Button(row.paused ? L10n.text("Resume connection") : L10n.text("Pause connection")) {
                 pause(scope([row.id]), !row.paused, row.reviewLabel)
-            }.disabled(account.paused)
+            }.disabled(account.paused || row.custodyUnavailable == true)
+            .accessibilityIdentifier("account-pause-connection-" + row.id.uuidString)
             Button(L10n.text("Disconnect…"), role: .destructive) { request(.connection(row.id)) }
+                .accessibilityIdentifier("account-disconnect-connection-" + row.id.uuidString)
         }
         Button(L10n.text("Remove connection…"), role: .destructive) { request(.connection(row.id), remove: true) }
+            .accessibilityIdentifier("account-remove-connection-" + row.id.uuidString)
     }
 
     private func scope(_ ids: [UUID]?) -> AccountActionScope {

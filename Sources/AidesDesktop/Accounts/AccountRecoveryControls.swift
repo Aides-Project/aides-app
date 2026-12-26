@@ -11,10 +11,10 @@ struct AccountRecoveryControls: View {
     let account: WorkspaceAccountSummary
     let connection: AccountConnectionSummary
     let completion: () -> Void
+    let presentEditor: ((AccountEditorSession) -> Void)?
     var impactInProgress: Binding<Bool> = .constant(false)
     var flowPresented: (Bool) -> Void = { _ in }
 
-    @ViewState private var editing = false
     @ViewState private var reviewing = false
     @ViewState private var confirming = false
     @ViewState private var checking = false
@@ -40,12 +40,36 @@ struct AccountRecoveryControls: View {
         let summary = L10n.text("Replacing this credential stops its rules and clears local drafts (\(drafts)), remote references (\(references)), submission records (\(submissions)), sync checkpoints (\(checkpoints)) and reviews (\(reviews)). It leaves provider originals untouched.")
         let resources = impact["resourceSelections"]?.intValue ?? 0
         let notice = resources > 0 ? L10n.text("Resource selections to clear: \(resources)") : ""
-        return [connection.reviewLabel, summary, notice].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let rules = connection.bindings.flatMap { binding in
+            binding.rules.enumerated().map { index, id in
+                let name = binding.ruleNames.indices.contains(index) ? binding.ruleNames[index] : ""
+                return binding.areaName + " · " + (name.isEmpty ? id.accountTag : name)
+            }
+        }
+        let affected = rules.isEmpty ? "" : L10n.text("Automations (\(rules.count)) · \(rules.joined(separator: ", "))")
+        return [connection.reviewLabel, summary, affected, notice].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    private func openEditor(replacingCredential: Bool) {
+        guard let presentEditor, let item, client.revision == revision, !client.busy,
+              item.canJoinArea, !account.paused, !connection.paused, connection.status != .paused,
+              connection.custodyUnavailable != true, !connection.pendingRecovery,
+              replacingCredential ? (impact != nil && (connection.canReauthorize || current != nil))
+                                    : (!connection.canReauthorize && current == nil)
+        else {
+            warning = L10n.text("Access changed or the host is unavailable. Close and review again.")
+            return
+        }
+        let target = AccountConnectTarget(item: item, entry: .object(["id": .string(connection.entry)]), revision: revision)
+        presentEditor(.init(target: target, replacing: current,
+                            recovery: connection.canReauthorize ? connection.id : nil,
+                            label: connection.canReauthorize ? connection.name : nil))
     }
 
     private func checkImpact() {
         guard !checking, !impactInProgress.wrappedValue else { return }
         warning = nil
+        impact = nil
         checking = true
         impactInProgress.wrappedValue = true
         Task {
@@ -53,6 +77,7 @@ struct AccountRecoveryControls: View {
             do {
                 let result = try await client.reauthorizationImpact(workspace: workspaceID, revision: revision,
                                                                     account: account, connection: connection)
+                guard client.revision == revision, !Task.isCancelled else { return }
                 impact = result
                 confirming = true
             } catch { warning = L10n.text("Access changed or the host is unavailable. Close and review again.") }
@@ -81,34 +106,56 @@ struct AccountRecoveryControls: View {
                 Text(L10n.text("After replacing this credential, set up access again for each area."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
             } else if connection.status == .disconnected || connection.status == .reauthorizationRequired {
-                Button(L10n.text("Create separate connection…")) { editing = true }
+                Button(L10n.text("Create separate connection…")) { openEditor(replacingCredential: false) }
                 Text(L10n.text("The provider cannot verify the original identity. Set up access again for each area."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
             }
             if checking { ProgressView().controlSize(.small) }
             if let warning { Text(warning).desktopUIFont(.caption).foregroundStyle(DesktopWarning()) }
         }
-        .onChange(of: confirming || editing || reviewing) { _, active in flowPresented(active) }
+        .onChange(of: confirming || reviewing) { _, active in flowPresented(active) }
+        .preference(key: SettingsBusyKey.self, value: checking || confirming || reviewing)
+        .managementFocusRestore(coveredBy: confirming || reviewing)
         .alert(L10n.text("Replace access for this connection?"),isPresented:$confirming) {
             Button(L10n.text("Cancel"),role:.cancel) {}
-            Button(L10n.text("Continue to sign-in")) { editing = true }
+            Button(L10n.text("Continue to sign-in"), role: .destructive) { openEditor(replacingCredential: true) }
         } message: {
             Text(impactMessage)
         }
         .disabled(checking || impactInProgress.wrappedValue || account.paused || connection.paused ||
-                  connection.status == .paused || client.busy || client.revision != revision || item == nil)
-        .sheet(isPresented:$editing,onDismiss:completion) {
-            if let item {
-                ComponentAccountEditor(workspace:workspace,client:client,revision:revision,item:item,
-                    entry:.object(["id":.string(connection.entry)]),replacing:current,
-                    reauthorizeConnection:connection.canReauthorize ? connection.id : nil,
-                    reauthorizationLabel:connection.canReauthorize ? connection.name : nil)
-            }
-        }
+                  connection.status == .paused || connection.custodyUnavailable == true || client.busy || client.revision != revision || item == nil)
         .sheet(isPresented:$reviewing,onDismiss:completion) {
             AccountRecoveryReview(client:client,revision:revision,account:account,connection:connection)
                 .id(connection.id)
         }
+    }
+}
+
+/// A server receipt authorizes only the displayed bindings for this connection.
+/// A changed or removed binding must never be restored by a stale selection.
+struct AccountRestoreSelection {
+    let offered: Set<UUID>
+
+    init(_ preview: ComponentJSON, connection: AccountConnectionSummary) throws {
+        guard preview.flag("verified"), let rows = preview["choices"]?.arrayValue,
+              connection.pendingRecovery, connection.status == .active, !connection.paused,
+              connection.custodyUnavailable != true else { throw ServerError.invalidResponse }
+        var ids = Set<UUID>(), allowed = Set<UUID>()
+        for row in rows {
+            guard let id = UUID(uuidString: row.fieldID), ids.insert(id).inserted else { throw ServerError.invalidResponse }
+            if row.text("reason") == "available" {
+                guard let binding = connection.bindings.first(where: { $0.id == id }),
+                      UUID(uuidString: row.text("area")) == binding.area, !binding.enabled
+                else { throw ServerError.invalidResponse }
+                allowed.insert(id)
+            }
+        }
+        offered = allowed
+    }
+
+    func fields(for selected: Set<UUID>) throws -> ComponentJSON {
+        guard selected.isSubset(of: offered) else { throw ServerError.invalidResponse }
+        return .array(selected.map { .string($0.uuidString) })
     }
 }
 
@@ -121,6 +168,7 @@ private struct AccountRecoveryReview: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var preview: ComponentJSON?
     @ViewState private var selected = Set<UUID>()
+    @ViewState private var selection: AccountRestoreSelection?
     @ViewState private var saving = false
     @ViewState private var failed = false
 
@@ -132,17 +180,17 @@ private struct AccountRecoveryReview: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(L10n.text("Review previous access")).desktopUIFont(.title2)
-            Text(verbatim:[account.name,connection.component,connection.name].joined(separator:" · "))
-                .desktopUIFont(.callout)
-            Text(L10n.text("Only selected bindings will resume. Rules and pending actions stay off."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
-            if failed {
-                Text(L10n.text("Access changed or the host is unavailable. Close and review again."))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-            } else if let preview {
-                ScrollView {
-                    VStack(alignment:.leading,spacing:10) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    DesktopSectionHeader(L10n.text("Review previous access"))
+                    Text(verbatim: [account.name,connection.component,connection.name].joined(separator:" · "))
+                        .desktopUIFont(.callout)
+                    Text(L10n.text("Only selected bindings will resume. Rules and pending actions stay off."))
+                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    if failed {
+                        Text(L10n.text("Access changed or the host is unavailable. Close and review again."))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    } else if let preview {
                         if !preview.strings("added").isEmpty {
                             Text(L10n.text("New permissions: \(connection.scopeSummary(preview.strings("added")))"))
                         }
@@ -152,33 +200,37 @@ private struct AccountRecoveryReview: View {
                         if preview.items("choices").isEmpty {
                             Text(L10n.text("No previous bindings to restore."))
                         }
-                        ForEach(preview.items("choices"),id:\.fieldID) { row in
-                            choice(row)
-                        }
-                    }.frame(maxWidth:.infinity,alignment:.leading)
-                }.disabled(saving)
-            } else { ProgressView().controlSize(.small) }
-            HStack {
+                        ForEach(preview.items("choices"),id:\.fieldID) { row in choice(row) }
+                    } else { ProgressView().controlSize(.small) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            }.disabled(saving)
+            Divider()
+            SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Spacer()
                 Button(selected.isEmpty ? L10n.text("Leave all off") : L10n.text("Restore selected")) {
+                    guard !saving else { return }
                     saving = true
                     Task { await save() }
-                }.disabled(preview == nil || failed || payload == nil)
+                }.disabled(selection == nil || failed || payload == nil)
+                .accessibilityIdentifier("account-restore-selected")
             }.disabled(saving)
         }
-        .padding(20).frame(width:470,height:380).desktopUIFont(.body)
+        .padding(16)
+        .accountPanel(width: 540, height: 480)
+        .desktopUIFont(.body)
         .interactiveDismissDisabled(saving)
         .task(id:revision) {
             preview = nil
+            selection = nil
             selected.removeAll()
             do {
                 guard var fields = payload else { throw ServerError.invalidResponse }
                 fields["revision"] = .number(Double(revision))
                 let response = try await client.request("recoveryPreview",fields)
-                guard response.flag("verified"), response["choices"]?.arrayValue != nil else {
-                    throw ServerError.invalidResponse
-                }
+                try Task.checkCancellation()
+                selection = try AccountRestoreSelection(response, connection: connection)
                 preview = response
                 failed = false
             } catch { if !Task.isCancelled { failed = true } }
@@ -188,7 +240,7 @@ private struct AccountRecoveryReview: View {
     @ViewBuilder private func choice(_ row: ComponentJSON) -> some View {
         if let id = UUID(uuidString:row.fieldID), let binding = connection.bindings.first(where:{ $0.id == id }) {
             let label = [binding.areaName,binding.name].joined(separator:" · ")
-            if row.text("reason") == "available" {
+            if selection?.offered.contains(id) == true {
                 Toggle(isOn:Binding(get:{ selected.contains(id) },set:{ active in
                     if active { selected.insert(id) } else { selected.remove(id) }
                 })) {
@@ -197,6 +249,7 @@ private struct AccountRecoveryReview: View {
                         Text(verbatim:binding.operations.joined(separator:", ")).desktopUIFont(.caption)
                     }
                 }.toggleStyle(.switch)
+                .accessibilityIdentifier("account-restore-" + id.uuidString)
             } else {
                 Text(verbatim:label)
                 Text(reason(row.text("reason"))).desktopUIFont(.caption).foregroundStyle(.secondary)
@@ -216,9 +269,10 @@ private struct AccountRecoveryReview: View {
     private func save() async {
         defer { saving = false }
         do {
-            guard var fields = payload else { throw ServerError.invalidResponse }
-            fields["bindings"] = .array(selected.map { .string($0.uuidString) })
-            _ = try await client.change("restoreBindings",fields,at:revision)
+            guard var fields = payload, let selection else { throw ServerError.invalidResponse }
+            fields["bindings"] = try selection.fields(for: selected)
+            let result = try await client.change("restoreBindings",fields,at:revision)
+            guard result["restored"]?.intValue == selected.count else { throw ServerError.invalidResponse }
             dismiss()
         } catch { failed = true }
     }

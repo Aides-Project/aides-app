@@ -9,7 +9,7 @@ struct AccountRecoveryTarget: Identifiable {
     var id: AccountLocation { .init(workspace: workspace, destination: .account(account)) }
 
     enum Availability: Equatable {
-        case accountPaused, connectionPaused, missingComponent, unverified, signIn, review
+        case accountPaused, connectionPaused, missingComponent, unverified, signIn, review, custodyUnavailable
     }
 
     struct Snapshot {
@@ -18,6 +18,7 @@ struct AccountRecoveryTarget: Identifiable {
         let installations: Set<UUID>
 
         func availability(for row: AccountConnectionSummary) -> Availability {
+            guard row.custodyUnavailable != true else { return .custodyUnavailable }
             guard !account.paused else { return .accountPaused }
             guard !row.paused, row.status != .paused else { return .connectionPaused }
             guard installations.contains(row.installation) else { return .missingComponent }
@@ -42,6 +43,7 @@ extension ComponentClient {
                                connection: AccountConnectionSummary) async throws -> ComponentJSON {
         guard area == nil, !busy, revision == expected, UUID(uuidString: catalog?.text("workspaceID") ?? "") == workspace,
               !account.paused, !connection.paused, connection.status != .paused, !connection.pendingRecovery,
+              connection.custodyUnavailable != true,
               account.connections.contains(connection),
               installations.contains(where: { $0.canJoinArea && $0.fieldID == connection.installation.uuidString })
         else { throw ServerError.invalidResponse }

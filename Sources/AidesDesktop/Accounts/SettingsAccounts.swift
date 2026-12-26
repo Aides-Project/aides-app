@@ -36,8 +36,9 @@ struct AccountsPane: View {
     @ViewState private var client: ComponentClient
     @ViewState private var snapshot: AccountsSnapshot?
     @ViewState private var filter = AccountsSnapshot.Filter.all
-    @ViewState private var accountEditor: AccountConnectTarget?
-    @ViewState private var recovery: AccountRecoveryTarget?
+    @ViewState private var accountEditor: AccountEditorSession?
+    @ViewState private var returnedConnection: UUID?
+    @ViewState private var returnToList = false
     @ViewState private var retirement: AccountRetirementRequest?
     @ViewState private var pause: ComponentConfirmation?
     @ViewState private var receipts = [AccountActionReceipt]()
@@ -59,10 +60,78 @@ struct AccountsPane: View {
         _client = ViewState(initialValue: client ?? ComponentClient(workspace: workspace, area: nil))
     }
 
+    private var recovery: AccountRecoveryTarget? {
+        guard location?.workspace == workspaceID, case .recover(let account) = location?.destination else { return nil }
+        return .init(workspace: workspaceID, account: account)
+    }
+
     var body: some View {
+        VStack(spacing: 0) {
+            if let editor = accountEditor {
+                credentialStep(editor)
+            } else if let recovery {
+                AccountRecoverySheet(workspace: workspace, client: client, target: recovery,
+                                     finish: { navigate(recovery.id) }, presentEditor: begin)
+                    .id(recovery.id)
+            } else {
+                directory
+            }
+        }
+        .componentArtwork(client: client)
+        .buttonStyle(.desktopFlat)
+        .preference(key: SettingsBusyKey.self, value: client.busy || editingMetadata || retirement != nil || pause != nil)
+        .onChange(of: location) {
+            accountEditor = nil
+            returnedConnection = nil
+            returnToList = false
+            editingMetadata = false
+            pause = nil
+            retirement = nil
+        }
+        .onDisappear { client.invalidate() }
+    }
+
+    private func begin(_ session: AccountEditorSession) {
+        guard accountEditor == nil, !client.busy, session.target.revision == client.revision,
+              session.target.item.canJoinArea, client.installations.contains(session.target.item),
+              session.replacing.map(client.connections.contains) ?? true,
+              UUID(uuidString: client.catalog?.text("workspaceID") ?? "") == workspaceID else {
+            actionFailed = true
+            return
+        }
+        returnedConnection = nil
+        accountEditor = session
+    }
+
+    private func credentialStep(_ session: AccountEditorSession) -> some View {
+        let target = session.target
+        return ComponentAccountEditor(workspace: workspace, client: client, revision: target.revision,
+            item: target.item, entry: target.entry, replacing: session.replacing,
+            reauthorizeConnection: session.recovery, reauthorizationLabel: session.label,
+            connected: { connection in
+                guard accountEditor?.id == session.id else { return }
+                // Only navigate using a receipt also present in the refreshed
+                // catalog. Concurrent additions and matching names are irrelevant.
+                guard client.connections.contains(where: { session.matches($0, connection: connection) }) else {
+                    actionFailed = true
+                    return
+                }
+                returnedConnection = connection
+            }, finish: {
+                guard accountEditor?.id == session.id else { return }
+                accountEditor = nil
+                // An account-wide recovery stays at that identity for the next
+                // explicit review. The recovery page performs its own read.
+                if recovery != nil { returnedConnection = nil }
+                else { reload() }
+            })
+            .id(session.id)
+    }
+
+    private var directory: some View {
         Form {
             Section {
-                HStack {
+                SettingsActions {
                     if location != nil {
                         Button { navigate(nil) } label: {
                             Label(L10n.text("All accounts"), systemImage: "chevron.left")
@@ -70,7 +139,6 @@ struct AccountsPane: View {
                     } else if let snapshot {
                         addAccount(snapshot.directory.revision)
                     }
-                    Spacer()
                     if loading || client.busy { ProgressView().controlSize(.small) }
                     Button(L10n.text("Reload")) { actionFailed = false; reload() }
                         .disabled(loading || client.busy)
@@ -93,8 +161,6 @@ struct AccountsPane: View {
             }
         }
         .formStyle(.grouped)
-        .componentArtwork(client: client)
-        .buttonStyle(.desktopFlat)
         .disabled(client.busy || (loading && !editingMetadata))
         .task(id: refresh) { await load() }
         .onChange(of: workspace.state.revision) { reload() }
@@ -105,26 +171,18 @@ struct AccountsPane: View {
             // invalidation that arrived during that write still needs a read.
             if !client.busy, pendingRead || snapshot?.directory.revision != client.revision { reload() }
         }
-        .onDisappear { client.invalidate() }
-        .sheet(item: $accountEditor, onDismiss: reload) { target in
-            ComponentAccountEditor(workspace: workspace, client: client, revision: target.revision,
-                                   item: target.item, entry: target.entry)
-        }
-        .sheet(item: $recovery, onDismiss: reload) { target in
-            AccountRecoverySheet(workspace: workspace, client: client, target: target)
-        }
         .sheet(item: $retirement, onDismiss: reload) { request in
             AccountReviewSheet(request: request, client: client) { result in
                 latest = result
                 if result.local == .removed {
-                    if case .all = request.target { navigate(nil) }
-                    else if case .connection = location?.destination { navigate(nil) }
+                    if case .all = request.target { returnToList = true }
+                    else if case .connection = location?.destination { returnToList = true }
                 }
             }
         }
         .alert(pause?.title ?? "Aides", isPresented: Binding(get: { pause != nil },
             set: { if !$0 { pause = nil } }), presenting: pause) { review in
-            Button(review.button) {
+            Button(review.button, role: review.destructive ? .destructive : nil) {
                 Task {
                     do { try await review.perform() }
                     catch { actionFailed = true }
@@ -139,7 +197,8 @@ struct AccountsPane: View {
         if let location {
             if let account = value.account(at: location) {
                 AccountDetails(workspace: workspace, client: client, directory: value.directory, account: account,
-                               highlighted: highlighted, pause: confirmPause, recover: { recovery = $0 },
+                               highlighted: highlighted, navigate: navigate, presentEditor: begin, pause: confirmPause,
+                               recover: { navigate(.init(workspace: $0.workspace, destination: .recover($0.account))) },
                                retire: { retirement = $0 }, reload: reload) { active in
                     // Keep the same sheet identity as incoming metadata merges.
                     // Closing always reconciles the final host state.
@@ -161,7 +220,7 @@ struct AccountsPane: View {
         if !choices.isEmpty {
             Menu {
                 ForEach(choices) { choice in
-                    Button { accountEditor = choice } label: {
+                    Button { begin(.init(target: choice)) } label: {
                         let suffix = String(choice.item.fieldID.prefix(8))
                         ComponentLabel(item: choice.item, title: [choice.item.packageLabel, suffix,
                             choice.item.displayName("connector", choice.entry)].joined(separator: " · "))
@@ -218,7 +277,7 @@ struct AccountsPane: View {
             ? L10n.text("Access, automations and pending approvals stop. Credentials and bindings are kept. Check any writes already sent.")
             : L10n.text("Only valid connections and previously enabled choices can resume. Pending writes and approvals will not replay.")
         pause = ComponentConfirmation(title: title, summary: name + "\n" + summary,
-                                      button: paused ? L10n.text("Pause") : L10n.text("Resume")) {
+                                      button: paused ? L10n.text("Pause") : L10n.text("Resume"), destructive: paused) {
             try await client.setPaused(paused, for: scope)
         }
     }
@@ -252,6 +311,18 @@ struct AccountsPane: View {
             }
             snapshot = current
             error = nil
+            if returnToList {
+                returnToList = false
+                navigate(nil)
+            } else if let connection = returnedConnection {
+                returnedConnection = nil
+                let destination = AccountLocation(workspace: workspaceID, destination: .connection(connection))
+                if current.account(at: destination) != nil {
+                    if location != destination { navigate(destination) }
+                } else {
+                    actionFailed = true
+                }
+            }
             do {
                 let rows = try await client.accountReceipts(workspace: workspaceID, at: current.directory.revision)
                 guard ticket == refresh, !Task.isCancelled else { return }

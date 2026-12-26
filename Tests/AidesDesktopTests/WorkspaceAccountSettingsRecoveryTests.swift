@@ -95,6 +95,22 @@ import Testing
 import SwiftUI
 import AppKit
 
+private struct RecoveryNavigationProbe: View {
+    let workspace: Workspace
+    let target: AccountRecoveryTarget
+    let client: ComponentClient
+    @SwiftUI.State var location: AccountLocation
+    let visited: (AccountLocation) -> Void
+
+    var body: some View {
+        AccountsPane(workspace: workspace, workspaceID: target.workspace, client: client, location: location) { next in
+            guard let next, next.workspace == target.workspace else { Issue.record("Unexpected navigation"); return }
+            visited(next)
+            location = next
+        }
+    }
+}
+
 extension WorkspaceAccountSettingsRecoveryTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_ACCOUNTS_EVIDENCE"] != nil), arguments: [false, true])
     func nativeOverviewChecksOneConnectionAndEscapeReturnsToDetails(pending: Bool) async throws {
@@ -128,8 +144,9 @@ extension WorkspaceAccountSettingsRecoveryTests {
         local.language = .english
         try await DesktopLocalization.$shared.withValue(local) {
             let type = DesktopTypography(ui: 14)
-            let root = AccountsPane(workspace: workspace, workspaceID: target.workspace, client: client,
-                location: target.id, navigate: { _ in Issue.record("Unexpected navigation") })
+            var visits: [AccountLocation] = []
+            let root = RecoveryNavigationProbe(workspace: workspace, target: target, client: client,
+                location: target.id, visited: { visits.append($0) })
                 .frame(width: 598, height: 650).environment(\.desktopTypography, type).font(type.uiFont(.body))
             let host = NSHostingView(rootView: root)
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
@@ -172,11 +189,12 @@ extension WorkspaceAccountSettingsRecoveryTests {
             try await waitFor { requests.last?["action"] == .string("accountReceipts") }
             host.layoutSubtreeIfNeeded()
             try press(window, "account-reauthorize")
-            try await waitFor { window.attachedSheet?.isVisible == true && requests.last?["action"] == .string("accounts") }
-            let sheet = try #require(window.attachedSheet)
-            sheet.contentView?.layoutSubtreeIfNeeded()
+            try await waitFor { visits.count == 1 && requests.last?["action"] == .string("accounts") }
+            #expect(visits == [AccountLocation(workspace: target.workspace, destination: .recover(target.account))])
+            #expect(window.attachedSheet == nil)
+            host.layoutSubtreeIfNeeded()
             #expect(requests.allSatisfy { $0["connection"] == nil })
-            try press(sheet, (pending ? "account-review-" : "account-reauthorize-") + selected.id.uuidString)
+            try press(window, (pending ? "account-review-" : "account-reauthorize-") + selected.id.uuidString)
             let action = pending ? "recoveryPreview" : "reauthorizationImpact"
             try await waitFor { requests.last?["action"] == .string(action) }
             #expect(requests.filter { $0["connection"] != nil }.count == 1)
@@ -188,12 +206,13 @@ extension WorkspaceAccountSettingsRecoveryTests {
                 win.sendEvent(key)
             }
             if pending {
-                try escape(try #require(sheet.attachedSheet))
-                try await waitFor { sheet.attachedSheet == nil && requests.last?["action"] == .string("accounts") }
-                #expect(window.attachedSheet === sheet)
+                try escape(try #require(window.attachedSheet))
+                try await waitFor { window.attachedSheet == nil && requests.last?["action"] == .string("accounts") }
+                #expect(visits.count == 1)
             }
-            try escape(sheet)
+            try escape(window)
             try await waitFor { window.attachedSheet == nil && requests.last?["action"] == .string("accountReceipts") }
+            #expect(visits.count == 2 && visits.last == target.id)
             #expect(requests.filter { $0["connection"] != nil }.count == 1)
         }
     }

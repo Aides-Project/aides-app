@@ -4,6 +4,7 @@ import Foundation
 enum AccountDestination: Hashable {
     case account(UUID)
     case connection(UUID)
+    case recover(UUID)
 }
 
 struct AccountLocation: Hashable {
@@ -38,7 +39,7 @@ struct AccountsSnapshot {
     func account(at location: AccountLocation) -> WorkspaceAccountSummary? {
         guard location.workspace == directory.workspaceID else { return nil }
         switch location.destination {
-        case .account(let id): return directory.accounts.first { $0.id == id }
+        case .account(let id), .recover(let id): return directory.accounts.first { $0.id == id }
         case .connection(let id): return directory.accounts.first { $0.connections.contains { $0.id == id } }
         }
     }

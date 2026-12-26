@@ -43,3 +43,64 @@ import Testing
         #expect(draft == initial)
     }
 }
+
+extension WorkspaceAccountEditorTests {
+    @Test func recoveryHistoryNeverContainsCredentialFieldsOrUsesAccountNames() {
+        let workspace = UUID(), account = UUID()
+        let details = AccountLocation(workspace: workspace, destination: .account(account))
+        let recovery = AccountLocation(workspace: workspace, destination: .recover(account))
+        var history = SettingsHistory(entry: .accounts)
+        #expect(history.leave(.account(details), available: { _ in true }) == true)
+        #expect(history.leave(.account(recovery), available: { _ in true }) == true)
+        #expect(history.accountLocation == recovery)
+        history.blocked = true
+        #expect(history.target(.back, available: { _ in true }) == nil)
+        history.blocked = false
+        history.dirty = true
+        guard let prior = history.target(.back, available: { _ in true }) else {
+            Issue.record("Missing parent account")
+            return
+        }
+        #expect(history.leave(prior, available: { _ in true }) == false)
+        #expect(history.leave(prior, discarding: true, available: { _ in true }) == true)
+        #expect(history.accountLocation == details)
+    }
+
+    @Test func restorationStartsEmptyAndRejectsStaleOrUnverifiedBindings() throws {
+        let id = UUID(), area = UUID(), other = UUID()
+        let binding = AccountBindingSummary(id: id, area: area, areaName: "Synthetic", enabled: false,
+            rules: [], name: "Example", operations: ["read"], ruleNames: [])
+        func connection(_ unavailable: Bool = false) -> AccountConnectionSummary {
+            .init(id: UUID(), installation: UUID(), component: "Example", entry: "mail", declaration: "mail",
+                  method: "oauth", name: "Example", scopes: ["read"], owner: nil, paused: false, status: .active,
+                  bindings: [binding], canReauthorize: true, pendingRecovery: true, custodyUnavailable: unavailable)
+        }
+        let active = connection(), missing = connection(true)
+        let row = ComponentJSON.object(["id": .string(id.uuidString), "area": .string(area.uuidString),
+                                        "reason": .string("available")])
+        let disabled = row.updating("id", .string(other.uuidString)).updating("reason", .string("disabled"))
+        let result = ComponentJSON.object(["verified": .bool(true), "choices": .array([row, disabled])])
+        let choices = try AccountRestoreSelection(result, connection: active)
+        #expect(choices.offered == [id])
+        #expect(try choices.fields(for: []) == .array([]))
+        #expect(try choices.fields(for: [id]) == .array([.string(id.uuidString)]))
+        #expect(throws: ServerError.self) { try choices.fields(for: [id, other]) }
+        #expect(throws: ServerError.self) { try AccountRestoreSelection(result, connection: missing) }
+        for invalid in [result.updating("choices", .array([row, row])),
+                        result.updating("verified", .bool(false)),
+                        result.updating("choices", .array([row.updating("area", .string(UUID().uuidString))]))] {
+            #expect(throws: ServerError.self) { try AccountRestoreSelection(invalid, connection: active) }
+        }
+        let account = WorkspaceAccountSummary(id: UUID(), provider: "Example", name: "Test", paused: false,
+            category: nil, expectedExpiry: nil, reminderEnabled: false, connections: [missing])
+        let snapshot = AccountRecoveryTarget.Snapshot(account: account, revision: 8, installations: [missing.installation])
+        #expect(snapshot.availability(for: missing) == .custodyUnavailable)
+    }
+
+    @Test func accountLabelsInBothLanguages() {
+        for (key, chinese) in [("Back to account", "返回账户详情"), ("Connection ID", "连接 ID"), ("Installation ID", "安装实例 ID")] {
+            #expect(L10n.lookup(key, language: .english) == key)
+            #expect(L10n.lookup(key, language: .simplifiedChinese) == chinese)
+        }
+    }
+}
