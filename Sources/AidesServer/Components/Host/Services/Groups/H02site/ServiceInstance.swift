@@ -60,7 +60,7 @@ struct ServiceInstance: Sendable {
         return try target(href, relativeTo: base)
     }
 
-    func target(_ reference: String, relativeTo base: URL?) throws -> URL {
+    private func target(_ reference: String, relativeTo base: URL?) throws -> URL {
         guard !reference.isEmpty, reference.utf8.count <= 16_384, !reference.hasPrefix("//"),
               reference.utf8.allSatisfy({ (33...126).contains($0) })
         else { throw ServiceTransportError.endpoint }
@@ -123,5 +123,58 @@ struct ServiceInstance: Sendable {
             throw ServiceTransportError.redirect
         }
         return expected
+    }
+}
+
+extension ServiceInstance {
+    /// The service supplies the query, but the adapter supplies the exact
+    /// whitelist (including page size, filters and cursor format). Invalid
+    /// links do not spend the page budget or advance the cursor.
+    func next(_ link: String, from current: URL, pages: inout ServicePagination,
+              validate: ([URLQueryItem]) -> Bool) throws -> URL {
+        let url = try target(link, relativeTo: current)
+        guard current.path(percentEncoded: true) == url.path(percentEncoded: true),
+              url.absoluteString != current.absoluteString,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let encoded = parts.percentEncodedQuery, !encoded.contains(";"),
+              let items = parts.queryItems, (1...32).contains(items.count),
+              Set(items.map { $0.name.lowercased() }).count == items.count,
+              items.allSatisfy({ item in
+                  guard item.name.wholeMatch(of: /[a-zA-Z0-9_-]{1,64}/) != nil,
+                        let value = item.value, !value.isEmpty,
+                        value.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
+                  return !["access_token", "token", "api_key", "apikey", "key", "_method", "method", "callback"]
+                      .contains(item.name.lowercased())
+              }), validate(items)
+        else { throw ServiceTransportError.pagination }
+        return try pages.next(url.absoluteString, on: endpoint)
+    }
+
+    /// Accept Mastodon's documented subset of RFC 8288 only. Splitting on
+    /// commas alone would mistake a comma in the URI for a link separator.
+    /// Reject extra parameters (especially anchor), duplicates and mixed forms.
+    func nextLink(_ header: String?, from current: URL, pages: inout ServicePagination,
+                  validate: ([URLQueryItem]) -> Bool) throws -> URL? {
+        guard let header else { return nil }
+        guard !header.isEmpty, header.utf8.count <= 16_384,
+              header.utf8.allSatisfy({ $0 == 9 || (32...126).contains($0) }) else {
+            throw ServiceTransportError.pagination
+        }
+        var fields = header[...]
+        var links = [String: String]()
+        while true {
+            guard let match = fields.prefixMatch(of:
+                /[ \t]*<([^<> \t]+)>[ \t]*;[ \t]*(?i:rel)[ \t]*=[ \t]*(?i:("next"|"prev"|next|prev))[ \t]*/
+            ) else { throw ServiceTransportError.pagination }
+            let relation = match.2.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            guard links.updateValue(String(match.1), forKey: relation) == nil else {
+                throw ServiceTransportError.pagination
+            }
+            fields = fields[match.range.upperBound...]
+            if fields.isEmpty { break }
+            guard fields.removeFirst() == "," else { throw ServiceTransportError.pagination }
+        }
+        guard let href = links["next"] else { return nil }
+        return try next(href, from: current, pages: &pages, validate: validate)
     }
 }
