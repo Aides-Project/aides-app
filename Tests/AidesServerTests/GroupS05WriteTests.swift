@@ -28,7 +28,9 @@ private actor MiroServer {
     nonisolated func api(_ scope: MiroScope) -> MiroAPI {
         MiroAPI(scope: scope, send: { request in
             if case .move(let patch) = request { try self.ledger.withLock { try $0.begin(patch, approved: scope.input) } }
-            return try await self.handle(request)
+            let response = try await self.handle(request)
+            if case .move(let patch) = request { try self.ledger.withLock { try $0.acknowledge(patch, id: response["id"]) } }
+            return response
         }, confirm: { patch, row in try self.ledger.withLock { try $0.confirm(patch, readback: row) } })
     }
 
