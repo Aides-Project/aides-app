@@ -74,10 +74,16 @@ struct ChatProjectEditReview: View {
         .sheet(item: $expanded) { item in
             if let diff = diffs[item.id] {
                 ProjectEditDifference(item: item, diff: diff)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .presentationSizing(.fitted)
             }
         }
         .sheet(isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })) {
-            if let confirming { confirmation(confirming) }
+            if let confirming {
+                confirmation(confirming)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .presentationSizing(.fitted)
+            }
         }
     }
 

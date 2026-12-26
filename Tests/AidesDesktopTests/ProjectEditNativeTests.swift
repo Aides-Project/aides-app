@@ -30,6 +30,7 @@ struct ProjectEditNativeTests {
         try await DesktopLocalization.$shared.withValue(language) {
             for dark in [false, true] {
                 language.language = dark ? .simplifiedChinese : .english
+                #expect(ProjectEditKind.modify.reviewTitle == (dark ? "替换文件内容" : "Replace contents"))
                 var decisions = [ProjectEditDecision]()
                 let root = ChatProjectEditReview(plan: plan, device: "Studio", undoable: false,
                     decide: { decisions.append($0) }, reverse: { Issue.record("Unexpected undo") })

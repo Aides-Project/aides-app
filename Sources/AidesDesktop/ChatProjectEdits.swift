@@ -65,6 +65,7 @@ struct ChatProjectEditButton: View {
                           $0.isChatReply && $0.status == .completed && $0.inputMessageID != nil })
             .sheet(item: $opened) { scope in
                 ChatProjectEditSheet(workspace: workspace, scope: scope)
+                    .presentationSizing(.fitted)
             }
         }
     }
@@ -171,9 +172,15 @@ private struct ChatProjectEditSheet: View {
         .task {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                if plans.contains(where: { !$0.live(at: .now) }) {
-                    clear()
-                    warning = L10n.text("A review expired. Refresh to see available receipts.")
+                let now = Date.now
+                let expired = Set(plans.filter { !$0.live(at: now) }.map(\.id))
+                if !expired.isEmpty {
+                    plans.removeAll { expired.contains($0.id) }
+                    chains.removeAll { chain in chain.steps.contains { expired.contains($0.planID) } }
+                    if let selected, expired.contains(selected) {
+                        clear()
+                        warning = L10n.text("A review expired. Refresh to see available receipts.")
+                    }
                 }
             }
         }
@@ -257,7 +264,10 @@ private struct ChatProjectEditSheet: View {
             plans = history.plans.filter { $0.run == scope.run && $0.project == scope.project && $0.live(at: now) }
             let visible = Set(plans.map(\.id))
             chains = groups.filter { $0.steps.allSatisfy { visible.contains($0.planID) } }
-            selected = plans.first(where: { $0.id == target })?.id ?? plans.last?.id
+            // Refreshing another plan must not replace a partially typed proposal.
+            if target != nil || !loaded || !workspace.isLocalMode {
+                selected = plans.first(where: { $0.id == target })?.id ?? plans.last?.id
+            }
             loaded = true
             generation += 1
         } catch {
