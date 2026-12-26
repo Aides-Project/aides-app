@@ -388,11 +388,14 @@ extension OperationGateway {
             let claims = ["comparisonExport", "serviceLink", "contactInvitation"].filter { p[$0] != nil }
             if !claims.isEmpty {
                 guard page.kind == .view, claims.count == 1 else { throw Abort(.forbidden) }
+                let peers = p["contactInvitation"] != nil ? await AppleBroker.shared.devices(in: service.store) : []
                 return try await service.store.update { current in
                     guard try policy.page(device, in: current) == principal,
                           try TaskBasis.fingerprint(current.activeBinding(page.id)) == TaskBasis.fingerprint(page) else { throw Abort(.forbidden) }
                     try current.checkPageDependencies(page, definition: definition)
-                    if p["contactInvitation"] != nil { return try current.authorizeContactInvitation(p, device: device) }
+                    if p["contactInvitation"] != nil {
+                        return try current.authorizeContactInvitation(p, device: device, devices: peers)
+                    }
                     if p["serviceLink"] != nil { return try current.authorizeServiceLink(p, device: device) }
                     return try current.authorizeComparisonExport(p, device: device)
                 }

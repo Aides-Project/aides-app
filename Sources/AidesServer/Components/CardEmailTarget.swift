@@ -80,7 +80,8 @@ struct CardEmailTarget: Sendable {
 extension ServerState {
     /// No Calendar request is dispatched. A paired native client also
     /// verifies the selected Mac's live Calendar availability before display.
-    mutating func authorizeContactInvitation(_ payload: CJ, device: UUID) throws -> CJ {
+    mutating func authorizeContactInvitation(_ payload: CJ, device: UUID,
+                                             devices: [AppleDeviceStatus]) throws -> CJ {
         guard let workspaceID, payload["workspaceID"] == .id(workspaceID), payload["project"] == nil,
               let claim = payload["contactInvitation"], claim.objectValue?.count == 2,
               let id = claim["approval"]?.uuid, let offer = context.contactOffers[id],
@@ -91,6 +92,12 @@ extension ServerState {
             throw ComponentAdapterError.denied
         }
         try offer.check(in: self)
+        let link = try pageConnector(activeBinding(target.pageID))
+        guard let calendar = components.settings[link.id]?["apple"]?["device"]?.uuid,
+              let peer = devices.first(where: { $0.device == calendar }), peer.capabilities.session == .interactive,
+              let service = peer.capabilities.services.first(where: { $0.profile == "apple.calendar" }),
+              service.operations.contains("create"), service.access == .authorized || service.access == .writeOnly
+        else { throw ComponentAdapterError.denied }
         let milliseconds = Int(min(5, offer.expires.timeIntervalSinceNow) * 1000)
         guard milliseconds > 0 else { throw ComponentAdapterError.denied }
         context.contactOffers[id] = nil
