@@ -62,3 +62,34 @@ extension GroupH02WireTests {
         }
     }
 }
+
+extension GroupH02WireTests {
+    @Test func accountingHeadersAreBoundToTheSelection() throws {
+        let selected = UUID().uuidString.lowercased(), id = UUID().uuidString.lowercased()
+        let input = CJ.object(["resource": .string(selected), "id": .string(id)])
+        let headers = ["accept": "application/json", "xero-tenant-id": selected]
+        let path = ["api.xro", "2.0", "Invoices", id]
+        try GroupHTTP.xeroRead(operation: "invoice", input: input, selector: selected, path: ["connections"],
+                               query: [], headers: ["accept": "application/json"])
+        try GroupHTTP.xeroRead(operation: "invoice", input: input, selector: selected, path: path,
+                               query: [], headers: headers)
+        for other in [["connections"], ["api.xro", "2.0", "Invoices"], ["api.xro", "2.0", "Invoices", selected]] {
+            #expect(throws: ComponentAdapterError.denied) {
+                try GroupHTTP.xeroRead(operation: "invoice", input: input, selector: selected, path: other,
+                                       query: [], headers: headers)
+            }
+        }
+        #expect(throws: ComponentAdapterError.denied) {
+            try GroupHTTP.xeroRead(operation: "invoice", input: input, selector: selected, path: path,
+                                   query: [], headers: ["accept": "application/json", "xero-tenant-id": id])
+        }
+        let filters = ["fromDate", "toDate", "standardLayout", "paymentsOnly"].map { URLQueryItem(name: $0, value: "test") }
+        let report = ["api.xro", "2.0", "Reports", "ProfitAndLoss"]
+        try GroupHTTP.xeroRead(operation: "profit", input: input, selector: selected, path: report, query: filters,
+                               headers: headers)
+        #expect(throws: ComponentAdapterError.denied) {
+            try GroupHTTP.xeroRead(operation: "profit", input: input, selector: selected, path: report,
+                                   query: filters + [filters[0]], headers: headers)
+        }
+    }
+}
