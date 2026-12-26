@@ -97,12 +97,14 @@ struct MemorySettingsEditor {
 
     var conflict: Bool {
         guard let draft, let settings else { return false }
+        // A successful save may be visible via sync before its receipt arrives.
+        if let current { return current.version != draft.version }
         if draft.version == 0 {
             return draft.type == .instruction && settings.notes.contains {
                 $0.scope == scope && $0.type == .instruction && $0.status != .superseded
             }
         }
-        return current?.version != draft.version
+        return true
     }
 
     var valid: Bool {
@@ -160,6 +162,7 @@ struct MemorySettingsEditor {
         if keepDraft, let local {
             draft?.topic = local.topic
             draft?.value = local.value
+            if !local.eligible { draft?.eligible = false }
         }
     }
 

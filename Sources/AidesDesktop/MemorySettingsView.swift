@@ -77,14 +77,15 @@ private struct MemorySettingsPage: View {
             if !saving { await reload() }
         }
         .onDisappear { saveTask?.cancel() }
-        .onChange(of: scopes) { _, options in
-            if !options.contains(editor.scope) {
+        .onChange(of: scopes) { previous, options in
+            if !options.contains(editor.scope) || (previous.isEmpty && message != nil) {
                 saveTask?.cancel()
                 saving = false
-                editor = MemorySettingsEditor(initial: initial)
+                editor = MemorySettingsEditor(initial: initial, message: options.isEmpty ? nil : message)
                 deletion = nil
                 search = ""
                 failure = nil
+                readFailure = nil
                 refresh += 1
             }
         }
@@ -295,7 +296,10 @@ private struct MemorySettingsPage: View {
             Text(L10n.text("This memory changed or was removed. Review your draft before saving."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             if let current = editor.current {
-                Text(verbatim: current.value).textSelection(.enabled)
+                if !current.topic.isEmpty && current.type != .instruction {
+                    SettingsDetail(L10n.text("Topic"), value: current.topic)
+                }
+                SettingsDetail(L10n.text("Content"), value: current.value)
                 SettingsActions {
                     Button(L10n.text("Keep my draft")) { editor.resolveConflict(keepDraft: true) }
                     Button(L10n.text("Use synced value")) { editor.resolveConflict(keepDraft: false) }
@@ -324,7 +328,7 @@ private struct MemorySettingsPage: View {
     }
 
     private func reload() async {
-        guard !Task.isCancelled, session == ChatSession(workspace) else { return }
+        guard !Task.isCancelled, session == ChatSession(workspace), scopes.contains(editor.scope) else { return }
         if editor.settings != nil {
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
             guard !Task.isCancelled, session == ChatSession(workspace), !saving else { return }

@@ -166,6 +166,45 @@ struct MemorySettingsEditorTests {
         #expect(editor.request(.save(draft)) == nil)
     }
 
+    @Test func aLostReceiptDoesNotAllowReplayOrWidenCloudPermissionOnRebase() throws {
+        var editor = MemorySettingsEditor()
+        editor.receive(snapshot(1, []))
+        editor.navigate(.add(.fact))
+        editor.draft?.value = "Draft on first device"
+        editor.draft?.eligible = false
+        var synced = try #require(editor.draft)
+        synced.version = 1
+        synced.value = "Concurrent update"
+        synced.eligible = true
+        editor.receive(snapshot(2, [synced]))
+        #expect(editor.conflict && !editor.valid)
+        editor.resolveConflict(keepDraft: true)
+        #expect(editor.draft?.eligible == false)
+        #expect(editor.draft?.value == "Draft on first device")
+        #expect(editor.draft?.version == 1)
+    }
+
+    @Test func rejectAndChangingPreferencesCannotSubmitForOtherScopes() {
+        var candidate = note("Candidate")
+        candidate.status = .candidate
+        let other = ContextScope.project(UUID())
+        let elsewhere = note("Other", scope: other)
+        var editor = MemorySettingsEditor()
+        editor.receive(snapshot(1, [candidate, elsewhere]))
+        #expect(editor.request(.forget(candidate.id))?.revision == 1)
+        #expect(editor.request(.forget(elsewhere.id)) == nil)
+        #expect(editor.request(.automatic(other, false)) == nil)
+        editor.navigate(.scope(other))
+        #expect(editor.request(.refinement(nil)) == nil)
+        #expect(editor.request(.save(candidate)) == nil)
+        editor.navigate(.add(.instruction))
+        editor.draft?.value = "Prefer concise updates"
+        var remote = note("Already added", scope: other)
+        remote.type = .instruction
+        editor.receive(snapshot(2, [remote]))
+        #expect(editor.conflict && editor.dirty && !editor.valid)
+    }
+
     @Test func newManualFactsFollowModelButExistingRestrictionsAndInputLimitsRemain() {
         var editor = MemorySettingsEditor()
         let privateNote = note("Existing")
