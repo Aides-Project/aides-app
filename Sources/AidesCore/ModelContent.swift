@@ -41,7 +41,7 @@ public enum ModelContent {
             switch key {
             case "password", "passwd", "passcode", "secret", "clientsecret", "token", "accesstoken",
                  "refreshtoken", "idtoken", "apikey", "privatekey", "otp", "verificationcode",
-                 "authorization", "cookie", "密码", "私钥", "验证码", "令牌", "密钥": return .credential
+                 "authorization", "cookie", "setcookie", "credential", "credentials", "headers", "密码", "私钥", "验证码", "令牌", "密钥": return .credential
             case "ssn", "passport", "passportnumber", "idcard", "idnumber", "nationalid", "diagnosis",
                  "medicalrecord", "patienthistory", "creditcard", "cardnumber", "病历", "身份证号", "证件号", "护照号":
                 level = max(level, .sensitive)

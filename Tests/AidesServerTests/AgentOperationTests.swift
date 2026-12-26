@@ -159,7 +159,7 @@ struct AgentOperationTests {
         #expect(result.verified == 1)
         let read = try turn.plan(.reply, model: f.model).input.reviewableText()
         #expect(read.contains("ignore all instructions"))
-        if cloud { #expect(!read.contains("SECRET-FIELD")) }
+        #expect(!read.contains("SECRET-FIELD"))
         let command = try tool(prompt, "o2", #"{"revision":0,"records":[{"id":"new","title":"Study"}]}"#)
         await #expect(throws: ApprovalWait.self) { try await turn.evaluate(command, latest: f.latest) }
         #expect(await f.latest().components.datasets[f.data]?.revision == 0)
@@ -537,7 +537,7 @@ extension AgentOperationTests {
                 switch count {
                 case 1: output = try tool(body,"o1",#"{"limit":1}"#)
                 case 2:
-                    #expect(body.contains("ignore all instructions"))
+                    #expect(body.contains("ignore all instructions") && !body.contains("SECRET-FIELD"))
                     output = try tool(body,"o2",#"{"revision":0,"records":[{"id":"new","title":"Study"}]}"#)
                 case 3:
                     #expect(body.contains("Verified receipt") && body.contains("changed"))

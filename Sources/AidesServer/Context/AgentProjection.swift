@@ -1,26 +1,36 @@
 import AidesCore
 import Foundation
 
-/// Operation grants and outbound model grants are checked independently.
-/// The host and adapter metadata never enter a tool result. Suppress common
-/// credential fields even when an external service reflects a nested object.
+/// Project before excerpt caching or truncation. Local models may use authorized
+/// device metadata, but no model may receive a credential from a nested record.
 enum AgentProjection {
+    static func localResult(_ value: CJ) throws -> CJ {
+        try project(value, local: true, depth: 0)
+    }
+
     static func publicResult(_ value: CJ, depth: Int = 0) throws -> CJ {
+        try project(value, local: false, depth: depth)
+    }
+
+    private static func project(_ value: CJ, local: Bool, depth: Int) throws -> CJ {
         guard depth <= 16 else { throw ComponentAdapterError.limit }
         switch value {
         case .array(let values):
-            return .array(try values.map { try publicResult($0, depth: depth + 1) })
+            return .array(try values.map { try project($0, local: local, depth: depth + 1) })
         case .object(let entries):
             var result = [String:CJ]()
             for (key, item) in entries {
+                let level = CloudBoundary.classify(key, field: key)
+                guard level != .credential, local || level == .ordinary else { continue }
                 let normalized = key.lowercased().filter(\.isLetter)
-                if ["authorization","cookie","setcookie","token","accesstoken","refreshtoken","password",
-                    "secret","apikey","credential","path","directory","deviceid","accountid","headers"].contains(normalized) { continue }
-                result[key] = try publicResult(item, depth: depth + 1)
+                if !local && ["path","directory","deviceid","accountid"].contains(normalized) { continue }
+                result[key] = try project(item, local: local, depth: depth + 1)
             }
             return .object(result)
         case .string(let text):
-            if text.contains("/Users/") || text.contains("/private/") || text.lowercased().contains("bearer ") {
+            let level = CloudBoundary.classify(text)
+            if level == .credential || (!local && (level != .ordinary || text.contains("/Users/") ||
+                text.contains("/private/") || text.lowercased().contains("bearer "))) {
                 return .string("[withheld]")
             }
             return value
