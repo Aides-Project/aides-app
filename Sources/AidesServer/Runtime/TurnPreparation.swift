@@ -126,8 +126,10 @@ struct TurnPreparation: Sendable {
                 step += 1
             }
         }
-        turn.recheckTarget(in: await latestState())
-        var final = try turn.plan(.reply, model: model, operationObservation: observation)
+        let finalState = await latestState()
+        turn.recheckTarget(in: finalState)
+        var final = try turn.plan(.reply, model: model, operationObservation: observation,
+                                  privateTurn: finalState.context.mail[claim.run.id] != nil)
         final.trace.inputTokens = inputTokens
         final.trace.calls = lookups + 1
         return final

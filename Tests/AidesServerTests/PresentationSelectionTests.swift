@@ -1,0 +1,180 @@
+import AidesCore
+@testable import AidesExecution
+import Foundation
+import Synchronization
+import Testing
+@testable import AidesServer
+
+struct PresentationSelectionTests {
+    private func plan(_ question: String, provider: ProviderKind = .mlx, window: Int = 8192,
+                      purpose: ContextPurpose = .reply, sources: Bool = false, mail: Bool = false,
+                      localOnly: Bool = false) -> ContextPlan {
+        let model = ModelProfile(name: "Fixture", kind: provider, endpoint: "", model: "test", contextLength: window)
+        let input = ModelContext(applicationInstructions: "System",
+            history: [.init(role: .user, text: "Make an interactive calculator")],
+            currentMessage: .init(role: .user, text: question))
+            .including(sources ? [.init(.reference, citation: "R2", label: "Label", text: "SOURCE-CONTENT")] : [],
+                       localOnly: provider.isLocal || localOnly, removalOrder: sources ? ["R2"] : [])
+        var trace = ContextTrace()
+        if sources {
+            trace.sources = ["R2", "R4"].map { .init(id: $0, kind: .reference, location: .init(UUID()), label: "Label") }
+            trace.restricted = true
+        }
+        var plan = ContextPlan(purpose: purpose, input: input, trace: trace, dependencies: .init(mail: mail))
+        plan.selectPresentation(for: model)
+        return plan
+    }
+
+    @Test(arguments: [ProviderKind.mlx, .openAI, .claude, .chatGPT, .xAI, .gemini, .qwen, .deepSeek, .miniMax])
+    func offerIsBoundToOneFinalRequest(_ provider: ProviderKind) throws {
+        let prompt = "给我一张交互式折线图，三天的练习时长是 20、30、25 分钟"
+        let first = try #require(plan(prompt, provider: provider).presentationOffer)
+        let next = try #require(plan(prompt, provider: provider).presentationOffer)
+        #expect(first.kinds == ["markdown", "chart"])
+        #expect(first.sources.isEmpty && first.chinese)
+        #expect(first.header != next.header)
+        #expect(plan("Hello!", provider: provider).input.applicationInstructions == "System")
+        #expect(plan(prompt, provider: provider, window: 512).presentationOffer == nil)
+        #expect(plan(prompt, provider: provider, purpose: .lookup).presentationOffer == nil)
+        #expect(plan(prompt, provider: provider, mail: true).input.applicationInstructions == "System")
+        if !provider.isLocal {
+            #expect(plan(prompt, provider: provider, localOnly: true).presentationOffer == nil)
+        }
+    }
+
+    @Test func onlyFittedHandlesCanBeOfferedAndTemplateRetryWithdrawsThemFirst() throws {
+        let question = "查询这个账本并显示本周支出，给我图和可保存的结果"
+        var selected = plan(question, sources: true)
+        let offer = try #require(selected.presentationOffer)
+        #expect(offer.sources == ["R2"])
+        #expect(offer.kinds == ["markdown", "chart", "citation", "file"])
+        #expect(!selected.input.applicationInstructions.contains("SOURCE-CONTENT"))
+        #expect(selected.input.applicationInstructions.contains(offer.header))
+        #expect(try selected.trimOptional())
+        #expect(selected.input.applicationInstructions == "System")
+        #expect(selected.presentationOffer == nil)
+        #expect(selected.input.blocks.map(\.citation) == ["R2"])
+        #expect(try selected.trimOptional())
+        #expect(selected.input.blocks.isEmpty)
+        #expect(plan(question).presentationOffer == nil)
+        #expect(plan(question).input.applicationInstructions.contains("Ask for the missing data"))
+        #expect(plan("把这份允许使用的汇总做成可以调参数的模拟", sources: true).presentationOffer == nil)
+    }
+
+    @Test func onlyRequestRelevantFormats() {
+        #expect(plan("Create an interactive calculator").presentationOffer?.kinds == ["markdown", "canvas"])
+        #expect(plan("列成表格").presentationOffer?.kinds == ["markdown", "table"])
+        #expect(plan("画一幅流程图").presentationOffer?.kinds == ["markdown", "mermaid"])
+        #expect(plan("展示一个 LaTeX 公式").presentationOffer?.kinds == ["markdown", "math"])
+        #expect(plan("Plot 1, 2, 3", provider: .mock).input.applicationInstructions == "System")
+        for question in ["给我写代码生成一个交互式网页", "解释一下“导出”", "不要导出",
+                         "Read this: \"Create an interactive calculator\"",
+                         "Read this:\n    > Create an interactive calculator",
+                         #"{"prompt":"create a calculator"}"#] {
+            #expect(plan(question).input.applicationInstructions == "System")
+        }
+    }
+}
+
+extension PresentationSelectionTests {
+    enum Route: CaseIterable, Sendable { case local, cloud, plainReply, ordinary }
+
+    /// Real admission, policies, dispatch, parsing and reply transaction.
+    /// MLX inference and the HTTPS exchange are synthetic; no accounts or weights.
+    @Test(.timeLimit(.minutes(1)), arguments: Route.allCases)
+    func oneGenerationFromChat(_ route: Route) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "store").path,
+                                          "AIDES_MODEL_CACHE_DIR": root.appending(path: "weights").path])
+        let service = try await AidesService(host: host, cloudCatalog: { _, _ in [.init(id: "gpt-test", name: "Fixture")] })
+        let device = try await service.pair(code: host.createInvite(), name: "PRIVATE-DEVICE").deviceID
+        let area = Area(name: "Math", icon: .book, sortOrder: 0)
+        let chat = Chat(title: "Synthetic", role: .task, areaID: area.id)
+        let model: ModelProfile
+        let library: LocalModelLibrary
+        if route == .local {
+            library = try await ReviewTestLibrary(root: root, store: service.store).library
+            model = try #require(await service.store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
+        } else {
+            let saved = try await service.saveCloudKey(.init(apiKey: "fixture-key", replace: false),
+                                                       method: .openAIKey, deviceID: device)
+            let id = try #require(saved.cloudConnections?.first?.id)
+            let enabled = try await service.enableCloudConnection(id, deviceID: device)
+            model = try #require(enabled.chatModels.first { $0.kind == .openAI })
+            library = service.localModels
+        }
+        try await service.store.update { state in
+            state.app.areas = [area]
+            state.app.chats = [chat]
+            if route != .local {
+                try state.editMemory(.init(0, .save(.init(scope: .area(area.id), type: .instruction,
+                                                         value: "LOCAL-ONLY"))), device: device)
+            }
+        }
+        let question = route == .ordinary ? "Hello!" : "展示一个 LaTeX 公式，求解 x + 1 = 3"
+        let message = NewMessage(text: question, modelID: model.id, approveCloud: !model.kind.isLocal,
+                                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                                 toolkitResourceID: nil, toolkitMailAccountID: nil)
+        _ = try await service.message(in: chat.id, input: message, deviceID: device)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let calls = Mutex(0)
+        @Sendable func answer(_ instructions: String) throws -> String {
+            calls.withLock { $0 += 1 }
+            let header = instructions.split(separator: "\n").first { $0.hasPrefix("AIDES-PRESENTATION/1 ") }
+            if route == .ordinary {
+                #expect(header == nil)
+                return "Hello!"
+            }
+            let token = try #require(header)
+            #expect(instructions.contains("Use only these kinds: markdown, math."))
+            if route == .plainReply { return "**x = 2**" }
+            return String(token) + "\n" + #"{"summary":"x = 2","blocks":[{"kind":"markdown","text":"Solution"},{"kind":"math","text":"x = 2"}]}"#
+        }
+        let client = ModelClient(exchange: { request in
+            #expect(route != .local)
+            let data = try #require(request.httpBody)
+            let encoded = String(decoding: data, as: UTF8.self)
+            #expect(!encoded.contains("LOCAL-ONLY"))
+            #expect(!encoded.contains("PRIVATE-DEVICE"))
+            #expect(!encoded.contains("fixture-key"))
+            #expect(!encoded.contains(device.uuidString))
+            #expect(encoded.components(separatedBy: question).count == 2)
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(body["tools"] == nil)
+            let text = try answer(try #require(body["instructions"] as? String))
+            let response: [String: Any] = ["status": "completed", "output": [
+                ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
+            ], "usage": ["input_tokens": 101, "output_tokens": 4]]
+            return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: response))
+        }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, onText in
+            #expect(route == .local && request.provider == .mlx)
+            #expect(request.apiKey == nil && request.context.localOnly)
+            #expect(request.context.currentMessage.text == question)
+            let text = try answer(request.context.applicationInstructions)
+            await onText(String(text.prefix(10)))
+            await onText(String(text.dropFirst(10)))
+            return ModelOutput(text: text, inputTokens: 101, outputTokens: 4)
+        })
+        let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT, localModels: library, client: client)
+        let runner = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                                  registry: ComponentRegistry(workspace: host.directory))
+        let status = await runner.run()
+        let result = await service.store.snapshot()
+        try #require(status == .completed, "\(result.runs.first?.error ?? "missing reply")")
+        #expect(calls.withLock { $0 } == 1)
+        #expect(result.context.traces[claim.run.id]?.calls == 1)
+        #expect(result.app.metrics.requests == 1)
+        let messages = try #require(result.app.chats.first?.messages)
+        let reply = try #require(messages.last)
+        #expect(messages.count == 2 && reply.id == claim.run.id)
+        #expect(!reply.text.contains("AIDES-PRESENTATION"))
+        switch route {
+        case .ordinary: #expect(reply.text == "Hello!" && reply.presentation == nil)
+        case .plainReply: #expect(reply.text == "**x = 2**" && reply.presentation == nil)
+        case .local, .cloud:
+            #expect(reply.text == "x = 2")
+            #expect(reply.presentation?.blocks.map(\.kind) == ["markdown", "math"])
+        }
+    }
+}

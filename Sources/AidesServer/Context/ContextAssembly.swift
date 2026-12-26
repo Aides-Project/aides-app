@@ -3,7 +3,8 @@ import AidesExecution
 import Foundation
 
 extension TurnSession {
-    mutating func plan(_ purpose: ContextPurpose, model: ModelProfile, operationObservation: String? = nil) throws -> ContextPlan {
+    mutating func plan(_ purpose: ContextPurpose, model: ModelProfile, operationObservation: String? = nil,
+                       privateTurn: Bool = false) throws -> ContextPlan {
         let lookup = purpose == .lookup
         guard lookup || purpose == .reply else { throw StorageError("Unexpected chat purpose.") }
         var trace = ContextTrace()
@@ -115,7 +116,9 @@ extension TurnSession {
         if !lookup {
             plan.verifiedIDs = verifiedIDs
             plan.unresolved = missingCount
-            plan.selectPresentation(for: model)
+            // A private result may have been dropped by fitting. Its original
+            // lifetime still applies even if no excerpt reached this request.
+            if !privateTurn { plan.selectPresentation(for: model) }
         }
         return plan
     }
