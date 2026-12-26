@@ -42,6 +42,38 @@ struct HostWorkspace {
         }
     }
 
+    /// Only the process that initialized a brand-new database may offer
+    /// automatic pairing. An empty device list (even after revoking the last
+    /// device), missing desktop preferences or an interrupted setup never
+    /// constitutes evidence of first use.
+    func initializeIfNew() throws -> WorkspaceIdentity? {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        return try withDirectory { folder, _ -> WorkspaceIdentity? in
+            guard try names(in: folder).isEmpty else { return nil }
+            let lock = try Host.acquireProcessLock(in: folder)
+            defer { close(lock) }
+            guard try metadata(for: "aides.sqlite3", in: folder) == nil else { return nil }
+            let id = UUID()
+            var initial = ServerState()
+            initial.workspaceID = id
+            initial.contextRevision = 0
+            _ = try StateStore(directory: directory, defaultState: initial)
+            let created = try inspect(folder, idle: false)
+            guard created.id == id else { throw StorageError("Local workspace changed during setup.") }
+            return created
+        } ?? nil
+    }
+
+    /// Local maintenance only. Match both the selected path and the database
+    /// seen by the owner before handing out a one-time pairing code.
+    func localInvitation(host: Host, proof: String) throws -> String {
+        guard directory.path == host.directory.path, try identity().proof == proof else {
+            throw StorageError("Local workspace changed before pairing.")
+        }
+        return try host.createInvite()
+    }
+
     func identity(stopped: Bool = false, idle: Bool = false) throws -> WorkspaceIdentity {
         guard let identity = try withDirectory({ folder, _ in
             let lock = stopped ? try Host.acquireProcessLock(in: folder) : -1

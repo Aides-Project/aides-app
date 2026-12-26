@@ -34,10 +34,18 @@ struct Entry {
             }
             return
         }
-        if ["workspace-data", "workspace-stopped", "workspace-identity", "workspace-residue", "workspace-erase"].contains(command) {
+        if ["workspace-data", "workspace-stopped", "workspace-identity", "workspace-residue", "workspace-erase",
+            "initialize-local", "invite-local"].contains(command) {
             let workspace = HostWorkspace(directory: Host.workspaceDirectory(environment: ProcessInfo.processInfo.environment))
             do {
                 switch command {
+                case "initialize-local":
+                    if let identity = try workspace.initializeIfNew() {
+                        print(String(decoding: try JSONEncoder().encode(identity), as: UTF8.self))
+                    }
+                case "invite-local":
+                    guard let proof = CommandLine.arguments.dropFirst(2).first else { exit(EX_USAGE) }
+                    print(try workspace.localInvitation(host: Host(), proof: proof))
                 case "workspace-data":
                     let device = CommandLine.arguments.dropFirst(2).first.flatMap(UUID.init(uuidString:))
                     print(workspace.containsUserData(ignoringLocalDevice: device) ? "yes" : "no")

@@ -253,6 +253,15 @@ case "${1:-}" in
     invite)
         run_server invite
         ;;
+    initialize-local|invite-local)
+        [[ -n "${2:-}" ]] || fail 'Missing selected workspace.'
+        verify_workspace "$2"
+        if [[ "$1" == initialize-local ]]; then
+            run_server initialize-local
+        else
+            run_server invite-local "$3"
+        fi
+        ;;
     workspace-location)
         printf '%s\n' "$data_dir"
         ;;
