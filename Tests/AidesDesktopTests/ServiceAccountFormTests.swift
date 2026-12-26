@@ -13,7 +13,7 @@ struct ServiceAccountFormTests {
         for id in ["zotero","toggl","wordpress","homehistory","paperless","immich","reader","readwise","raindrop",
                    "openalex","pubmed","usda","aeroapi","tmdb","googlebooks","youtubepublic"] {
             let source = try #require(ComponentServiceSource.source(id))
-            let read = ["reader":"documents.read","readwise":"highlights.read","zotero":"library.read","raindrop":"bookmarks.read"][id] ?? "read"
+            let read = ["wordpress":"posts.read","paperless":"documents.read","reader":"documents.read","readwise":"highlights.read","zotero":"library.read","raindrop":"bookmarks.read"][id] ?? "read"
             var draft = ComponentAccountDraft(name:"Work",scopeText:read)
             draft.prepareService(source)
             if source.needsLogin { draft.subject = id == "wordpress" ? "editor" : "42" }
@@ -49,17 +49,17 @@ struct ServiceAccountFormTests {
         let id = UUID().uuidString
         let prior = ComponentJSON.object(["id":.string(id),"origin":.string(source.origin),"method":.string("token"),
             "entry":.string(source.id),"declaration":.string(source.id),"installation":.string("fixture"),
-            "scopes":.array([.string("read")])])
-        var draft = ComponentAccountDraft(scopeText:"read")
+            "scopes":.array([.string("documents.read")])])
+        var draft = ComponentAccountDraft(scopeText:"documents.read")
         func fields() -> ComponentClient.Payload? {
-            draft.fields(installation:"fixture",entry:source.id,choices:[choice(source)],replacing:prior,manualScopes:["read","write"])
+            draft.fields(installation:"fixture",entry:source.id,choices:[choice(source)],replacing:prior,manualScopes:["documents.read","documents.upload"])
         }
         let result = try #require(fields())
         #expect(result["connection"] == .string(id))
         #expect(Set(result.keys) == ["connection","scopes"])
-        draft.scopeText = "write"
+        draft.scopeText = "documents.read, documents.upload"
         #expect(fields() == nil)
-        draft.scopeText = "read"
+        draft.scopeText = "documents.read"
         draft.endpoint = "https://other.example"
         #expect(fields() == nil)
     }
