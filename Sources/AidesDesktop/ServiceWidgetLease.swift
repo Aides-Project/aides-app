@@ -4,23 +4,30 @@ import Observation
 
 /// Only account-backed service widgets use this path. A public query, local
 /// dataset or older host capability keeps its own offline and refresh rules.
+enum ServiceWidgetKind { case botStatus, service }
+
 extension ComponentClient {
-    func usesServiceWidget(_ binding: ComponentJSON) -> Bool {
-        guard binding.text("kind") == "widget", let id = binding["connector"],
+    func serviceWidgetKind(_ binding: ComponentJSON) -> ServiceWidgetKind? {
+        guard binding.text("kind") == "widget", healthTilePackage(binding) == nil else { return nil }
+        // Claim a bot card even with missing or malformed grants. It must
+        // never fall through to an ordinary service read or a form.
+        if isBotWidget(binding) { return .botStatus }
+        guard let id = binding["connector"],
               let source = bindings.first(where: { $0["id"] == id }),
               let package = installations.first(where: { $0["id"] == binding["installation"] }),
-              let definition = package["connectors"]?[source.text("entry")] else { return false }
+              let definition = package["connectors"]?[source.text("entry")] else { return nil }
         return definition.items("operations").contains { op in
             guard op["connection"] != nil, op.strings("availability").contains("widget"),
                   let execution = op["execution"], execution.text("capability") == "service" else { return false }
             return HostCapability.isEcosystemProfile(execution["profile"]?.fieldID)
-        }
+        } ? .service : nil
     }
 }
 
 /// An identity for a visible read, not a credential. Host-only account
 /// generations stay on the server. Rotation invalidates the catalog epoch.
 struct ServiceWidgetLease: Equatable {
+    let kind: ServiceWidgetKind
     private let epoch: UUID
     private let connection: Int
     private let device: UUID
@@ -31,7 +38,8 @@ struct ServiceWidgetLease: Equatable {
     init?(_ client: ComponentClient, binding: ComponentJSON, online: Bool, active: Bool, visible: Bool,
           device: UUID?, connection: Int, now: Date = .now) {
         guard online, active, visible, let device, client.areaEnabled,
-              client.project == nil, client.chatProject == nil, client.usesServiceWidget(binding),
+              client.project == nil, client.chatProject == nil, let kind = client.serviceWidgetKind(binding),
+              kind != .botStatus || client.canShowBotWidget(binding,online:online,visible:visible),
               let workspace = client.catalog?["workspaceID"], workspace.stringValue?.isEmpty == false,
               let current = try? client.visibleWidget(matching:binding),
               let package = client.members.first(where: { $0["id"] == current["installation"] }), package.canJoinArea,
@@ -53,6 +61,7 @@ struct ServiceWidgetLease: Equatable {
         }
         expires = dates.min()
         guard expires.map({ $0 > now }) != false else { return nil }
+        self.kind = kind
         epoch = client.epoch
         self.device = device
         self.connection = connection
@@ -63,6 +72,11 @@ struct ServiceWidgetLease: Equatable {
         connector = source
         self.account = account
         self.definition = definition
+    }
+
+    @MainActor
+    func matches(_ client: ComponentClient, widget: ComponentJSON) -> Bool {
+        epoch == client.epoch && widget.updating("widgetLayout",nil) == binding
     }
 
     func deadline(started: Date) -> Date {
@@ -132,10 +146,12 @@ final class ServiceWidgetSession {
         failure = L10n.text("Access expired. Reload the page.")
     }
 
-    func load(_ client: ComponentClient, binding: ComponentJSON, scope: () -> ServiceWidgetLease?) async {
+    func load(_ client: ComponentClient, binding: ComponentJSON,
+              validate: (ComponentPage) throws -> Void = { _ in },
+              scope: () -> ServiceWidgetLease?) async {
         guard !Task.isCancelled else { return }
         clear()
-        guard let grant = scope() else { return }
+        guard let grant = scope(), grant.matches(client,widget:binding) else { return }
         let id = read
         lease = grant
         deadline = grant.deadline(started:.now)
@@ -151,10 +167,12 @@ final class ServiceWidgetSession {
             let page = try ComponentPage(result["page"] ?? .null, assets:result["assets"]?.objectValue ?? [:],
                                          tables:package?["locales"]?.objectValue ?? [:], preferences:client.componentPreferences)
             guard page.editor == nil, page.content.items("actions").isEmpty else { throw ComponentPage.Invalid.unsupported }
+            // A dedicated card may narrow the package contract before any provider call.
+            try validate(page)
             var fields = page.content["state"] ?? .object([:])
             for (key,value) in binding["configuration"]?.objectValue ?? [:] { fields = fields.updating(key,value) }
             var revoked = false
-            let batch = try await PageReadBatch.load(page,fields:fields,accountBound:true,invoke:{ source in
+            func invoke(_ source: ComponentJSON) async throws -> ComponentJSON {
                 try check()
                 let input = try ComponentPage.parameters(source,state:fields,row:.null)
                 guard !revoked, grant.permits(source.text("operation"),input:input) else {
@@ -166,7 +184,23 @@ final class ServiceWidgetSession {
                 ])
                 try check()
                 return response
-            },accept:{ response in
+            }
+            if grant.kind == .botStatus {
+                guard page.content["refresh"] == nil,
+                      let source = BotWidgetFormat.source(page,profile:binding.text("entry")) else {
+                    throw ComponentPage.Invalid.unsupported
+                }
+                let response = try await invoke(source)
+                try check()
+                guard response.text("status") != "denied" else { throw ExternalServiceState.insufficientPermissions }
+                guard response.text("status") == "ok", let raw = response["data"],
+                      let status = BotWidgetFormat.projection(raw,copy:page.copy) else {
+                    throw ServerError.invalidResponse
+                }
+                snapshot = Snapshot(page:page,fields:.object([:]),data:["status":status],failures:[])
+                return
+            }
+            let batch = try await PageReadBatch.load(page,fields:fields,accountBound:true,invoke:invoke,accept:{ response in
                 guard ["ok","success","empty"].contains(response.text("status")) else {
                     throw ExternalServiceState.notice(response) ?? .unavailable
                 }

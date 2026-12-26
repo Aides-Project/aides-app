@@ -22,6 +22,11 @@ struct GroupWidgetLeaseTests {
         var resourceAllowed = true
         var status = "active"
         var profile = "miro"
+        var manifest: JSON?
+        var botReceive = true
+        var bot: Bool { manifest?.fieldID == "bot-channels" }
+        var operation: String { bot ? "status" : "count" }
+        var resource: String { bot ? profile : "team" }
         var anonymous = false
         var hidden = false
         var size = "small"
@@ -48,24 +53,28 @@ struct GroupWidgetLeaseTests {
         var tables: JSON?
 
         var catalog: JSON {
-            let names = JSON.array([.string("count")])
+            let names = JSON.array([.string(operation)])
             let purposes = JSON.array([.string("display")])
             let execution = JSON.object(["adapter":.string("host"),"version":.number(1),
                 "capability":.string("service"),"action":.string("read"),"profile":.object(["id":.string(profile)])])
-            let op = JSON.object(["id":.string("count"),"execution":execution,"availability":.array([.string("widget")]),
+            let op = JSON.object(["id":.string(operation),"execution":execution,"availability":.array([.string("widget")]),
                 "effects":.array([.string("read"),.string("outbound")])]).updating("connection",anonymous ? nil : .string(profile))
             let source = JSON.object(["id":.string("connector"),"kind":.string("connector"),"entry":.string(profile),
                 "area":.string(area.uuidString),"installation":.string("service"),"version":.number(Double(sourceVersion)),
-                "enabled":.bool(true),"operations":names,"resources":.array([.string("team")]),
-                "resourcePurposes":.object(["team":resourceAllowed ? purposes : .array([])])])
+                "enabled":.bool(true),"operations":names,"resources":.array([.string(resource)]),
+                "resourcePurposes":.object([resource:resourceAllowed ? purposes : .array([])])])
                 .updating("connection",anonymous ? nil : .string(account)).updating("expires",expires.map{ .number(Double($0)) })
-            let row = JSON.object(["id":.string(account),"entry":.string(profile),"installation":.string("service"),
+            var row = JSON.object(["id":.string(account),"entry":.string(profile),"installation":.string("service"),
                                    "name":.string("Same name"),"serviceOperations":allowed ? names : .array([])])
+            if bot {
+                row = row.updating("declaration",.string(profile)).updating("method",.string("token"))
+                    .updating("scopes",botReceive ? .array([.string("bot.receive")]) : .array([]))
+            }
             let permissions = JSON.object(["status":.string(status)]).updating("expiresAt",accessExpires.map{ .number(Double($0)) })
             let connector = (definition ?? .object(["operations":.array([op])]))
-                .updating("purposeUses",.object(["count":display ? purposes : .array([])]))
+                .updating("purposeUses",.object([operation:display ? purposes : .array([])]))
             let package = JSON.object(["id":.string("service"),"generation":.string(generation),
-                       "connectors":.object([profile:connector])]).updating("locales",tables)
+                       "connectors":.object([profile:connector])]).updating("locales",tables).updating("manifest",manifest)
             let card = widget.updating("widgetLayout",.object(["hidden":.bool(hidden),"size":.string(size)]))
             return .object(["revision":.number(Double(revision)),"workspaceID":.string(workspace.uuidString),
                 "installations":.array([package]),"bindings":.array([source,card]),"connections":.array([row]),
@@ -85,9 +94,9 @@ struct GroupWidgetLeaseTests {
                 self.duringPage?()
                 return .object(["page":self.page])
             }
-            guard action == "invoke", fields["readOnly"] == .bool(true), fields["operation"] == .string("count"),
-                  fields["source"] == .string("rows") || fields["source"] == .string("count"),
-                  fields["input"]?["resource"] == .string("team") else { throw ServerError.invalidResponse }
+            guard action == "invoke", fields["readOnly"] == .bool(true), fields["operation"] == .string(operation),
+                  fields["source"] == .string(operation) || (!bot && fields["source"] == .string("rows")),
+                  fields["input"]?["resource"] == .string(resource) else { throw ServerError.invalidResponse }
             let captured = self.reply
             if let run = self.duringRead { self.duringRead = nil; await run() }
             return .object(["status":.string("ok"),"data":captured])
@@ -207,11 +216,11 @@ struct GroupWidgetLeaseTests {
         host.profile = "openalex"
         host.anonymous = true
         await host.client.refresh(force:true)
-        #expect(!host.client.usesServiceWidget(host.widget))
+        #expect(host.client.serviceWidgetKind(host.widget) == nil)
         host.profile = "webdav"
         host.anonymous = false
         await host.client.refresh(force:true)
-        #expect(!host.client.usesServiceWidget(host.widget))
+        #expect(host.client.serviceWidgetKind(host.widget) == nil)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_MIRO_WIDGET"] != nil))
@@ -237,5 +246,112 @@ struct GroupWidgetLeaseTests {
             #expect(session.snapshot == nil)
         }
         #expect(host.actions == ["page","invoke","page","invoke"])
+    }
+}
+
+extension GroupWidgetLeaseTests {
+    @Test(arguments: ["discord","telegram"])
+    func closedBotStatusUsesTheActiveServiceLease(_ profile: String) async throws {
+        let host = Host(), session = ServiceWidgetSession()
+        host.profile = profile
+        host.widget = host.widget.updating("entry",.string(profile)).updating("configuration",nil)
+        host.manifest = .object(["id":.string("bot-channels"),"widgets":.array([
+            .object(["id":.string(profile),"requires":.array([.string("connector:" + profile)])])])])
+        let source = JSON.object(["id":.string("status"),"operation":.string("status"),
+                                  "input":.object(["resource":.string(profile)])])
+        host.page = host.page.updating("presentationVersion",.number(4)).updating("target",.string(profile))
+            .updating("dataSources",.array([source]))
+        host.tables = .object(["en":.object(["ui.status.offline":.string("Offline")]),
+                               "zh-Hans":.object(["ui.status.offline":.string("离线")])])
+        host.client.componentPreferences = ["zh-Hans"]
+        let raw = JSON.object(["status":.string("offline"),"updated":.number(0),"pending":.number(3),
+                               "gap":.bool(true),"unknown":.number(0)])
+        host.reply = raw
+        await host.load(session)
+        #expect(host.grant()?.kind == .botStatus)
+        #expect(session.snapshot?.data["status"]?["updated"] == .null)
+        #expect(session.snapshot?.data["status"]?["status"] == .string("离线"))
+        #expect(host.actions == ["page","invoke"])
+
+        host.botReceive = false
+        await host.load(session)
+        #expect(host.client.serviceWidgetKind(host.widget) == .botStatus)
+        #expect(host.grant() == nil && session.snapshot == nil)
+        #expect(host.actions == ["page","invoke"])
+
+        host.botReceive = true
+        host.reply = raw.updating("body",.string("unexpected"))
+        await host.load(session)
+        #expect(session.snapshot == nil && session.failure != nil)
+        host.reply = raw
+        host.duringRead = { [unowned host] in host.active = false }
+        await host.load(session)
+        #expect(session.snapshot == nil)
+        host.active = true
+        host.actions = []
+        host.page = host.page.updating("dataSources",.array([source.updating("operation",.string("inbox"))]))
+        await host.load(session)
+        #expect(session.snapshot == nil && session.failure != nil)
+        #expect(host.actions == ["page"])
+    }
+
+    @Test(arguments: ["polar","googlehealth","miro","asana","trello","jira"])
+    func dedicatedPanelOrSharedRead(_ profile: String) async {
+        let host = Host()
+        let health = ["polar","googlehealth"].contains(profile)
+        let project = !health && profile != "miro"
+        host.profile = profile
+        host.manifest = .object(["id":.string(health ? "health" : project ? "project-management" : "miro")])
+        host.widget = host.widget.updating("entry",.string(profile))
+        await host.client.refresh(force:true)
+        #expect((host.client.healthTilePackage(host.widget) != nil) == health)
+        #expect(ProjectWidgetFocus.applies(host.widget,client:host.client) == project)
+        #expect(host.client.serviceWidgetKind(host.widget) == (health ? nil : .service))
+        #expect(host.client.serviceWidgetKind(host.widget.updating("kind",.string("view"))) == nil)
+    }
+
+    @Test func narrowerCardContractStopsBeforeServiceRead() async {
+        let host = Host(), session = ServiceWidgetSession()
+        await host.client.refresh(force:true)
+        await session.load(host.client,binding:host.widget.updating("version",.number(2)),scope:host.grant)
+        #expect(host.actions.isEmpty)
+        await session.load(host.client,binding:host.widget,validate:{ _ in
+            throw ComponentPage.Invalid.unsupported
+        },scope:host.grant)
+        #expect(host.actions == ["page"])
+        #expect(session.snapshot == nil && session.failure != nil)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_BOT_WIDGET"] != nil))
+    func botPackageProjectsAllFiveStatesBeforeRendering() async throws {
+        let root = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_BOT_WIDGET"])
+        func json(_ path: String) throws -> JSON {
+            try JSONDecoder().decode(JSON.self,from:Data(contentsOf:URL(filePath:root).appending(path:path+".json")))
+        }
+        for profile in ["discord","telegram"] {
+            let host = Host(), session = ServiceWidgetSession()
+            host.profile = profile
+            host.widget = host.widget.updating("entry",.string(profile)).updating("configuration",nil)
+            host.manifest = try json("component")
+            host.definition = try json("connector/" + profile)
+            host.page = try json("widgets/" + profile)
+            host.tables = try .object(["en":json("locales/en"),"zh-Hans":json("locales/zh-Hans")])
+            for language in ["en","zh-Hans"] {
+                host.client.componentPreferences = [language]
+                for state in ["ready","connecting","offline","paused","conflict"] {
+                    for time in [0.0,1_800_000_000.0] {
+                        host.reply = .object(["status":.string(state),"pending":.number(2),"unknown":.number(1),
+                                              "gap":.bool(false),"updated":.number(time)])
+                        await host.load(session)
+                        let data = try #require(session.snapshot?.data["status"])
+                        #expect(data["status"] == host.tables?[language]?["ui.status." + state])
+                        let stamp = Date(timeIntervalSince1970:time).ISO8601Format()
+                        #expect(data["updated"] == (time == 0 ? .null : .string(stamp)))
+                        #expect(data["pending"] == .number(2) && data["unknown"] == .number(1))
+                    }
+                }
+            }
+            #expect(host.actions == Array(repeating:["page","invoke"],count:20).flatMap { $0 })
+        }
     }
 }
