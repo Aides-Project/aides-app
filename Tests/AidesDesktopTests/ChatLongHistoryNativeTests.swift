@@ -40,6 +40,9 @@ struct ChatLongHistoryNativeTests {
         let scroll = try #require(fixture.find(NSScrollView.self).max {
             ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0)
         })
+        try await fixture.settle {
+            abs((scroll.documentView?.bounds.height ?? 0) - scroll.contentView.bounds.maxY) < 2
+        }
         let initial = scroll.contentView.bounds.minY
         for _ in 0..<12 {
             let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,

@@ -654,6 +654,11 @@ private struct ChatTimelineScrolling: ViewModifier {
                     + geometry.contentInsets.top + geometry.contentInsets.bottom)
             } action: { _, height in
                 scrollableHeight = height
+                // An asynchronous block may replace its placeholder after
+                // the tail message has already arrived.
+                if followsLatestReply, !isScrollingManually, height > 0 {
+                    scrollPosition.scrollTo(edge: .bottom)
+                }
             }
             .overlay {
                 if hasTimeline {
