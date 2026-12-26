@@ -6,13 +6,25 @@ import Foundation
 struct NextcloudDownload: Sendable {
     private let display: DataPurposeGrant
 
-    init(_ request: HostRequest) throws {
+    // A fresh pairing may reuse the same device ID. Keep only an opaque
+    // fingerprint of the initiator and execution host's current sessions.
+    private let pairings: String
+
+    private static func stamp(_ request: HostRequest, in state: ServerState) throws -> String {
+        try state.requirePairedDevice(request.device)
+        return try TaskBasis.fingerprint(state.tokenOwners.filter {
+            $0.value == request.device || $0.value == request.target
+        })
+    }
+
+    init(_ request: HostRequest, in state: ServerState) throws {
         guard request.profile == "nextcloud", request.binding.entry == "nextcloud",
               request.operation["id"] == .string("download"), request.caller == "view",
               request.capability == "service", request.action == "read",
               let grant = request.purposeGrant, grant.permits(.display, current: grant.sources)
         else { throw ComponentAdapterError.denied }
         display = grant.restricted(to: [.display])
+        pairings = try Self.stamp(request, in: state)
     }
 
     /// The vault already matched device, installation, Area, binding generation,
@@ -20,8 +32,8 @@ struct NextcloudDownload: Sendable {
     /// exact settings, account generation and connection lease, unlike file.create.
     func check(_ request: HostRequest, in state: ServerState) throws {
         let binding = request.binding
-        try state.requirePairedDevice(request.device)
-        guard binding.entry == "nextcloud", request.caller == "view", request.capability == "file",
+        guard try Self.stamp(request, in: state) == pairings,
+              binding.entry == "nextcloud", request.caller == "view", request.capability == "file",
               request.localModel == nil, request.profile == nil,
               let resource = request.selector, request.settings["resources"] == .array([.string(resource)]),
               state.components.settings[binding.id] == request.settings,
