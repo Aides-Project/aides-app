@@ -142,6 +142,11 @@ extension ServiceTransport {
            ["/2/files/download", "/2/files/upload"].contains(url.path) { allowed.insert("dropbox-api-arg") }
         allowed.insert("x-api-key") // Immich instance or USDA, injected only by the host.
         if endpoint.authority == "aeroapi.flightaware.com" { allowed.insert("x-apikey") }
+        if endpoint.authority == "youtube.googleapis.com", endpoint.scheme == "https", !endpoint.privateNetwork,
+           method == "GET", headers.count == 1,
+           url.absoluteString.hasPrefix("https://youtube.googleapis.com/youtube/v3/search?") {
+            allowed.insert("x-goog-api-key")
+        }
         if endpoint.authority == "api.zotero.org" {
             allowed.formUnion(["zotero-api-key", "zotero-write-token", "if-unmodified-since-version"])
         }

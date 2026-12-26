@@ -6,7 +6,7 @@ enable these routes. Keep unapproved rows absent.
 
 ## Review each connection
 
-1. Use a separate Cloud project and public **Desktop app** client for each
+1. Except for the YouTube rules below, use a separate Cloud project and public **Desktop app** client for each
    service, human or Agent purpose, and environment. Confirm the project is
    distinct from Gmail, Drive, all other registrations and any public API
    keys. Revocation can affect other grants in the project. Do not share
@@ -43,6 +43,46 @@ enable these routes. Keep unapproved rows absent.
    existing tokens with the account owner. Unconfirmed withdrawals require
    [manual disconnection](https://myaccount.google.com/connections) and
    cleanup of retained data. Never report remote success from local removal.
+
+## YouTube public search and channel access
+
+Treat both connectors as one API client. Under
+[YouTube Developer Policies III.D.1.b–d](https://developers.google.com/youtube/terms/developer-policies#accessing-youtube-api-services),
+use one exclusive API project for the client. Its Data API v3 search key
+and its channel OAuth registration must belong to that project. Never
+split quota across projects or ask people to bring keys from their own
+projects. Test with synthetic fixtures. Do not create a second project for
+a different environment of the same API client.
+
+The operator must confirm ownership, authorized custody, API restrictions,
+quota and audit standing, privacy and attribution in the console and review
+record. Keep credentials under operator control. Never distribute them to
+users, put them in the package or commit them. If the workspace host or
+paired device cannot provide that custody, leave search off.
+
+1. Verify the OAuth registration above against the console project number,
+   including the numeric client ID prefix. Verify the key belongs to the
+   same project and restrict it to the YouTube Data API. Record its SHA-256
+   digest using the exact key bytes in a secure process without logging
+   the key. A digest alone cannot establish ownership.
+2. Populate the matching build row in
+   [YouTubeSearchApproval.swift](../Sources/AidesServer/Components/Host/Services/Ecosystem/N12b/YouTubeSearchApproval.swift)
+   only after review. Pin the project number, repository ID, key digest,
+   search review number, OAuth review number, checks and expiry. Rebuild
+   and verify the official installation. Only the operator can provision
+   the matching key through the secure connection form. Select only
+   `search`. Searching does not require channel sign-in or consume a
+   personal OAuth token.
+3. Verify [search.list](https://developers.google.com/youtube/data/reference/rest/v3/search/list)
+   with the approved operator in the authorized environment. The host sends
+   the key only in [X-Goog-Api-Key](https://cloud.google.com/apis/docs/system-parameters)
+   on the fixed HTTPS GET. Check paging, refusal, quota, rotation and
+   disconnection without recording traffic containing credentials.
+   On refusal, do not retry via a URL key or a channel grant.
+4. On withdrawal revoke the key at Google, remove the host review,
+   disconnect the public connection and purge affected data. A replacement
+   requires a fresh review and build. Recheck both connections after
+   project changes. An expired review or a stale key must fail closed.
 
 ## Permissions and sources
 

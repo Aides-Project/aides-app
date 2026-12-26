@@ -629,6 +629,9 @@ struct ComponentAccountEditor: View {
     private var unavailableExplanation: String {
         let status = access?.availability
         if reviewedService {
+            if entry.fieldID == "youtubepublic", item["manifest"]?.fieldID == "youtube" {
+                return L10n.text("YouTube search needs an approved project and the official component. Ask the operator to check host approval. Do not enter a personal API key.")
+            }
             if entry.fieldID == "trakt", item["manifest"]?.fieldID == "movies",
                !TraktAppLink.isEnabled || status == "missingReview" {
                 return L10n.text("Trakt sign-in requires an approved app and a verified link to this Mac. Once available, update Aides on this Mac and the workspace host, then reload account options.")

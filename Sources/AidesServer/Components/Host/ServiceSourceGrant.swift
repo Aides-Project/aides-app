@@ -79,6 +79,7 @@ extension ServerState {
               let source = ComponentServiceSource.source(entry), source.method != "oauth",
               !OAuthProvider.requiresStandard(entry:entry,declaration:entry,origin:source.origin,in:self),
               let package = installed?[id.uuidString], package.installation == id, package.generation != nil,
+              entry != "youtubepublic" || YouTubeSearchApproval.permits(package, installation: id),
               let connector = package.manifest.connectors?.first(where: { $0.id == entry }),
               let body = package.definitions?[connector.entry],
               let grant = try? ServiceSourceGrant(source:source,component:package.manifest.id,definition:body)
@@ -122,6 +123,9 @@ extension HostAccount {
             _ = try review.requested(scopes)
             try validateOAuthRoute(operation)
         } else if let source = ComponentServiceSource.source(entry) {
+            if entry == "youtubepublic", !YouTubeSearchApproval.permits(package, installation: installation) {
+                throw ComponentAdapterError.unavailable
+            }
             let grant = try ServiceSourceGrant(source:source,component:package.manifest.id,definition:body)
             try grant.validate(self,operation:operation)
         } else {

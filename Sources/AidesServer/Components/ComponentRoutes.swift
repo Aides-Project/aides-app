@@ -694,6 +694,9 @@ extension OperationGateway {
             let value = try p.field("secret")
             guard ManualConnectionPolicy.validSecret(value, declaration:account.declaration, subject:account.subject)
             else { throw ComponentAdapterError.invalid }
+            if account.declaration == "youtubepublic" {
+                try YouTubeSearchApproval.current().requireKey(value)
+            }
             secret = try HostAccountSecret(access:value,expiresAt:p["expiresAt"]?.intValue)
         }
         let vault = HostAccountVault(host:service.host)

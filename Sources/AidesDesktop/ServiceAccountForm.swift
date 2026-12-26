@@ -194,6 +194,10 @@ struct ServiceAccountForm: View {
             }
         }
         if profile == nil {
+            if source?.id == "youtubepublic" {
+                Text(L10n.text("Only the authorized YouTube project operator may provide the approved search key. Do not use a personal API key."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            }
             if source?.id == "raindrop" {
                 Text(L10n.text("A personal Raindrop token can access your entire account. Use your own token only in a trusted personal workspace."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
