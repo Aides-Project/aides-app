@@ -50,9 +50,17 @@ extension ServerState {
         case .forget(let id):
             guard let old = context.notes.removeValue(forKey: id) else { throw Abort(.notFound) }
             if let source = old.source {
-                context.forgotten[source] = true
-                context.notes = context.notes.filter { $0.value.source != source || !$0.value.automatic }
-                context.summaries = context.summaries.filter { $0.value.user != source }
+                // A manual memory may point at the reply. Automatic summaries
+                // and refinement jobs use the originating user message instead.
+                var origins: Set<UUID> = [source]
+                if let run = runs.first(where: { $0.id == source && $0.status == .completed }) {
+                    origins.insert(run.inputMessageID)
+                }
+                for origin in origins { context.forgotten[origin] = true }
+                context.notes = context.notes.filter { _, note in
+                    !note.automatic || note.source.map(origins.contains) != true
+                }
+                context.summaries = context.summaries.filter { !origins.contains($0.value.user) }
             }
         case .save(let proposal):
             try validateScope(proposal.scope)

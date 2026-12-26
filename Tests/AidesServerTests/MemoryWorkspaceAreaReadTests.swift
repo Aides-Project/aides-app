@@ -168,6 +168,21 @@ struct MemoryWorkspaceAreaReadTests {
         await #expect(throws: StorageError.self) { try await adapter.read(source, access: current) }
     }
 
+    @Test func forgettingReplyLinkedFactAlsoRetiresOriginalAutomaticSummary() throws {
+        var f = Fixture()
+        let saved = ContextNote(scope: .chat(f.task.chatID), value: "约定", source: f.task.id)
+        var derived = ContextNote(scope: .chat(f.task.chatID), value: "摘要", source: f.user.id)
+        derived.automatic = true
+        f.state.context.notes = [saved.id: saved, derived.id: derived]
+        f.state.indexCompletedTurn(f.task)
+        #expect(f.state.context.summaries[f.task.id] != nil)
+        try f.state.editMemory(.init(0, .forget(saved.id)), device: f.owner.id)
+        f.state.indexCompletedTurn(f.task)
+        #expect(f.state.context.notes.isEmpty && f.state.context.summaries.isEmpty)
+        #expect(f.state.context.forgotten[f.user.id] == true)
+        #expect(f.state.app.chats[0].messages[0] == f.user)
+    }
+
     @Test func cloudOnlySeesEligibleOrdinaryFactsAndNoCredentialsEvenBeyondExcerpt() async throws {
         var f = Fixture()
         var ordinary = ContextNote(scope: .area(f.area.id), value: "例会安排")
