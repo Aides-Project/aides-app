@@ -19,7 +19,16 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 
     var resolved: Self {
         guard self == .system else { return self }
-        return Locale.preferredLanguages.first?.hasPrefix("zh") == true ? .simplifiedChinese : .english
+        return Self.systemLanguage(from: Locale.preferredLanguages)
+    }
+
+    /// Keep the app's primary-language policy. Other system preferences are
+    /// not additional fallback languages for installed components.
+    static func systemLanguage(from languages: [String]) -> Self {
+        guard let first = languages.first else { return .english }
+        let preferred = Locale.Language(identifier: first)
+        return preferred.languageCode?.identifier == "zh" && preferred.script?.identifier != "Hant"
+            ? .simplifiedChinese : .english
     }
 }
 
@@ -44,8 +53,25 @@ final class DesktopLocalization: @unchecked Sendable {
     #endif
     private static let preferenceKey = "aides.language"
     let preferences: UserDefaults
+    private let notifications: NotificationCenter
+    @ObservationIgnored private var localeObserver: NSObjectProtocol?
 
-    init(preferences: UserDefaults = .standard) { self.preferences = preferences }
+    init(preferences: UserDefaults = .standard, notifications: NotificationCenter = .default) {
+        self.preferences = preferences
+        self.notifications = notifications
+        localeObserver = notifications.addObserver(
+            forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.language == .system else { return }
+            // Re-resolve in every open window without replacing any view or
+            // writing a concrete language back over the System preference.
+            self.withMutation(keyPath: \.language) {}
+        }
+    }
+
+    deinit {
+        if let localeObserver { notifications.removeObserver(localeObserver) }
+    }
 
     // UserDefaults provides thread-safe reads for native panels and background errors.
     var language: AppLanguage {
@@ -205,15 +231,15 @@ struct LocalizedText: ExpressibleByStringInterpolation {
 struct LanguagePicker: View {
     private let localization = DesktopLocalization.shared
 
+    static func options(in language: AppLanguage) -> [DesktopOption<AppLanguage>] {
+        AppLanguage.allCases.map { DesktopOption($0, $0.label(in: language)) }
+    }
+
     var body: some View {
-        Picker(L10n.text("Language"), selection: Binding(
+        DesktopPicker(L10n.text("Language"), selection: Binding(
             get: { localization.language },
             set: { localization.language = $0 }
-        )) {
-            ForEach(AppLanguage.allCases) { language in
-                Text(language.label).tag(language)
-            }
-        }.desktopSelectionControl()
-        .accessibilityValue(localization.language.label)
+        ), options: Self.options(in: localization.language))
+        .accessibilityIdentifier("settings-language")
     }
 }
