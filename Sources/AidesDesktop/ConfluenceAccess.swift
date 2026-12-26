@@ -91,3 +91,23 @@ struct ConfluenceAccess: Equatable {
         })
     }
 }
+
+extension ConfluenceAccess {
+    static func edit(_ fields: ComponentJSON, previous: ComponentJSON) -> ComponentJSON {
+        var next = fields
+        if fields["resource"] != previous["resource"] {
+            for key in ["parent","id","query","version"] { next = next.updating(key,.string("")) }
+        }
+        if fields["id"] != previous["id"] { next = next.updating("version",.string("")) }
+        if ["resource","parent","query"].contains(where:{ fields[$0] != previous[$0] }) {
+            next = next.updating("page",.string("1"))
+        }
+        return next
+    }
+
+    static func read(_ action: ComponentJSON, fields: ComponentJSON) -> ConfluenceRequest? {
+        guard reads.contains(action.fieldID), matches(action),
+              let input = try? ComponentPage.parameters(action,state:fields,row:.null) else { return nil }
+        return ConfluenceRequest(operation:action.fieldID,input:input)
+    }
+}

@@ -27,6 +27,7 @@ struct ConfluenceNotebook {
     var mode = "save"
     var target = ""
     private var drafts = [String:ConfluenceDraft]()
+    init(access: ConfluenceAccess? = nil) { self.access = access }
     var draft: ConfluenceDraft {
         get { drafts[mode + "." + target] ?? ConfluenceDraft() }
         set {

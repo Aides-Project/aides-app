@@ -89,6 +89,26 @@ struct ConfluenceNativeTests {
         #expect(selection.open("55",children:true)?.operation == "tree")
     }
 
+    @Test func rootChangesResetSelectionAndReadsRejectMutations() throws {
+        let old = J.object(["resource":.string(resource),"id":.string("44"),"parent":.string("33"),
+                            "query":.string("Review"),"version":.string("1"),"page":.string("3")])
+        let changed = ConfluenceAccess.edit(old.updating("resource",.string(resource + "9")),previous:old)
+        for key in ["parent","id","query","version"] { #expect(changed.text(key).isEmpty) }
+        #expect(changed.text("page") == "1")
+        let filter = ConfluenceAccess.edit(old.updating("query",.string("Decision")),previous:old)
+        #expect(filter.text("page") == "1")
+        #expect(filter.text("parent") == "33")
+        let selected = ConfluenceAccess.edit(old.updating("id",.string("55")),previous:old)
+        #expect(selected.text("version").isEmpty)
+        let read = try #require(ConfluenceAccess.read(action("tree"),fields:old))
+        #expect(read.input.text("id") == "33")
+        for name in ["save","publish","update","review"] {
+            #expect(ConfluenceAccess.read(action(name),fields:old) == nil)
+            #expect(ConfluenceAccess.read(action(name).updating("id",.string("draft")),fields:old) == nil)
+        }
+        #expect(read.prepare(action("tree"),fields:changed) == nil)
+    }
+
     @Test func scopedDraftsAndContracts() {
         var notebook = ConfluenceNotebook()
         notebook.target = "44"
