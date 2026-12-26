@@ -112,6 +112,12 @@ private final class PeerTrust: NSObject, URLSessionTaskDelegate {
             return try await server.post(["areas"], body: body)
         case "sync":
             return try await server.get(["sync", "bootstrap"])
+        case "snapshot":
+            let access = try JSONDecoder().decode(ArtifactAccess.self, from: JSONEncoder().encode(body))
+            var transport = server
+            transport.requests = ConnectionRequests(revoked: {})
+            let download = try await transport.artifact(access)
+            return .string(LocalImport.digest(download.data))
         case "workspace":
             // Keep pairing and credentials inside this process. Only allow
             // workspace operations exercised by the parity fixture.
