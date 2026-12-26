@@ -19,6 +19,9 @@ struct NextcloudWindowTests {
                                 credential: .init(token: "synthetic", deviceID: UUID()), requests: ConnectionRequests(revoked: {}))
         workspace.previewPeer(peer, cursor: cursor)
         workspace.previewConnection(.init(mode: .local, workspaceID: cursor.workspaceID))
+        let device = try #require(workspace.deviceID)
+        workspace.files.board.host = device
+        workspace.files.board.profiles = [.init(device, alias: "Studio", enabled: false)]
         #expect(workspace.componentAccountChannel == .local)
         let receipt = try JSONDecoder().decode(ComponentJSON.self, from: JSONEncoder().encode(
             WorkspaceAccountDirectory(workspaceID: cursor.workspaceID, revision: 7, accounts: [])))
@@ -34,24 +37,24 @@ struct NextcloudWindowTests {
                         .object(["id": .string(entry), "origin": .string(source.origin)])])])])])
                 let scopes = entry == "nextcloud" ? ["dav.list","dav.read","dav.versions"] :
                     entry == "caldav" ? ["cal.read","cal.create","cal.reply"] : ["card.read","card.phone","card.email"]
-                var calls = [String]()
-                let client = ComponentClient(area: nil) { fields in
-                    let action = fields["action"]?.stringValue ?? ""
-                    calls.append(action)
-                    switch action {
-                    case "catalog": return .object(["revision": .number(7), "workspaceID": .string(cursor.workspaceID.uuidString),
-                                                    "installations": .array([item])])
-                    case "revision": return .object(["revision": .number(7), "workspaceAccounts": .bool(true)])
-                    case "oauthProfiles":
-                        #expect(fields["entry"] == .string(entry))
-                        return .object(["clientCallback": .bool(true), "profiles": .array([]),
-                                        "manualScopes": .array(scopes.map(ComponentJSON.string))])
-                    case "accounts": return receipt
-                    default: throw ServerError.invalidResponse
+                for (dark, unavailable) in [(false, false), (true, false), (false, true), (true, true)] {
+                    var calls = [String]()
+                    let client = ComponentClient(area: nil) { fields in
+                        let action = fields["action"]?.stringValue ?? ""
+                        calls.append(action)
+                        switch action {
+                        case "catalog": return .object(["revision": .number(7), "workspaceID": .string(cursor.workspaceID.uuidString),
+                                                        "installations": .array([item])])
+                        case "revision": return .object(["revision": .number(7), "workspaceAccounts": .bool(true)])
+                        case "oauthProfiles":
+                            #expect(fields["entry"] == .string(entry))
+                            return .object(["clientCallback": .bool(true), "profiles": .array([]),
+                                            "manualScopes": .array(unavailable ? [] : scopes.map(ComponentJSON.string))])
+                        case "accounts": return receipt
+                        default: throw ServerError.invalidResponse
+                        }
                     }
-                }
-                await client.refresh()
-                for dark in [false, true] {
+                    await client.refresh()
                     calls.removeAll()
                     local.language = dark ? .simplifiedChinese : .english
                     let size = NSSize(width: dark ? 380 : 570, height: 680)
@@ -77,7 +80,7 @@ struct NextcloudWindowTests {
                         let image = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
                         hosting.cacheDisplay(in: hosting.bounds, to: image)
                         let png = try #require(image.representation(using: .png, properties: [:]))
-                        try png.write(to: folder.appending(path: entry + (dark ? "-zh-dark.png" : "-en-light.png")))
+                        try png.write(to: folder.appending(path: entry + (unavailable ? "-unavailable" : "") + (dark ? "-zh-dark.png" : "-en-light.png")))
                     }
                 }
             }
