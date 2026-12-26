@@ -175,6 +175,33 @@ import Testing
         #expect(f.updates.componentResult(for: f.host) == .failed)
     }
 
+    @Test func replacingConnectionAtSameAddressRetiresCompletedAndLateChecks() async throws {
+        let f = UpdateFixture()
+        let next = ComponentUpdateHost(workspace: f.host.workspace, device: f.host.device,
+                                       address: f.host.address, reset: f.host.reset, connection: f.host.connection + 1)
+        f.check(.current)
+        try await f.settle()
+        #expect(f.updates.componentResult(for: f.host) == .checked(f.rows))
+        #expect(f.updates.componentResult(for: next) == .changed)
+
+        var active = f.host
+        f.hold = true
+        f.updates.check(currentHost: { active }, client: f.client()) { f.updates.finishAppCheck(.current) }
+        try await f.wait { f.delayed != nil }
+        let stamp = f.updates.noticeStamp
+        active = next
+        f.delayed?.resume()
+        try await f.wait { f.updates.componentResult(for: f.host) == .changed }
+        #expect(f.updates.componentResult(for: next) == .changed)
+        #expect(f.updates.noticeStamp == stamp)
+
+        f.hold = false
+        f.rows = []
+        f.updates.check(currentHost: { next }, client: f.client()) { f.updates.finishAppCheck(.current) }
+        try await f.wait { f.updates.componentResult(for: next) == .checked([]) }
+        #expect(f.updates.noticeStamp != stamp)
+    }
+
     @Test func switchAndDisconnectHideEvenLateResults() async throws {
         let old = UpdateFixture(), next = UpdateFixture()
         old.hold = true
