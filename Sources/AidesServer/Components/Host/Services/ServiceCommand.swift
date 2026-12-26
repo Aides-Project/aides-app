@@ -14,7 +14,7 @@ enum ServiceCommand: Sendable {
     case get, head, options, propfind(depth: Int)
     case notionQuery(CJ), graphql(StaticString, variables: CJ)
     case query(CJ), graphqlMutation(StaticString, variables: CJ), replace(CJ), postBatch([CJ])
-    case paperlessUpload(name: String, mime: String, data: Data)
+    case paperlessUpload(name: String, mime: String, data: Data, tag: Int)
     case dropboxDownload(CJ), dropboxUpload(CJ, data: Data)
     case post(CJ), patch(CJ), put(Data), delete, mkcol
     case move(to: [String]), copy(to: [String])
@@ -108,8 +108,8 @@ enum ServiceCommand: Sendable {
                   fields["zotero-write-token"] != nil else { throw denied }
             fields["content-type"] = "application/json"
             return try plan("POST", body: JSONEncoder().encode(entries), writes: ["create"])
-        case .paperlessUpload(let name, let mime, let data):
-            guard profile == "paperless", path == ["api", "documents", "post_document"],
+        case .paperlessUpload(let name, let mime, let data, let tag):
+            guard profile == "paperless", (1...2_147_483_647).contains(tag), path == ["api", "documents", "post_document"],
                   name.wholeMatch(of: /[A-Za-z0-9_-][A-Za-z0-9_. -]{0,127}/) != nil,
                   ["application/pdf", "image/jpeg", "image/png", "image/tiff"].contains(mime),
                   !data.isEmpty, data.count <= 32 << 20 else { throw denied }
@@ -117,6 +117,7 @@ enum ServiceCommand: Sendable {
             var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"document\"; filename=\"\(name)\"\r\n".utf8)
             body.append(Data("Content-Type: \(mime)\r\n\r\n".utf8))
             body.append(data)
+            body.append(Data("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"tags\"\r\n\r\n\(tag)".utf8))
             body.append(Data("\r\n--\(boundary)--\r\n".utf8))
             fields["content-type"] = "multipart/form-data; boundary=" + boundary
             return try plan("POST", body: body, writes: ["create"])
