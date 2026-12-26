@@ -76,33 +76,37 @@ struct ComponentSystemPicker: View {
         let choices = SystemSelection.choices(profiles)
         let target = draft.systemSelection?.local
         let available = target.map(choices.contains) == true
-        Picker(L10n.text("Device to monitor"), selection: Binding(
-            get: { draft.systemSelection?.local.selector ?? "" },
-            set: { draft.selectSystem($0, profiles: profiles) }
-        )) {
-            Text(L10n.text("None")).tag("")
-            if let target, !available {
-                Text(verbatim: workspace.deviceLabel(target.device) + " · " + L10n.text("Unavailable")).tag(target.selector)
-            }
-            ForEach(choices, id: \.selector) { selection in
-                Text(verbatim: workspace.deviceLabel(selection.device)).tag(selection.selector)
+        VStack(alignment: .leading, spacing: 5) {
+            DesktopPicker(L10n.text("Device to monitor"), selection: Binding(
+                get: { draft.systemSelection?.local.selector ?? "" },
+                set: { draft.selectSystem($0, profiles: profiles) }
+            ), options: Self.options(choices: choices, target: target, label: { workspace.deviceLabel($0) }))
+            .accessibilityIdentifier("system-monitor-device")
+            if !available {
+                Text(L10n.text("Open Settings → Devices, select the Mac to monitor and allow system monitoring. Then select it here."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .desktopSelectionControl()
-        .accessibilityIdentifier("system-monitor-device")
-        if !available {
-            Text(L10n.text("Open Settings → Devices, select the Mac to monitor and allow system monitoring. Then select it here."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 5) {
+            Toggle(L10n.text("Share system metrics with cloud models"), isOn: Binding(
+                get: { draft.systemSelection?.cloud == true && draft.value.flag("eligible") },
+                set: { draft.allowSystemCloud($0, profiles: profiles) }
+            ))
+            .toggleStyle(.switch)
+            .disabled(!available && draft.systemSelection?.cloud != true)
+            .accessibilityIdentifier("system-monitor-cloud")
+            Text(L10n.text("Cloud models can receive CPU, memory and startup disk usage only when you explicitly reference this connector in chat. Changing the device turns sharing off."))
+                .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        Toggle(L10n.text("Share system metrics with cloud models"), isOn: Binding(
-            get: { draft.systemSelection?.cloud == true && draft.value.flag("eligible") },
-            set: { draft.allowSystemCloud($0, profiles: profiles) }
-        ))
-        .toggleStyle(.switch)
-        .disabled(!available && draft.systemSelection?.cloud != true)
-        .accessibilityIdentifier("system-monitor-cloud")
-        Text(L10n.text("Cloud models can receive CPU, memory and startup disk usage only when you explicitly reference this connector in chat. Changing the device turns sharing off."))
-            .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    static func options(choices: [SystemSelection], target: SystemSelection?, label: (UUID) -> String) -> [DesktopOption<String>] {
+        var options = [DesktopOption("", L10n.text("None"))]
+        if let target, !choices.contains(target) {
+            options.append(.init(target.selector, label(target.device) + " · " + L10n.text("Unavailable"), disabled: true))
+        }
+        options += choices.map { .init($0.selector, label($0.device)) }
+        return options
     }
 }
 

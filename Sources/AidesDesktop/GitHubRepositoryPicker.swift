@@ -190,22 +190,17 @@ struct GitHubRepositoryPicker: View {
         let rows = (groups[installation] ?? []).filter {
             $0.id == selection?.id || search.trimmed.isEmpty || $0.fullName.localizedCaseInsensitiveContains(search.trimmed)
         }
-        Picker(L10n.text("App installation"),selection:Binding(get:{ installation },set:{ next in
+        let installations = groups.keys.sorted().map { id in
+            DesktopOption(id, (groups[id]?.first?.raw.text("owner") ?? "") + " · #" + String(id))
+        }
+        DesktopPicker(L10n.text("App installation"), selection: Binding(get: { installation }, set: { next in
             if next != installation { installation = next; search = ""; draft.clearGitHubSelection() }
-        })) {
-            Text(L10n.text("None")).tag(0)
-            ForEach(groups.keys.sorted(),id:\.self) { id in
-                Text(verbatim:(groups[id]?.first?.raw.text("owner") ?? "") + " · #" + String(id)).tag(id)
-            }
-        }.desktopSelectionControl()
+        }), options: [DesktopOption(0, L10n.text("None"))] + installations)
         if installation != 0 {
-            TextField("",text:$search).desktopInput(label:L10n.text("Find a repository"))
-            Picker(L10n.text("Repository"),selection:Binding(get:{ selection?.id ?? 0 },set:{ id in
+            TextField("", text: $search).desktopInput(.search, label: L10n.text("Find a repository"))
+            DesktopPicker(L10n.text("Repository"), selection: Binding(get: { selection?.id ?? 0 }, set: { id in
                 draft.selectGitHubRepository(rows.first { $0.id == id })
-            })) {
-                Text(L10n.text("None")).tag(0)
-                ForEach(rows) { row in Text(verbatim:row.fullName).tag(row.id) }
-            }.desktopSelectionControl()
+            }), options: [DesktopOption(0, L10n.text("None"))] + rows.map { DesktopOption($0.id, $0.fullName) })
         }
         if selection == nil, draft.value["githubRepository"] != nil {
             Text(L10n.text("This repository or its access changed. Select it again and review permissions."))

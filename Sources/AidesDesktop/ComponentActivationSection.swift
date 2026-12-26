@@ -402,18 +402,15 @@ struct ComponentActivationSection: View {
 
     @ViewBuilder private func bindingPicker(_ row: ComponentJSON) -> some View {
         let choices = client.bindings.filter { $0["installation"] == item["id"] && $0.activationKey == row.activationKey }
-        Picker(ccText("Source", "来源"), selection: Binding(get: { row.text("binding") }, set: { id in
+        DesktopPicker(ccText("Source", "来源"), selection: Binding(get: { row.text("binding") }, set: { id in
             let value = choices.first { $0.fieldID == id }.map { choice in
                 ComponentJSON.object((choice.objectValue ?? [:]).filter { ["id","version"].contains($0.key) })
             }
             edit("bindings", key: row.activationKey, value: value)
-        })) {
-            Text(L10n.text("None")).tag("")
-            ForEach(choices, id: \.fieldID) { choice in
-                Text(verbatim: client.entryTitle(choice) + " · " + client.bindingSource(choice, workspace: workspace) +
-                     " · " + String(choice.fieldID.prefix(8))).tag(choice.fieldID)
-            }
-        }.desktopSelectionControl()
+        }), options: [DesktopOption("", L10n.text("None"))] + choices.map { choice in
+            let title = client.entryTitle(choice) + " · " + client.bindingSource(choice, workspace: workspace)
+            return DesktopOption(choice.fieldID, title + " · " + String(choice.fieldID.prefix(8)))
+        }, placeholder: L10n.text("Unavailable"))
     }
 
     @ViewBuilder private func configuration(_ row: ComponentJSON) -> some View {
@@ -474,16 +471,13 @@ struct ComponentActivationSection: View {
             }
         }
         if (resource.flag("create") || selected != nil) && !choices.isEmpty {
-            Picker(ccText("Use existing data", "使用已有数据"), selection: Binding(get: { selected?.fieldID ?? "" }, set: { id in
+            DesktopPicker(ccText("Use existing data", "使用已有数据"), selection: Binding(get: { selected?.fieldID ?? "" }, set: { id in
                 let pick = choices.first { $0.id == id }?.request
                 let values = (intent["datasets"]?[entry] ?? .object([:])).updating(slot, pick)
                 edit("datasets", key: entry, value: values == .object([:]) ? nil : values)
-            })) {
-                Text(ccText("Create new", "新建")).tag("")
-                ForEach(choices) { choice in
-                    Text(verbatim: choice.title(area: area, managers: client.installations, alternatives: choices)).tag(choice.id)
-                }
-            }.desktopSelectionControl()
+            }), options: [DesktopOption("", ccText("Create new", "新建"))] + choices.map { choice in
+                DesktopOption(choice.id, choice.title(area: area, managers: client.installations, alternatives: choices))
+            }, placeholder: L10n.text("Unavailable"))
         }
     }
 }
