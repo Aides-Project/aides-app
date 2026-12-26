@@ -15,9 +15,10 @@ struct ServicePurposeIntegrationTests {
 
     private static var archive: LocalImport {
         let manifest = #"""
-        {"id":"sample","name":"Sample","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+        {"id":"sample","name":"Sample","schemaVersion":1,"minAidesVersion":"0.8.3","version":"1.0.0",
         "connectors":[{"id":"library","name":"Library","entry":"connector/library.json"}],
-        "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:library"]}]}
+        "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:library"]},
+                 {"id":"temporary","name":"Temporary","entry":"views/temporary.json"}]}
         """#
         let connector = #"""
         {"resources":[{"id":"shelf","type":"resource"}],"operations":[
@@ -30,7 +31,12 @@ struct ServicePurposeIntegrationTests {
         let view = #"""
         {"title":"Panel","actions":[{"id":"lookup","operation":"find"}],"layout":[{"type":"button","action":"lookup"}]}
         """#
+        let temporary = #"""
+        {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],
+         "chat":[{"mode":"temporary","connector":"library","operation":"find","layout":"text","fields":["excerpt"]}]}
+        """#
         return LocalImport(source: "test", files: ["component.json": Data(manifest.utf8),
+            "views/temporary.json": Data(temporary.utf8), "locales/en.json": Data(#"{"title":"Reader"}"#.utf8),
             "connector/library.json": Data(connector.utf8), "views/panel.json": Data(view.utf8)])
     }
 
@@ -210,12 +216,37 @@ struct ServicePurposeIntegrationTests {
         try await store.update { try $0.completeReply(claim, model: model, result: answer, trace: plan.trace) }
         let done = await latest()
         #expect(done.context.mail[task]?.reply == "derived-fixture-answer")
-        for bytes in try [done.workspaceSnapshot()] + Array(done.workspaceRows().values) {
+        let cards = try done.temporaryChatCardIDs(task: task, device: owner.id)
+        if ChatProjection.available {
+            let id = try #require(cards.first)
+            let card = try done.chatCard(task: task, id: id, device: owner.id)
+            #expect(card.rows.first?["excerpt"] == result["excerpt"])
+            #expect(card.action == nil && card.expires != nil)
+            #expect(throws: (any Error).self) { try done.chatCard(task: task, id: id, device: remote.id) }
+        }
+        let durable = try done.workspaceSnapshot()
+        let rows = try done.workspaceRows()
+        for bytes in [durable] + Array(rows.values) {
             let raw = String(decoding: bytes, as: UTF8.self)
             for marker in ["bounded-reader-fragment", "private-tool-query", "derived-fixture-answer"] {
                 #expect(!raw.contains(marker))
             }
         }
+        let completed = try #require(done.app.chats.first(where: { $0.id == chat.id })?.messages.first { $0.id == task })
+        #expect(done.mailDisplay(completed, chatID: chat.id, deviceID: owner.id).text == "derived-fixture-answer")
+        #expect(done.mailDisplay(completed, chatID: chat.id, deviceID: remote.id).text != "derived-fixture-answer")
+        var replay = try AppJSON.decoder().decode(ServerState.self, from: durable)
+        try replay.restoreRows(rows)
+        #expect(replay.context.mail[task] == nil)
+        #expect(replay.context.chatCards[task] == nil)
+        #expect(replay.mailDisplay(completed, chatID: chat.id, deviceID: owner.id).text != "derived-fixture-answer")
+        try await revoke()
+        let revoked = await latest()
+        #expect(revoked.context.mail[task] == nil)
+        #expect(revoked.context.chatCards[task] == nil)
+        #expect(revoked.mailDisplay(completed, chatID: chat.id, deviceID: owner.id).text != "derived-fixture-answer")
+        #expect(bodies.withLock { $0.count } == 1)
+        #expect(attempted.withLock { $0 } == 1)
     }
 }
 #endif
