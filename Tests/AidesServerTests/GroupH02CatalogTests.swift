@@ -73,6 +73,12 @@ struct GroupH02CatalogTests {
                 try PublicServiceAPI.check(p, endpoint: api, url: url, limit: (2 << 20) + 1)
             }
             var body = try #require(p.body)
+            let request = try JSONDecoder().decode(CJ.self, from: body)
+            let query = try #require(request["query"]?.stringValue)
+            #expect(query.contains("isAdult: false"))
+            #expect(query.contains("isAdult genres"))
+            let obsolete = String(decoding: body, as: UTF8.self).replacingOccurrences(of: "isAdult genres", with: "isAdult")
+            #expect(!AniListRead.accepts(Data(obsolete.utf8)))
             body.append(32)
             let extra = ServicePlan(method: "POST", headers: p.headers, body: body, mutating: false)
             #expect(throws: ComponentAdapterError.denied) {
