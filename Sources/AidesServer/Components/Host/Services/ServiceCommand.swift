@@ -17,6 +17,7 @@ enum ServiceCommand: Sendable {
     case paperlessUpload(name: String, mime: String, data: Data, tag: Int)
     case dropboxDownload(CJ), dropboxUpload(CJ, data: Data)
     case post(CJ), patch(CJ), put(Data), delete, mkcol
+    case wordpressUpload(name: String, mime: String, data: Data, alt: String)
     case move(to: [String]), copy(to: [String])
 
     func prepare(on endpoint: ServiceEndpoint, path: [String], action: String,
@@ -97,6 +98,10 @@ enum ServiceCommand: Sendable {
             default: throw denied
             }
             return try plan("POST", body: json(value))
+        case .wordpressUpload(let name, let mime, let data, let alt):
+            guard profile == "wordpress", action == "create", endpoint.scheme == "https",
+                  path == ["wp-json", "wp", "v2", "media"], headers.isEmpty else { throw denied }
+            return try WordPressMediaUpload.plan(name: name, mime: mime, data: data, alt: alt)
         case .replace(let value):
             guard ["toggl", "youtubepublic", "youtube", "immich", "zotero", "raindrop"].contains(profile)
             else { throw denied }
