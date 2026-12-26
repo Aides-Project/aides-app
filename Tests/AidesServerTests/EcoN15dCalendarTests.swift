@@ -33,7 +33,7 @@ struct EcoN15dCalendarTests {
         for chinese in [true, false] {
             let command = event.command(area: destination.name, chinese: chinese)
             #expect(!command.contains("Private"))
-            let intent = try #require(AreaHandoffIntent.parse(command, areas: [destination]))
+            let intent = try #require(try AreaHandoffIntent.parse(command, areas: [destination]))
             #expect(intent.area == destination.id)
             #expect(intent.action == .addTravelEvent(reference: event.reference))
             #expect(intent.query == event.description)
