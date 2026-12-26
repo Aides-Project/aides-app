@@ -266,6 +266,14 @@ extension ComponentInvocation {
             return try await GoogleDrive.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
         if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("canva") {
+            return try await EcoN10.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("paperless") {
+            return try await EcoN18.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
            op["execution"]?["profile"]?["id"] == .string("dropbox") {
             return try await EcoN09.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
