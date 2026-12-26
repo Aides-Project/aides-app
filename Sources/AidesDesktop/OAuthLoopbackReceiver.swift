@@ -64,8 +64,9 @@ final class OAuthLoopbackReceiver: Sendable {
     deinit { close() }
 
     /// Verify the authenticated host's challenge before opening the system browser.
-    func arm(authorizationURL: URL, callbackPath: String? = nil, issuer: String? = nil) throws {
-        let challenge = try Challenge(kind: kind, port: port, url: authorizationURL, path: callbackPath, issuer: issuer)
+    func arm(authorizationURL: URL, callbackPath: String? = nil, issuer: String? = nil,
+             reviewedMCP: String? = nil) throws {
+        let challenge = try Challenge(kind: kind, port: port, url: authorizationURL, path: callbackPath, issuer: issuer, reviewedMCP: reviewedMCP)
         try session.slot.withLock { slot in
             if let error = slot.error { throw error }
             guard ContinuousClock.now < session.expiry else { throw Failure.timedOut }
@@ -179,11 +180,11 @@ private extension OAuthLoopbackReceiver {
         let state: String
         let issuer: String?
 
-        init(kind: Kind, port: Int, url: URL, path: String?, issuer: String?) throws {
+        init(kind: Kind, port: Int, url: URL, path: String?, issuer: String?, reviewedMCP: String? = nil) throws {
             let authority = "127.0.0.1:\(port)"
             guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   parts.scheme == "https", let host = parts.host, !host.isEmpty,
-                  parts.user == nil, parts.password == nil, parts.fragment == nil, parts.port == nil,
+                  parts.user == nil, parts.password == nil, parts.fragment == nil, parts.port == nil || (kind == .component && reviewedMCP != nil),
                   let fields = Self.fields(parts), fields["response_type"] == "code",
                   fields["client_id"]?.isEmpty == false, fields["response_mode"] ?? "query" == "query",
                   fields["code"] == nil, fields["access_token"] == nil, fields["id_token"] == nil,
@@ -222,8 +223,18 @@ private extension OAuthLoopbackReceiver {
                 guard let path, path.hasPrefix("/oauth/"),
                       !["/oauth/googledrive-picker","/oauth/googledriveagent-picker"].contains(path),
                       path.dropFirst(7).wholeMatch(of: /[a-z][a-z0-9-]{0,62}/) != nil,
-                      issuer == nil || issuer == "https://\(host)"
+                      issuer == nil || issuer == "https://\(host)" || reviewedMCP != nil
                 else { throw Failure.invalidRequest }
+                // A reviewed MCP instance can include a port and tenant path.
+                // Bind both its audience and the issuer used for callback checks.
+                if let reviewedMCP {
+                    guard let issuer, ReviewedAccountConsent.https(issuer),
+                          fields["resource"] == reviewedMCP else { throw Failure.invalidRequest }
+                    if path == "/oauth/homeassistant" {
+                        guard reviewedMCP == issuer + "/api/mcp/assist",
+                              url.absoluteString.hasPrefix(issuer + "/auth/authorize?") else { throw Failure.invalidRequest }
+                    }
+                }
                 self.path = path
                 self.issuer = issuer
             }

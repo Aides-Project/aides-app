@@ -294,7 +294,7 @@ final class ComponentClient {
         do {
             try Task.checkCancellation()
             try session?.check()
-            let url = try ComponentAccountAccess.verifiedAuthorization(response,profile:profile)
+            let url = try ComponentAccountAccess.verifiedAuthorization(response,profile:profile,selected:fields["scopes"])
             if let profile, fields["entry"] == .string("onedrive"),
                !OneDriveConsent.verifies(url,profile:profile,response:response,fields:.object(fields)) {
                 throw ComponentAccountAccess.Failure.invalidService
@@ -305,7 +305,8 @@ final class ComponentClient {
             }
             try CloudflareConnection.verify(url:url,profile:profile,response:response,fields:fields)
             try listener?.arm(authorizationURL:url,callbackPath:profile?.text("callbackPath"),
-                              issuer:profile?["issuer"]?.stringValue)
+                              issuer:profile?["issuer"]?.stringValue,
+                              reviewedMCP:profile?.flag("mcp") == true ? profile?.text("resource") : nil)
             guard open(url) else { throw ComponentAccountAccess.Failure.browser }
             let deadline = ContinuousClock.now + .seconds(300)
             var status: ComponentJSON?
