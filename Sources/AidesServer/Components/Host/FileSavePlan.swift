@@ -74,7 +74,8 @@ struct FileSaveStep: Sendable {
                 guard file.nextcloudDownload != nil, reference?.objectValue != nil,
                       let output = try HostFileSelection.grants(request.settings)["output"],
                       output.pin == pin, output.binding == scope.binding, output.actions == ["create"],
-                      output.resource.utf8.elementsEqual(scope.resource.utf8)
+                      output.area == scope.area, output.target == scope.target, output.entry == "nextcloud",
+                      output.installation == scope.installation, output.resource.utf8.elementsEqual(scope.resource.utf8)
                 else { throw ComponentAdapterError.denied }
             }
             if reference?.objectValue != nil {
