@@ -89,6 +89,34 @@ Local deletion and token expiry alone provide no upstream confirmation.
 | [Polar](https://www.polar.com/polar-api-v4/) | Grant sleep and training separately. Use an unrelated opaque subject per consent chain. Never link separate logins from jti or personal details. No profile request. |
 | [Shopify](https://shopify.dev/docs/apps/build/authentication-authorization/access-tokens/authorization-code-grant) | Check exact shop, signed callback and timestamp. Require per-user online tokens and matching user and app scopes. No refresh, offline access, write or historical order scope. Reconnect after expiry. |
 
+## Regional folder and document permissions
+
+Register Feishu and Lark independently. The desktop and host validate the
+local names against the matching region. The relay rechecks the registration
+and each selected set before redirecting or sending credentials. Require
+`offline_access` separately on both regional grants.
+
+| Local permission | Feishu | Lark | Prerequisites |
+| --- | --- | --- | --- |
+| `folder.read` | `space:document:retrieve` | `drive:drive:readonly` | Required on every grant |
+| `docs.read` | `docx:document:readonly` | `docx:document:readonly` | Folder access |
+| `docs.write` | `docx:document:write_only` | `docx:document` | Folder and document read |
+| `base.read` | `bitable:app:readonly` | `bitable:app:readonly` | Folder access |
+| `base.create` | `base:record:create` | `base:record:create` | Folder and Base read |
+| `base.update` | `base:record:update` | `base:record:update` | Folder and Base read |
+
+Users can choose folder access alone, document access, Base access or
+both. No missing prerequisite is added silently. A create grant gives no
+update authority. Changing regions requires a new sign-in.
+
+For the other reviewed products, compare the compiled
+`ReviewedRelay.Product.permissions` with the operation contracts and
+`checkGrantScopes` in this directory. Asana requires user, workspace,
+project and task reads. Comment creation also requires story read. Jira
+requires work read. Confluence requires page, metadata and space reads.
+Do not substitute a broader legacy grant. Polar metrics stay independent.
+Shopify order approval remains separate from product and inventory access.
+
 ## Miro read and edit registrations
 
 Miro grants the registered app's full permissions. Keep one public PKCE

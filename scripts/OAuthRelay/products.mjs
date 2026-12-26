@@ -13,6 +13,51 @@ const usesPKCE = id => ['feishu','lark','asana','hubspot'].includes(id);
 const lark = id => id === 'feishu' || id === 'lark';
 const atlassian = id => id === 'jira' || id === 'confluence';
 
+// Mirror ReviewedRelay in the confidential service. Check both the review
+// ceiling and the actual selection. Never repair an incomplete request by
+// adding permissions behind the user's back.
+export function checkGrantScopes(row,selection) {
+  const grants = new Set(selection);
+  requireValid(Array.isArray(selection) && selection.length > 0 && grants.size === selection.length &&
+    selection.every(scope => row.scopes.includes(scope)));
+  function allow(required,optional = []) {
+    const allowed = new Set([...required,...optional]);
+    requireValid(required.every(scope=>grants.has(scope)) && selection.every(scope=>allowed.has(scope)));
+  }
+  switch (row.id) {
+    case 'feishu':
+    case 'lark': {
+      const folder = row.id === 'feishu' ? 'space:document:retrieve' : 'drive:drive:readonly';
+      const append = row.id === 'feishu' ? 'docx:document:write_only' : 'docx:document';
+      allow(['offline_access',folder],['docx:document:readonly',append,'bitable:app:readonly',
+        'base:record:create','base:record:update']);
+      requireValid(!grants.has(append) || grants.has('docx:document:readonly'));
+      requireValid((!grants.has('base:record:create') && !grants.has('base:record:update')) ||
+        grants.has('bitable:app:readonly'));
+      break;
+    }
+    case 'asana':
+      allow(['users:read','workspaces:read','projects:read','tasks:read'],['tasks:write','stories:read','stories:write']);
+      requireValid(!grants.has('stories:write') || grants.has('stories:read'));
+      break;
+    case 'jira':
+      allow(['read:me','offline_access','read:jira-work'],['read:jira-user','write:jira-work']);
+      break;
+    case 'confluence':
+      allow(['read:me','offline_access','read:page:confluence','read:content.metadata:confluence',
+        'read:space:confluence'],['read:content-details:confluence','write:page:confluence']);
+      break;
+    case 'miro': allow(['boards:read'],['boards:write']); break;
+    case 'polar': allow([],['sleep:read','training_sessions:read']); break;
+    case 'shopify':
+      allow([],['read_products','read_inventory','read_locations','read_orders']);
+      requireValid(!grants.has('read_orders') || row.protectedOrdersReviewed === true);
+      break;
+    case 'hubspot': allow(['read']); break;
+    default: throw new Error('unsupported');
+  }
+}
+
 function endpoints(id, shop) {
   if (atlassian(id)) return ['https://auth.atlassian.com/authorize','https://auth.atlassian.com/oauth/token'];
   if (lark(id)) {
@@ -33,6 +78,7 @@ function endpoints(id, shop) {
 }
 
 export function authorization(row, {scopes, state, verifier}) {
+  checkGrantScopes(row,scopes);
   const {id, client, callback, shop} = row;
   const url = new URL(endpoints(id, shop)[0]);
   const params = {client_id:client, redirect_uri:callback, state, response_type:'code', scope:scopes.join(' ')};
@@ -133,6 +179,7 @@ export async function withdraw(row,grant,send) {
 export async function exchange(row, grant, send) {
   const {id,client,secret,callback,shop} = row;
   const {scopes,code,verifier,refresh} = grant;
+  checkGrantScopes(row,scopes);
   const url = endpoints(id, shop)[1];
   const headers = {accept:'application/json','content-type':'application/x-www-form-urlencoded'};
   const params = refresh ? {grant_type:'refresh_token',refresh_token:refresh} :

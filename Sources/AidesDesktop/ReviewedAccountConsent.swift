@@ -144,7 +144,9 @@ struct ReviewedAccountConsent {
         }
         if profile.text("ecosystem") == "relay" {
             let clients = query.filter { $0.name == "client_id" }
-            guard clients.count == 1, clients.first?.value == profile.text("clientID"),
+            guard let relay = ReviewedRelay.installed.first(where: { $0.product.rawValue == profile.fieldID }),
+                  relay.permits(Set(selection)), relay.scopeMap == map,
+                  clients.count == 1, clients.first?.value == profile.text("clientID"),
                   profile["clientID"] == response["clientID"], profile["endpoint"] == response["endpoint"] else { return false }
         }
         let expected = required.union(selection.compactMap { map[$0] })

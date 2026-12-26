@@ -11,23 +11,73 @@ struct GroupRelayOAuthTests {
                      client: String? = nil, map: [String:String]? = nil,
                      expires: Date = .now.addingTimeInterval(600),
                      missing: ReviewedRelay.Check? = nil) -> ReviewedRelay {
-        let scope: String = switch product {
-        case .asana: "users:read"
-        case .jira: "read:jira-work"
-        case .confluence: "read:confluence-content.all"
-        case .feishu, .lark: "docx:document:readonly"
-        case .polar: "sleep:read"
-        case .miro: "boards:read"
-        case .shopify: "read_products"
+        let minimal: [String:String] = switch product {
+        case .asana: ["users.read":"users:read","workspaces.read":"workspaces:read",
+                      "projects.read":"projects:read","tasks.read":"tasks:read"]
+        case .jira: ["read":"read:jira-work"]
+        case .confluence: ["read":"read:page:confluence","tree":"read:content.metadata:confluence",
+                           "space":"read:space:confluence"]
+        case .feishu: ["folder.read":"space:document:retrieve"]
+        case .lark: ["folder.read":"drive:drive:readonly"]
+        case .polar: ["sleep":"sleep:read"]
+        case .miro: ["read":"boards:read"]
+        case .shopify: ["products":"read_products"]
         }
         let id = product.rawValue
         var checks = Set(ReviewedRelay.Check.allCases)
         if let missing { checks.remove(missing) }
         return ReviewedRelay(product:product,clientID:client ?? "test-"+id,
             endpoint:product == .shopify ? "https://demo.myshopify.com" : nil,
-            scopeMap:map ?? [product == .polar ? "sleep" : "read":scope],
+            scopeMap:map ?? minimal,
             repositoryID:818,expires:expires,testing:testing,gateway:"https://relay.example",
             revision:2,checks:checks)
+    }
+
+    @Test func exactRelayMappingsAndPrerequisites() throws {
+        for product in ReviewedRelay.Product.allCases {
+            var full = row(product,map:product.permissions)
+            full.protectedOrdersReviewed = product == .shopify
+            #expect(full.current())
+            for key in product.permissions.keys {
+                var altered = full.scopeMap
+                altered[key] = "unapproved:scope"
+                var forbidden = row(product,map:altered)
+                forbidden.protectedOrdersReviewed = product == .shopify
+                #expect(!forbidden.current())
+            }
+        }
+        for (product,map) in [(ReviewedRelay.Product.jira,["read":"read:page:confluence"]),
+                              (.confluence,["read":"read:confluence-content.all"]),
+                              (.asana,["users.read":"users:read"]),(.shopify,["orders":"read_products"])] {
+            #expect(!row(product,map:map).current())
+        }
+    }
+
+    @Test func regionalFolderAndDocumentGrantsAreNotInterchangeable() throws {
+        for (product,folder,write) in [(ReviewedRelay.Product.feishu,"space:document:retrieve","docx:document:write_only"),
+                                       (.lark,"drive:drive:readonly","docx:document")] {
+            let map = ["folder.read":folder,"docs.read":"docx:document:readonly","docs.write":write,
+                       "base.read":"bitable:app:readonly","base.create":"base:record:create","base.update":"base:record:update"]
+            let config = row(product,map:map)
+            let provider = try Relay.profile(config)
+            #expect(config.permits(["folder.read"]))
+            #expect(config.permits(["folder.read","base.read","base.create"]))
+            #expect(config.permits(["folder.read","base.read","base.update"]))
+            #expect(config.permits(["folder.read","docs.read","docs.write"]))
+            #expect(config.requiredScopes == ["offline_access"])
+            #expect(provider.origin == product.origin)
+            for invalid: Set<String> in [["docs.read"],["folder.read","docs.write"],
+                                         ["folder.read","base.create"],["folder.read","base.update"]] {
+                #expect(!config.permits(invalid))
+                #expect(!row(product,map:map.filter { invalid.contains($0.key) }).current())
+            }
+            let other: ReviewedRelay.Product = product == .feishu ? .lark : .feishu
+            for key in ["folder.read","docs.write"] {
+                var invalid = map
+                invalid[key] = other.permissions[key]
+                #expect(throws:ComponentAdapterError.denied) { try Relay.profile(row(product,map:invalid)) }
+            }
+        }
     }
 
     @Test func reviewAndIssuerIsolation() throws {
