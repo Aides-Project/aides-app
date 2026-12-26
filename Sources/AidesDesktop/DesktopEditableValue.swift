@@ -109,7 +109,13 @@ struct DesktopEditableValue<Editor: View>: View {
                     editor()
                         .accessibilityLabel(title)
                         .focused($editing)
-                        .onAppear { editing = true }
+                        .task {
+                            // AX and keyboard activation finish moving focus to
+                            // the button before the new input can request it.
+                            await Task.yield()
+                            guard !Task.isCancelled, self.session === session, enabled else { return }
+                            editing = true
+                        }
                         .onSubmit { finish() }
                         .background {
                             DesktopEditEvents(session: session) { finish(reverting: true) }
@@ -133,10 +139,14 @@ struct DesktopEditableValue<Editor: View>: View {
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .focusable(true)
             .focused($buttonFocused)
             .accessibilityLabel(action)
             .help(action)
-            .onKeyPress(.return) { toggle(); return .handled }
+            .onKeyPress(keys: [.return, .space], phases: .down) { _ in
+                toggle()
+                return .handled
+            }
         }
         .desktopUIFont(.body, weight: .regular)
         .foregroundStyle(palette.text.color)
@@ -146,6 +156,7 @@ struct DesktopEditableValue<Editor: View>: View {
                 session.afterClick = { [weak session] in
                     if self.session === session && !editing { finish() }
                 }
+                session.recoverConsumedMouseUp()
             } else { finish() }
         }
         .onChange(of: enabled) { _, enabled in if !enabled { finish() } }
@@ -180,6 +191,28 @@ final class DesktopEditSession {
 
     init(revert: @escaping () -> Void) { self.revert = revert }
 
+    func endTracking() {
+        trackingClick = false
+        if let afterClick {
+            self.afterClick = nil
+            DispatchQueue.main.async { afterClick() }
+        }
+    }
+
+    // AppKit menus and native controls may consume mouse-up in their own
+    // tracking loop. Wait for release without swallowing or reposting events.
+    func recoverConsumedMouseUp() {
+        Task { [weak self] in
+            while self?.afterClick != nil {
+                try? await Task.sleep(for: .milliseconds(200))
+                if NSEvent.pressedMouseButtons & 1 == 0 {
+                    self?.endTracking()
+                    return
+                }
+            }
+        }
+    }
+
     static func display(_ value: String, secure: Bool, chinese: Bool) -> String {
         if value.isEmpty || (!secure && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
             return chinese ? "未设置" : "Not set"
@@ -206,16 +239,20 @@ private struct DesktopEditEvents: NSViewRepresentable {
             case .leftMouseDown:
                 session.trackingClick = true
             case .leftMouseUp:
-                session.trackingClick = false
-                if let afterClick = session.afterClick {
-                    session.afterClick = nil
-                    DispatchQueue.main.async { afterClick() }
-                }
+                session.endTracking()
             case .keyDown:
-                guard event.keyCode == 53, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+                guard [53, 36, 76].contains(event.keyCode),
+                      event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
                       window.attachedSheet == nil,
-                      let text = window.firstResponder as? NSTextView, !text.hasMarkedText(),
+                      let text = window.firstResponder as? NSTextView,
                       view.bounds.intersects(view.convert(text.bounds, from: text)) else { return event }
+                if text.hasMarkedText() {
+                    // Let the input method resolve candidates before the sheet
+                    // can interpret Escape or Return as its keyboard shortcut.
+                    DesktopCompositionDelegate.process(event, in: text)
+                    return nil
+                }
+                guard event.keyCode == 53 else { return event }
                 window.makeFirstResponder(nil)
                 cancel()
                 return nil
@@ -265,5 +302,37 @@ private struct DesktopValueLayout: Layout {
             put(value, content, stacked ? 0 : name.width + 12, stacked ? top + 4 : (top - content.height) / 2)
         }
         return CGSize(width: total, height: stacked ? top + 4 + content.height : top)
+    }
+}
+
+/// SwiftUI gives a sheet's keyboard shortcuts precedence over its fields.
+/// Forward a marked keystroke to the actual input context. If it falls
+/// through to a text command, end only the composition, never the dialog.
+/// All other callbacks still reach the field's current delegate.
+private final class DesktopCompositionDelegate: NSObject, NSTextViewDelegate {
+    private let previous: (any NSTextViewDelegate)?
+    private init(_ previous: (any NSTextViewDelegate)?) { self.previous = previous }
+
+    @MainActor
+    static func process(_ event: NSEvent, in text: NSTextView) {
+        let proxy = DesktopCompositionDelegate(text.delegate)
+        text.delegate = proxy
+        defer { if text.delegate === proxy { text.delegate = proxy.previous } }
+        _ = text.inputContext?.handleEvent(event)
+    }
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || previous?.responds(to: selector) == true
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? { previous }
+
+    func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.cancelOperation(_:)) ||
+            selector == #selector(NSResponder.insertNewline(_:)) {
+            textView.unmarkText()
+            return true
+        }
+        return previous?.textView?(textView, doCommandBy: selector) ?? false
     }
 }
