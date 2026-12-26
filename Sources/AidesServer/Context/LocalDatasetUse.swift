@@ -10,7 +10,7 @@ enum LocalDatasetUse {
     }
 
     static func sensitive(_ set: ComponentDataset, in state: ServerState) -> Bool {
-        if set.privateLocal == true { return true }
+        if set.privateLocal == true || set.favoriteBinding != nil { return true }
         guard set.definition != ComponentDataset.documents else { return false }
         return [set.source, set.manager].contains { id in
             guard let id, let package = state.installed?[id.uuidString] else { return false }
@@ -25,6 +25,10 @@ enum LocalDatasetUse {
            package.definition(binding)?["datasets"]?.list.isEmpty == false { return true }
         return ServerState.datasetIDs(state.components.settings[binding.id]).contains { id in
             guard let set = state.components.datasets[id] else { return false }
+            // The owning connector is mixed. Its remote operations retain
+            // their service policy and its bookmarks have a separate policy.
+            if set.favoriteBinding == binding.id, let package = state.installed?[binding.component],
+               KnowledgeFavorites.detail(binding.entry, package: package) != nil { return false }
             return sensitive(set, in: state)
         }
     }

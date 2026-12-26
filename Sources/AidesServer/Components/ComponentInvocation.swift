@@ -76,7 +76,19 @@ struct ComponentInvocation: Sendable {
               let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == name }),
               OperationEligibility.permits(op,child ? "script" : source.name),
               let execution = op["execution"], let effects = op["effects"]?.strings, !effects.isEmpty else { throw invalid }
-        let privateDataset = LocalDatasetUse.applies(binding, in: state)
+        let favorite = KnowledgeFavorites.handles(op, binding: binding, state: state)
+        if favorite {
+            guard !child, case .page(let page) = source, payload["chatGesture"] == nil,
+                  payload["selectionSource"] == nil, page.entry == binding.entry else { throw invalid }
+            if name != "saved" {
+                guard page.kind == .view, payload["readOnly"] == .bool(false),
+                      let action = payload["source"]?.stringValue,
+                      package.definition(page)?["actions"]?.list.contains(where: {
+                          $0["id"] == .string(action) && $0["operation"] == .string(name)
+                      }) == true else { throw invalid }
+            }
+        }
+        let privateDataset = favorite || LocalDatasetUse.applies(binding, in: state)
         if privateDataset {
             // Review a private script as one operation. Its dependencies are
             // restricted again here, before and after each child execution.
@@ -428,6 +440,12 @@ struct ComponentInvocation: Sendable {
             if effects.isSubset(of:["read"]) {
                 let current = await store.snapshot()
                 _ = try resolve(current,name:name,child:child)
+                if KnowledgeFavorites.handles(op, binding: binding, state: current) {
+                    let grant = try KnowledgeFavorites.grant(op, binding: binding, state: current)
+                    if !grant.permits(.storage, current: grant.sources) {
+                        return .object(["items": .array([]), "revision": .int(0), "total": .int(0), "partial": .bool(false)])
+                    }
+                }
                 let access = try current.storageAccess(binding,execution:execution)
                 return try access.dataset.query(execution,input:input,projection:access.projection)
             }
@@ -439,7 +457,14 @@ struct ComponentInvocation: Sendable {
                    set.definition["id"] == .string("itinerary") {
                     try EcoN15.validate(input, execution: execution, dataset: set, binding: binding.id, in: current)
                 }
-                let display = try LocalDatasetUse.applies(binding, in: current)
+                let favorite = KnowledgeFavorites.handles(op, binding: binding, state: current)
+                if favorite, name == "save" {
+                    let key = try current.knowledgeOffer(for: payload, device: device, binding: binding)
+                    current.context.knowledgeFavorites[key] = nil
+                    set.favoriteBinding = binding.id
+                    set.ordinaryRecordScope = nil
+                }
+                let display = try (favorite || LocalDatasetUse.applies(binding, in: current))
                     ? ServiceDisplayUse(op, binding: binding, input: input, in: current) : nil
                 let result = try set.perform(execution,input:input,effects:effects,installation:owner)
                 try ComponentSchema.check(result,output,strict:false)
@@ -571,7 +596,8 @@ struct ComponentInvocation: Sendable {
         }
         let grant = try op["execution"]?["adapter"] == .string("host") ? hostGrant(op,in:initial) : nil
         let effects = Set(op["effects"]?.strings ?? [])
-        let privateDataset = LocalDatasetUse.applies(binding, in: initial)
+        let favorite = KnowledgeFavorites.handles(op, binding: binding, state: initial)
+        let privateDataset = favorite || LocalDatasetUse.applies(binding, in: initial)
         let sensitive = Self.needsApproval(op,payload:payload) || (privateDataset && source.name == "agent")
         let apple = AppleHost.matches(op["execution"])
         // A local draft can carry a selected address. It belongs in private
@@ -652,6 +678,9 @@ struct ComponentInvocation: Sendable {
                     return approval ? nil : .object(["status":.string("denied")])
                 }
                 guard approval == nil else { throw Abort(.conflict) }
+                if favorite, name == "save" {
+                    _ = try state.knowledgeOffer(for: payload, device: device, binding: binding)
+                }
                 let bytes = try JSONEncoder().encode(input)
                 guard bytes.count <= 524288 else { throw ComponentAdapterError.limit }
                 let service = apple ? try AppleHost(self,op:op,grant:grant ?? "",state:state) : nil
