@@ -109,6 +109,34 @@ struct ConfluenceNativeTests {
         #expect(read.prepare(action("tree"),fields:changed) == nil)
     }
 
+    @Test func localCheckTimeKeepsDateSecondsAndOffset() throws {
+        let zone = try #require(TimeZone(identifier:"Asia/Shanghai"))
+        let raw = "2026-12-25T19:04:37Z"
+        let zh = ConfluencePanel.checkedAt(raw,chinese:true,zone:zone)
+        let en = ConfluencePanel.checkedAt(raw,chinese:false,zone:zone)
+        #expect(zh.contains("2026年12月26日"))
+        #expect(en.contains("Dec 26, 2026"))
+        for label in [zh,en] {
+            #expect(label.contains("3:04:37"))
+            #expect(label.replacingOccurrences(of:":",with:"").contains("+0800"))
+        }
+        let equivalent = ConfluencePanel.checkedAt("2026-12-26T03:04:37+08:00",chinese:true,zone:zone)
+        #expect(equivalent == zh)
+        let millis = ConfluencePanel.checkedAt("2026-12-25T19:04:37.125Z",chinese:true,zone:zone)
+        #expect(millis.contains("3:04:37.125"))
+        #expect(ConfluencePanel.checkedAt("",chinese:true,zone:zone).isEmpty)
+        #expect(ConfluencePanel.checkedAt("invalid",chinese:false,zone:zone) == "—")
+    }
+
+    @Test func repeatedCheckTimeUsesOffsetAtEachInstant() throws {
+        let zone = try #require(TimeZone(identifier:"America/New_York"))
+        let first = ConfluencePanel.checkedAt("2026-11-01T05:30:01Z",chinese:false,zone:zone)
+        let second = ConfluencePanel.checkedAt("2026-11-01T06:30:01Z",chinese:false,zone:zone)
+        #expect(first.contains("1:30:01") && second.contains("1:30:01"))
+        #expect(first.replacingOccurrences(of:":",with:"").contains("-0400"))
+        #expect(second.replacingOccurrences(of:":",with:"").contains("-0500"))
+    }
+
     @Test func scopedDraftsAndContracts() {
         var notebook = ConfluenceNotebook()
         notebook.target = "44"
