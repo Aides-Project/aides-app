@@ -119,6 +119,24 @@ struct ChatContextPicker: View {
                     } header: {
                         DesktopSectionHeader(L10n.text("Skills and references"))
                     }
+                    if options.supportsDocumentAnalysis == true && selection.documents.count == 2 {
+                        Section {
+                            Toggle(L10n.text("Analyze with two agents"), isOn: Binding(
+                                get: { selection.analysisDocuments != nil },
+                                set: { selection.analysisDocuments = $0 ? selection.documents : nil }
+                            ))
+                            .toggleStyle(.switch)
+                            .disabled(!selection.permitsAnalysis(local: model.kind.isLocal))
+                            .accessibilityIdentifier("analyze-with-agents")
+                            Text(L10n.text("Choose only two full documents. Each agent sends your question and one document to this model, in turn. The final reply uses both documents and their analyses."))
+                                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if !model.kind.isLocal && !selection.lookup {
+                                Text(L10n.text("Allow lookup requests above to use two additional model requests."))
+                                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     if model.kind.isLocal && selection.canvasSummary == nil {
                         Section {
                             Picker(L10n.text("Chat"), selection: $fromChat) {
@@ -143,6 +161,9 @@ struct ChatContextPicker: View {
                         }
                     }
                 }.formStyle(.grouped)
+                .onChange(of: selection.acceptsAnalysis(local: model.kind.isLocal)) { _, valid in
+                    if !valid { selection.analysisDocuments = nil }
+                }
             } else if opened != nil && !live {
                 Text(L10n.text("Review sources after a model or permission change.")).foregroundStyle(.secondary)
                 Spacer()

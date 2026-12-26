@@ -1,0 +1,12 @@
+{
+  "Analyze with two agents": "使用两位助手分别分析",
+  "Choose only two full documents. Each agent sends your question and one document to this model, in turn. The final reply uses both documents and their analyses.": "请仅选择两份完整文档。两位助手将依次把你的问题和各自的一份文档发给此模型。最终回复会使用两份文档及其分析结果。",
+  "Allow lookup requests above to use two additional model requests.": "请在上方允许检索，本次分工将额外请求模型两次。",
+  "Document agents · [[1]] of 2 completed": "文档分析助手 · 已完成 [[1]] / 2",
+  "Agent [[1]] · Document [[2]]": "助手 [[1]] · 文档 [[2]]",
+  "Analyzing one document": "正在分析文档",
+  "Analysis ready": "分析已完成",
+  "Analysis unavailable": "分析失败",
+  "Analysis timed out": "分析超时",
+  "Analysis stopped": "分析已停止"
+}

@@ -65,6 +65,8 @@ struct ChatTurnTarget: Equatable {
         let allowed = options.items.filter { route.kind.isLocal || $0.eligible }
         let documents = Set(allowed.filter { $0.kind == .reference }.map(\.id))
         guard selection.acceptsCanvas(in: allowed),
+              selection.analysisDocuments == nil || options.supportsDocumentAnalysis == true,
+              selection.acceptsAnalysis(local: route.kind.isLocal),
               selection.revision == options.revision, selection.modelID == route.modelID,
               selection.connectionID == route.connectionID, selection.credentialRevision == route.credentialRevision,
               selection.preferenceRevision == preference, selection.withinLimits,
@@ -90,6 +92,7 @@ extension TurnSelection {
     var withinLimits: Bool { approved.count <= 64 && documents.count <= 8 }
 
     mutating func remove(_ id: UUID) {
+        if analysisDocuments?.contains(id) == true { analysisDocuments = nil }
         if skill == id { skill = nil }
         if reference == id { reference = nil }
         if canvasSummary?.documentID == id { canvasSummary = nil }
@@ -98,6 +101,7 @@ extension TurnSelection {
     }
 
     mutating func includeLocal(_ item: TurnOption) {
+        if analysisDocuments?.contains(item.id) == false { analysisDocuments = nil }
         if item.kind == .skill {
             if let skill { remove(skill) }
             skill = item.id
@@ -223,7 +227,7 @@ struct ChatTurnBar: View {
                             .frame(maxWidth:.infinity,alignment:.leading)
                     }.frame(maxHeight:125)
                     HStack {
-                        if selection?.canvasSummary == nil && (target.route.kind.isLocal || offer.flag("eligible")) {
+                        if selection?.canvasSummary == nil && selection?.analysisDocuments == nil && (target.route.kind.isLocal || offer.flag("eligible")) {
                             Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : L10n.text("Send this record to the cloud model once")) {
                                 guard ChatSession(workspace) == target.session, target.route.available(in:workspace.state),
                                       target.revision == workspace.state.revision, valid else { return }
@@ -295,6 +299,9 @@ struct ChatTurnBar: View {
             HStack(spacing: 6) {
                 ForEach(items.filter { selection.approved.contains($0.id) }) { item in
                     chip(item.displayTitle, icon: item.kind == .skill ? "sparkles" : "doc.text", id: item.id)
+                }
+                if selection.analysisDocuments != nil {
+                    Button(L10n.text("Analyze with two agents")) { review(nil) }
                 }
                 if let consent = selection.canvasSummary {
                     Button(ChatCanvasConsent.label(export: consent.allowExport)) {
