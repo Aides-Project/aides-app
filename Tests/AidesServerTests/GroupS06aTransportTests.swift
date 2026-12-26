@@ -20,6 +20,22 @@ struct GroupS06aTransportTests {
         #expect(throws: LarkRetry(seconds:75)) { try decode(503,"") }
     }
 
+    @Test func distinguishRefusalFromMissingReceipt() throws {
+        func envelope(_ json: String) -> ServiceResponse {
+            .init(status:200,headers:["content-type":"application/json"],body:Data(json.utf8))
+        }
+        var refusals = 0
+        let rejected = envelope(#"{"code":1254291,"error":{"msg":"write conflict"}}"#)
+        let malformed = envelope(#"{"code":0,"error":{"msg":"unexpected"}}"#)
+        #expect(throws: ComponentAdapterError.conflict) {
+            try LarkRegion.decode(rejected) { refusals += 1 }
+        }
+        #expect(throws: ComponentAdapterError.invalid) {
+            try LarkRegion.decode(malformed) { refusals += 1 }
+        }
+        #expect(refusals == 1)
+    }
+
     @Test func backoffAndRecovery() async throws {
         let gate = LarkGate(), generation = UUID(), now = ContinuousClock.now
         await gate.delay(generation,seconds:75,now:now)

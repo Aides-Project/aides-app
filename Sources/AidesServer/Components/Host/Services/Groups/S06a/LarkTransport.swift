@@ -33,7 +33,7 @@ actor LarkGate {
 }
 
 extension LarkRegion {
-    static func decode(_ response: ServiceResponse) throws -> CJ {
+    static func decode(_ response: ServiceResponse, rejected: () -> Void = {}) throws -> CJ {
         let retry = LarkRetry(seconds:min(86_400,max(1,response.retryAfter ?? 30)))
         if [429,503].contains(response.status) { throw retry }
         if [401,403,404].contains(response.status) { throw ComponentAdapterError.denied }
@@ -41,16 +41,26 @@ extension LarkRegion {
         guard [200,400].contains(response.status), OAuthStandardService.isJSON(response),
               let envelope = try? ComponentJSONDocument.decode(response.body,path:"regional collaboration",maxDepth:32,
                   unsignedNumberKeys:["code","revision_id","document_revision_id","block_type"]),
-              let code = envelope["code"]?.intValue, envelope["error"] == nil, envelope["errors"] == nil
+              let code = envelope["code"]?.intValue
         else { throw ComponentAdapterError.invalid }
         switch code {
         case 0:
-            guard response.status == 200, let value = envelope["data"], value.objectValue != nil
+            guard response.status == 200, envelope["error"] == nil, envelope["errors"] == nil,
+                  let value = envelope["data"], value.objectValue != nil
             else { throw ComponentAdapterError.invalid }
             return value
-        case 99991400, 99991401, 1254290, 1771005: throw retry
-        case 1770021, 1254291: throw ComponentAdapterError.conflict
-        case 1770032, 1254302, 1254303, 99991661...99991699: throw ComponentAdapterError.denied
+        // Base reports a refused concurrent write inside an HTTP 200.
+        // Clear dispatch only on a definitive refusal of this write itself.
+        case 99991400, 99991401, 1254290:
+            rejected()
+            throw retry
+        case 1771005: throw retry
+        case 1770021, 1254291:
+            rejected()
+            throw ComponentAdapterError.conflict
+        case 1770032, 1254302, 1254303, 99991661...99991699:
+            rejected()
+            throw ComponentAdapterError.denied
         default: throw ComponentAdapterError.failed
         }
     }
@@ -77,13 +87,14 @@ extension LarkRegion {
             try session.requireSelectedPurposes()
             try await gate.check(account.generation)
             let response = try await session.send(command,path:["open-apis"] + path,query:query)
-            switch command {
-            case .post, .replace:
-                if [400,401,403,404,429].contains(response.status) { session.rejectSpecializedMutation() }
-            default: break
-            }
-            do { return try Self.decode(response) }
-            catch let retry as LarkRetry {
+            do {
+                switch command {
+                case .post, .replace:
+                    if [400,401,403,404,429].contains(response.status) { session.rejectSpecializedMutation() }
+                    return try Self.decode(response,rejected:session.rejectSpecializedMutation)
+                default: return try Self.decode(response)
+                }
+            } catch let retry as LarkRetry {
                 await gate.delay(account.generation,seconds:retry.seconds)
                 throw retry
             }
