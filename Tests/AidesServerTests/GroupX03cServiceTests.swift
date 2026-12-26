@@ -134,7 +134,7 @@ struct GroupX03cServiceTests {
         #expect(result["hasDuplicates"] == .bool(true))
         let token = try #require(result["review"])
         let approved = draft.merging(["review":token,"separate":.bool(true)]) { _,value in value }
-        for altered in [["name":CJ.string("Other")],["separate":.bool(false)]] {
+        for altered in [["organization":CJ.string("Other")],["separate":.bool(false)]] {
             let changed = approved.merging(altered) { _,value in value }
             await #expect(throws:ComponentAdapterError.conflict) { try await service.run("create",.object(changed)) }
         }
@@ -182,6 +182,59 @@ struct GroupX03cServiceTests {
             await #expect(throws:ComponentAdapterError.unknown) { try await isolated.service.run("update",edit) }
             #expect(await isolated.store.requests.filter { $0 == "PUT" }.count == 1)
             #expect(await isolated.store.card.contains("+12025550101"))
+        }
+    }
+
+
+    @Test func scopeAndProjectionStaySeparateFromOtherDAVSources() throws {
+        let source = try #require(ComponentServiceSource.source("carddav"))
+        let definitions: [CJ] = GroupX03c.routes.map { route in
+            .object(["id":.string(route.operation),"connection":.string("carddav"),
+                     "availability":.array(route.callers.sorted().map(CJ.string)),
+                     "execution":.object(["adapter":.string("host"),"profile":.object(["id":.string("carddav")]),
+                                          "action":.string(route.action),
+                                          "capability":.string(route.action == "refresh" ? "sync" : "service")])])
+        }
+        let connector = CJ.object(["connections":.array([.object(["id":.string("carddav"),"origin":.string(GroupX03c.origin)])]),
+                                   "operations":.array(definitions)])
+        let grant = try ServiceSourceGrant(source:source,component:"contacts",definition:connector,catalog:GroupX03c.routes)
+        #expect(grant.scopes == ["card.read","card.create","card.update","card.phone","card.email","card.sync","card.agent"])
+        #expect(throws:ComponentAdapterError.denied) {
+            try ServiceSourceGrant(source:source,component:"calendar",definition:connector,catalog:GroupX03c.routes)
+        }
+        #expect(GroupX03c.routes.filter { $0.callers.contains("agent") }.map(\.operation) == ["lookup"])
+        #expect(GroupX03c.routes.filter { $0.callers.contains("widget") }.map(\.operation) == ["status"])
+        #expect(!GroupX03c.routes.contains { $0.uses.contains(.cloudModel) })
+    }
+
+    @Test func unrelatedResultsAndBadOffsetsDoNotProject() async throws {
+        for query in [CJ.object(["query":.string("Other"),"offset":.int(0)]),
+                      CJ.object(["query":.string("Alex"),"offset":.int(7)])] {
+            await #expect(throws:ComponentAdapterError.invalid) { try await service.run("lookup",query) }
+        }
+    }
+
+    @Test func objectRequiresItsOwnWriteACLAndCurrentTag() throws {
+        let path = try DAVScope(profile:"carddav",uid:"fixture").home + ["book","a.vcf"]
+        for write in [true,false] {
+            let xml = """
+            <multistatus xmlns="DAV:"><response>
+            <href>/cloud/remote.php/dav/addressbooks/users/fixture/book/a.vcf</href>
+            <propstat><prop><getetag>"a"</getetag><resourcetype/>
+            <current-user-privilege-set><privilege><read/></privilege>
+            \(write ? "<privilege><write-content/></privilege>" : "")
+            </current-user-privilege-set></prop><status>HTTP/1.1 200</status></propstat></response></multistatus>
+            """
+            let response = ServiceResponse(status:207,headers:[:],body:Data(xml.utf8))
+            let page = try DAVPage.parse(response:response,endpoint:ServiceEndpoint(official:"https://example.test/cloud"),
+                                         path:path,depth:0,collection:false)
+            let row = try #require(page.rows.first)
+            if write {
+                try CardBook.checkObject(row,etag:"\"a\"")
+                #expect(throws:ComponentAdapterError.conflict) { try CardBook.checkObject(row,etag:"\"older\"") }
+            } else {
+                #expect(throws:ComponentAdapterError.denied) { try CardBook.checkObject(row,etag:"\"a\"") }
+            }
         }
     }
 }
