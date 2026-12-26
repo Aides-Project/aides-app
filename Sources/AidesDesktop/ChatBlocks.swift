@@ -48,7 +48,7 @@ struct ChatMessageBlocks: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ForEach(presentation.blocks) { block in
+            ForEach(ChatGallerySequence.rows(presentation.blocks)) { block in
                 if block.kind == "markdown", let source = block.text, !source.isEmpty, block.artifact == nil {
                     ChatMarkdownView(source: source)
                 } else if let kind = ChatBlockKind(rawValue: block.kind), kind != .markdown {
@@ -164,7 +164,9 @@ struct ChatBlockContext {
               owner.areaID == chat.areaID, owner.projectID == chat.projectID,
               owner.archivedAt == chat.archivedAt,
               let item = owner.messages.last(where: { $0.id == message.id }),
-              item.role == .assistant, item.privateReplyExpiry == nil,
+              item.role == message.role, item.privateReplyExpiry == nil,
+              item.role == .assistant || (item.role == .user && ["file", "gallery"].contains(block.kind)
+                                           && block.artifact != nil),
               let current = item.presentation, current.revision == scope.revision else { return false }
         return current.blocks.first(where: { $0.id == block.id }) == block
     }
@@ -225,7 +227,8 @@ private struct ChatBlockSlot: View {
                 Group {
                     if !context.isVisible || (scope.accessRevision != nil && !context.isCurrent) {
                         VStack(alignment: .leading, spacing: 4) {
-                            context.fallback
+                            let pages = ChatGallerySequence.items(from: block, in: message)
+                            ForEach(pages.isEmpty ? [block] : pages) { ChatBlockFallback(block: $0) }
                             Text(scope.session == nil ? L10n.text("Offline") : L10n.text("Unavailable"))
                                 .desktopUIFont(.caption)
                                 .foregroundStyle(.secondary)
