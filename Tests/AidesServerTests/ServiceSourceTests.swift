@@ -113,3 +113,61 @@ struct ServiceSourceGrantTests {
         #expect(!HostAccount.reservedService(entry:"webdav",declaration:"webdav",origin:"https://webdav.invalid"))
     }
 }
+
+extension ServiceSourceGrantTests {
+    @Test func selectedResourcesAreExplicitAndScopedToConnection() throws {
+        func validate(_ entry: String, profile: String, resources: [String], connected: Bool = true) throws {
+            let operation = CJ.object(["connection":.string(entry),"resources":.array([.string("service")]),
+                "execution":.object(["profile":.object(["id":.string(profile)])])])
+            let settings = CJ.object(["connection":connected ? .id(UUID()) : .null,
+                "resources":.array(resources.map(CJ.string))])
+            try ServiceSourceGrant.validateSelection(settings,operation:operation,entry:entry)
+        }
+        try validate("paperless",profile:"paperless",resources:["bank","receipts"])
+        for resources in [[],["folder","folder"],[""],["a\nb"],[" root"],[String(repeating:"a",count:513)]] {
+            #expect(throws:(any Error).self) { try validate("paperless",profile:"paperless",resources:resources) }
+        }
+        #expect(throws:ComponentAdapterError.denied) {
+            try validate("readwise",profile:"reader",resources:["library"])
+        }
+        try validate("todoist",profile:"oauth.v2.todoist",resources:["todoist"])
+        #expect(throws:ComponentAdapterError.denied) {
+            try validate("todoist",profile:"oauth.v2.todoist",resources:["todoist","extra"])
+        }
+        #expect(throws:ComponentAdapterError.denied) {
+            try validate("todoist",profile:"oauth.v2.todoist",resources:["todoist"],connected:false)
+        }
+    }
+}
+
+struct ServiceIdentityProbeTests {
+    private func plan(_ entry: String, endpoint: String? = nil) throws -> ServiceIdentityProbe {
+        let source = try #require(ComponentServiceSource.source(entry))
+        var fields: [String:CJ] = ["entry":.string(entry), "declaration":.string(entry),
+            "origin":.string(source.origin), "method":.string(source.method), "name":.string("Fixture"),
+            "subject":.string(entry == "wordpress" ? "test-user" : "123"), "privateNetwork":.bool(false),
+            "permissions":.array([.string("read")])]
+        for key in ["id","generation","workspace","installation","owner"] { fields[key] = .id(UUID()) }
+        fields["endpoint"] = endpoint.map(CJ.string)
+        return try ServiceIdentityProbe(HostAccount.decode(.object(fields)))
+    }
+
+    @Test func verifiedSubjectsNeverUseDisplayNames() throws {
+        let wp = try plan("wordpress",endpoint:"https://example.org:8443/blog")
+        #expect(try wp.url().path == "/blog/wp-json/wp/v2/users/me")
+        #expect(try wp.matches(.object(["id":.int(44),"username":.string("test-user")])))
+        #expect(try !wp.matches(.object(["id":.int(44),"name":.string("test-user"),"username":.string("other")])))
+        #expect(throws:ComponentAdapterError.invalid) { try wp.matches(.object(["username":.string("test-user")])) }
+        let toggl = try plan("toggl")
+        #expect(try toggl.url().absoluteString == "https://api.track.toggl.com/api/v9/me")
+        #expect(try toggl.matches(.object(["id":.int(123)])))
+        #expect(try !toggl.matches(.object(["id":.int(234)])))
+        let zotero = try plan("zotero")
+        #expect(try zotero.url().absoluteString == "https://api.zotero.org/keys/current")
+        #expect(try zotero.matches(.object(["userID":.int(123)])))
+        #expect(throws:ComponentAdapterError.invalid) { try zotero.matches(.object(["id":.int(123)])) }
+        #expect(throws:ComponentAdapterError.invalid) { try zotero.matches(.object(["userID":.int(123),"error":.bool(true)])) }
+        #expect(throws:ComponentAdapterError.denied) { try plan("toggl",endpoint:"https://example.org") }
+        #expect(throws:ComponentAdapterError.denied) { try plan("paperless") }
+    }
+}

@@ -132,11 +132,17 @@ struct AccountRecovery: Codable, Sendable {
 
     /// If the grant shrank, keep only bindings whose complete operation set
     /// still fits. Do not silently rewrite an authorized read/write binding.
-    static func permits(_ operation: CJ, old: Set<String>, new: Set<String>, agent: Bool) -> Bool {
+    static func permits(_ operation: CJ, old: Set<String>, new: Set<String>, agent: Bool,
+                        standard: OAuthServiceProfile? = nil) -> Bool {
         guard !old.isSubset(of:new) else { return true }
         guard let execution = operation["execution"], execution["adapter"] == .string("host") else { return false }
         if execution["capability"] == .string("account") { return true }
         guard let name = operation["id"]?.stringValue, let profile = execution["profile"]?["id"]?.stringValue else { return false }
+        if profile.hasPrefix("oauth.v2.") {
+            guard let standard, standard.isActive, standard.profileID == profile,
+                  standard.permits(new,for:operation) else { return false }
+            return !agent || old.filter { $0.hasSuffix(".agent") }.allSatisfy(new.contains)
+        }
         let routes = ServiceHost.adapters.flatMap { $0.routes }.filter { $0.profile == profile && $0.operation == name }
         guard routes.count == 1, let route = routes.first, !route.scopes.isEmpty,
               route.scopes.isSubset(of:new), route.optionalScopes.intersection(old).isSubset(of:new)
