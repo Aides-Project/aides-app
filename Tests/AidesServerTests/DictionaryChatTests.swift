@@ -2,6 +2,7 @@
 import AidesCore
 @testable import AidesExecution
 import Foundation
+import Synchronization
 import Testing
 @testable import AidesServer
 
@@ -29,36 +30,52 @@ struct DictionaryChatTests {
         return LocalImport(source: "fixture", files: try files.mapValues { try JSONEncoder().encode($0) })
     }
 
-    @Test(arguments: [false, true]) func definitionNeverEntersAgentEvidence(_ remote: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func definitionNeverEntersAgentEvidence(_ remote: Bool, _ cloud: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let registry = ComponentRegistry(workspace: f.service.host.directory)
         let area = try #require(f.chat.areaID)
         let package = try archive()
         let store = f.service.store
+        let connection = CloudConnection(method: .openAIKey, isEnabled: true)
+        let model = cloud ? ModelProfile(name: "Cloud", kind: .openAI, endpoint: "", model: "fixture",
+            hasCredential: true, connectionID: connection.id) : f.model
         let binding = try await store.update { state -> ComponentBinding in
+            if cloud {
+                state.app.cloudConnections = [connection]
+                state.app.models = [model]
+            }
             try registry.install(package, state: &state)
             let key = try #require(state.installed?.values.first?.storageKey)
             state.components.areaMembers = [area: [key]]
             state.contextRevision = state.contextRevision ?? 0
-            try state.bind(ComponentBinding(area: area, component: key, kind: .connector, entry: "local"))
+            var proposed = ComponentBinding(area: area, component: key, kind: .connector, entry: "local")
+            proposed.eligible = cloud
+            try state.bind(proposed)
             let binding = try #require(state.bindings?.last)
             state.components.settings[binding.id] = .object([
                 "operations": .array([.string("lookup")]), "resources": .array([.string("apple")]),
                 "apple": .object(["profile": .string("apple.dictionary"), "actions": .array([.string("lookup")]),
                     "device": .id(remote ? f.peer : f.owner), "grant": .id(UUID()),
                     "resource": .string("synthetic-source"), "label": .string("Synthetic source"),
-                    "revision": .int(binding.version), "cloud": .bool(false)])])
+                    "revision": .int(binding.version), "cloud": .bool(cloud)])])
             try state.saveBinding(.object(["installation": .string(key), "area": .id(area), "entry": .string("panel"),
                 "kind": .string("view"), "connector": .id(binding.id)]), registry: registry, device: f.owner)
             return binding
         }
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
         var choice = TurnSelection(revision: await latest().contextRevision ?? 0)
+        if cloud {
+            let state = await latest()
+            try f.service.host.saveAPIKey("synthetic-model-token", for: state.keyFiles(for: connection).id(for: model))
+            choice.connectionID = connection.id
+            choice.credentialRevision = connection.credentialRevision
+        }
         choice.lookup = true
-        choice.modelID = f.model.id
+        choice.modelID = model.id
         choice.approved = [binding.id]
-        let input = NewMessage(text: "Use Demo to lookup apple", modelID: f.model.id, approveCloud: false,
+        let input = NewMessage(text: "Use Demo to lookup apple", modelID: model.id, approveCloud: cloud,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice)
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
@@ -66,7 +83,7 @@ struct DictionaryChatTests {
         let task = claim.run.id
         let initial = await latest()
         let pin = try #require(initial.context.requests[task])
-        let context = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)
+        let context = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: initial)
         let marker = "SYNTHETIC-VERBATIM-DEFINITION"
         let definition = marker + String(repeating: "中", count: 2500)
         let delivery = ComponentDelivery(testHostHandler: { request in
@@ -75,9 +92,9 @@ struct DictionaryChatTests {
             return .object(["source": .string("system"), "term": .string("apple"), "found": .bool(true),
                             "definition": .string(definition), "truncated": .bool(false)])
         })
-        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model, registry: registry,
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: model, registry: registry,
             base: context, componentStore: store, componentHost: f.service.host, delivery: delivery)
-        let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        let prompt = try turn.plan(.lookup, model: model).input.reviewableText()
         let op = try #require(turn.catalog.operations.first { $0.binding.id == binding.id && $0.id == "lookup" })
         let range = try #require(prompt.range(of: op.handle + "-[0-9A-Fa-f]{8}", options: .regularExpression))
         let command = #"{"requests":[{"op":"invoke_operation","handle":"\#(prompt[range])","input":{"text":"apple"}}]}"#
@@ -107,21 +124,33 @@ struct DictionaryChatTests {
             "actionKey":.string("older"), "operation":.string("lookup"), "status":.string("ok"),
             "evidence":.string(definition), "resultDigest":.string(try TaskBasis.fingerprint(CJ.string(definition)))])
         let stale: @Sendable () async -> ServerState = { [older] in older }
-        var recovered = try await TurnSession(pin, latest: stale, work: claim.run, model: f.model, registry: registry,
+        var recovered = try await TurnSession(pin, latest: stale, work: claim.run, model: model, registry: registry,
             base: context, recovering: true, componentStore: store, componentHost: f.service.host)
         await #expect(throws: CheckpointError.self) { try await recovered.restore(oldEvidence, latest: stale) }
         await #expect(throws: CheckpointError.self) { try await recovered.continueActions(latest: stale) }
         #expect(!recovered.items.contains(where: { $0.text.contains(marker) }))
-        let plan = try turn.plan(.reply, model: f.model)
+        let plan = try turn.plan(.reply, model: model)
         let promptText = try plan.input.reviewableText()
         #expect(!promptText.contains(marker) && promptText.contains("System dictionary results are for local display only"))
-        #expect(try !turn.plan(.lookup, model: f.model).input.reviewableText().contains(marker))
-        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: registry)
+        #expect(try !turn.plan(.lookup, model: model).input.reviewableText().contains(marker))
+        let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
+        let captured = Mutex<[String]>([])
+        let client = ModelClient(exchange: { request in
+            let data = try #require(request.httpBody)
+            captured.withLock { $0.append(String(decoding: data, as: UTF8.self)) }
+            let reply = #"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Synthetic reply"}]}]}"#
+            return HTTPPayload(statusCode: 200, body: Data(reply.utf8))
+        }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
         let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
-            localModels: f.service.localModels, client: ModelClient())
+            localModels: f.service.localModels, client: client)
         let answer = try await gateway.invoke(policy)
+        if cloud {
+            let wire = try #require(captured.withLock { $0.first })
+            #expect(wire.contains("System dictionary results are for local display only"))
+            #expect(!wire.contains(marker) && !wire.contains("synthetic-source"))
+        }
         try await store.update { state in
-            try state.completeReply(policy.claim, model: f.model, result: answer, trace: plan.trace)
+            try state.completeReply(policy.claim, model: model, result: answer, trace: plan.trace)
         }
         var completed = await latest()
         #expect(completed.context.pendingChatCards[task] == nil)
