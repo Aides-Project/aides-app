@@ -129,6 +129,16 @@ struct SyncCheckpoint: Codable, Sendable {
                 guard (mode == .snapshot || baseline != nil), baseline.map({ Self.validToken($0, dav: dav) }) != false else {
                     throw ComponentAdapterError.invalid
                 }
+                // DAV uses the same token namespace between pages and
+                // between rounds. A final page may confirm the last token
+                // without changes, but must never rewind to a prior page.
+                if dav, mode == .delta, let baseline {
+                    let repeated = Self.sameSelector(cursor.baseline, baseline) ||
+                        round.seen.contains(LocalImport.digest(Data(baseline.utf8)))
+                    if repeated, !changes.isEmpty || !Self.sameSelector(cursor.next ?? cursor.baseline, baseline) {
+                        throw ComponentAdapterError.conflict
+                    }
+                }
                 round.data.token = baseline
                 round.complete = true
             }
@@ -153,6 +163,22 @@ struct SyncCheckpoint: Codable, Sendable {
         guard let draft, draft.complete else { throw ComponentAdapterError.invalid }
         committed = draft.data
         self.draft = nil
+    }
+
+    /// Use the same byte-exact input binding as AutomationRule. Swift string
+    /// equality alone collapses distinct provider IDs and opaque filters.
+    static func sameInput(_ lhs: CJ, _ rhs: CJ) throws -> Bool {
+        guard lhs == rhs else { return false }
+        return try TaskBasis.fingerprint(lhs) == TaskBasis.fingerprint(rhs)
+    }
+
+    /// A reader pins its query and selector as well as rows and cursor.
+    /// Concurrent pagination can replace the private draft independently.
+    func publicationDigest() throws -> String {
+        guard committed != nil else { throw ComponentAdapterError.denied }
+        var published = self
+        published.draft = nil
+        return try TaskBasis.fingerprint(published)
     }
 
     static func sameSelector(_ lhs: String?, _ rhs: String?) -> Bool {

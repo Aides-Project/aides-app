@@ -70,7 +70,11 @@ actor SyncBudget {
     func release(_ response: ServiceResponse? = nil) async throws {
         busy = false
         if let response, [429, 503].contains(response.status) {
-            throttle = max(0, response.retryAfter ?? 60)
+            // A cancellation racing the response cannot erase Retry-After.
+            // SyncHost checks event ownership again when recording it.
+            let seconds = max(0, response.retryAfter ?? 60)
+            throttle = seconds
+            throw SyncFailure.rateLimited(seconds: seconds)
         }
         try await check()
     }

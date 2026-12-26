@@ -388,6 +388,75 @@ struct SyncHostTests {
         #expect(state.components.sync?[separate] != nil)
     }
 
+    @Test func restartAfterThrottledPageKeepsBudgetSnapshotAndAccountDeadline() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await AccountFixture(root)
+        let account = try await f.connect()
+        let (source, _) = try await f.bind(account, in: f.area)
+        let id = try await f.installRule(source)
+        try await f.queue(id)
+        try await f.run { _, _ in .page([.upsert("one", .bool(true))], next: nil, baseline: "first") }
+        let previous = try await f.rule(id)
+        try await f.queue(id)
+        let until = Int(Date.now.timeIntervalSince1970) + 600
+        // Simulate exit between SyncHost persisting a 429 and event settlement.
+        try await f.service.store.update { state in
+            var rule = try #require(try state.claimAutomation(id, now: .now))
+            var saved = try #require(try state.components.checkpoint(id))
+            try saved.accept(.page([.upsert("two", .bool(true))], next: "p2", baseline: nil))
+            try state.components.saveCheckpoint(saved, for: id)
+            rule.syncIssue = .throttled(1200)
+            state.components.syncThrottle = [account.id: until]
+            state.components.rules[id] = try .encoding(rule)
+        }
+        let restarted = try await AidesService(host: f.service.host)
+        let failed = try await f.rule(id, on: restarted)
+        #expect(failed.enabled && failed.status == .failed && failed.syncStale)
+        #expect(failed.lastRefresh == previous.lastRefresh && failed.result == previous.result)
+        #expect(failed.spent == 2 && failed.events.count == 2 && failed.pending.isEmpty)
+        #expect(failed.retryAfter == until && failed.current == nil)
+        let state = await restarted.store.snapshot()
+        #expect(state.components.syncThrottle?[account.id] == until)
+        #expect(try state.components.checkpoint(id)?.committed?.token == "first")
+        try await f.run(restarted, now: Date(timeIntervalSince1970: Double(until - 1))) { _, _ in
+            Issue.record("Restart bypassed the account throttle")
+            throw ComponentAdapterError.failed
+        }
+        try await f.run(restarted, now: Date(timeIntervalSince1970: Double(until + 1))) { _, cursor in
+            #expect(cursor == ServiceSyncCursor(baseline: "first", next: "p2"))
+            return .page([], next: nil, baseline: "second")
+        }
+        let resumed = try await f.rule(id, on: restarted)
+        #expect(resumed.status == .completed && resumed.spent == 3 && resumed.result?["count"] == .int(2))
+    }
+
+    @Test func cancellationAtRateLimitCannotEraseThrottle() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await AccountFixture(root)
+        let account = try await f.connect()
+        let (source, _) = try await f.bind(account, in: f.area)
+        let id = try await f.installRule(source)
+        try await f.queue(id)
+        try await f.run { _, _ in
+            let budget = try #require(SyncBudget.current)
+            _ = try await budget.reserve(sending: 0, timeout: 30)
+            let cancelled = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await budget.release(ServiceResponse(status: 503, headers: ["retry-after": "600"], body: Data()))
+            }
+            await #expect(throws: SyncFailure.rateLimited(seconds: 600)) { try await cancelled.value }
+            return .page([], next: nil, baseline: "unreachable")
+        }
+        let rule = try await f.rule(id)
+        #expect(rule.syncIssue == .throttled(600) && rule.status == .failed)
+        #expect(rule.spent == 1 && rule.lastRefresh == nil && rule.result == nil)
+        let state = await f.service.store.snapshot()
+        #expect(state.components.syncThrottle?[account.id] == rule.retryAfter)
+        #expect(state.components.sync?[id] == nil)
+    }
+
     @Test func liveTLSRateLimitLateRetryAndUnknown() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

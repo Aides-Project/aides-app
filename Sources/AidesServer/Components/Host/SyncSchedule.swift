@@ -79,14 +79,13 @@ struct SyncLease: Sendable {
     let result: CJ
     // More than one update can have the same second and projected count.
     // Pin committed rows, not the draft, so pagination can continue in parallel.
-    let committedDigest: String
+    let publicationDigest: String
 
     func check(in state: ServerState) throws {
         guard let raw = state.components.rules[rule], let source = try? state.automation(raw),
               source.version == version, source.lock == lock, source.lastRefresh == lastRefresh,
               source.id == rule, let saved = try? state.components.checkpoint(rule),
-              saved.lock == lock, let committed = saved.committed,
-              (try? TaskBasis.fingerprint(committed)) == committedDigest,
+              saved.lock == lock, (try? saved.publicationDigest()) == publicationDigest,
               source.visibleResult(in: state, to: reader) == result else { throw ComponentAdapterError.denied }
     }
 }
