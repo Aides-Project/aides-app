@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import SwiftUI
 import Testing
 @testable import AidesDesktop
 
@@ -26,6 +27,7 @@ struct MastoNativeSessionTests {
                      "enabled":.bool(true),"version":.number(1),"installation":.string("app"),
                      "area":.string(area.uuidString),"connector":.string("grant"),"connectorVersion":.number(2)])
         }
+        var definition: J?
         var catalog: J {
             let ops: [J] = names.map { name in
                 let effect = name == "post" ? "create" : MastoNativeAccess.writes.contains(name) ? "update" : "read"
@@ -35,7 +37,7 @@ struct MastoNativeSessionTests {
                         "profile":.object(["id":.string("mastodon")])])])
             }
             let purpose = Dictionary(uniqueKeysWithValues:names.map { ($0,J.array([.string("display")])) })
-            let connector = J.object(["operations":.array(ops),"purposeUses":.object(purpose)])
+            let connector = (definition ?? .object(["operations":.array(ops)])).updating("purposeUses",.object(purpose))
             let app = J.object(["id":.string("app"),"manifest":.object(["id":.string("mastodon")]),
                 "generation":.string("g1"),"connectors":.object(["mastodon":connector])])
             let grant = J.object(["id":.string("grant"),"kind":.string("connector"),"entry":.string("mastodon"),
@@ -51,6 +53,15 @@ struct MastoNativeSessionTests {
         }
 
         func content() throws -> ComponentPage {
+            if let directory = ProcessInfo.processInfo.environment["AIDES_TEST_MASTODON"] {
+                let root = URL(fileURLWithPath:directory)
+                func load(_ name: String) throws -> J {
+                    try JSONDecoder().decode(J.self,from:Data(contentsOf:root.appendingPathComponent(name + ".json")))
+                }
+                definition = try load("connector/mastodon")
+                let locales = try ["en":load("locales/en"),"zh-Hans":load("locales/zh-Hans")]
+                return try ComponentPage(load("views/mastodon"),tables:locales)
+            }
             let actions = names.map { name in
                 let keys = MastoNativeAccess.fields[name] ?? []
                 let input = Dictionary(uniqueKeysWithValues:keys.map { ($0,J.string("$state."+$0)) })
@@ -108,8 +119,8 @@ struct MastoNativeSessionTests {
         }
 
         func start() async throws -> MastoNativeSession {
-            await client.refresh(force:true)
             let page = try content()
+            await client.refresh(force:true)
             return try #require(MastoNativeSession(client:client,binding:binding,page:page,connected:{ self.connected },
                 linksFor:{ _,_,_ in nil },bookmarksChanged:{ self.bookmarkEvents.append($0) },
                 posted:{ self.published.append($0); return true },now:{ self.now }))
@@ -223,5 +234,43 @@ struct MastoNativeSessionTests {
         session.post()
         try await settle(session)
         #expect(host.calls.count == 2)
+    }
+}
+
+extension MastoNativeSessionTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_MASTODON"] != nil))
+    func mastodonRender() async throws {
+        let host = Host()
+        let session = try await host.start()
+        #expect(session.access.allowed == Set(host.names))
+        for mode in ["timeline","compose"] {
+            if mode == "timeline" {
+                session.list("home",author:"",query:"")
+            } else {
+                session.edit(host.draft)
+                session.requestPreview()
+            }
+            try await approve(session)
+            let calls = host.calls.count
+            for chinese in [false,true] {
+                let words = MastoNativeWords(chinese:chinese)
+                for theme in [ColorScheme.light,.dark] {
+                    for width in [340,720] {
+                        let panel = VStack(alignment:.leading) {
+                            if mode == "timeline" { MastoNativeTimeline(session:session,words:words) }
+                            else { MastoNativeComposer(session:session,words:words) }
+                        }
+                        .frame(width:CGFloat(width))
+                        .environment(\.desktopTypography,DesktopTypography(ui:width == 340 ? 20 : 13))
+                        .environment(\.colorScheme,theme)
+                        let rendered = try #require(ImageRenderer(content:panel).cgImage)
+                        print("Mastodon",mode,chinese ? "zh-Hans" : "en",theme,rendered.width,rendered.height)
+                        #expect(rendered.width == width)
+                        #expect(rendered.height > 150)
+                    }
+                }
+            }
+            #expect(calls == host.calls.count)
+        }
     }
 }

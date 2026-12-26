@@ -81,7 +81,7 @@ final class MastoNativeSession {
         guard !locked else { return }
         draft = value
         preview = nil
-        if operation == "preview" { clear() }
+        if operation == "preview" || operation == "post" { clear() }
     }
 
     func expirePreview() {
@@ -126,7 +126,7 @@ final class MastoNativeSession {
         guard !locked, canPreview, let preview else { return }
         guard let input = preview.submission(draftInput,now:now()) else { expirePreview(); return }
         let since = started
-        invoke("post",input:input,since:since)
+        invoke("post",input:input,since:since,author:preview.author)
     }
 
     func list(_ name: String, author: String, query: String, page number: Int = 1) {
@@ -155,13 +155,14 @@ final class MastoNativeSession {
                     "author":.string(item.text("author")),"version":.string(item.text("version"))]),item:item)
     }
 
-    private func invoke(_ name: String, input: ComponentJSON, item: ComponentJSON? = nil, since: Date? = nil) {
+    private func invoke(_ name: String, input: ComponentJSON, item: ComponentJSON? = nil, since: Date? = nil, author: String? = nil) {
         guard access.allowed.contains(name), let action = page.action(name), input.text("resource") == access.resource,
               (try? ComponentPage.parameters(action,state:input,row:.null)) == input else { return }
         clear()
         started = since ?? now()
         operation = name
         if let item { target = (item.fieldID,item.text("author")) }
+        if let author { target = ("",author) }
         let key = ComponentJSON.string(UUID().uuidString)
         launch(key,decision:nil) {
             try await self.client.pageRequest("invoke",binding:self.binding,fields:[
@@ -253,7 +254,7 @@ final class MastoNativeSession {
             case "post":
                 guard status == "ok", items.count == 1, let row = items.first,
                       row.fieldID.wholeMatch(of:/[1-9][0-9]{0,19}/) != nil,
-                      row.text("visibility") == draft.visibility,
+                      row.text("visibility") == draft.visibility, row.text("title") == target?.author,
                       ["verified","notAuthorized","unavailable"].contains(row.text("readback")),
                       let handle = row.text("title").wholeMatch(of:/@([A-Za-z0-9_]{1,64})@(.+)/),
                       handle.2 == access.instance, row.text("link") == "https://" + access.instance + "/@" + handle.1 + "/" + row.fieldID
