@@ -24,16 +24,28 @@ struct RecordDatasetSearch {
         }
         let connector = managers.count == 1 ? managers.first : nil
         var permitted: Set<String> = []
-        if let connector, connector.eligible, connector.projects.isEmpty,
+        if let connector, connector.projects.isEmpty,
            let config = state.components.settings[connector.id], config["connection"] == nil,
            let definition = state.installed?[connector.component]?.definition(connector) {
+            let hostLookup: Bool
+            if let scope = data.ordinaryRecordScope {
+                hostLookup = try data.ordinaryLookupScope(connector, in: state) == scope
+            } else { hostLookup = false }
             for op in definition["operations"]?.list ?? [] {
-                guard config["operations"]?.strings.contains(op["id"]?.text ?? "") == true,
+                guard connector.eligible || (hostLookup && ComponentDataset.permitsOrdinaryLookup(op)),
+                      config["operations"]?.strings.contains(op["id"]?.text ?? "") == true,
                       op["effects"]?.strings == ["read"], let call = op["execution"],
                       call["adapter"] == .string("storage"), ["list","get"].contains(call["action"]?.text ?? ""),
                       let collection = call["collection"]?.stringValue,
                       let grant = try? state.storageAccess(connector, execution: call),
-                      grant.dataset.id == id, grant.projection == nil else { continue }
+                      grant.dataset.id == id else { continue }
+                // A fresh read-only setup can project the full collection.
+                // Never expose an omitted column through the host search.
+                if let projected = grant.projection {
+                    guard hostLookup, let shape = descriptors.first(where: { $0["id"] == .string(collection) }),
+                          let fields = shape["schema"]?["properties"]?.objectValue?.keys,
+                          projected.isSuperset(of: fields) else { continue }
+                }
                 permitted.insert(collection)
             }
         }

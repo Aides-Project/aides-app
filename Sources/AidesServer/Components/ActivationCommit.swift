@@ -57,6 +57,9 @@ extension ServerState {
         }
         for (row,binding) in updated {
             try verifyActivation(row, binding:binding, tx:tx)
+            if binding.kind == .connector, row["binding"] == nil {
+                try initializeOrdinaryRecordLookup(row, binding: binding, created: Set(created))
+            }
         }
         try initializeActivationWidgets(widgets)
         try ActivationTransaction.checkpoint("layout")

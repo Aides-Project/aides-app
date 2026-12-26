@@ -46,6 +46,9 @@ struct ComponentDataset: Codable, Sendable {
     var copiesVerified: Bool?
     var created = Date()
     var source: UUID?
+    // Present only for an empty local record set created during first
+    // activation. It is not a component, document or external service grant.
+    var ordinaryRecordScope: String?
     static let documents = CJ.object(["id":.string("documents"),"version":.number(1),"collections":.array([])])
 }
 
@@ -77,6 +80,7 @@ extension ServerState {
         components.connections = components.connections.filter { $0.value["installation"]?.text != key }
         reconcileAccounts()
         for id in components.datasets.keys where components.datasets[id]?.manager?.uuidString == key {
+            components.datasets[id]?.ordinaryRecordScope = nil
             components.datasets[id]?.manager = nil
         }
     }

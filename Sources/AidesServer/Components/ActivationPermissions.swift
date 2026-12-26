@@ -97,7 +97,21 @@ extension ActivationPlanner {
         }
         row["options"] = options(definition, selected: selected, effective: effective, pending: pending)
         row["operations"] = .array(effective.sorted().map(CJ.string))
-        row["resources"] = .array(resources)
+        row["resources"] = .array(resources.map { resource in
+            guard existing == nil, base["history"] == .string("first"),
+                  resource["create"] == .bool(true), resource["type"] == .string("dataset"),
+                  let slot = resource["key"]?.stringValue,
+                  intent["sources"]?[entry.id] == nil, intent["datasets"]?[entry.id] == nil,
+                  operations.contains(where: { operation in
+                      guard let name = operation["id"]?.stringValue, effective.contains(name),
+                            ComponentDataset.permitsOrdinaryLookup(operation) else { return false }
+                      return operation["execution"]?["slot"]?.stringValue.map { $0 == slot }
+                          ?? (definition["datasets"]?.list.count == 1)
+                  }) else { return resource }
+            var fields = resource.objectValue ?? [:]
+            fields["ordinaryRecordLookup"] = .bool(true)
+            return .object(fields)
+        })
         if effective.isEmpty {
             if explicit && existing != nil && intent["sources"]?[entry.id] == nil &&
                 prior.intersection(selected).isEmpty && !prior.isEmpty {
