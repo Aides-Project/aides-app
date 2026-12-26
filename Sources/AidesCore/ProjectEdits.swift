@@ -253,5 +253,6 @@ public struct ProjectEditDecision: Codable, Equatable, Sendable {
 
 public struct ProjectEditHistory: Codable, Equatable, Sendable {
     public let plans: [ProjectEditPlan]
+    public package(set) var continuations: [ProjectEditContinuation]? = nil
     public init(plans: [ProjectEditPlan]) { self.plans = plans }
 }
