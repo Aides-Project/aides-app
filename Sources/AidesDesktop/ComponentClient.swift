@@ -266,7 +266,10 @@ final class ComponentClient {
         }
         busy = true
         defer { busy = false }
-        let listener = profile == nil ? nil : try await OAuthLoopbackReceiver(.component,timeout:.seconds(300))
+        let kind = try OAuthLoopbackReceiver.Kind.service(profile,entry:fields["entry"]?.stringValue)
+        let listener: OAuthLoopbackReceiver?
+        if let kind { listener = try await OAuthLoopbackReceiver(kind,timeout:.seconds(300)) }
+        else { listener = nil }
         defer { listener?.close() }
         var input = fields
         input["revision"] = .number(Double(expected))

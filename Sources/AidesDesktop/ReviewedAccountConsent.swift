@@ -44,6 +44,15 @@ struct ReviewedAccountConsent {
               let keys = Self.scopes(profile["scopes"]), !keys.isEmpty,
               let declared = profile["scopeMap"]?.objectValue, Set(declared.keys) == Set(keys),
               let all = Self.scopes(profile["externalScopes"]) else { return nil }
+        // These native services return code and state without an issuer.
+        // Match both the reviewed API and the browser endpoint before binding.
+        if id == "airtable" || id == "zoom" {
+            let airtable = id == "airtable"
+            guard profile.flag("native"), profile.flag("standard"), profile["issuer"] == nil,
+                  profile.text("origin") == (airtable ? "https://api.airtable.com" : "https://api.zoom.us"),
+                  profile.text("authorizationURL") == (airtable ? "https://airtable.com/oauth2/v1/authorize" :
+                      "https://zoom.us/oauth/authorize") else { return nil }
+        }
         let mapping = declared.compactMapValues(\.stringValue)
         guard mapping.count == keys.count else { return nil }
         let separator = profile["scopeSeparator"]?.stringValue ?? " "

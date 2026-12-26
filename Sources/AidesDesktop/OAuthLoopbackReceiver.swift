@@ -9,11 +9,29 @@ import os
 /// The workspace must recheck the callback before exchanging the code.
 final class OAuthLoopbackReceiver: Sendable {
     enum Kind: Equatable {
-        case component, chatGPT, googleDrivePicker, googleDriveAgentPicker
+        case component, airtable, chatGPT, googleDrivePicker, googleDriveAgentPicker
         case officePicker(GoogleOfficeFile)
-        var isPicker: Bool { self != .component && self != .chatGPT }
+        var isPicker: Bool {
+            switch self {
+            case .googleDrivePicker, .googleDriveAgentPicker, .officePicker: true
+            default: false
+            }
+        }
+
+        /// Only a reviewed native registration can reserve a fixed listener.
+        /// An MCP connection is a separate provider with its own entry ID.
+        static func service(_ profile: ComponentJSON?, entry: String?) throws -> Self? {
+            let native = ["airtable", "zoom"]
+            if native.contains(entry ?? "") || native.contains(profile?.fieldID ?? "") {
+                guard let profile, profile.fieldID == entry, profile.flag("standard"),
+                      profile.flag("native"), ReviewedAccountConsent(profile) != nil
+                else { throw Failure.invalidRequest }
+                return entry == "airtable" ? .airtable : .component
+            }
+            return profile == nil ? nil : .component
+        }
     }
-    enum Failure: Error { case unavailable, invalidRequest, timedOut }
+    enum Failure: Error { case unavailable, airtablePortUnavailable, invalidRequest, timedOut }
 
     struct Response: Sendable {
         let rawTarget: String
@@ -44,13 +62,16 @@ final class OAuthLoopbackReceiver: Sendable {
                     session.track(channel)
                 }
             }
+        let requested = kind == .airtable ? AirtableOAuth.callbackPort : 0
+        let unavailable: Failure = kind == .airtable ? .airtablePortUnavailable : .unavailable
         let listener: Channel
         do {
-            listener = try await server.bind(to: SocketAddress(ipAddress: "127.0.0.1", port: 0)).get()
-        } catch { throw Failure.unavailable }
-        guard let port = listener.localAddress?.port, (1024...65535).contains(port) else {
-            listener.close(promise: nil)
-            throw Failure.unavailable
+            listener = try await server.bind(to: SocketAddress(ipAddress:"127.0.0.1",port:requested)).get()
+        } catch { throw unavailable }
+        guard let port = listener.localAddress?.port, (1024...65535).contains(port),
+              requested == 0 || port == requested else {
+            listener.close(promise:nil)
+            throw unavailable
         }
         self.session = session
         self.kind = kind
@@ -226,8 +247,15 @@ private extension OAuthLoopbackReceiver {
                     self.path = kind == .googleDriveAgentPicker ? "/oauth/googledriveagent-picker" : "/oauth/googledrive-picker"
                 }
                 self.issuer = "https://accounts.google.com"
+            case .airtable:
+                guard port == AirtableOAuth.callbackPort, path == "/oauth/airtable",
+                      issuer == nil, reviewedMCP == nil,
+                      url.absoluteString.hasPrefix("https://airtable.com/oauth2/v1/authorize?")
+                else { throw Failure.invalidRequest }
+                self.path = "/oauth/airtable"
+                self.issuer = nil
             case .component:
-                guard let path, path.hasPrefix("/oauth/"),
+                guard let path, path.hasPrefix("/oauth/"), path != "/oauth/airtable",
                       !GoogleOfficeFile.allCases.contains(where:{ $0.callback == path }),
                       !["/oauth/googledrive-picker","/oauth/googledriveagent-picker"].contains(path),
                       path.dropFirst(7).wholeMatch(of: /[a-z][a-z0-9-]{0,62}/) != nil,
