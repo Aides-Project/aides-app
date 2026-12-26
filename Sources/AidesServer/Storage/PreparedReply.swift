@@ -93,6 +93,10 @@ extension ServerState {
             .init(owner: claim.owner, callID: result.id, original: result.output.text, text: answer,
                   projection: projection, blocks: blocks, objects: files)
         }
+        if eligible, let question = plan.chartClarification {
+            answer = question
+            return prepared()
+        }
         guard eligible, ChatProjection.available || plan.checksPlainTotal, (try? claim.index(in: self)) != nil,
               let chat = app.chats.first(where: { $0.id == claim.chatID && $0.archivedAt == nil }),
               let scope = try? resolve(chat) else { return prepared() }

@@ -67,6 +67,9 @@ struct ContextPlan: Sendable {
     var verifiedIDs = Set<UUID>()
     var unresolved = 0
     private(set) var presentationOffer: PresentationOffer?
+    // A known missing series cannot be supplied by model-generated numbers.
+    // This host question remains valid if an optional prompt is removed.
+    private(set) var chartClarification: String?
     private var plainInput: ModelContext?
     var canvasInput: CanvasInputGrant?
     var projectDraftsAllowed = false
@@ -96,8 +99,9 @@ struct ContextPlan: Sendable {
     /// Guidance is strictly optional, and never exposed to the lookup loop.
     mutating func selectPresentation(for model: ModelProfile) {
         guard plainInput == nil, ChatProjection.available,
-              let choice = PresentationSelection.select(self, model: model),
-              let enriched = try? input.appendingInstructions(choice.guidance),
+              let choice = PresentationSelection.select(self, model: model) else { return }
+        chartClarification = choice.clarification
+        guard let enriched = try? input.appendingInstructions(choice.guidance),
               ContextBudget(model: model, purpose: purpose).accommodates(enriched),
               let bytes = try? enriched.inputBytes() else { return }
         plainInput = input

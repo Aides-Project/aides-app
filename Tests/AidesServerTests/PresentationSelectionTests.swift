@@ -155,10 +155,13 @@ struct PresentationSelectionTests {
             #expect(selected.presentationOffer == nil)
             #expect(selected.input.applicationInstructions != "System")
             #expect(!selected.input.applicationInstructions.contains("points"))
+            #expect(selected.chartClarification != nil)
+            #expect(plan(question, sources: true).chartClarification != nil)
         }
         for question in ["给我画三个数的趋势，1、2、3", "Plot the trend of these numbers: 20, 30, 25",
                          "Draw an example line chart of 4 values"] {
             #expect(plan(question).presentationOffer?.kinds.contains("chart") == true)
+            #expect(plan(question).chartClarification == nil)
         }
         #expect(plan("Draw a histogram of the selected CSV", sources: true).presentationOffer == nil)
     }
@@ -197,7 +200,7 @@ struct PresentationSelectionTests {
 }
 
 extension PresentationSelectionTests {
-    enum Route: CaseIterable, Sendable { case local, cloud, plainReply, ordinary }
+    enum Route: CaseIterable, Sendable { case local, cloud, plainReply, ordinary, missingValues }
 
     /// Real admission, policies, dispatch, parsing and reply transaction.
     /// MLX inference and the HTTPS exchange are synthetic; no accounts or weights.
@@ -232,7 +235,8 @@ extension PresentationSelectionTests {
                                                          value: "LOCAL-ONLY"))), device: device)
             }
         }
-        let question = route == .ordinary ? "Hello!" : "展示一个 LaTeX 公式，求解 x + 1 = 3"
+        let question = route == .ordinary ? "Hello!" : route == .missingValues
+            ? "给我画三个数的趋势" : "展示一个 LaTeX 公式，求解 x + 1 = 3"
         let message = NewMessage(text: question, modelID: model.id, approveCloud: !model.kind.isLocal,
                                  cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
                                  toolkitResourceID: nil, toolkitMailAccountID: nil)
@@ -245,6 +249,10 @@ extension PresentationSelectionTests {
             if route == .ordinary {
                 #expect(header == nil)
                 return "Hello!"
+            }
+            if route == .missingValues {
+                #expect(header == nil)
+                return "1. 5\n2. 3\n3. 2"
             }
             let token = try #require(header)
             let expected = PresentationOffer(kinds: ["markdown", "math"], chinese: true)
@@ -291,6 +299,9 @@ extension PresentationSelectionTests {
         #expect(messages.count == 2 && reply.id == claim.run.id)
         #expect(!reply.text.contains("AIDES-PRESENTATION"))
         switch route {
+        case .missingValues:
+            #expect(reply.text == "请按顺序提供要绘制的数值，如有单位也请注明。")
+            #expect(reply.presentation == nil)
         case .ordinary: #expect(reply.text == "Hello!" && reply.presentation == nil)
         case .plainReply: #expect(reply.text == "**x = 2**" && reply.presentation == nil)
         case .local, .cloud:

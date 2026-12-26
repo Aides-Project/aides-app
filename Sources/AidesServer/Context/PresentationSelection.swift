@@ -8,6 +8,7 @@ import Foundation
 struct PresentationSelection {
     let offer: PresentationOffer?
     let guidance: String
+    var clarification: String? = nil
 
     private static let missing = """
     The requested source or permission is missing. Ask for the missing data or approval in ordinary text. \
@@ -62,10 +63,19 @@ struct PresentationSelection {
         } else {
             guard plan.canvasInput == nil else { return missing }
             if let chart = BuiltinVisualizationSkill.guidance(for: intent, chinese: chinese) {
-                if sources.isEmpty, needsChartValues(intent, input: input) {
+                let hasObservations = fullDocument || sources.contains { key in
+                    plan.dependencies.blocks[key]?.contains { use in
+                        if case .operation = use { return true }
+                        return false
+                    } == true
+                }
+                if !hasObservations, needsChartValues(intent, input: input) {
                     return Self(offer: nil, guidance: chinese
                         ? "没有提供要绘制的数值。只用一句话询问按顺序排列的数值和必要的单位。不要编造数据、示例、图表或代码。"
-                        : "No values are supplied. Ask the user for the ordered values and units in one sentence. Do not invent data, examples, charts or code.")
+                        : "No values are supplied. Ask the user for the ordered values and units in one sentence. Do not invent data, examples, charts or code.",
+                        clarification: chinese
+                            ? "请按顺序提供要绘制的数值，如有单位也请注明。"
+                            : "What values should I plot, in order, and what units do they use?")
                 }
                 if BuiltinVisualizationSkill.geography(in: intent) != nil ||
                     BuiltinVisualizationSkill.observations(in: intent) != nil,
@@ -170,7 +180,7 @@ struct PresentationSelection {
     /// may be enough without a fresh numeric list.
     private static func needsChartValues(_ request: String, input: ModelContext) -> Bool {
         guard request.matches(#"这些(?:数|值)|这组数据|(?:[一二三四五六七八九十]+|[0-9]+)个(?:数|值)|\b(?:these|the following|two|three|four|five|[0-9]+) (?:numbers|values|observations|measurements|data points)\b"#),
-              !request.matches(#"示例|例子|样例|模拟|虚构|随便|举例|函数|[xy]\s*=|\b(?:sample|example|dummy|random|illustrative|synthetic|fictional|function)\b"#)
+              !request.matches(#"示例|例子|样例|模拟|虚构|随便|举例|随机|假设|假数据|函数|[xy]\s*=|\b(?:sin|cos|tan|exp|log|f)\s*\(|\b(?:samples?|examples?|dummy|random|illustrative|synthetic|fictional|hypothetical|functions?)\b"#)
         else { return false }
         let numbers = #"[0-9]+\D+[0-9]+|[一二三四五六七八九十]+[、,，和][一二三四五六七八九十]+|\b(?:one|two|three|four|five|six|seven|eight|nine|ten)[, ]+(?:and )?(?:one|two|three|four|five|six|seven|eight|nine|ten)\b"#
         return !request.matches(numbers) && !input.history.suffix(2).contains { $0.text.matches(numbers) }
