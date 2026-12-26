@@ -97,9 +97,23 @@ struct ChatCardProjection {
               value.arrayValue == nil else { throw ComponentAdapterError.denied }
         guard value != .null else { return }
         try ComponentSchema.check(value, schema)
-        guard (value.stringValue?.utf8.count ?? 0) <= Self.maxScalarBytes,
-              try AgentProjection.publicResult(value) == value else { partial = true; return }
-        let cost = try JSONEncoder.sortedComponent(value).count + field.utf8.count + 8
+        // Screen the entire value before shortening, including the omitted suffix.
+        guard try AgentProjection.publicResult(value) == value else { partial = true; return }
+        var display = value
+        if let text = value.stringValue, text.utf8.count > Self.maxScalarBytes {
+            partial = true
+            // Typed values and versioned record snapshots must stay exact.
+            guard row == nil, schema["format"] == nil else { return }
+            var prefix = ""
+            let limit = Self.maxScalarBytes - "…".utf8.count
+            for character in text {
+                guard prefix.utf8.count + character.utf8.count <= limit else { break }
+                prefix.append(character)
+            }
+            guard !prefix.isEmpty else { return }
+            display = .string(prefix + "…")
+        }
+        let cost = try JSONEncoder.sortedComponent(display).count + field.utf8.count + 8
         guard cost <= remaining else { partial = true; return }
         let index = groups[group] ?? rows.count
         guard index < Self.maxRows else { partial = true; return }
@@ -109,6 +123,6 @@ struct ChatCardProjection {
             records.append(row)
         }
         remaining -= cost
-        rows[index][field] = value
+        rows[index][field] = display
     }
 }

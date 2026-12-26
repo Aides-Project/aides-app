@@ -101,6 +101,29 @@ struct ChatCardTests {
         }
     }
 
+    @Test func longDisplayTextRemainsBoundedAndFullyScreened() throws {
+        let schema = try json(#"""
+            {"type":"object","properties":{"text":{"type":"string"},
+             "items":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"}}}}}}
+            """#)
+        let prefix = String(repeating: "a", count: 2040)
+        let excerpt = prefix + "👩‍💻" + String(repeating: "b", count: 2045)
+        #expect(excerpt.utf8.count == 4096)
+        let rss = CJ.object(["text":.string(excerpt), "items":.array([.object(["title":.string("Source")])])])
+        let card = try ChatCardProjection(rss, fields: ["text","items.title"], schema: schema)
+        #expect(card.partial)
+        #expect(card.rows == [["text":.string(prefix + "…")], ["items.title":.string("Source")]])
+        let exact = String(repeating: "x", count: ChatCardProjection.maxScalarBytes)
+        let full = try ChatCardProjection(.object(["text":.string(exact)]), fields: ["text"], schema: schema)
+        #expect(!full.partial && full.rows == [["text":.string(exact)]])
+        let sensitive = CJ.object(["text":.string(exact + "Bearer sensitive")])
+        let hidden = try ChatCardProjection(sensitive, fields: ["text"], schema: schema)
+        #expect(hidden.partial && hidden.rows.isEmpty)
+        let item = CJ.object(["title":.string(excerpt), "id":.string("one"), "version":.int(1)])
+        let record = try ChatCardProjection(.object(["items":.array([item])]), fields: ["items.title"], schema: schema)
+        #expect(record.partial && record.rows.isEmpty)
+    }
+
     @Test func unsafeLeavesAndMalformedLocatorsFailClosed() throws {
         let schema = try json(#"""
             {"type":"object","properties":{"token":{"type":"string"},"key":{"type":"string","format":"credential"},
