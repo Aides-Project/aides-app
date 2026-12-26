@@ -14,6 +14,7 @@ struct XeroNativePanel: View {
     let perform: (XeroNativeRequest) -> Void
 
     @ViewState private var editing: XeroOrganisationReview?
+    @ViewState private var selectedOrganisation: ComponentJSON?
     private var tenant: String { form.fields.text("resource") }
     private var periodValid: Bool { XeroNativePeriod.valid(form.fields) }
     private var chinese: Bool { page.copy.languages.first == "zh-Hans" }
@@ -38,7 +39,8 @@ struct XeroNativePanel: View {
                 Picker(text("Organisation","组织"),selection:selection("resource")) {
                     Text(text("Choose an organisation","选择组织")).tag("")
                     ForEach(access.tenants,id:\.self) { id in
-                        Text(verbatim:id).tag(id)
+                        let name = selectedOrganisation?.fieldID == id ? selectedOrganisation?.fieldName : nil
+                        Text(verbatim:name.map { $0 + " · " + id } ?? id).tag(id)
                     }
                 }.desktopSelectionControl()
                 if access.tenants.contains(tenant) {
@@ -67,7 +69,12 @@ struct XeroNativePanel: View {
                 Text(text("Access changed. Reload organisations.","访问权限已更改。请重新载入组织。"))
             }
         }
-        .onChange(of:client.epoch) { editing = nil }
+        .onChange(of:client.epoch) { selectedOrganisation = nil; editing = nil }
+        .onChange(of:form.result) {
+            if form.result?.text("status") == "disconnected" || form.actionID == "organisations" {
+                selectedOrganisation = nil
+            }
+        }
         .onChange(of:client.revision) { editing = nil }
     }
 
@@ -79,7 +86,10 @@ struct XeroNativePanel: View {
 
     private func selection(_ key: String) -> Binding<String> {
         Binding(get:{ form.fields.text(key) },set:{ value in
-            if key == "resource" && !value.isEmpty && !access.tenants.contains(value) { return }
+            if key == "resource" {
+                guard value.isEmpty || access.tenants.contains(value) else { return }
+                if selectedOrganisation?.fieldID != value { selectedOrganisation = nil }
+            }
             replace(form.fields.updating(key,.string(value)))
         })
     }
@@ -150,10 +160,12 @@ struct XeroNativePanel: View {
                 Text(verbatim:row.fieldID).desktopUIFont(.caption).foregroundStyle(.secondary)
                 if access.tenants.contains(row.fieldID) {
                     Button(text("Choose organisation","选择此组织")) {
-                        guard result.value == form.result else { return }
+                        guard current, result.value == form.result else { return }
+                        selectedOrganisation = row
                         selection("resource").wrappedValue = row.fieldID
                     }
-                } else if client.chatProject == nil && client.project == nil {
+                }
+                if client.chatProject == nil && client.project == nil {
                     Button(text("Review access","复核访问权限")) {
                         guard current, result.value == form.result else { return }
                         editing = XeroOrganisationReview(client:client,binding:binding,form:form,row:row)

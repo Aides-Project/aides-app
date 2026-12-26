@@ -17,7 +17,7 @@ struct XeroNativeAccess: Equatable {
     static func accepts(_ page: ComponentPage) -> Bool {
         guard page.content["presentationVersion"]?.intValue == 4,
               page.editor == nil, page.sources.isEmpty, page.content["refresh"] == nil,
-              !page.content.items("actions").isEmpty,
+              page.content.items("actions").count == inputs.count,
               page.content["state"] == .object(["resource":.string(""),"from":.string(""),"to":.string(""),
                   "id":.string(""),"side":.string("payable"),"basis":.string("accrual"),"page":.string("1")])
         else { return false }
@@ -142,10 +142,7 @@ struct XeroNativeResult {
         }
         guard XeroNativeAccess.validID(submitted.text("resource")) else { return nil }
         if id == "week" {
-            guard output["tenant"] == nil, XeroNativePeriod.valid(output),
-                  (items.isEmpty && output["count"] == nil) ||
-                    (status == "ok" && items.count == 1 && output["count"]?.intValue != nil &&
-                     items.first?["count"] == output["count"]) else { return nil }
+            guard XeroTileWeek(output) != nil else { return nil }
             return
         }
         guard output["tenant"] == submitted["resource"] else { return nil }
