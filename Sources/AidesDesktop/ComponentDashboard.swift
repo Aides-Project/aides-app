@@ -665,6 +665,7 @@ struct ComponentPanel: View {
             .managementSheetSize()
         }
         .environment(\.selectionSource,binding)
+        .environment(\.plotExportLease, PlotExportLease(workspace:workspace,client:client,binding:binding))
         .onChange(of:visibleMailSources) { updateMailReads() }
         .onChange(of: templateSource) { before, after in
             guard let before, before != after else { return }

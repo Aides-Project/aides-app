@@ -62,12 +62,62 @@ struct FormulaLabel: View {
     }
 }
 
+/// Restrict the panel to the same installation and page lease, even if
+/// its result happens to equal a later one. Preview fixtures never get one.
+@MainActor
+struct PlotExportLease {
+    let workspace: Workspace
+    let client: ComponentClient
+    let binding: ComponentJSON
+    let epoch: UUID
+    let session: ChatSession?
+
+    init(workspace: Workspace, client: ComponentClient, binding: ComponentJSON) {
+        self.workspace = workspace
+        self.client = client
+        self.binding = binding
+        epoch = client.epoch
+        session = ChatSession(workspace)
+    }
+
+    var current: Bool {
+        guard let session, session == ChatSession(workspace), !workspace.isPreview,
+              let id = workspace.currentWorkspaceID, client.catalog?.text("workspaceID") == id.uuidString,
+              epoch == client.epoch else { return false }
+        return Self.permits(binding, in: client)
+    }
+
+    static func permits(_ page: ComponentJSON, in client: ComponentClient) -> Bool {
+        guard client.areaEnabled, page.flag("enabled"), client.bindings.contains(page),
+              !client.pagePresentation(page).needsReview,
+              let connector = client.bindings.first(where: { $0.fieldID == page.text("connector") }),
+              connector["selectionRestricted"] == .bool(false),
+              client.catalog?.strings("unavailablePages").contains(page.fieldID) == false else { return false }
+        return [page, connector].allSatisfy {
+            guard let expiry = $0["expires"] else { return true }
+            return Double(expiry.intValue ?? 0) > Date.now.timeIntervalSince1970
+        }
+    }
+}
+
+private enum PlotExportKey: EnvironmentKey {
+    static let defaultValue: PlotExportLease? = nil
+}
+
+extension EnvironmentValues {
+    var plotExportLease: PlotExportLease? {
+        get { self[PlotExportKey.self] }
+        set { self[PlotExportKey.self] = newValue }
+    }
+}
+
 struct PresentationPlot: View {
     let title: String
     let data: PlotData
     let preview: Bool
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var typography
+    @Environment(\.plotExportLease) private var lease
     @ViewState private var custom: PlotViewport?
     @ViewState private var selected: Int?
     @ViewState private var savePanel: NSSavePanel?
@@ -93,7 +143,7 @@ struct PresentationPlot: View {
                     Label(L10n.text("Reset plot range"),systemImage:"arrow.counterclockwise")
                 }.disabled(custom == nil)
                 Spacer(minLength:4)
-                if !preview {
+                if !preview, lease?.current == true {
                     Menu {
                         Button(L10n.text("Export chart as PNG…")) { export(png:true) }
                         Button(L10n.text("Export all data as CSV…")) { export(png:false) }
@@ -129,6 +179,9 @@ struct PresentationPlot: View {
             }
         }
         .onChange(of:data) { custom = nil; selected = nil; cancelExport() }
+        .onChange(of:lease?.epoch) { cancelExport() }
+        .onChange(of:lease?.binding) { cancelExport() }
+        .onChange(of:preview || lease?.current != true) { if preview || lease?.current != true { cancelExport() } }
         .onDisappear { cancelExport() }
     }
 
@@ -140,22 +193,26 @@ struct PresentationPlot: View {
     }
 
     private func export(png: Bool) {
-        guard !preview, savePanel == nil else { return }
+        guard !preview, savePanel == nil, let lease, lease.current, let parent = NSApp.keyWindow,
+              parent.isVisible, parent.attachedSheet == nil else { return }
         failed = false
-        let panel = NSSavePanel()
+        let scope = png ? L10n.text("Current plot range · PNG") : L10n.text("All series and intersections · CSV")
+        let choice = ReadingExport(basename:png ? "Chart" : "Data", suffix:png ? "png" : "csv", scope:scope)
+        let panel = choice.panel()
+        let range = bounds
         savePanel = panel
-        panel.allowedContentTypes = png ? [.png] : [.commaSeparatedText]
-        panel.nameFieldStringValue = png ? "Chart.png" : "Data.csv"
-        panel.begin { response in
+        panel.beginSheetModal(for:parent) { response in
             guard savePanel === panel else { return }
             savePanel = nil
             guard response == .OK, let url = panel.url else { return }
-            let graphic = PlotGraphic(data:data,viewport:bounds,palette:palette,typography:typography,
+            guard parent.isVisible, choice.accepts(url), lease.current else { failed = true; return }
+            let graphic = PlotGraphic(data:data,viewport:range,palette:palette,typography:typography,
                                       markerLabel:markers,height:460)
             guard let bytes = png ? PlotExport.png(graphic,title:title) : PlotExport.csv(data) else {
                 failed = true
                 return
             }
+            guard lease.current else { failed = true; return }
             do { try PlotExport.write(bytes,to:url) }
             catch { failed = true }
         }
