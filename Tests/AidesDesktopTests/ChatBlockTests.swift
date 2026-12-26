@@ -128,3 +128,29 @@ private let mixed = MessagePresentation(revision: 7, blocks: [
         Issue.record("Hidden content retained access")
     } catch is CancellationError {}
 }
+
+@Test func chatBlocksOnlyReplaceRetainedUserLabelsByExactID() throws {
+    let first = ChatFileAttachment(name: "notes.txt", text: "retained")
+    let second = ChatFileAttachment(name: "notes.txt", text: "this turn only")
+    let snapshot = MessageBlock(id: first.id.uuidString, kind: "file", fallback: first.name,
+                                artifact: ArtifactRef(id: UUID(), revision: 1))
+    let original = Message("Compare", role: .user, attachments: [first.label, second.label],
+                           presentation: .init(blocks: [snapshot]))
+    let decoded = try JSONDecoder().decode(Message.self, from: JSONEncoder().encode(original))
+    let rows = ChatAttachmentRows(message: decoded, streaming: false)
+    #expect(rows.labels == [second.label])
+    #expect(rows.snapshots?.blocks == [snapshot])
+    let transient = ChatAttachmentRows(message: decoded, streaming: true)
+    #expect(transient.labels == [first.label, second.label])
+    #expect(transient.snapshots == nil)
+    let other = Message("Older label", role: .user, attachments: [second.label],
+                        presentation: .init(blocks: [snapshot]))
+    let legacy = ChatAttachmentRows(message: other, streaming: false)
+    #expect(legacy.labels == [second.label])
+    #expect(legacy.snapshots == nil)
+}
+
+@Test func chatBlocksUseOneReaderAndNoDuplicateTaskOrCanvasControls() {
+    let readers = ChatBlockKind.allCases.filter(\.usesReadingFrame).map(\.rawValue)
+    #expect(Set(readers) == ["gallery", "table", "mermaid", "file", "chart", "component"])
+}

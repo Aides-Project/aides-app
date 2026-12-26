@@ -32,11 +32,34 @@ enum ChatBlockKind: String, CaseIterable {
         }
     }
 
+    /// Only expand blocks that can use the extra space. Canvas keeps a
+    /// single player and presents its own sheet. Task controls stay on the run.
+    var usesReadingFrame: Bool {
+        switch self {
+        case .gallery, .table, .mermaid, .file, .chart, .component: true
+        case .markdown, .code, .math, .citation, .plan, .agents, .diff, .command, .tests, .canvas: false
+        }
+    }
+
     var requiresLiveScope: Bool {
         switch self {
         case .file, .gallery, .component, .canvas, .diff, .command, .tests, .plan, .agents, .citation: true
         default: false
         }
+    }
+}
+
+/// A kept projection consumes only its exact attachment ID. Two attachments
+/// with the same filename may have different retention decisions.
+struct ChatAttachmentRows {
+    let labels: [ChatAttachmentLabel]
+    let snapshots: MessagePresentation?
+
+    init(message: Message, streaming: Bool) {
+        let retained = !streaming && message.role == .user ? message.presentation : nil
+        let ids = Set(retained?.blocks.map(\.id) ?? [])
+        labels = (message.attachments ?? []).filter { !ids.contains($0.id.uuidString) }
+        snapshots = retained
     }
 }
 
@@ -233,6 +256,10 @@ private struct ChatBlockSlot: View {
                                 .desktopUIFont(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                    } else if kind.usesReadingFrame {
+                        ChatBlockFrame(context: context) { child in
+                            ChatBlockRenderer(context: child)
+                        }
                     } else {
                         ChatBlockRenderer(context: context)
                     }
@@ -277,6 +304,23 @@ struct ChatBlockRenderer: View {
     let context: ChatBlockContext
 
     var body: some View {
-        context.fallback
+        switch ChatBlockKind(rawValue: context.block.kind) {
+        case .code: ChatCodeBlock(context: context)
+        case .math: ChatMathBlock(context: context)
+        case .gallery: ChatGalleryBlock(context: context)
+        case .table: ChatTableBlock(context: context)
+        case .mermaid: ChatMermaidBlock(context: context)
+        case .file: ChatFileBlock(context: context)
+        case .citation: ChatCitationBlock(context: context)
+        case .plan: ChatPlanBlock(context: context)
+        case .agents: ChatAgentsBlock(context: context)
+        case .diff: ChatDiffBlock(context: context)
+        case .command: ChatCommandBlock(context: context)
+        case .tests: ChatTestsBlock(context: context)
+        case .chart: ChatChartBlock(context: context)
+        case .component: ChatComponentBlock(context: context)
+        case .canvas: ChatCanvasBlock(context: context)
+        case .markdown, nil: context.fallback
+        }
     }
 }

@@ -44,6 +44,7 @@ struct ChatView: View {
     @ViewState private var reference: Message?
     @ViewState private var showsFilesMenu = false
     @ViewState private var devicePanel = false
+    @ViewState private var importingJUnit = false
     @ViewState private var isPickingFiles = false
     @ViewState private var showsArchive = false
     @ViewState private var showsPreference = false
@@ -149,6 +150,7 @@ struct ChatView: View {
         .sheet(isPresented: $showsPreference) {
             ReplyPreferenceSheet(workspace: workspace)
         }
+        .modifier(ChatComponentHost(workspace: workspace, chat: chat))
     }
 
     private var chatHeader: some View {
@@ -210,9 +212,10 @@ struct ChatView: View {
                                 }
                                 if message.role == .assistant && !streaming {
                                     HStack(alignment: .top, spacing: 6) {
-                                        ChatCopyButton(value: message.text, label: L10n.text("Copy reply"))
+                                        ChatCopyButton(value: ChatReplyCopy.text(for: message), label: L10n.text("Copy reply"))
                                         UsedContext(workspace: workspace, messageID: message.id)
                                             .padding(.top, 5)
+                                        ChatProjectEditButton(workspace: workspace, chat: chat, message: message)
                                     }
                                 }
                             }.id(message.id)
@@ -234,6 +237,9 @@ struct ChatView: View {
                 .padding(.horizontal, 28)
                 .padding(.vertical, 34)
                 .frame(maxWidth: .infinity)
+            }
+            .onPreferenceChange(ChatOpenBlockKey.self) { open in
+                if open { followsLatestReply = false }
             }
             .contentMargins(.top, headerHeight, for: .scrollContent)
             .contentMargins(.leading, hasTimeline ? ChatTimelineRail.gutter : 0, for: .scrollContent)
@@ -505,27 +511,35 @@ struct ChatView: View {
         .help(L10n.text("Add images or files"))
         .accessibilityLabel(L10n.text("Add images or files"))
         .disabled(workspace.isWorking || isPickingFiles)
-        .sheet(isPresented:$devicePanel) { DeviceFilePanel(workspace:workspace,chat:chat) }
+        .sheet(isPresented: $devicePanel) { DeviceFilePanel(workspace: workspace, chat: chat) }
+        .sheet(isPresented: $importingJUnit) { ChatJUnitImportSheet() }
         .popover(isPresented: $showsFilesMenu, arrowEdge: .bottom) {
-            VStack(alignment:.leading,spacing:6) {
-            TargetPicker(workspace:workspace,chat:chat) { showsFilesMenu = false }
-            Button { showsFilesMenu = false; devicePanel = true } label: {
-                Label(L10n.text("Device files"),systemImage:"folder")
-            }.buttonStyle(.borderless)
-            Divider()
-            Button {
-                showsFilesMenu = false
-                Task { await pickFiles() }
-            } label: {
-                Label(L10n.text("Images and Files"), systemImage: "paperclip")
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 8) {
+                TargetPicker(workspace: workspace, chat: chat) { showsFilesMenu = false }
+                ChatComponentEntryButton { showsFilesMenu = false }
+                Button { showsFilesMenu = false; devicePanel = true } label: {
+                    Label(L10n.text("Device files"), systemImage: "folder")
+                }.buttonStyle(.borderless)
+                if composition == nil {
+                    ChatCanvasImportButton(workspace: workspace, chat: chat) { showsFilesMenu = false }
+                }
+                Divider()
+                ChatLocalDocumentButton(close: { showsFilesMenu = false })
+                ChatJUnitImportButton { showsFilesMenu = false; importingJUnit = true }
+                Divider()
+                Button {
+                    showsFilesMenu = false
+                    Task { await pickFiles() }
+                } label: {
+                    Label(L10n.text("Images and Files"), systemImage: "paperclip")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!canPickFiles)
+                .help(L10n.text("Choose local images or files"))
             }
-            .buttonStyle(.borderless)
-            .padding(10)
-            .frame(minWidth: 180)
-            .disabled(!canPickFiles)
-            .help(L10n.text("Choose local images or files"))
-            }.padding(10).frame(width:230)
+            .padding(12)
+            .frame(minWidth: 230, idealWidth: 252)
         }
     }
 
@@ -542,8 +556,18 @@ struct ChatView: View {
             HStack(spacing: 8) {
                 ForEach(draftAttachments) { attachment in
                     HStack(spacing: 6) {
-                        Label(attachment.name, systemImage: attachment.label.icon)
-                            .lineLimit(1)
+                        if attachment.image != nil {
+                            ChatDraftThumbnail(attachment: attachment)
+                            Text(verbatim: attachment.name).lineLimit(1)
+                        } else {
+                            Label(attachment.name, systemImage: attachment.label.icon)
+                                .lineLimit(1)
+                            if attachment.keepSnapshot == true {
+                                Image(systemName: "pin.fill")
+                                    .help(L10n.text("Keep file snapshots in this chat"))
+                                    .accessibilityLabel(L10n.text("Keep file snapshots in this chat"))
+                            }
+                        }
                         Button {
                             draftAttachments.removeAll { $0.id == attachment.id }
                         } label: {
@@ -686,16 +710,15 @@ private struct ChatMessageView: View {
     var body: some View {
         Group {
             if message.isUser {
+                let rows = ChatAttachmentRows(message: message, streaming: isPreview)
                 HStack(alignment: .top, spacing: 0) {
                     Spacer(minLength: 38)
                     VStack(alignment: .leading, spacing: 6) {
                         SelectionText(message.text,style:.message,foreground:palette.bubble.foreground)
-                        if let attachments = message.attachments {
-                            ForEach(attachments) { attachment in
-                                Label(attachment.name, systemImage: attachment.icon)
-                                    .desktopUIFont(.caption)
-                                    .lineLimit(1)
-                            }
+                        ForEach(rows.labels) { attachment in
+                            Label(attachment.name, systemImage: attachment.icon)
+                                .desktopUIFont(.caption)
+                                .lineLimit(1)
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -705,11 +728,17 @@ private struct ChatMessageView: View {
                     .background(palette.bubble.background, in: .rect(cornerRadius: 17))
                     .frame(maxWidth: 514, alignment: .trailing)
                 }
+                if let snapshots = rows.snapshots {
+                    ChatMessageBlocks(workspace: workspace, chat: chat, message: message, presentation: snapshots)
+                }
             } else if message.role == .assistant {
                 switch ChatReplyBody(message, streaming: isPreview) {
                 case .markdown(let source, let transient):
                     // Drafts and private messages never enter a block renderer or shared cache.
                     ChatMarkdownView(source: source, streaming: transient)
+                    if !isPreview, let expiry = message.privateReplyExpiry, expiry > .now {
+                        ChatPrivateComponentCards(workspace: workspace, chat: chat, message: message)
+                    }
                 case .blocks(let presentation):
                     ChatMessageBlocks(workspace: workspace, chat: chat, message: message, presentation: presentation)
                 }
