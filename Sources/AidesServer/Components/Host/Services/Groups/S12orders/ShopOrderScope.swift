@@ -10,6 +10,7 @@ struct ShopOrderScope: Sendable {
     static let maximumPages = 10
     static let pageSize = 25
     let shop: String
+    private let expectedHandles: Set<String>
     let page: Int
     let from: Date
     let to: Date
@@ -31,7 +32,7 @@ struct ShopOrderScope: Sendable {
         let shop = endpoint.authority
         guard GroupHTTP.shop(endpoint), try endpoint.url().absoluteString == "https://" + shop,
               caller == "view", grant?.allowed == [.display],
-              scopes.contains("orders"), scopes.isSubset(of: ["products","inventory","locations","orders"]),
+              scopes.contains("orders"), scopes.isSubset(of: ShopRead.grants.keys),
               subject.utf8.starts(with: (shop + ":").utf8),
               subject.dropFirst(shop.count + 1).wholeMatch(of: /[1-9][0-9]{0,18}/) != nil,
               selector == shop, input["resource"] == .string(shop),
@@ -44,12 +45,27 @@ struct ShopOrderScope: Sendable {
               let page = (input["page"] ?? .int(1)).intValue, (1...Self.maximumPages).contains(page)
         else { throw ComponentAdapterError.invalid }
         self.shop = shop
+        expectedHandles = Set(scopes.compactMap { ShopRead.grants[$0] })
         self.page = page
         // Shopify search uses seconds. Round inward so neither end widens
         // the requested time window, even around a DST change.
         let seconds = now.timeIntervalSince1970
         from = Date(timeIntervalSince1970: seconds.rounded(.up) - Double(days * 86_400))
         to = Date(timeIntervalSince1970: seconds.rounded(.down))
+    }
+
+    /// A grant is live only if the installation still matches the exact
+    /// online user's selection. Never infer read access from a write scope.
+    func requireInstallation(_ data: CJ) throws {
+        guard data["shop"]?["myshopifyDomain"] == .string(shop),
+              let rows = data["currentAppInstallation"]?["accessScopes"]?.arrayValue,
+              rows.count == expectedHandles.count, expectedHandles.contains("read_orders")
+        else { throw ComponentAdapterError.denied }
+        var remaining = expectedHandles
+        for row in rows {
+            guard let handle = row["handle"]?.stringValue, remaining.remove(handle) != nil
+            else { throw ComponentAdapterError.denied }
+        }
     }
 
     var filter: String {

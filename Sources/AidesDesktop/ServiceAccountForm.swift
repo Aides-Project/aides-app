@@ -159,7 +159,6 @@ struct ServiceAccountForm: View {
 
     private func label(_ scope: String) -> String? {
         if let label = GroupSourceConsent.label(scope, entry: draft.declaration) { return label }
-        if profile?.fieldID == "xero" { return XeroConsent.permission(scope) }
         if source?.id == "immich" { return ImmichSelection.label(scope) }
         if source?.id == "paperless" {
             switch scope {
@@ -298,13 +297,23 @@ struct ServiceAccountForm: View {
                         }
                     }
                 }.toggleStyle(.switch)
+                    .accessibilityIdentifier("service-permission-" + draft.declaration + "-" + scope)
+            }
+            if draft.declaration == "shopify" {
+                Text(ccText("For the low-stock report, select both products and inventory. Inventory includes location names. Orders require separate permission.",
+                            "低库存报表需要同时勾选商品和库存。库存权限已包含库位名称，订单需要单独授权。"))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             let missing = draft.missingServiceScopes(draft.declaration)
             if !missing.isEmpty {
                 let descriptions = missing.map { scope in
                     label(scope).map { $0 + " (" + scope + ")" } ?? scope
                 }
-                Text(L10n.text("Also select these permissions to continue") + " · " + descriptions.joined(separator:", "))
+                let message = draft.declaration == "stripe"
+                    ? ccText("To see payments applied to invoices, also select invoice access (invoices.read).",
+                             "查看收款分配明细还需勾选发票读取权限（invoices.read）。")
+                    : L10n.text("Also select these permissions to continue") + " · " + descriptions.joined(separator:", ")
+                Text(verbatim:message)
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     .fixedSize(horizontal:false,vertical:true)
                     .accessibilityIdentifier("service-missing-permissions-" + draft.declaration)

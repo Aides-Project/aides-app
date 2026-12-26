@@ -143,7 +143,9 @@ struct BloggerAPI: Sendable {
         fields.merge(extra) { _,new in new }
         fields["source"] = .string("blogger")
         fields["asOf"] = .string(Date.now.ISO8601Format())
-        fields["items"] = .array(rows)
+        // Queue is a single aggregate. An empty collection would hide the
+        // counts in clients that prioritize row rendering over scalar fields.
+        if intent.operation != "queue" { fields["items"] = .array(rows) }
         fields["status"] = .string(partial ? "partial" : rows.isEmpty && ["posts","blogs"].contains(intent.operation) ? "empty" : "ok")
         return .object(fields)
     }

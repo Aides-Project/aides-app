@@ -6,6 +6,7 @@ struct MastoTileState: Equatable {
     struct Grant: Hashable {
         let workspace, generation, view, connector, account: UUID
         let viewVersion, connectorVersion: Int
+        let resourceDigest: Data
     }
 
     enum Refresh: Equatable {
@@ -50,6 +51,7 @@ struct MastoTileState: Equatable {
         } else {
             bookmarks = .notChecked
         }
-        self.pending = pending.flatMap { $0 >= 0 ? $0 : nil }
+        // The native editor owns exactly one draft slot for this view.
+        self.pending = pending.flatMap { (0...1).contains($0) ? $0 : nil }
     }
 }

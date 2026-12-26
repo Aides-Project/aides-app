@@ -34,5 +34,7 @@ struct MastoTileStateTests {
         let firstUse = MastoTileState(event: nil, canRead: true, pending: -1, now: now)
         #expect(firstUse.bookmarks == .notChecked)
         #expect(firstUse.pending == nil)
+        let impossible = MastoTileState(event: nil, canRead: true, pending: 2, now: now)
+        #expect(impossible.pending == nil)
     }
 }
