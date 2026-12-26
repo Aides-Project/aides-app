@@ -70,7 +70,7 @@ struct ManagementShell<Sidebar: View, Toolbar: View, Content: View>: View {
     @ViewBuilder let content: (ManagementLayout) -> Content
 
     @Environment(\.desktopTypography) private var type
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.desktopPalette) private var palette
     @Environment(\.accessibilityReduceTransparency) private var opaque
 
     var body: some View {
@@ -98,7 +98,7 @@ struct ManagementShell<Sidebar: View, Toolbar: View, Content: View>: View {
                         .accessibilityAddTraits(.isModal)
                 }
             }
-            .background(DesktopSurface.content(in: scheme))
+            .background(palette.surface.color)
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .onChange(of: layout.compact, initial: true) { _, compact in
                 if !compact && drawer { drawer = false }
@@ -127,8 +127,8 @@ struct ManagementShell<Sidebar: View, Toolbar: View, Content: View>: View {
         sidebar(width)
             .frame(width: width)
             .frame(maxHeight: .infinity, alignment: .topLeading)
-            .background(DesktopSurface.sidebar(in: scheme))
-            .overlay(alignment: .trailing) { Divider() }
+            .background(palette.sidebar.color)
+            .overlay(alignment: .trailing) { Divider().overlay(palette.edge.color) }
     }
 }
 
@@ -155,6 +155,44 @@ struct ManagementScroll<Destination: Equatable, Content: View>: View {
         }
         .onChange(of: destination) { position.scrollTo(y: offset.wrappedValue) }
         .scrollBounceBehavior(.basedOnSize)
+    }
+}
+
+/// The left chevron leaves the management surface. History navigation stays
+/// in the content toolbar and each caller keeps its own search editor.
+struct ManagementSidebarHeader<Search: View>: View {
+    let title: String
+    let identifier: String
+    let back: () -> Void
+    @ViewBuilder let search: () -> Search
+
+    @Environment(\.desktopPalette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Button(action: back) {
+                    Image(systemName: "chevron.left").desktopUIFont(.title3, weight: .medium)
+                }
+                .buttonStyle(DesktopIconButtonStyle())
+                .focusable(true, interactions: .activate)
+                .onKeyPress(.return) { back(); return .handled }
+                .help(L10n.text("Back to app"))
+                .accessibilityLabel(L10n.text("Back to app"))
+                .accessibilityIdentifier(identifier + "-back-to-app")
+                Text(verbatim: title)
+                    .desktopUIFont(.body, weight: .semibold)
+                    .foregroundStyle(palette.text.color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier(identifier + "-sidebar-title")
+            }
+            .frame(minHeight: 58)
+            search()
+                .padding(.bottom, 5)
+        }
+        .padding(.horizontal, 9)
     }
 }
 
