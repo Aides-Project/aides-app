@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import SwiftUI
 import Testing
 @testable import AidesDesktop
 
@@ -140,5 +141,30 @@ extension GroupProjectTrelloTests {
         #expect(original.resolve([card]) == nil)
         #expect(original.resolve([token,token]) == nil)
         #expect(ProjectTrelloDrag(board).resolve([token]) == nil)
+    }
+}
+
+extension GroupProjectTrelloTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_TRELLO_RENDER"] == "1"))
+    func renderColumns() throws {
+        let board = try #require(ProjectTrelloSnapshot(fields:fields,cards:cards,sections:sections))
+        for chinese in [true,false] {
+            for theme in [ColorScheme.light,.dark] {
+                for size in [13,20] {
+                    for width in [340,720] {
+                        let columns = ProjectTrelloColumns(board:board,chinese:chinese,writable:true,details:true,
+                            detail:{ _ in Issue.record("Unexpected detail") },
+                            place:{ _ in Issue.record("Unexpected placement") })
+                        let view = columns.frame(width:CGFloat(width))
+                            .environment(\.desktopTypography,DesktopTypography(ui:size))
+                            .environment(\.colorScheme,theme)
+                        let rendered = try #require(ImageRenderer(content:view).cgImage)
+                        print("Trello", chinese ? "zh-Hans" : "en", theme, size, rendered.width, rendered.height)
+                        #expect(rendered.width == width)
+                        #expect(rendered.height > 150)
+                    }
+                }
+            }
+        }
     }
 }

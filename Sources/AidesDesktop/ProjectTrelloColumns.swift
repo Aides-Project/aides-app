@@ -40,7 +40,9 @@ struct ProjectTrelloColumns: View {
                           "当前只读。请检查预览位置与移动卡片的权限。")).foregroundStyle(.secondary)
             }
             ScrollView(.horizontal) {
-                LazyHStack(alignment:.top,spacing:12) {
+                // Use the tallest list, including lists initially outside the
+                // viewport. There are at most 25 cards on the current page.
+                HStack(alignment:.top,spacing:12) {
                     ForEach(board.lists,id:\.fieldID) { list in
                         VStack(alignment:.leading,spacing:8) {
                             Text(verbatim:list.text("title")).desktopUIFont(.headline)
@@ -102,13 +104,16 @@ struct ProjectTrelloColumns: View {
         let key = list.fieldID + "." + after
         let label = item == nil ? text("Top of list","列表顶部") : text("After this card","放在此卡片后")
         let title = item.map { text("After ","放在此卡片后 ") + $0.text("title") + " · " + $0.fieldID } ?? label
-        return Button {
-            if let selection { _ = choose(selection,list:list.fieldID,after:after) }
-        } label: {
-            Label(label,systemImage:"arrow.right.to.line").frame(maxWidth:.infinity,minHeight:26)
+        // The drop destination remains active before keyboard selection.
+        return ZStack {
+            Button {
+                if let selection { _ = choose(selection,list:list.fieldID,after:after) }
+            } label: {
+                Label(label,systemImage:"arrow.right.to.line").frame(maxWidth:.infinity,minHeight:26)
+            }
+            .disabled(selection == nil || selection == after)
+            .accessibilityLabel(list.text("title") + " · " + list.fieldID + " · " + title)
         }
-        .disabled(selection == nil || selection == after)
-        .accessibilityLabel(list.text("title") + " · " + title)
         .padding(3)
         .background(Color.accentColor.opacity(target == key ? 0.22 : 0),in:.rect(cornerRadius:6))
         .contentShape(.rect)
