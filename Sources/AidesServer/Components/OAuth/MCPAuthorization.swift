@@ -100,7 +100,7 @@ struct MCPAuthorization: Sendable, Equatable {
         guard endpoint.scheme == "https", url.hasPrefix("https://" + endpoint.authority),
               url.utf8.count <= 2048, !url.contains("%"), url.utf8.allSatisfy({ (33...126).contains($0) }),
               try endpoint.url().absoluteString == url,
-              !["gmailmcp.googleapis.com","drivemcp.googleapis.com"].contains(endpoint.host)
+              !WorkspaceMCPClient.excludesGenericTransport(host:endpoint.host)
         else { throw ComponentAdapterError.invalid }
     }
 
