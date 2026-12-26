@@ -43,9 +43,13 @@ extension AidesService {
         let device = try await authenticatedDevice(request)
         guard ChatProjection.enabled else { throw Abort(.forbidden) }
         if let data = request.body.data, data.readableBytes > 0 {
+            // Submissions contain Boolean "model" flags and no numeric
+            // fields. The legacy unsigned-integer scanner also rejects the
+            // letter e in true/false, so keep it for decisions only.
             guard data.readableBytes <= (submission ? ProjectEditChoice.ticketLimit : 2048),
                   (try? ComponentJSONDocument.decode(Data(data.readableBytesView), path: "edits",
-                                                     maxDepth: submission ? 3 : 2, unsignedIntegersOnly: true)) != nil
+                                                     maxDepth: submission ? 3 : 2,
+                                                     unsignedIntegersOnly: !submission)) != nil
             else { throw Abort(.badRequest) }
         }
         do {

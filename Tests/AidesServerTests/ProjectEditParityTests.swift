@@ -1,6 +1,7 @@
 import AidesCore
 import Foundation
 import Testing
+import Vapor
 @testable import AidesServer
 
 struct ProjectEditParityTests {
@@ -137,5 +138,57 @@ struct ProjectEditParityTests {
         }
         #expect(try await f.service.projectEditHistory(run, device: f.owner).plans.isEmpty)
         #expect(try Data(contentsOf: path) == bytes)
+    }
+}
+
+
+extension ProjectEditParityTests {
+    @Test func negotiatedProposalRouteRejectsRawAndStolenInputs() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (run, _, fields) = try await setup(f)
+        let peer = try await f.service.pair(code: f.service.host.createInvite(), name: "Peer")
+        let other = try await f.service.pair(code: f.service.host.createInvite(), name: "Peer")
+        let id = try await f.chooseResource(fields, device: peer.deviceID).identifier("id")
+        let path = f.folder.appending(path: "one.txt")
+        try Data("before".utf8).write(to: path)
+        _ = try await f.selectResource(id, path)
+        let input = try ProjectEditSubmission(binding: #require(fields["binding"]?.uuid), target: f.owner,
+            items: [.init(kind: .modify, name: "one.txt", text: String(repeating: "x", count: 4096))], tickets: [id])
+        let data = try JSONEncoder().encode(input)
+        let app = try await Application.make(.testing)
+        do {
+            configureRoutes(app, service: f.service)
+            func submit(_ token: String, _ body: Data, negotiated: Bool = true) async throws -> Response {
+                var headers = HTTPHeaders()
+                headers.bearerAuthorization = .init(token: token)
+                if negotiated { headers.add(name: ChatPresentationProtocol.header, value: ChatPresentationProtocol.version) }
+                let uri = URI(string: "/api/v1/tasks/\(run.uuidString)/edits/proposal")
+                let req = Request(application: app, method: .POST, url: uri, headers: headers,
+                                  collectedBody: ByteBuffer(bytes: body), on: app.eventLoopGroup.next())
+                return try await app.responder.current.respond(to: req).get()
+            }
+            let raw = Data("{\"path\":\"/other\",".utf8) + data.dropFirst()
+            let duplicate = Data("{\"tickets\":[],".utf8) + data.dropFirst()
+            #expect(try await submit(peer.token, data, negotiated: false).status == .forbidden)
+            #expect(try await submit(other.token, data).status == .forbidden)
+            #expect(try await submit(peer.token, raw).status == .badRequest)
+            #expect(try await submit(peer.token, duplicate).status == .badRequest)
+            let response = try await submit(peer.token, data)
+            try #require(response.status == .ok)
+            #expect(response.headers.first(name: .cacheControl) == "no-store")
+            let bytes = try #require(response.body.data)
+            let decoded = try AppJSON.decoder().decode(ProjectEditPlan.self, from: bytes)
+            #expect(decoded.device == f.owner)
+            #expect(decoded.items.first?.before == "before" && decoded.items.first?.after == input.items.first?.text)
+            #expect(!String(decoding: bytes, as: UTF8.self).contains(id.uuidString))
+            #expect(!String(decoding: bytes, as: UTF8.self).contains(f.folder.path))
+            #expect(try await submit(peer.token, data).status == .conflict)
+            #expect(try Data(contentsOf: path) == Data("before".utf8))
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+        try await app.asyncShutdown()
     }
 }

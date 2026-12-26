@@ -69,7 +69,8 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         conn = http.client.HTTPConnection("127.0.0.1", self.server.upstream, timeout=10)
         try:
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            headers = {k: self.headers[k] for k in ["Content-Type", "Authorization", "Accept"] if k in self.headers}
+            headers = {k: self.headers[k] for k in
+                       ["Content-Type", "Authorization", "Accept", "X-Aides-Message-Presentation"] if k in self.headers}
             conn.request(self.command, self.path, body, headers)
             response = conn.getresponse()
             data = response.read()

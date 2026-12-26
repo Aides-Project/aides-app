@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Check project preview, decisions, writes and undo from three isolated TLS clients.
+
+Uses synthetic files only. The native selection handoff is staged as if selected
+by the resource Mac. Pass a debug AidesServer binary with the mock model.
+"""
+from contextlib import contextmanager, ExitStack
+import http.client
+import json
+import multiprocessing
+from pathlib import Path
+import runpy
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+tls = runpy.run_path(str(Path(__file__).with_name("test-paired-oauth.py")))
+devices = runpy.run_path(str(Path(__file__).with_name("test-device-access.py")))
+
+
+def uid():
+    return str(uuid.uuid4()).upper()
+
+
+def process(channel, port, certificate):
+    context = ssl.create_default_context(cafile=certificate)
+    headers = {"Content-Type": "application/json", "Accept": "application/json",
+               "X-Aides-Message-Presentation": "1"}
+    while True:
+        message = channel.recv()
+        if message is None:
+            break
+        path, body = message
+        connection = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=12)
+        try:
+            connection.request("GET" if body is None else "POST", "/api/v1" + path,
+                               None if body is None else json.dumps(body), headers)
+            response = connection.getresponse()
+            raw = response.read()
+            value = json.loads(raw) if response.status == 200 else None
+            if path == "/pair" and value:
+                headers["Authorization"] = "Bearer " + value.pop("token")
+            channel.send((response.status, value))
+        finally:
+            connection.close()
+
+
+@contextmanager
+def peer(root, proxy, server):
+    context = multiprocessing.get_context("spawn")
+    parent, child = context.Pipe()
+    actor = context.Process(target=process, args=(child, proxy.server_port, str(root / "ca.pem")))
+    actor.start()
+    child.close()
+
+    def call(path, body=None, status=200):
+        parent.send((path, body))
+        if not parent.poll(18):
+            raise RuntimeError("TLS client timed out")
+        code, result = parent.recv()
+        if code != status:
+            raise RuntimeError(f"Unexpected HTTP status {code}, expected {status}")
+        return result
+
+    try:
+        call.device = call("/pair", {"name": "Same Mac", "code": server.invite()})["deviceID"]
+        call.workspace = call("/sync/bootstrap")["cursor"]["workspaceID"]
+        yield call
+    finally:
+        if actor.is_alive():
+            parent.send(None)
+        parent.close()
+        actor.join(4)
+        if actor.is_alive():
+            actor.terminate()
+            actor.join()
+
+
+def exercise(root, proxy, server, helper):
+    with ExitStack() as stack:
+        actors = [stack.enter_context(peer(root, proxy, server)) for _ in range(3)]
+        assert len({p.device for p in actors}) == 3 and len({p.workspace for p in actors}) == 1
+        a, b, c = actors
+        proof = subprocess.check_output([str(helper), "desktop-proof", a.workspace, a.device],
+                                        env=server.environment, text=True, timeout=10).strip()
+        profile = dict(id=a.device, alias="Same Mac", enabled=False, version=1, lastSeen="2025-01-01T00:00:00Z")
+        board = a("/device-files", dict(action="register", workspace=a.workspace, profile=profile,
+                                        accessVersion=1, localProof=proof))["board"]
+        assert board["host"] == a.device
+        model = a("/models", dict(name="Local", kind="mock", model="fixture", endpoint=""))["models"][-1]["id"]
+        area, project, chat = uid(), uid(), uid()
+        a("/areas", dict(id=area, name="Coding", icon="hammer"))
+        b("/projects", dict(id=project, areaID=area, name="Synthetic"))
+        folder = root / "Project"
+        folder.mkdir()
+        (folder / "check.sh").write_text("exit 0\n")
+        (server.data / "Context").mkdir(exist_ok=True)
+
+        def choose(caller, fields, path):
+            pending = caller("/resource-choices", dict(op="start", target=a.device, area=area,
+                                                       project=project, **fields))
+            selection = pending["id"]
+            assert pending["requester"] == caller.device and pending["status"] == "pending"
+            assert pending in a("/resource-choices", dict(op="list"))["items"]
+            ticket = uid()
+            staged = server.data / "Context" / (ticket + ".directory")
+            staged.write_text(json.dumps(dict(request=selection, path=str(path))))
+            staged.chmod(0o600)
+            a("/resource-choices", dict(op="select", id=selection, ticket=ticket))
+            ready = caller("/resource-choices", dict(op="status", id=selection))
+            assert ready["status"] == "ready" and str(folder) not in str(ready)
+            return selection
+
+        initial = choose(b, dict(purpose="project", platform="trustedMac", canReport=False), folder)
+        registered = b(f"/projects/{project}/check-folder", dict(ticket=initial))
+        binding = next(row for row in registered["projects"] if row["id"] == project)["checkBinding"]["id"]
+        c("/chats", dict(id=chat, projectID=project, title="Synthetic", role="task"))
+        for turn, caller in enumerate(actors):
+            approver, reviewer = actors[(turn + 1) % 3], actors[(turn + 2) % 3]
+            response = caller(f"/chats/{chat}/messages", dict(text="Check the proposed files", modelID=model))
+            run = response["tasks"][-1]["id"]
+            for _ in range(180):
+                task = next(row for row in reviewer("/state")["tasks"] if row["id"] == run)
+                if task["status"] == "completed":
+                    break
+                time.sleep(0.08)
+            assert task["status"] == "completed"
+            base = "/tasks/" + run + "/edits"
+            fields = dict(purpose="projectEdit", binding=binding, run=run)
+            items, tickets = [], []
+            for kind in ("create", "modify", "move", "delete"):
+                name = kind + ".txt"
+                path = folder / name
+                if kind != "create":
+                    path.write_text("before")
+                tickets.append(choose(caller, dict(fields, folder=kind == "create"),
+                                      folder if kind == "create" else path))
+                item = dict(id=uid(), kind=kind, name=name, model=False)
+                if kind == "move":
+                    item["destination"] = "renamed.txt"
+                if kind in ("create", "modify"):
+                    item["text"] = "after"
+                items.append(item)
+            submission = dict(binding=binding, target=a.device, items=items, tickets=tickets)
+            reviewer(base + "/proposal", submission, 403)
+            caller(base + "/proposal", dict(submission, path="/bad"), 400)
+            plan = caller(base + "/proposal", submission)
+            assert plan["device"] == a.device and all(row["status"] == "pending" for row in plan["items"])
+            assert not any(x in str(plan) for x in [str(folder), *tickets])
+            caller(base + "/proposal", submission, 409)
+            assert reviewer(base)["plans"] == [plan]
+            assert not (folder / "create.txt").exists() and (folder / "modify.txt").read_text() == "before"
+
+            def decide(client, value):
+                decision = dict(id=value["id"], fingerprint=value["fingerprint"], sequence=value["sequence"],
+                                selected=[row["id"] for row in value["items"]])
+                receipt = client(base + "/decision", decision)
+                assert all(row["status"] == "verified" for row in receipt["items"])
+                reviewer(base + "/decision", decision, 409)
+                assert all(receipt in p(base)["plans"] for p in actors)
+
+            decide(approver, plan)
+            assert all((folder / name).read_text() == "after" for name in ("create.txt", "modify.txt"))
+            assert not (folder / "delete.txt").exists() and (folder / "renamed.txt").read_text() == "before"
+            inverse = reviewer(base + "/" + plan["id"] + "/undo", {})
+            assert inverse["device"] == a.device and inverse["undoOf"] == plan["id"]
+            decide(caller, inverse)
+            assert not (folder / "create.txt").exists() and not (folder / "renamed.txt").exists()
+            assert all((folder / name).read_text() == "before" for name in ("modify.txt", "move.txt", "delete.txt"))
+            print(f"PASS {'ABC'[turn]} proposal, {'BCA'[turn]} decision, {'CAB'[turn]} undo preview, "
+                  "four verified writes and four verified inverses on A. Replay and ticket theft denied.")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="aides-project-parity-", dir="/private/tmp") as fixture:
+        root = Path(fixture)
+        server = tls["Server"](Path(sys.argv[1]).resolve(), root)
+        helper = devices["stage_helper"](server, root)
+        try:
+            server.start()
+            with tls["https_proxy"](root, server.port) as proxy:
+                exercise(root, proxy, server, helper)
+        finally:
+            server.stop()
