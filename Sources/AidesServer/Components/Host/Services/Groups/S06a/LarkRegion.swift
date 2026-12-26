@@ -18,7 +18,7 @@ enum LarkRegion: String, Sendable {
         return [
             route("search", ["query","page"], []),
             route("blocks", ["file","page","block"], ["docs.read"]),
-            route("append", ["file","document","revision","text"], ["docs.read","docs.write"])
+            route("append", ["file","document","revision","version","text"], ["docs.read","docs.write"])
         ]
     }
 }
