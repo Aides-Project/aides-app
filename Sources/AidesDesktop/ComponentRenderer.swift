@@ -239,6 +239,10 @@ struct ComponentRenderer: View {
         let action = node.text("action")
         let children = node.items("children")
         let kind = node.text("type")
+        if let driveActions,
+           let picker = driveActions.replacementPicker(for:node,page:page,data:data,state:$state) {
+            return AnyView(picker)
+        }
         if let templates, kind == "input", key == templates.source.field {
             return AnyView(IWorkTemplateField(title: title, controls: templates))
         }

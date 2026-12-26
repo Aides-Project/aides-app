@@ -197,6 +197,9 @@ struct ServerState: Codable, Sendable {
         if !context.mail.isEmpty { pruneMail() }
         if !context.modelApprovals.isEmpty { pruneModelReviews() }
         if !context.appleReviews.isEmpty { pruneAppleReviews() }
+        for (key, permit) in context.comparisonExports where permit.expires <= .now || components.receipts[key] == nil {
+            context.comparisonExports[key] = nil
+        }
         for (key, result) in context.pageResults where result.expires <= .now || result.serviceView?.valid(in: self) == false {
             context.pageResults[key] = nil
         }
