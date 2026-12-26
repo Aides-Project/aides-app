@@ -24,7 +24,13 @@ extension ServerState {
                             "cancelledBy": entry["cancelledBy"] ?? .null, "timestamp": .int(time)]
             item["project"] = scope
             return .object(item)
-        }.sorted { ($0["timestamp"]?.intValue ?? 0) > ($1["timestamp"]?.intValue ?? 0) }
+        }.sorted { lhs, rhs in
+            let left = lhs["timestamp"]?.intValue ?? 0, right = rhs["timestamp"]?.intValue ?? 0
+            // A sibling decision can reorder the receipt dictionary. Break ties
+            // before limiting the feed so the same records stay visible.
+            if left != right { return left > right }
+            return (lhs["id"]?.text ?? "") < (rhs["id"]?.text ?? "")
+        }
         let rules = components.rules.values.compactMap { raw -> CJ? in
             guard project == nil, let rule = try? automation(raw), rule.area == area,
                   let binding = try? activeBinding(rule.binding), binding.kind == .connector,
