@@ -24,6 +24,9 @@ struct TurnPreparation: Sendable {
             }
             return direct
         }
+        if pin.selection?.canvasRevision != nil {
+            return try state.canvasRevisionPlan(claim: claim, model: model, base: base, directory: gateway.host.directory)
+        }
         let latestState: @Sendable () async -> ServerState = { [store = gateway.store] in await store.snapshot() }
         let checkpoint = try await gateway.store.inspect { [claim] state, tx in
             _ = try claim.index(in: state)

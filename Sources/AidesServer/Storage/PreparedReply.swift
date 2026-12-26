@@ -33,6 +33,15 @@ struct ReplyAttachment: Sendable {
             guard ["file", "chart", "canvas"].contains(block.kind) else { return nil }
             return projection.attachment(block)
         }
+        // This attempt explicitly authorized a generated example and bounded
+        // overrides. Keep its reply out of history replay. Only a draft is
+        // created here, never an automatic replacement of the original.
+        if let grant = plan.dependencies.canvasRevision {
+            guard block.kind == "canvas", grant.record.source == .generated,
+                  plan.canvasInput == nil, plan.presentationOffer?.sources.isEmpty == true,
+                  let payload = block.payload else { return nil }
+            return .exampleCanvas(payload)
+        }
         // A restricted turn cannot launder sensitive source data into an
         // unrestricted generated file by omitting the proposed source.
         guard !plan.trace.restricted, plan.canvasInput == nil, plan.presentationOffer?.sources.isEmpty != false,

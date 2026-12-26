@@ -83,6 +83,10 @@ struct DispatchPolicy: Sendable {
                   pin == nil || (plan.dependencies.taskID == claim.run.id &&
                       plan.dependencies.attemptID == claim.owner.attemptID &&
                       plan.dependencies.local == model.kind.isLocal) else { throw invalid }
+            if pin?.selection?.canvasRevision != nil || plan.dependencies.canvasRevision != nil {
+                guard let pin, let grant = plan.dependencies.canvasRevision else { throw invalid }
+                try grant.check(pin, plan: plan, state: state)
+            }
             if let pin, pin.selection?.canvasSummary != nil {
                 guard plan.purpose == .reply, state.hasCanvasInput(pin),
                       CanvasInputGrant.isSchemaOnly(plan) else { throw invalid }

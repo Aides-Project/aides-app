@@ -370,6 +370,12 @@ struct AidesService: Sendable {
             board.turns.append(turn)
             state.devices = board
             try request.freeze(work: reply, model: model, in: state)
+            if input.selection?.canvasRevision != nil {
+                guard ChatProjection.enabled, input.expectedRoute != nil, input.modelID == model.id,
+                      input.targetDevice == nil, (try? state.canvasRevisionSource(request)) != nil else {
+                    throw Abort(.conflict, reason: "Review this canvas and model before sending.")
+                }
+            }
             _ = try RecordEvidence.shared.read(request,state:state,local:model.kind.isLocal,claim:true)
             state.context.requests[reply.id] = request
             state.context.replyRevision = state.app.revision + 1
