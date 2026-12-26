@@ -39,7 +39,7 @@ enum HostContract {
               let actual = op["effects"]?.strings, actual.count == expected.count, Set(actual) == expected,
               op["availability"]?.strings.contains(caller) == true else { return false }
         if e["profile"]?["id"]?.stringValue?.hasPrefix("oauth.") == true {
-            return caller == "view" && (try? OAuthServiceProfile.validateReference(op)) != nil
+            return (try? OAuthServiceProfile.validateReference(op)) != nil
         }
         if capability == .command, e["action"] != .string("read") {
             guard e["profile"]?["id"] == .string("git"),
@@ -63,6 +63,10 @@ enum HostContract {
               op["verification"] == nil, op["output"]?["type"] == .string("object") else { throw invalid }
         if capability == .apple, try PackageContract.precedes(minimum, AppleRoute.minimum) {
             throw StorageError("version: \(path)/execution requires " + AppleRoute.minimum)
+        }
+        if HostCapability.isEcosystemProfile(e["profile"]?["id"]?.stringValue),
+           try PackageContract.precedes(minimum, HostCapability.ecosystemMinimum) {
+            throw StorageError("version: \(path)/execution requires " + HostCapability.ecosystemMinimum)
         }
         if let profile = e["profile"] {
             guard profile.objectValue?.count == 1, let id = profile["id"]?.stringValue,
