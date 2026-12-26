@@ -9,6 +9,7 @@ struct AreaDashboard: View {
     let show: (WorkspacePage) -> Void
     let openChat: (UUID) -> Void
     let openSettings: () -> Void
+    @ViewState private var miroFocus = MiroWidgetFocus()
     @ViewState private var daySelection: WidgetDaySelection?
     @ViewState private var editor: WidgetLayoutDraft?
     @ViewState private var setup: Setup?
@@ -89,6 +90,7 @@ struct AreaDashboard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("area-dashboard")
+        .environment(\.miroFocus,miroFocus)
         .onChange(of:selection) {
             if let daySelection, selection != .component(daySelection.view.fieldID) { self.daySelection = nil }
         }
@@ -225,6 +227,7 @@ struct AreaDashboard: View {
 /// The dashboard and a user-opened chat destination share the same native
 /// panels and checks. A chat result never supplies their page data or actions.
 struct BoundComponentPanel: View {
+    @Environment(\.miroFocus) private var miroFocus
     let workspace: Workspace
     let client: ComponentClient
     let item: ComponentJSON
@@ -237,6 +240,7 @@ struct BoundComponentPanel: View {
         let title = client.destinations(item.text("kind")).first { $0.id == item.fieldID }?.name ?? item.fieldName
         let navigate: (String) -> Bool = { target in
             guard let id = client.pageDestination(target, from:item) else { return false }
+            miroFocus?.stage(item,target:id,client:client,device:workspace.deviceID)
             show(.component(id))
             return true
         }
@@ -248,6 +252,9 @@ struct BoundComponentPanel: View {
         } else if client.noteSource(for: item) != nil {
             ComponentNotesPanel(workspace: workspace, client: client, binding: item, alias: title)
                 .environment(\.selectionSource, item)
+                .id(client.epoch.uuidString + item.fieldID)
+        } else if client.miroView(item) {
+            MiroPanel(workspace:workspace,client:client,binding:item,title:title,focus:miroFocus)
                 .id(client.epoch.uuidString + item.fieldID)
         } else if client.mapConnector(for: item) != nil {
             ComponentMapPanel(workspace:workspace,client:client,binding:item,title:title)
