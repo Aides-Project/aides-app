@@ -20,6 +20,10 @@ extension ComponentJSON {
             let method = text("method") == "oauth" ? "OAuth" : "API Token"
             return "Cloudflare · " + method + " · " + strings("scopes").joined(separator:", ")
         }
+        if let summary = GroupSourceConsent.summary(strings("scopes"), entry:text("entry"),
+            declaration:text("declaration"), method:text("method"), origin:text("origin")) {
+            return text("entry") + " · " + summary
+        }
         if let source = ComponentServiceSource.source(text("entry")), source.bound,
            source.id == text("declaration"), source.origin == text("origin") {
             return ([source.id] + strings("scopes")).joined(separator:" · ")
