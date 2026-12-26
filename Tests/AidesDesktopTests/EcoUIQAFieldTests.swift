@@ -96,7 +96,8 @@ extension EcoUIQATests {
                     }
                     for field in controls {
                         print("UIQA field", language.rawValue, path, field.fieldID, page.localize(field.text("title")))
-                        try await editField(field, on: page, narrow: true, initial: state)
+                        try await editField(field, on: page, narrow: true, initial: state,
+                            tab: path == "art/views/met" && field.fieldID == "query")
                     }
                 }
             }
@@ -104,7 +105,7 @@ extension EcoUIQATests {
     }
 
     private func editField(_ node: ComponentJSON, on page: ComponentPage, narrow: Bool,
-                           initial: ComponentJSON? = nil) async throws {
+                           initial: ComponentJSON? = nil, tab: Bool = false) async throws {
         let draft = FieldDraft()
         draft.state = (initial ?? page.content["state"] ?? .object([:])).updating(node.fieldID, .string("9876"))
         var calls = [String]()
@@ -137,7 +138,16 @@ extension EcoUIQATests {
         try #require(window.makeFirstResponder(input))
         let editor = try #require(input.currentEditor() as? NSTextView)
         editor.insertText("23", replacementRange: NSRange(location: 0, length: 4))
-        try #require(window.makeFirstResponder(nil))
+        // Settle the first search field’s asynchronous focus and SwiftUI edit
+        // transaction before issuing another key command.
+        try await Task.sleep(for: .milliseconds(80))
+        host.layoutSubtreeIfNeeded()
+        #expect(draft.state.text(node.fieldID) == "23" && calls.isEmpty)
+        if tab {
+            editor.insertTab(nil)
+        } else {
+            try #require(window.makeFirstResponder(nil))
+        }
         try await Task.sleep(for: .milliseconds(70))
         #expect(calls.isEmpty && input.currentEditor() == nil)
         #expect(draft.state.text(node.fieldID) == "23" && input.stringValue == "23")
