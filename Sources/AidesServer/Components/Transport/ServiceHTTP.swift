@@ -7,7 +7,9 @@ struct ServiceResponse: Sendable {
     let headers: [String: String]
     let body: Data
 
-    var retryAfter: Int? {
+    var retryAfter: Int? { retryAfter(at: .now) }
+
+    private func retryAfter(at now: Date) -> Int? {
         guard let value = headers["retry-after"] else { return nil }
         if !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }) {
             return Int(value) ?? Int.max
@@ -18,7 +20,22 @@ struct ServiceResponse: Sendable {
         format.timeZone = TimeZone(secondsFromGMT: 0)
         format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
         guard let date = format.date(from: value), format.string(from: date) == value else { return nil }
-        return max(0, Int(date.timeIntervalSinceNow.rounded(.up)))
+        return max(0, Int(date.timeIntervalSince(now).rounded(.up)))
+    }
+
+    /// A successful final request still exhausts the shared quota. Convert
+    /// absolute reset times to a delay once, then wait on the monotonic clock.
+    func aniListDelay(now: Date = .now) -> Int? {
+        let remaining = headers["x-ratelimit-remaining"] ?? ""
+        let exhausted = !remaining.isEmpty && remaining.utf8.allSatisfy { $0 == 48 }
+        guard exhausted || status == 429 || status == 503 else { return nil }
+        var delay = retryAfter(at: now) ?? 0
+        if let raw = headers["x-ratelimit-reset"], !raw.isEmpty,
+           raw.utf8.allSatisfy({ (48...57).contains($0) }), let epoch = Int(raw), epoch <= 253_402_300_799 {
+            let reset = Date(timeIntervalSince1970: Double(epoch))
+            delay = max(delay, Int(reset.timeIntervalSince(now).rounded(.up)))
+        }
+        return delay > 0 ? min(253_402_300_799, max(5, delay)) : 60
     }
 
     fileprivate var redirected: Bool { (300...399).contains(status) && status != 304 }
@@ -120,6 +137,7 @@ extension ServiceTransport {
                 try await Self.writeRequest(head, body: body) { try await output.write(contentsOf: $0) }
                 return try await Self.receive(input, mcp: mcp, options: method == "OPTIONS",
                                               trakt: endpoint.authority == "api.trakt.tv",
+                                              aniList: endpoint.authority == "graphql.anilist.co",
                                               limit: min(limit, grant?.bytes ?? limit))
             }
         } catch let error as ComponentAdapterError { throw error }
@@ -278,7 +296,7 @@ extension ServiceTransport {
     }
 
     private static func receive(_ input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
-                                mcp: Bool, options: Bool, trakt: Bool, limit: Int) async throws -> ServiceResponse {
+                                mcp: Bool, options: Bool, trakt: Bool, aniList: Bool, limit: Int) async throws -> ServiceResponse {
         var status: Int?
         var fields = [String: String]()
         var bytes = Data()
@@ -293,7 +311,8 @@ extension ServiceTransport {
                     let key = name.lowercased()
                     if (options && key == "allow") || key == "link" {
                         fields[key] = [fields[key], value].compactMap { $0 }.joined(separator: ",")
-                    } else if (trakt && TraktHTTP.pagination.contains(key)) ||
+                    } else if (aniList && key == "x-ratelimit-reset") ||
+                        (trakt && TraktHTTP.pagination.contains(key)) ||
                         ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
                         "transfer-encoding", "content-type", "mcp-session-id", "www-authenticate"].contains(key) ||
                         ["last-modified-version", "backoff", "total-results", "x-ratelimit-remaining",

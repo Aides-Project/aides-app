@@ -48,3 +48,38 @@ struct GroupH02BudgetTests {
         }
     }
 }
+
+extension GroupH02BudgetTests {
+    @Test func aniListUsesTheLaterRetryOrReset() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000.25)
+        func delay(_ status: Int, remaining: String?, retry: String?, reset: String?) -> Int? {
+            var headers = [String: String]()
+            headers["x-ratelimit-remaining"] = remaining
+            headers["retry-after"] = retry
+            headers["x-ratelimit-reset"] = reset
+            return ServiceResponse(status: status, headers: headers, body: Data()).aniListDelay(now: now)
+        }
+        #expect(delay(200, remaining: "1", retry: nil, reset: "1800000110") == nil)
+        #expect(delay(200, remaining: "0", retry: nil, reset: "1800000110") == 110)
+        #expect(delay(200, remaining: "0", retry: nil, reset: nil) == 60)
+        #expect(delay(429, remaining: "0", retry: "15", reset: "1800000110") == 110)
+        #expect(delay(429, remaining: nil, retry: "120", reset: "1800000110") == 120)
+        #expect(delay(429, remaining: nil, retry: nil, reset: "1800000000") == 60)
+        #expect(delay(503, remaining: nil, retry: nil, reset: "-1") == 60)
+        #expect(delay(429, remaining: "0", retry: "7", reset: String(repeating: "9", count: 100)) == 7)
+    }
+
+    @Test func aniListFinalSuccessStopsFurtherDispatch() async throws {
+        let budget = ServiceReadBudget()
+        let final = ServiceResponse(status: 200, headers: ["x-ratelimit-remaining": "0"], body: Data())
+        let result = try await budget.perform(.anilist) { final }
+        #expect(result.status == 200)
+        await #expect(throws: ComponentAdapterError.unavailable) {
+            try await budget.perform(.anilist) {
+                Issue.record("another request escaped the exhausted pool")
+                return final
+            }
+        }
+        #expect(ServiceReadBudget.Pool.wikimedia.delay(elapsed: .zero, response: final) == .milliseconds(310))
+    }
+}

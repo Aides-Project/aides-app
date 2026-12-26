@@ -32,9 +32,9 @@ actor ServiceReadBudget {
 
         func delay(elapsed: Duration, response: ServiceResponse?) -> Duration {
             let normal: Duration = self == .wikimedia && elapsed > .seconds(1) ? .seconds(5) : spacing
+            if self == .anilist, let delay = response?.aniListDelay() { return max(normal, .seconds(delay)) }
             guard let response, [429, 503].contains(response.status) else { return normal }
-            let fallback = self == .anilist ? 60 : 5
-            let seconds = min(253_402_300_799, response.retryAfter ?? fallback)
+            let seconds = min(253_402_300_799, response.retryAfter ?? 5)
             return max(normal, .seconds(max(5, seconds)))
         }
     }
