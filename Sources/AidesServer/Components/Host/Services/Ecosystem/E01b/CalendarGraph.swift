@@ -155,7 +155,10 @@ struct OutlookCalendarGraph: Sendable {
                 guard let value = item.row["availability"], value != .string("free") else { return nil }
                 return .object(["start":.string(item.interval.first),"end":.string(item.interval.last),"availability":value])
             }
-            return try batch(slots,offset:offset)
+            let result = try batch(slots,offset:offset)
+            var fields = result.objectValue ?? [:]
+            fields["summary"] = .array([.object(["next":result["next"] ?? .int(-1)])])
+            return .object(fields)
         }
         return try batch(items.map(\.row),offset:offset)
     }

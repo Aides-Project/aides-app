@@ -134,10 +134,12 @@ enum EcoE01b: ServiceAdapter {
                     var result = cached.result.objectValue ?? [:]
                     result["lastRefresh"] = .string(Date(timeIntervalSince1970:Double(cached.lastRefresh)).ISO8601Format())
                     result["status"] = .string(cached.stale ? "stale":"cached")
+                    result["summary"] = .array([.object(result.filter { ["status","lastRefresh","next"].contains($0.key) })])
                     return .object(result)
                 }
             }
-            return .object(["items":.array([]),"status":.string("noSnapshot"),"lastRefresh":.string(""),
+            let summary: CJ = .object(["status":.string("noSnapshot"),"lastRefresh":.string(""),"next":.int(-1)])
+            return .object(["summary":.array([summary]),"items":.array([]),"status":.string("noSnapshot"),"lastRefresh":.string(""),
                             "resource":.string(api.resource),"next":.int(-1)])
         case "create","move","cancel","reply": return try await api.change(op,input,invocation:session.request.id)
         default: throw ComponentAdapterError.denied
