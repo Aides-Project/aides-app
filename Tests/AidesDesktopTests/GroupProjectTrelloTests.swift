@@ -96,3 +96,36 @@ struct GroupProjectTrelloTests {
         #expect(!board.verified(move,result:receipt.updating("resource",.string("other"))))
     }
 }
+
+extension GroupProjectTrelloTests {
+    @Test(arguments: ["valid","otherResource","otherProfile","unavailable","noScope","noDisplay","disabled","otherVersion"])
+    func actualGrant(_ change: String) async throws {
+        let area = UUID()
+        let names = JSON.array([.string("move")]), display = JSON.array([.string("display")])
+        let action = JSON.object(["id":.string("move"),"operation":.string("move")])
+        let view = JSON.object(["id":.string("board"),"kind":.string("view"),"entry":.string("trello"),
+            "installation":.string("package"),"area":.string(area.uuidString),"enabled":.bool(true),"version":.number(1),
+            "connector":.string("source"),"connectorVersion":.number(3),"configuration":.object(["resource":.string(resource)])])
+        let connector = JSON.object(["id":.string("source"),"kind":.string("connector"),"entry":.string("trello"),
+            "installation":.string("package"),"area":.string(area.uuidString),"enabled":.bool(change != "disabled"),
+            "version":.number(change == "otherVersion" ? 4 : 3),"connection":.string("user"),"operations":names,
+            "resources":.array([.string(resource)]),"availableOperations":change == "unavailable" ? .array([]) : names,
+            "resourcePurposes":.object([resource:change == "noDisplay" ? .array([]) : display])])
+        let account = JSON.object(["id":.string("user"),"entry":.string("trello"),"installation":.string("package"),
+            "serviceOperations":change == "noScope" ? .array([]) : names])
+        let operation = JSON.object(["id":.string("move"),"availability":.array([.string("view")]),"connection":.string("trello"),
+            "execution":.object(["adapter":.string("host"),"version":.number(1),"action":.string("update"),
+                "capability":.string("service"),"profile":.object(["id":.string(change == "otherProfile" ? "asana" : "trello")])])])
+        let definition = JSON.object(["operations":.array([operation]),"purposeUses":.object(["move":display])])
+        let item = JSON.object(["id":.string("package"),"generation":.string(UUID().uuidString),"connectors":.object(["trello":definition])])
+        let catalog = JSON.object(["workspaceID":.string(UUID().uuidString),"revision":.number(1),"installations":.array([item]),
+            "bindings":.array([view,connector]),"connections":.array([account]),"accountAccess":.object(["user":.object(["status":.string("active")])])])
+        let client = ComponentClient(area:area) { request in
+            guard request["action"] == .string("catalog") else { throw ServerError.invalidResponse }
+            return catalog
+        }
+        await client.refresh(force:true)
+        let permitted = client.projectGrant(action,binding:view,resource:change == "otherResource" ? "other" : resource)
+        #expect(permitted == (change == "valid"))
+    }
+}

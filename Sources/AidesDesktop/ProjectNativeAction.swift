@@ -32,7 +32,7 @@ enum ProjectNativeAction {
 extension ComponentClient {
     func projectGrant(_ action: ComponentJSON, binding: ComponentJSON, resource: String) -> Bool {
         let profile = binding.text("entry"), name = action.text("operation")
-        guard ["trello", "jira"].contains(profile), !resource.isEmpty, action.fieldID == name,
+        guard ["asana", "trello", "jira"].contains(profile), !resource.isEmpty, action.fieldID == name,
               let op = nativeHostOperation(action, page: binding), op.text("connection") == profile,
               op.strings("availability").contains("view"),
               let execution = op["execution"], execution.text("capability") == "service",
@@ -41,6 +41,8 @@ extension ComponentClient {
               connector.flag("enabled"), connector.text("entry") == profile,
               connector["installation"] == binding["installation"], connector["area"] == binding["area"],
               connector["version"] == binding["connectorVersion"], connector.strings("resources").contains(resource),
+              connector["availableOperations"] == nil || connector.strings("availableOperations").contains(name),
+              connector["dataPurposes"] == nil || connector.strings("dataPurposes").contains("display"),
               binding["configuration"]?["resource"].map({ $0 == .string(resource) }) ?? true,
               let account = connections.first(where: { $0["id"] == connector["connection"] }),
               account["installation"] == binding["installation"], account.text("entry") == profile,
@@ -48,7 +50,14 @@ extension ComponentClient {
               let item = installations.first(where: { $0["id"] == binding["installation"] }),
               item["connectors"]?[profile]?["purposeUses"]?.strings(name).contains("display") == true
         else { return false }
-        let effect = name == "create" ? "create" : ["move", "transition"].contains(name) ? "update" : "read"
+        if let rules = connector["resourcePurposes"], rules != .null, !rules.strings(resource).contains("display") {
+            return false
+        }
+        let effect = switch name {
+        case "create", "comment": "create"
+        case "move", "transition", "assign", "due", "complete", "reopen", "archive": "update"
+        default: "read"
+        }
         return execution.text("action") == effect
     }
 }
