@@ -22,9 +22,9 @@ extension SentryRead {
         var status = "ok"
         do {
             let (event, _) = try await get(base + [id, "events", "latest"], window())
+            try scope.validateOwnership(event)
             let date = try SentryIssue.instant(event["dateCreated"])
-            guard event["groupID"] == .string(id), matchesProject(event["projectID"]),
-                  matchesProject(event["project"]?["id"]),
+            guard event["groupID"] == .string(id),
                   let eventID = event["eventID"]?.stringValue,
                   eventID.wholeMatch(of: /[0-9a-f]{32}/) != nil, date >= start, date < now,
                   event["environment"].map({ $0 == .string(scope.environment) }) ?? true,
@@ -48,17 +48,12 @@ extension SentryRead {
         return result(status, items: [.object(fields)], fields: ["frames": .array(frames)])
     }
 
-    private func matchesProject(_ value: CJ?) -> Bool {
-        guard let value else { return true }
-        if let number = value.intValue, number <= 9_007_199_254_740_991 { return String(number) == scope.project }
-        return value == .string(scope.project)
-    }
-
     private func release(_ field: CJ?) throws -> String? {
         guard let field, field != .null else { return nil }
+        try scope.validateOwnership(field)
         if let projects = field["projects"] {
             guard let list = projects.arrayValue, list.count <= 500,
-                  list.contains(where: { $0["id"] != nil && matchesProject($0["id"]) })
+                  list.contains(where: { SentryScope.matches($0["id"], scope.project) })
             else { throw ComponentAdapterError.denied }
         }
         return SentryScope.release(field["version"]?.stringValue ?? field.stringValue)

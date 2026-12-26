@@ -33,6 +33,29 @@ struct SentryScope: Sendable {
         text.wholeMatch(of: /[1-9][0-9]{0,19}/) != nil
     }
 
+    /// Large identifiers must stay decimal strings. Smaller numeric IDs are
+    /// accepted only when their JSON token is an exact unsigned integer.
+    static func matches(_ value: CJ?, _ expected: String) -> Bool {
+        if let number = value?.intValue, (1...9_007_199_254_740_991).contains(number) {
+            return String(number) == expected
+        }
+        return value == .string(expected)
+    }
+
+    /// Event responses may omit ownership fields. When supplied, every
+    /// representation must agree with the approved scope independently.
+    /// In particular, an explicit null or an object without id is not absent.
+    func validateOwnership(_ row: CJ) throws {
+        for (key, expected) in [("organization", org), ("project", project)] {
+            if let object = row[key], !Self.matches(object["id"], expected) {
+                throw ComponentAdapterError.denied
+            }
+            if let id = row[key + "ID"], !Self.matches(id, expected) {
+                throw ComponentAdapterError.denied
+            }
+        }
+    }
+
     /// Omit unrecognized releases rather than reflecting arbitrary event tags.
     static func release(_ text: String?) -> String? {
         guard let text, text.utf8.count <= 96,
