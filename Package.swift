@@ -46,6 +46,7 @@ let package = Package(
     products: [
         .executable(name: "AidesFormatRunner", targets: ["AidesFormatRunner"]),
         .executable(name: "AidesComponentRunner", targets: ["AidesComponentRunner"]),
+        .executable(name: "AidesCanvasRunner", targets: ["AidesCanvasRunner"]),
         .executable(name: "AidesServer", targets: ["AidesServer"]),
         .executable(name: "AidesDesktop", targets: ["AidesDesktop"])
     ],
@@ -56,6 +57,7 @@ let package = Package(
                 cSettings: [.define("CONFIG_VERSION", to: #""2026-06-04""#), .unsafeFlags(["-fwrapv", "-Wno-shorten-64-to-32"])]),
         .executableTarget(name: "AidesFormatRunner", dependencies: ["AidesCore"]),
         .executableTarget(name: "AidesComponentRunner", dependencies: ["QuickJS"]),
+        .executableTarget(name: "AidesCanvasRunner", dependencies: ["QuickJS"]),
         .target(name: "AidesExecution", dependencies: executionDependencies),
         .executableTarget(
             name: "AidesServer",

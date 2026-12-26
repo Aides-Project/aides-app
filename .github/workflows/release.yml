@@ -80,6 +80,7 @@ jobs:
             exit 0
           fi
           swift build --product AidesComponentRunner
+          swift build --product AidesCanvasRunner
           swift build --product AidesFormatRunner
           if [[ "$(uname -m)" == arm64 ]]; then
             bash scripts/macos/build-office.sh "$(swift build --show-bin-path)"
@@ -88,6 +89,7 @@ jobs:
           swift build -c release -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' --product AidesDesktop
           swift build -c release -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' --product AidesServer
           swift build -c release --product AidesComponentRunner
+          swift build -c release --product AidesCanvasRunner
           swift build -c release --product AidesFormatRunner
           products="$(swift build -c release --show-bin-path)"
           printf 'products=%s\n' "$products" >> "$GITHUB_OUTPUT"
