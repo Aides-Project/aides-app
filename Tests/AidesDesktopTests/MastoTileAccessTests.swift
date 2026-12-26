@@ -114,6 +114,8 @@ struct MastoTileAccessTests {
         #expect(reads == previousReads)
         await refresh(valid, actor: account.updating("serviceOperations", .array([.string("preview")])))
         #expect(tile()?.bookmarks == .notAllowed)
+        client.pruneMastoBookmarks(now: now)
+        #expect(client.mastoBookmarks.isEmpty)
         client.recordMastoBookmarks(view: view, status: "ok", now: now)
         await refresh(valid, actor: account, revision: 2)
         #expect(tile()?.bookmarks == .notChecked)
