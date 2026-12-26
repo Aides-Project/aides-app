@@ -54,6 +54,7 @@ package enum ComponentOAuthService: String, CaseIterable, Sendable {
         "googlebookslibrary":"https://books.googleapis.com",
         "blogger":"https://www.googleapis.com",
         "mastodon":"https://mastodon.invalid",
+        "xero":XeroAppLink.origin,
         "ga4":"https://analyticsdata.googleapis.com",
         "ga4agent":"https://analyticsdata.googleapis.com",
         "searchconsole":"https://www.googleapis.com",

@@ -4,7 +4,7 @@ import Foundation
 /// Pins an audited native client to one connector and one official package.
 /// Reviews come only from the host build, never the package or login request.
 struct EcosystemOAuthReview: Sendable, Equatable {
-    enum Family: String, CaseIterable, Sendable { case google, microsoft, relay }
+    enum Family: String, CaseIterable, Sendable { case google, microsoft, relay, xero }
 
     let family: Family
     let component: String
@@ -17,7 +17,7 @@ struct EcosystemOAuthReview: Sendable, Equatable {
     var current: Bool { expiresAt.map { $0 > .now } ?? true }
 
     static var installed: [OAuthProvider] {
-        let all = EcosystemGoogleOAuth.installed + EcosystemGraphOAuth.installed + GroupOAuthRelay.installed
+        let all = EcosystemGoogleOAuth.installed + EcosystemGraphOAuth.installed + GroupOAuthRelay.installed + GroupXeroOAuth.installed
         // Distinct product grants cannot share a public desktop registration.
         let clients = Dictionary(grouping:all.compactMap(\.registeredClientID),by:{ $0 })
         return all.filter {
@@ -28,7 +28,7 @@ struct EcosystemOAuthReview: Sendable, Equatable {
 
     init(family: Family, component: String, repositoryID: Int, scopeMap: [String:String],
          requiredScopes: Set<String> = [], reviewID: String, endpoint: String? = nil, expiresAt: Date? = nil) throws {
-        guard (family == .relay) == (expiresAt != nil),
+        guard (family == .relay || family == .xero) == (expiresAt != nil),
               expiresAt.map({ $0 > Date.now && $0.timeIntervalSince1970.isFinite }) != false
         else { throw ComponentAdapterError.invalid }
         self.expiresAt = expiresAt
@@ -59,6 +59,7 @@ struct EcosystemOAuthReview: Sendable, Equatable {
         switch family {
         case .google:
             return EcosystemGoogleOAuth.Product.reviewed(entry)?.component
+        case .xero: return entry == "xero" ? "xero" : nil
         case .relay: return ReviewedRelay.Product(rawValue:entry)?.component
         case .microsoft:
             return ["outlookcalendar":"calendar","mstodo":"tasks","onenote":"notes"][entry]
@@ -77,6 +78,9 @@ struct EcosystemOAuthReview: Sendable, Equatable {
         guard current, id == declaration, Self.product(id,family:family) == component,
               Set(scopeMap.keys) == scopes else { return false }
         switch family {
+        case .xero:
+            return reviewID.hasPrefix("xero.") && origin == XeroAppLink.origin &&
+                scopeMap == XeroAppLink.scopeMap && requiredScopes == XeroAppLink.requiredScopes
         case .relay:
             return reviewID.hasPrefix(id + ".") && ReviewedRelay.Product(rawValue:id)?.origin == origin
         case .microsoft: return Self.acceptsGraph(entry:id,declaration:declaration,origin:origin)
@@ -88,7 +92,7 @@ struct EcosystemOAuthReview: Sendable, Equatable {
     }
 
     func requested(_ selected: Set<String>) throws -> Set<String> {
-        guard !selected.isEmpty, selected.isSubset(of:scopeMap.keys) else { throw ComponentAdapterError.denied }
+        guard family != .xero || selected.contains("invoices.read"), !selected.isEmpty, selected.isSubset(of:scopeMap.keys) else { throw ComponentAdapterError.denied }
         return Set(selected.compactMap { scopeMap[$0] }).union(requiredScopes)
     }
 

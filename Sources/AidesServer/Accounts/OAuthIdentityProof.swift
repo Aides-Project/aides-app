@@ -29,6 +29,7 @@ struct OAuthIdentityNamespace: Equatable, Sendable {
 
     func proof(subject: String, workspace: UUID) throws -> CJ? {
         try HostAccount.validate(subject,limit:512)
+        if domain.hasPrefix("xero-"), subject.wholeMatch(of:/[a-f0-9]{32}/) == nil { return nil }
         switch domain {
         case "microsoft-graph":
             let pair = subject.components(separatedBy:":")
@@ -80,6 +81,9 @@ extension OAuthProvider {
             // isolated even for a verified subject reused across products.
             switch ecosystem.family {
             case .google: return id == "googlehealth" ? .googleHealth : .init(provider:"Google",domain:"google")
+            case .xero:
+                guard let client = registeredClientID, client == XeroAppLink.clientID else { return nil }
+                return .init(provider:"Xero",domain:"xero-" + client)
             case .relay:
                 // Each independently reviewed product has its own subject
                 // domain, even when the regional APIs share an issuer.
