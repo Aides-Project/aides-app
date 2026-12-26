@@ -123,3 +123,12 @@ extension ChatCardPresentationTests {
         #expect(PageColumn(path:"items.date",labels:.null).display(.string(raw)) == raw)
     }
 }
+
+extension ChatCardPresentationTests {
+    @Test func optionalFieldsOnAllDayRowsKeepTheirLabelAndDisplayAnEmptyValue() {
+        let time = PageColumn(path:"items.time",labels:.null)
+        #expect(time.display(.string("")) == "—")
+        #expect(time.display(.string("00:00")) == "00:00")
+        #expect(time.display(.string("  ")) == "  ")
+    }
+}

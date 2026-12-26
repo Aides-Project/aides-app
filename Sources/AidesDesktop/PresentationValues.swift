@@ -74,6 +74,7 @@ struct PageColumn {
     /// templates or editor actions. Keys remain complete field paths.
     init(path: String, labels: ComponentJSON) {
         key = path
+        emptyText = "—"
         let copy = labels.componentCopy
         messages = copy
         spec = labels["columns"]?[path] ?? .null
