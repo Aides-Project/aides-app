@@ -18,18 +18,9 @@ enum CanvasTransferData {
 
     static func unpack(_ data: Data) throws -> CanvasDocument {
         let copy = try CanvasDocument.decode(data, validators: .standard)
-        guard copy.isIndependentExample else { throw Failure.restricted }
-        // The work and saved state have passed the real parsers. Also screen
-        // free-form strings (including source and embedded labels) for common
-        // accidental disclosures before they leave or enter a workspace.
-        let normalized = String(decoding: try copy.encoded(validators: .standard), as: UTF8.self)
-        guard normalized.range(of: sensitive, options: [.regularExpression, .caseInsensitive]) == nil
-        else { throw Failure.restricted }
+        try copy.validatePortable()
         return copy
     }
-
-    private static let sensitive =
-        #"file:/{1,3}|/(?:Users|Volumes|private|home|var|tmp|etc)/|~/|\b[a-z]:\\\\|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bbearer\s+[a-z0-9._~-]+|\b(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]{12,}|\b(?:password|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)["']?\s*[:=]"#
 
     static func hasCSV(_ document: CanvasDocument, frame: CanvasFrame) -> Bool {
         if frame.state["rows"]?.arrayValue != nil {
@@ -91,8 +82,7 @@ enum CanvasTransferData {
         case .bool(let flag): return String(flag)
         case .null: return ""
         case .string(let text):
-            guard text.range(of: sensitive, options: [.regularExpression, .caseInsensitive]) == nil
-            else { throw Failure.restricted }
+            guard !CanvasDocument.containsSensitiveText(text) else { throw Failure.restricted }
             let skip = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
             let start = text.trimmingCharacters(in: skip).unicodeScalars.first
             let unsafe = start.map { "=+-@＝＋－＠".unicodeScalars.contains($0) } ?? false
