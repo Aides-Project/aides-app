@@ -17,14 +17,17 @@ extension CloudProvider {
 }
 
 extension CloudConnectionMethod {
-    var displayLabel: String {
-        switch self {
-        case .chatGPTSubscription: L10n.text("ChatGPT Subscription")
-        case .geminiKey: L10n.text("Gemini API key")
-        case .qwenTokenPlan: L10n.text("Qwen Token Plan")
-        case .miniMaxMPlan: L10n.text("MiniMax M Plan")
-        default: L10n.text("API Key")
+    var displayLabel: String { displayLabel(in: DesktopLocalization.shared.language) }
+
+    func displayLabel(in language: AppLanguage) -> String {
+        let key = switch self {
+        case .chatGPTSubscription: "ChatGPT Subscription"
+        case .geminiKey: "Gemini API key"
+        case .qwenTokenPlan: "Qwen Token Plan"
+        case .miniMaxMPlan: "MiniMax M Plan"
+        default: "API Key"
         }
+        return L10n.lookup(key, language: language)
     }
 
     fileprivate var addLabel: String {

@@ -62,10 +62,10 @@ struct ChatModelCatalog: Equatable {
     enum Series: Hashable {
         case cloud(CloudProvider)
         case local
-        var title: String {
+        func title(in language: AppLanguage) -> String {
             switch self {
             case .cloud(let provider): provider.modelSeries
-            case .local: L10n.text("Local Models")
+            case .local: L10n.lookup("Local Models", language: language)
             }
         }
     }
@@ -77,16 +77,18 @@ struct ChatModelCatalog: Equatable {
         let context: Int?
         var id: UUID { route.modelID }
         var series: Series { route.method.map { .cloud($0.provider) } ?? .local }
-        var billing: String? {
+        func billing(in language: AppLanguage) -> String? {
             guard let method = route.method else { return nil }
-            return method.provider.displayLabel + " · " + method.displayLabel
+            return method.provider.displayLabel + " · " + method.displayLabel(in: language)
         }
-        var capabilities: [String] {
+        var capabilities: [String] { capabilities(in: DesktopLocalization.shared.language) }
+        func capabilities(in language: AppLanguage) -> [String] {
             var values = [String]()
-            if vision { values.append(L10n.text("Image input")) }
+            if vision { values.append(L10n.lookup("Image input", language: language)) }
             if let context, context > 0 {
-                let count = context.formatted(.number.locale(L10n.locale))
-                values.append(L10n.text("\(count) tokens"))
+                let locale = language == .system ? Locale.autoupdatingCurrent : Locale(identifier: language.rawValue)
+                let count = context.formatted(.number.locale(locale))
+                values.append(L10n.lookup("[[1]] tokens", language: language).replacingOccurrences(of: "[[1]]", with: count))
             }
             return values
         }
@@ -109,18 +111,20 @@ struct ChatModelCatalog: Equatable {
         rows.first { $0.id == id }?.series ?? series.first ?? .local
     }
 
-    func matching(_ query: String, in series: Series) -> [Row] {
+    func matching(_ query: String, in series: Series,
+                  language: AppLanguage = DesktopLocalization.shared.language) -> [Row] {
         let needle = query.trimmed
         if needle.isEmpty { return rows.filter { $0.series == series } }
         return rows.filter { row in
-            [row.name, row.route.model, row.series.title, row.billing ?? ""]
+            [row.name, row.route.model, row.series.title(in: language), row.billing(in: language) ?? ""]
                 .contains { $0.localizedStandardContains(needle) }
         }
     }
 
-    func detail(for row: Row, searching: Bool) -> String {
+    func detail(for row: Row, searching: Bool,
+                language: AppLanguage = DesktopLocalization.shared.language) -> String {
         var parts = [String]()
-        if searching { parts.append([row.series.title, row.billing].compactMap { $0 }.joined(separator: " · ")) }
+        if searching { parts.append([row.series.title(in: language), row.billing(in: language)].compactMap { $0 }.joined(separator: " · ")) }
         if rows.contains(where: { $0.id != row.id && $0.name == row.name }) {
             parts.append(row.route.model)
             if let connection = row.route.connectionID {
@@ -131,7 +135,7 @@ struct ChatModelCatalog: Equatable {
                 parts.append(String(row.id.uuidString.prefix(8)))
             }
         }
-        return (parts + row.capabilities).joined(separator: " · ")
+        return (parts + row.capabilities(in: language)).joined(separator: " · ")
     }
 }
 
@@ -143,6 +147,11 @@ struct ChatModelPicker: View {
     let composition: ChatView.Composition?
     let setup: (ChatModelSetup) -> Void
     @Environment(\.dismiss) private var dismiss
+    // SwiftUI may lay out the drawer or rerender focus outside the presenting
+    // task. Keep the window's observable localization, never a frozen language.
+    private let localization = DesktopLocalization.shared
+    private var language: AppLanguage { localization.language }
+    private func text(_ key: String) -> String { L10n.lookup(key, language: language) }
     @ViewState private var drawer = false
     @ViewState private var compact = false
     @ViewState private var catalog: ChatModelCatalog
@@ -175,8 +184,8 @@ struct ChatModelPicker: View {
     }
 
     private var searchActive: Bool { !search.trimmed.isEmpty }
-    private var results: [ChatModelCatalog.Row] { catalog.matching(search, in: series) }
-    private var host: String { ModelHost.label(workspace) }
+    private var results: [ChatModelCatalog.Row] { catalog.matching(search, in: series, language: language) }
+    private var host: String { ModelHost.label(workspace, language: language) }
     private var activeID: UUID? {
         if composition != nil { return chat.modelID }
         return workspace.state.chats.first { $0.id == chat.id }?.modelID
@@ -235,16 +244,16 @@ struct ChatModelPicker: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Button(L10n.text("Manage models…")) { openSetup(.manage) }
+            Button(text("Manage models…")) { openSetup(.manage) }
                 .desktopLink()
                 .focusable().focused($focus, equals: .manage)
                 .onKeyPress(.return) { openSetup(.manage); return .handled }
                 .accessibilityIdentifier("chat-model-manage")
             Spacer(minLength: 0)
             if busy {
-                ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Chat model"))
+                ProgressView().controlSize(.small).accessibilityLabel(text("Chat model"))
             }
-            Button(L10n.text("Cancel")) { dismiss() }
+            Button(text("Cancel")) { dismiss() }
                 .focusable().focused($focus, equals: .cancel)
                 .onKeyPress(.return) { dismiss(); return .handled }
                 .accessibilityIdentifier("chat-model-cancel")
@@ -277,7 +286,7 @@ struct ChatModelPicker: View {
 
     private var seriesList: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.text("Model series"))
+            Text(text("Model series"))
                 .desktopUIFont(.sidebarGroup, weight: .medium).foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, 18).padding(.top, 20)
@@ -293,7 +302,7 @@ struct ChatModelPicker: View {
                                 HStack(spacing: 8) {
                                     if case .cloud(let provider) = item { CloudSeriesLogo(provider: provider, size: 25) }
                                     else { Image(systemName: "desktopcomputer").frame(width: 25, height: 25) }
-                                    Text(item.title)
+                                    Text(item.title(in: language))
                                         .desktopUIFont(.sidebar, weight: series == item ? .medium : .regular)
                                         .lineLimit(2).multilineTextAlignment(.leading)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -315,8 +324,8 @@ struct ChatModelPicker: View {
                 .onChange(of: series) { _, id in proxy.scrollTo(id) }
             }
             .focusable().focusEffectDisabled().focused($focus, equals: .series)
-            .accessibilityLabel(L10n.text("Model series"))
-            .accessibilityValue(series.title)
+            .accessibilityLabel(text("Model series"))
+            .accessibilityValue(series.title(in: language))
             .onKeyPress(keys: [.upArrow, .downArrow]) { key in
                 let values = catalog.series
                 let index = values.firstIndex(of: series) ?? 0
@@ -343,15 +352,15 @@ struct ChatModelPicker: View {
                 .focusable().focused($focus, equals: .openSeries)
                 .onKeyPress(.return) { drawer = true; return .handled }
                 .accessibilityIdentifier("chat-model-series")
-                .accessibilityLabel(L10n.text("Model series"))
-                .help(L10n.text("Model series"))
+                .accessibilityLabel(text("Model series"))
+                .help(text("Model series"))
             } else {
-                DesktopSectionHeader(L10n.text("Chat model"))
+                DesktopSectionHeader(text("Chat model"))
             }
             Spacer(minLength: 0)
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                TextField(L10n.text("Search models"), text: $search)
+                TextField(text("Search models"), text: $search)
                     .textFieldStyle(.plain).focused($focus, equals: .search)
                     .accessibilityIdentifier("chat-model-search")
                     .background(ModelPickerKeyboard(moveFocus: moveFocus))
@@ -376,9 +385,9 @@ struct ChatModelPicker: View {
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: 5) {
-            DesktopSectionHeader(searchActive ? L10n.text("Search results") : series.title)
-            let billing = results.first?.billing
-            Text(searchActive ? L10n.text("All model series") : billing ?? host)
+            DesktopSectionHeader(searchActive ? text("Search results") : series.title(in: language))
+            let billing = results.first?.billing(in: language)
+            Text(searchActive ? text("All model series") : billing ?? host)
                 .desktopUIFont(.callout).foregroundStyle(.secondary)
             if !workspace.isLocalMode && (billing != nil || searchActive) {
                 Text(host).desktopUIFont(.callout).foregroundStyle(.secondary)
@@ -415,8 +424,8 @@ struct ChatModelPicker: View {
             }
         }
         .focusable().focusEffectDisabled().focused($focus, equals: .models)
-        .accessibilityLabel(L10n.text("Chat model"))
-        .accessibilityValue(results.first { $0.id == highlighted }?.name ?? L10n.text("Not selected"))
+        .accessibilityLabel(text("Chat model"))
+        .accessibilityValue(results.first { $0.id == highlighted }?.name ?? text("Not selected"))
         .onKeyPress(.leftArrow) {
             if compact { drawer = true } else { focus = .series }
             return .handled
@@ -437,7 +446,7 @@ struct ChatModelPicker: View {
     }
 
     private func modelRow(_ row: ChatModelCatalog.Row) -> some View {
-        let details = catalog.detail(for: row, searching: searchActive)
+        let details = catalog.detail(for: row, searching: searchActive, language: language)
         let active = highlighted == row.id && (focus == .models || searchActive)
         return Button { confirm(row) } label: {
             HStack(spacing: 8) {
@@ -460,7 +469,7 @@ struct ChatModelPicker: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain).focusable(false)
-        .help([row.name, row.route.model, row.billing ?? host].joined(separator: " · "))
+        .help([row.name, row.route.model, row.billing(in: language) ?? host].joined(separator: " · "))
         .accessibilityAddTraits(current == row.id ? .isSelected : [])
         .accessibilityIdentifier("chat-model-" + row.id.uuidString)
         .onHover { inside in if inside { hovered = row.id } else if hovered == row.id { hovered = nil } }
@@ -468,17 +477,17 @@ struct ChatModelPicker: View {
 
     private var empty: some View {
         VStack(spacing: 12) {
-            Label(searchActive ? L10n.text("No matching models") : L10n.text("No local models available"),
+            Label(searchActive ? text("No matching models") : text("No local models available"),
                   systemImage: searchActive ? "magnifyingglass" : "desktopcomputer")
                 .foregroundStyle(.secondary)
             if !searchActive {
                 if catalog.rows.isEmpty {
-                    Button(L10n.text("Connect a cloud provider")) { openSetup(.cloud) }.buttonStyle(.desktopFlatProminent)
+                    Button(text("Connect a cloud provider")) { openSetup(.cloud) }.buttonStyle(.desktopFlatProminent)
                         .accessibilityIdentifier("chat-model-connect")
                         .focusable().focused($focus, equals: .cloud)
                         .onKeyPress(.return) { openSetup(.cloud); return .handled }
                 }
-                Button(L10n.text("Download a local model")) { openSetup(.local) }.buttonStyle(.desktopFlat)
+                Button(text("Download a local model")) { openSetup(.local) }.buttonStyle(.desktopFlat)
                     .accessibilityIdentifier("chat-model-download")
                     .focusable().focused($focus, equals: .local)
                     .onKeyPress(.return) { openSetup(.local); return .handled }
@@ -511,7 +520,7 @@ struct ChatModelPicker: View {
         current = activeID
         if !catalog.series.contains(series) { series = catalog.initial(for: current) }
         highlighted = nil
-        error = L10n.error(ChatModelProblem.changed.localizedDescription)
+        error = L10n.error(ChatModelProblem.changed.localizedDescription, language: language)
     }
 
     private func confirm(_ row: ChatModelCatalog.Row) {
@@ -534,7 +543,7 @@ struct ChatModelPicker: View {
             } catch {
                 guard ChatSession(workspace) == session else { return }
                 current = activeID
-                self.error = L10n.error(error.localizedDescription)
+                self.error = L10n.error(error.localizedDescription, language: language)
             }
         }
     }
