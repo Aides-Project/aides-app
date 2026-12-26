@@ -106,6 +106,17 @@ struct OAuthTableTests {
         }
     }
 
+    @Test func injectedPageSizeRespectsNarrowerConnector() throws {
+        let tasks = try profile()
+        var list = try #require(operation("tasks").objectValue)
+        list["input"] = try json(#"""
+            {"type":"object","properties":{"project_id":{"type":"string"},"cursor":{"type":"string"},
+             "limit":{"type":"integer","maximum":1}},"required":["project_id"],"additionalProperties":false}
+            """#)
+        let page = try OAuthTableRequest(profile:tasks,operation:.object(list),input:json(#"{"project_id":"p01"}"#))
+        #expect(page.url.absoluteString == "https://api.example.com/api/v1/tasks?limit=1&project_id=p01")
+    }
+
     @Test func malformedOrSensitivePagesDeliverNothing() throws {
         let query = try OAuthTableRequest(profile:profile(),operation:operation("tasks"),
                                           input:json(#"{"project_id":"p","cursor":"old","limit":1}"#))
