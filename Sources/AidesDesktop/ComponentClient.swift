@@ -15,6 +15,20 @@ final class ComponentClient {
     var componentPreferences: [String]?
     var includeLegacyIcons = false
     var noticeSelection: NoticeSelection?
+    // Only a chat's dedicated native panel sets this. Dashboard destinations
+    // remain Area-only and project bindings never join an Area menu.
+    var chatProject: UUID?
+
+    func chatProjectContains(_ page: ComponentJSON) -> Bool {
+        guard let chatProject, page.text("kind") == "view", page.text("area") == area?.uuidString else { return false }
+        return page.strings("projects").contains(chatProject.uuidString)
+    }
+
+    private func sharesChatProject(_ connector: ComponentJSON, with page: ComponentJSON) -> Bool {
+        guard let chatProject, chatProjectContains(page) else { return false }
+        let projects = Set(connector.strings("projects"))
+        return projects.contains(chatProject.uuidString) && Set(page.strings("projects")).isSubset(of:projects)
+    }
     private(set) var catalog: ComponentJSON?
     private(set) var message: String?
     private(set) var busy = false
@@ -385,7 +399,8 @@ final class ComponentClient {
         let item = installations.first { $0.fieldID == binding.text("installation") }
         if item?["hostRequirements"]?["apple"] != nil {
             body["workspaceID"] = catalog?["workspaceID"]
-            body["project"] = project.map { .string($0.uuidString) }
+            let selectedProject = project ?? (chatProjectContains(binding) ? chatProject : nil)
+            body["project"] = selectedProject.map { .string($0.uuidString) }
         }
         if let requirements = item?["hostRequirements"] {
             guard HostCapability.accepts(requirements,advertised:HostCapability.advertisement),
@@ -458,7 +473,8 @@ extension ComponentClient {
         }
         guard let connector = bindings.first(where: { $0.fieldID == id }),
               connector.flag("enabled"), connector.text("kind") == "connector",
-              connector.text("area") == page.text("area"), connector.items("projects").isEmpty,
+              connector.text("area") == page.text("area"),
+              connector.items("projects").isEmpty || sharesChatProject(connector,with:page),
               connector["installation"] == page["installation"],
               let version = page["connectorVersion"]?.intValue, connector["version"]?.intValue == version else {
             return display(review: true)

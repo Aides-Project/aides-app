@@ -131,10 +131,16 @@ struct ChatComponentHost: ViewModifier {
 }
 
 extension ComponentClient {
+    func chatViews() -> [ComponentJSON] {
+        pages("view") + bindings.filter {
+            chatProjectContains($0) && $0.flag("enabled") && !pagePresentation($0).needsReview
+        }
+    }
+
     /// Entry cards are a user-selected shortcut, never a way to fetch a View
     /// for an assistant message. Widget targets must resolve without ambiguity.
     func chatEntries() -> [ComponentJSON] {
-        let views = pages("view")
+        let views = chatViews()
         let available = views + pages("widget").filter { $0["widgetLayout"]?.flag("hidden") != true }
         var seen = Set<String>()
         return available.compactMap { item in
@@ -163,7 +169,9 @@ private struct ChatComponentDestination: View {
         self.workspace = workspace
         self.owner = owner
         self.request = request
-        _client = ViewState(initialValue: ComponentClient(workspace: workspace, area: owner.area))
+        let lease = ComponentClient(workspace: workspace, area: owner.area)
+        lease.chatProject = owner.project
+        _client = ViewState(initialValue:lease)
     }
 
     var body: some View {
@@ -180,7 +188,7 @@ private struct ChatComponentDestination: View {
             } else if !ready {
                 ProgressView().controlSize(.small)
             } else if let page = history.last {
-                if client.pages("view").contains(page) {
+                if client.chatViews().contains(page) {
                     let account = client.inboxAccounts(for:page).first { $0.binding == page }
                     ScrollViewReader { proxy in
                         ScrollView {
@@ -256,7 +264,7 @@ private struct ChatComponentDestination: View {
                 let server = try workspace.authenticated()
                 let card: ComponentChatCard = try await server.get(path)
                 guard card.accepts(task: task, locator: locator, privateUntil: nil),
-                      let page = client.pages("view").first(where: card.matches) else { throw ServerError.invalidResponse }
+                      let page = client.chatViews().first(where: card.matches) else { throw ServerError.invalidResponse }
                 if let index = request.index {
                     let focus: ComponentJSON = try await server.get(path + ["view",String(index)])
                     guard focus.text("view") == page.fieldID else { throw ServerError.invalidResponse }
