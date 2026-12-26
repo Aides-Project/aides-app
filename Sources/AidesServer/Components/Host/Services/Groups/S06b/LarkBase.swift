@@ -72,8 +72,13 @@ struct LarkBase: Sendable {
         try await api.listing(root + ["fields"], parameters:[], key:"items", tokenKey:"page_token", count:100) { rows,_,_ in
             for raw in rows {
                 let field = try LarkColumn(raw)
+                // Native choices use one ID=label per line. LarkColumn has
+                // already restricted IDs to ASCII identifiers. Unlike cell
+                // text, a label must never start a second option.
                 guard ids.insert(field.id).inserted, names.insert(field.name).inserted,
-                      LarkCell.safe(field.name), field.options.values.allSatisfy(LarkCell.safe)
+                      LarkCell.safe(field.name), field.options.values.allSatisfy({
+                          LarkCell.safe($0) && $0.rangeOfCharacter(from:.newlines) == nil
+                      })
                 else { throw ComponentAdapterError.invalid }
                 guard !suppressed.contains(field.id) else { continue }
                 guard columns.count < 500 else { throw ComponentAdapterError.limit }

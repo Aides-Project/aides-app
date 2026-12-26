@@ -299,11 +299,11 @@ struct BoundComponentPanel: View {
             ComponentSystemMonitor(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .environment(\.selectionSource,item)
                 .id(client.epoch.uuidString + item.fieldID)
-        } else if client.usesServiceWidget(item) {
+        } else if client.serviceWidgetKind(item) != nil {
             ServiceWidgetPanel(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
                 .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else {
-            let lease = client.isArtWidget(item) || client.isBotWidget(item) ? String(workspace.connectionRevision) : ""
+            let lease = client.isArtWidget(item) ? String(workspace.connectionRevision) : ""
             ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
                            label: client.pagePresentation(item).label, inbox: inbox, scroll: scroll, navigate: navigate, daySelection:$daySelection)
                 // InboxGroup already remounts the collection on a new lease.
@@ -458,6 +458,8 @@ struct ComponentPanel: View {
     @ViewState private var page: ComponentPage?
     @ViewState private var form = ComponentActionForm()
     @ViewState private var serviceDraft: ComponentServiceDraft?
+    @ViewState private var confluenceBook = ConfluenceNotebook()
+    private var confluenceView: Bool { !isWidget && binding.text("entry") == "confluence" }
     private var draftExpired: Bool {
         guard let serviceDraft, let page else { return false }
         return !serviceDraft.current(client,binding:binding,page:page,online:online)
@@ -476,6 +478,7 @@ struct ComponentPanel: View {
     @ViewState private var serviceLinks: ComponentServiceLinks?
     @ViewState private var metSelection: MetSelection?
     @ViewState private var cardOffer: CardDAVOffer?
+    @ViewState private var cardReceipt: CardDAVPage.Receipt?
     @ViewState private var drivePaging = ComponentDrivePaging()
     @ViewState private var data = [String: ComponentJSON]()
     @ViewState private var offers = [String: [ComponentJSON]]()
@@ -516,9 +519,7 @@ struct ComponentPanel: View {
     private var isWidget: Bool { binding.text("kind") == "widget" }
     private var isMetric: Bool { isWidget && client.usesCellMetric(binding) }
     private var isArtWidget: Bool { client.isArtWidget(binding) }
-    private var isBotWidget: Bool { client.isBotWidget(binding) }
     private var canRead: Bool {
-        if isBotWidget { return client.canShowBotWidget(binding, online: online, visible: inViewport) }
         if isArtWidget { return client.canShowArtWidget(binding, online: online, visible: inViewport) }
         if isRSS { return online && (!isWidget || inViewport) }
         guard isMetric else { return !isWidget || inViewport }
@@ -572,7 +573,7 @@ struct ComponentPanel: View {
                 ComponentSourceButton(workspace: workspace, client: client, binding: binding)
                 Button { launch { form.result = nil; await refresh() } } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || ((isMetric || isArtWidget || isBotWidget) && !canRead))
+                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || ((isMetric || isArtWidget) && !canRead))
             }.buttonStyle(.plain)
             if !isWidget && online && page != nil {
                 ComponentCollaborationPanel(workspace:workspace,client:client,binding:binding)
@@ -614,19 +615,6 @@ struct ComponentPanel: View {
                 if let connector = client.bindings.first(where:{ $0["id"] == binding["connector"] }),
                    let account = mail.account(for:connector,client:client) {
                     MailWidgetContent(counter:mail.counter,account:account,page:page,response:data[mail.counter.rawValue])
-                }
-            } else if isBotWidget {
-                if !online {
-                    Text(L10n.text("Offline")).foregroundStyle(.secondary)
-                } else if inViewport && !canRead {
-                    Label(L10n.text("Permission denied."), systemImage: "lock").foregroundStyle(.secondary)
-                } else if canRead, let page, let snapshot = data["status"] {
-                    if let display = BotWidgetFormat.projection(snapshot, copy: page.copy) {
-                        ComponentRenderer(page: page, data: ["status": display], state: .constant(.object([:])),
-                                          perform: { _, _ in }, navigate: { _ in }, binding: binding)
-                    } else {
-                        Text(page.errorMessage ?? L10n.text("Could not load data.")).foregroundStyle(.secondary)
-                    }
                 }
             } else if isArtWidget {
                 if !online {
@@ -688,6 +676,7 @@ struct ComponentPanel: View {
                         .disabled(!online || busy || waiting != nil || uncertain)
                 }
                 let shown = displayData
+                if confluenceView { confluencePanel(page) }
                 if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil {
                     larkPanel(page)
                 }
@@ -715,8 +704,9 @@ struct ComponentPanel: View {
                         .onAppear { scroll?.scrollTo(metPreview.scope, anchor: .top) }
                 }
                 ComponentRenderer(page: page, data: shown, state: Binding(get:{form.fields},set:{ updated in updateFields(updated) }),
-                                  result: form.actionID == "thread" ? inbox?.labeled(form.result) ?? form.result : form.result,
-                                  resultAction: form.actionID, fileReceipt:fileReceipt, perform: perform, navigate: open, binding: binding,
+                                  result: displayedResult(page),
+                                  resultAction: cardReceipt?.action ?? form.actionID,
+                                  detachedReceipt: cardReceipt?.value ?? fileReceipt, perform: perform, navigate: open, binding: binding,
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
                                   appleDevice: { id in
                                       workspace.state.devices.contains(where: { $0.id == id }) ? workspace.deviceLabel(id) : nil
@@ -745,7 +735,7 @@ struct ComponentPanel: View {
                         .disabled(busy || waiting != nil || uncertain)
                 }
                 if let credit { credit }
-                if let output = form.result, !page.rendersResult {
+                if let output = displayedResult(page), !page.rendersResult {
                     ComponentResult(output: output)
                 }
 
@@ -898,7 +888,7 @@ struct ComponentPanel: View {
         }
         .onChange(of:canRead) {
             if isMetric && !canRead { work?.cancel(); clearMetric() }
-            if (isArtWidget || isBotWidget) && !canRead { work?.cancel(); data = [:] }
+            if isArtWidget && !canRead { work?.cancel(); data = [:] }
             if isRSS && !canRead { work?.cancel(); rss = nil; contentPreview = nil; waiting = nil }
         }
         .task(id: metricLease) {
@@ -931,13 +921,18 @@ struct ComponentPanel: View {
             }
         }
         .onDisappear {
+            if confluenceView {
+                work?.cancel()
+                confluenceBook = ConfluenceNotebook()
+                discardPage()
+            }
             if nextcloudStorage != nil || (!isWidget && LarkNativeAccess.origins[binding.text("entry")] != nil) { discardPage() }
             clearReceived(revoke:true)
             filePreview = nil
             fileCopy = nil
             contentPreview = nil
             if isMetric { clearMetric() }
-            if isArtWidget || isBotWidget { data = [:] }
+            if isArtWidget { data = [:] }
             stopReading()
             work?.cancel()
             work = nil
@@ -1166,6 +1161,11 @@ struct ComponentPanel: View {
     }
 
     private func clearReceipt() {
+        if binding.text("entry") == "carddav" {
+            cardOffer = nil
+            cardReceipt = nil
+            form.clearSubmission()
+        }
         fileReceipt = nil
         form.result = nil
         if driveListing != nil || nextcloudStorage != nil {
@@ -1261,9 +1261,25 @@ struct ComponentPanel: View {
                 fields = folders.resetSelection(in:fields)
             }
         }
+        if binding.text("entry") == "carddav", let page {
+            if CardDAVPage.changesSearch(fields, from: previous) {
+                data["search"] = nil
+                offers["search"] = nil
+                fields = CardDAVPage.resetRow(fields, page: page)
+                clearReceipt()
+            } else if fields != previous {
+                clearReceipt()
+            }
+        }
         metSelection?.edited(from: previous, to: fields)
         if fields != previous, appleWrite?.blockedAction != nil { appleWrite = nil }
         let stagedResult = form.result
+        if fields != previous, confluenceView {
+            if previous["resource"] != fields["resource"] { confluenceBook = ConfluenceNotebook() }
+            fields = ConfluenceAccess.edit(fields,previous:previous)
+            form.clearSubmission()
+            serviceLinks = nil
+        }
         if fields != previous, !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil {
             form.clearSubmission()
             serviceLinks = nil
@@ -1316,19 +1332,24 @@ struct ComponentPanel: View {
         }
     }
 
-    private func refresh() async {
-        guard !busy, !(isMetric || isRSS || isArtWidget || isBotWidget) || canRead else { return }
+    private func refresh(cardSave: CardDAVPage.Receipt? = nil) async {
+        guard !busy, !(isMetric || isRSS || isArtWidget) || canRead else { return }
         let projectLocation = projectFocus?.take(binding)
         if projectLocation != nil {
             // A late navigation must not reset an existing form or its approval.
             guard page == nil, form.fields == .object([:]), form.edited.isEmpty,
                   form.actionID == nil, form.result == nil, waiting == nil, !uncertain else { return }
         }
+        if confluenceView { form.clearSubmission(); serviceLinks = nil }
         ProjectRowSelection.reset(&form,binding:binding)
         if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil { form.clearSubmission() }
+        if binding.text("entry") == "carddav" {
+            clearReceipt()
+            cardReceipt = cardSave
+        }
         if isMetric { clearMetric() }
         if nextcloudStorage != nil, nextcloudStage != nil { clearReceipt() }
-        if isArtWidget || isBotWidget || client.mailWidget(binding) != nil { data = [:] }
+        if isArtWidget || client.mailWidget(binding) != nil { data = [:] }
         clearReceived()
         stopReading()
         busy = true
@@ -1345,27 +1366,10 @@ struct ComponentPanel: View {
             let loaded = try ComponentPage(result["page"] ?? .null, assets: result["assets"]?.objectValue ?? [:],
                                            tables: item?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
             try Task.checkCancellation()
-            if isBotWidget {
-                guard canRead else { throw CancellationError() }
-                guard let source = BotWidgetFormat.source(loaded, profile: binding.text("entry")) else {
-                    throw ComponentPage.Invalid.unsupported
-                }
-                let response = try await invoke(source, row: .null, readOnly: true)
-                try Task.checkCancellation()
-                guard canRead else { throw CancellationError() }
-                guard response.text("status") != "denied" else {
-                    throw ServerError.response(status: 403, message: L10n.text("Permission denied."))
-                }
-                guard response.text("status") == "ok", let snapshot = response["data"],
-                      BotWidgetFormat.projection(snapshot, copy: loaded.copy) != nil else {
-                    throw ServerError.invalidResponse
-                }
-                page = loaded
-                message = nil
-                data = ["status": snapshot]
-                return
-            }
             guard inbox == nil || InboxAccount.accepts(loaded) else { throw ComponentPage.Invalid.unsupported }
+            if confluenceView, !loaded.sources.isEmpty || loaded.editor != nil || !loaded.rendersResult {
+                throw ComponentPage.Invalid.unsupported
+            }
             if isArtWidget {
                 guard canRead else { throw CancellationError() }
                 guard ArtWidget.accepts(loaded.content) else { throw ComponentPage.Invalid.unsupported }
@@ -1576,6 +1580,7 @@ struct ComponentPanel: View {
         nextcloudStage = nil
         serviceDraft = nil
         cardOffer = nil
+        cardReceipt = nil
         serviceLinks = nil
         comparisonApproval = nil
         fileSources = nil
@@ -1624,6 +1629,10 @@ struct ComponentPanel: View {
 
     private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool,
                         readInput: ComponentJSON? = nil) async throws -> ComponentJSON {
+        if readOnly, !isWidget,
+           client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID == "confluence" {
+            throw ComponentPage.Invalid.unsupported
+        }
         var values = actionData
         if !readOnly, let page, let pulls = githubPulls(page) {
             guard online, pulls.allows(action.fieldID), action == page.action(action.fieldID),
@@ -1794,6 +1803,86 @@ struct ComponentPanel: View {
         appleWrite = AppleWriteReceipt(form,operation:operation,confirmed:true)
     }
 
+    private func displayedResult(_ page: ComponentPage) -> ComponentJSON? {
+        if confluenceView {
+            guard let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                  let response = ConfluenceSelection(form),
+                  ConfluenceAccess(client,binding:binding,page:page,fields:form.fields)?.allowed.contains(response.operation) == true
+            else { return nil }
+            return response.displayed
+        }
+        return form.actionID == "thread" ? inbox?.labeled(form.result) ?? form.result : form.result
+    }
+
+    @ViewBuilder private func confluencePanel(_ page: ComponentPage) -> some View {
+        if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+           let access = ConfluenceAccess(client,binding:binding,page:page,fields:form.fields) {
+            if uncertain {
+                let chinese = page.copy.languages.first == "zh-Hans"
+                Text(chinese ? "请先在 Confluence 核对草稿、版本和发布状态。恢复后需重新预览。" :
+                    "Check drafts, versions and publication status in Confluence. Review again after resuming.")
+                Button(chinese ? "已核对，恢复编辑" : "I checked Confluence. Resume editing") {
+                    guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                          !busy, work == nil, waiting == nil else { return }
+                    form.clearSubmission()
+                    serviceLinks = nil
+                    message = nil
+                    uncertain = false
+                }
+            }
+            let previous = form
+            let book = Binding<ConfluenceNotebook>(get:{
+                confluenceBook.access == access ? confluenceBook : ConfluenceNotebook(access:access)
+            },set:{ updated in
+                guard updated.access == access, !busy, waiting == nil, !uncertain, work == nil,
+                      lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                      ConfluenceSelection(form)?.deadline == nil,
+                      access == ConfluenceAccess(client,binding:binding,page:page,fields:form.fields) else { return }
+                confluenceBook = updated
+            })
+            ConfluencePanel(access:access,selection:ConfluenceSelection(form),chinese:page.copy.languages.first == "zh-Hans",
+                            book:book,perform:{ request in
+                performConfluence(request,from:previous,lease:lease,access:access)
+            },dismiss:{
+                if previous.submittedRow == form.submittedRow, form.actionID == "review" {
+                    form.clearSubmission()
+                    serviceLinks = nil
+                }
+            })
+            .id(access.resource)
+            .disabled(busy || waiting != nil || work != nil || uncertain)
+        } else if !form.fields.text("resource").isEmpty {
+            Text(page.copy.languages.first == "zh-Hans" ? "请核对此账号的根页面授权和连接。" :
+                    "Check the connection and the root authorized for this account.").foregroundStyle(.secondary)
+        }
+    }
+
+    private func performConfluence(_ request: ConfluenceRequest, from previous: ComponentActionForm,
+                                    lease: ComponentServiceDraft, access: ConfluenceAccess) {
+        guard !uncertain, !busy, waiting == nil, online, let page, access.allowed.contains(request.operation),
+              let action = page.action(request.operation), let prepared = request.prepare(action,fields:previous.fields)
+        else { return }
+        launch {
+            guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                  access == ConfluenceAccess(client,binding:binding,page:page,fields:form.fields),
+                  previous.actionID == form.actionID, previous.fields == form.fields,
+                  previous.submittedRow == form.submittedRow, previous.result == form.result else { return }
+            if !ConfluenceAccess.reads.contains(request.operation) {
+                let book = confluenceBook
+                guard book.access == access, access.allowed.contains("review"), access.allowed.contains(book.mode),
+                      book.target == request.input.text("id"), book.draft.ready(book.mode) else { return }
+                if request.operation == "review" {
+                    guard request.input.text("mode") == book.mode else { return }
+                } else {
+                    guard book.mode == request.operation, let reviewed = ConfluenceSelection(form),
+                          reviewed.write(book.draft) == request else { return }
+                }
+            }
+            serviceLinks = nil
+            await apply { try await invoke(prepared.action,row:prepared.row,readOnly:false) }
+        }
+    }
+
     @ViewBuilder private func larkPanel(_ page: ComponentPage) -> some View {
         if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
            let access = LarkNativeAccess(client,binding:binding,page:page,fields:form.fields),
@@ -1848,6 +1937,18 @@ struct ComponentPanel: View {
         if let operation = client.nativeHostOperation(action,page:binding),
            let profile = operation["execution"]?["profile"]?.fieldID,
            ProjectNativeAction.reserved(profile:profile,operation:operation.fieldID) { return }
+        if confluenceView || client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID == "confluence" {
+            guard confluenceView, row == .null, let page, let lease = serviceDraft,
+                  let access = ConfluenceAccess(client,binding:binding,page:page,fields:form.fields),
+                  let read = ConfluenceAccess.read(action,fields:form.fields), access.allowed.contains(id)
+            else { message = L10n.text("Permission denied."); return }
+            if id == "diff", !ConfluenceAccess.numeric(read.input.text("version")) {
+                message = page.copy.languages.first == "zh-Hans" ? "请填写旧版本号以便比较。" : "Enter an earlier version to compare."
+                return
+            }
+            performConfluence(read,from:form,lease:lease,access:access)
+            return
+        }
         // Only folder search accepts declarative input. Even a renamed
         // action may not supply a row, document version or Base digest.
         if let profile = client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID,
@@ -1869,6 +1970,7 @@ struct ComponentPanel: View {
                 if route == .save { saveReceipt = nil }
             }
             fileReceipt = nil
+            cardReceipt = nil
             appleWrite = nil
             await apply { try await invoke(action, row: row, readOnly: false) }
         }
@@ -2049,6 +2151,18 @@ struct ComponentPanel: View {
                     }
                     ProjectRowSelection.received(&form,binding:binding)
                     form.result = visible
+                    if confluenceView {
+                        guard let page, let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                              let access = ConfluenceAccess(client,binding:binding,page:page,fields:form.fields),
+                              let response = ConfluenceSelection(form), access.allowed.contains(response.operation)
+                        else { discardPage(); return }
+                        if ConfluenceAccess.writes.contains(response.operation), !response.verified {
+                            form.clearSubmission()
+                            message = unconfirmedMessage
+                            uncertain = true
+                        }
+                        return
+                    }
                     if binding.text("entry") == "met", let page, let action,
                        ["departments", "search", "next", "object"].contains(action.fieldID) {
                         metSelection = MetSelection.approved(previous: metSelection, workspace: workspace, client: client,
@@ -2069,8 +2183,20 @@ struct ComponentPanel: View {
                     if ProjectRowSelection.preservesResult(form,binding:binding,client:client,page:page) { return }
                     // A new list request can replace the selected row and its
                     // one-shot button. Keep it after a read, refresh after a write.
-                    if binding.text("entry") == "carddav", form.actionID == "emails" {
-                        if cardOffer?.accept(response, approval: approval, workspace: workspace) != true { cardOffer = nil }
+                    if binding.text("entry") == "carddav", let page, let action,
+                       let operation = client.nativeHostOperation(action, page: binding),
+                       let effect = CardDAVPage.received(&form, page: page, operation: operation) {
+                        switch effect {
+                        case .keepRead:
+                            if action.fieldID != "emails" ||
+                                cardOffer?.accept(response, approval: approval, workspace: workspace) != true {
+                                cardOffer = nil
+                            }
+                        case .refresh(let receipt):
+                            data["search"] = nil
+                            offers["search"] = nil
+                            await refresh(cardSave: receipt)
+                        }
                         return
                     }
                     if metPreview != nil || comparison != nil || serviceLinks?.links.readOnly == true { return }
@@ -2119,6 +2245,14 @@ struct ComponentPanel: View {
                 return
             }
             if case ServerError.response(409,_) = error {
+                if confluenceView {
+                    form.clearSubmission()
+                    serviceLinks = nil
+                    message = page?.copy.languages.first == "zh-Hans" ?
+                        "版本、权限或草稿已变化，或预览已过期。本地文字仍在本页。请核对原件后重新预览。" :
+                        "The page, permissions or draft changed, or the review expired. Your local writing is still here. Check the original and review again."
+                    return
+                }
                 let conflict = isRSS ? page?.copy.message("ui.status.conflict") : nil
                 message = conflict ?? L10n.text("Reload before saving.")
                 return
