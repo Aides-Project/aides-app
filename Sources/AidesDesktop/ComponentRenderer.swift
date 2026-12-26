@@ -69,6 +69,8 @@ struct ComponentRenderer: View {
     var metSelection: MetSelection?
     var userEdited: ((ComponentJSON) -> Void)?
     var stripe: StripeNativeControls?
+    var cardAccess: CardDAVAccess?
+    private var cards: CardDAVAccess? { cardAccess ?? (isCardDAV ? .closed : nil) }
     struct Replacement {
         let action: String?
         let row, fields: ComponentJSON
@@ -104,7 +106,11 @@ struct ComponentRenderer: View {
                     columns:node.strings("fields").map { PageColumn($0,in:node,page:page) },
                     query:"",reference:nil)
             }
-            if let editing {
+            if let cards, !cards.canBrowse && !cards.canCreate {
+                Label(L10n.text("Permission denied."), systemImage: "lock")
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
+            if let editing, cards?.canCreate != false {
                 HStack {
                     Button {
                         if templates != nil || isCardDAV { clearReceipt?(); submittedRow = nil }
@@ -150,6 +156,9 @@ struct ComponentRenderer: View {
                         if !Task.isCancelled { metSelection.end() }
                     }
             }
+        }
+        .onChange(of: cards) {
+            if cards?.canCreate == false { editing = nil; submittedRow = nil }
         }
         .onChange(of: binding) { replacement = nil }
         .onChange(of: page.content) { replacement = nil }
@@ -220,6 +229,7 @@ struct ComponentRenderer: View {
 
     private func visible(_ node: ComponentJSON, row: ComponentJSON) -> Bool {
         guard node["visibleWhen"] == nil || state.flag(node.text("visibleWhen")),
+              cards?.shows(node, row: row, result: result) != false,
               github?.shows(node) != false,
               driveActions?.shows(node,page:page,row:row,data:data,fields:state) != false else { return false }
         if node.text("type") == "button", let files = storage?.nextcloud,
@@ -626,7 +636,9 @@ struct ComponentRenderer: View {
     }
 
     private func options(_ node: ComponentJSON) -> [(String,String)] {
-        git?.choices(node,page:page) ?? PageField.options(node,page:page,data:data,documents:allowedDocuments)
+        let options = git?.choices(node,page:page) ?? PageField.options(node,page:page,data:data,documents:allowedDocuments)
+        if let cards, node.fieldID == "mode" { return options.filter { cards.fields.contains($0.0) } }
+        return options
     }
 
     private func buttonLocked(_ action: String, row: ComponentJSON) -> Bool {
