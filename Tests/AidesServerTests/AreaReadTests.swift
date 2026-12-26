@@ -63,6 +63,12 @@ struct AreaReadTests {
         }
     }
 
+    @Test func everySourceHasExactlyOneHostAdapter() {
+        let registered = WorkspaceAdapters.all.flatMap { $0.kinds }
+        #expect(Set(registered) == Set(WorkspaceSourceKind.allCases))
+        #expect(registered.count == WorkspaceSourceKind.allCases.count)
+    }
+
     @Test func rankAfterAuthorizationAndBindPagesToCallerAndResultSet() async throws {
         var f = Fixture()
         let page = try await f.gateway.searchWorkspace(f.input(), caller: f.caller, in: f.state)
@@ -180,7 +186,8 @@ extension AreaReadTests {
     @Test func pairedHTTPRejectsForgedCallersPreservesReferencesOnRestartAndChecksRevocation() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let host = try Host(environment: ["AIDES_DATA_DIR": root.path, "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path])
+        let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
+                                         "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path])
         let service = try await AidesService(host: host)
         let a = try await service.pair(code: host.createInvite(), name: "Synthetic A")
         let b = try await service.pair(code: host.createInvite(), name: "Synthetic B")
@@ -226,7 +233,7 @@ extension AreaReadTests {
             let read = try await post(path, preview, token: b.token)
             #expect(try AppJSON.decoder().decode(ContextEvidence.self, from: #require(read.body.data)).text == note.value)
             #expect(try await post(path + "1", preview, token: b.token).status == .conflict)
-            let reopened = try StateStore(directory: root, defaultState: ServerState())
+            let reopened = try StateStore(directory: host.directory, defaultState: ServerState())
             let restored = await reopened.snapshot()
             try restored.validateWorkspaceSource(source)
             let key = try #require(restored.workspaceSourceKey)
