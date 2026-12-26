@@ -51,7 +51,10 @@ struct SheetsRange {
             throw ComponentAdapterError.denied
         }
         func bound(_ key: String, _ fallback: Int) throws -> Int {
-            guard let n = (range[key] ?? .int(fallback)).intValue, n >= 0 else { throw ComponentAdapterError.denied }
+            // An omitted end denotes an open interval. Keep Int.max out of
+            // the JSON number representation, which rounds it past Int.max.
+            guard let value = range[key] else { return fallback }
+            guard let n = value.intValue, n >= 0 else { throw ComponentAdapterError.denied }
             return n
         }
         let r = try bound("startRowIndex",0), endRow = try bound("endRowIndex",Int.max)
