@@ -53,6 +53,10 @@ extension HostRequest {
         else { throw ComponentAdapterError.denied }
         let secret: HostAccountSecret
         if principal.method == "oauth" {
+            // The generic REST and sync path has no exact MCP resource URL.
+            // Only MCPAuthorization.bearer may release a resource-bound token.
+            let provider = await OAuthCoordinator.current.profile(for:principal,in:store.snapshot())
+            guard provider?.mcp == nil else { throw ComponentAdapterError.denied }
             secret = try await OAuthCoordinator.current.credential(principal,host:host,store:store,check:check)
         } else {
             secret = try HostAccountVault(host:host).read(principal)
