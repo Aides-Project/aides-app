@@ -117,7 +117,24 @@ struct DesktopColorModeTests {
                 #expect(changed["settings-color-mode-light"]?.isAccessibilitySelected?() == true)
                 #expect(changed["settings-color-mode-dark"]?.isAccessibilitySelected?() == false)
                 #expect(preferences.integer(forKey: DesktopTypography.codeKey) == 16)
-                try #require(changed["settings-font-reset"]?.accessibilityPerformPress?() == true)
+                // Deliver directly to this test window. Arrow navigation also moves focus
+                // so a second key press starts from the newly selected button.
+                let right = String(Character(UnicodeScalar(NSRightArrowFunctionKey)!))
+                for destination in ["dark", "system", "light"] {
+                    let event = try #require(NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: [.function], timestamp: 0,
+                        windowNumber: window.windowNumber, context: nil, characters: right,
+                        charactersIgnoringModifiers: right, isARepeat: false, keyCode: 124
+                    ))
+                    window.sendEvent(event)
+                    let moved = try await controls()
+                    let target = try #require(moved["settings-color-mode-" + destination])
+                    #expect(target.isAccessibilitySelected?() == true)
+                    #expect(target.isAccessibilityFocused?() == true)
+                    #expect(preferences.string(forKey: "aides.appearance") == destination)
+                }
+                let updated = try await controls()
+                try #require(updated["settings-font-reset"]?.accessibilityPerformPress?() == true)
                 _ = try await controls()
                 let reopened = try #require(UserDefaults(suiteName: suite))
                 #expect(reopened.string(forKey: "aides.appearance") == "light")

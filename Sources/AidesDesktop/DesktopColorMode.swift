@@ -38,6 +38,7 @@ struct DesktopColorMode: View {
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         let stroke = selected ? palette.text.color : hovered == mode ? palette.focus : palette.edge.color
         return Button {
+            focused = mode
             selection = mode
         } label: {
             ColorModePreview(mode: mode, theme: palette.theme, increased: palette.increased)
@@ -49,7 +50,7 @@ struct DesktopColorMode: View {
                 .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .focusable(true, interactions: .activate)
+        .focusable(true)
         .focused($focused, equals: mode)
         .onHover { inside in
             if inside { hovered = mode }
