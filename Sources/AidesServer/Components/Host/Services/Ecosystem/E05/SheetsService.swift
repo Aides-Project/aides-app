@@ -40,11 +40,11 @@ enum EcoE05: ServiceAdapter {
                 try await command.rest(session)
             }
         }
-        guard let file = r.selector, GoogleOfficeFile.valid(file),
+        guard let generation = r.binding.generation, let file = r.selector, GoogleOfficeFile.valid(file),
               r.settings["resources"] == .array([.string(file)]) else { throw ComponentAdapterError.denied }
         if route.operation == "export" { return try await session.workspaceExport(id:file) }
         let scope = CJ.array([.string(route.profile),.id(account.id),.id(account.generation),
-                              .id(r.binding.id),.id(r.binding.generation),.int(r.binding.version)])
+                              .id(r.binding.id),.id(generation),.int(r.binding.version)])
         let api = SheetsAPI(file:file,authority:scope,input:r.input,operation:route.operation,metadata:{ editing in
             if agent { return .null } // No REST authority. The MCP service enforces editor rights at write.
             return .string(try await session.workspaceFile(id:file,editing:editing))
