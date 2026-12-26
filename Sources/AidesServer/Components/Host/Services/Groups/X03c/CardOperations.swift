@@ -38,6 +38,12 @@ struct CardOperations: Sendable {
         }
     }
 
+    private func requireDisplay(_ values:String...) throws {
+        guard values.allSatisfy({ CardLookupSafety.mayDisplay($0,scopes:scopes) }) else {
+            throw ComponentAdapterError.denied
+        }
+    }
+
     private func matches(_ query:String) async throws -> [CardMatch] {
         try CardDocument.check(query,max:128)
         guard !query.trimmingCharacters(in:.whitespaces).isEmpty, query.utf8.count <= 256 else {
@@ -53,12 +59,16 @@ struct CardOperations: Sendable {
         guard rows.allSatisfy({ row in
             row.name.range(of:query,options:options) != nil || row.organization.range(of:query,options:options) != nil
         }) else { throw ComponentAdapterError.invalid }
+        // Do not omit hidden matches: that would change pagination and could
+        // turn a duplicate into a seemingly safe create. Recheck on approval.
+        for row in rows { try requireDisplay(row.name,row.organization) }
         return rows.sorted { $0.leaf < $1.leaf }
     }
 
     private func search(_ input:CJ,agent:Bool) async throws -> CJ {
         guard let query = input["query"]?.stringValue, let offset = input["offset"]?.intValue,
               (0...248).contains(offset), offset % 8 == 0 else { throw ComponentAdapterError.invalid }
+        try requireDisplay(query)
         if agent && !CardLookupSafety.allows(query) { throw ComponentAdapterError.denied }
         if !agent && query.isEmpty { return .object(["items":.array([]),"next":.int(-1)]) }
         let access = try await book.access()
@@ -89,6 +99,7 @@ struct CardOperations: Sendable {
               let phone = input["phone"]?.stringValue, let email = input["email"]?.stringValue else {
             throw ComponentAdapterError.invalid
         }
+        try requireDisplay(name,org)
         if !phone.isEmpty { try requireField("phone") }
         if !email.isEmpty { try requireField("email") }
         let approval = create ? try refs.resolve("draft",token:input.field("review")) : nil
@@ -130,16 +141,19 @@ struct CardOperations: Sendable {
         let fresh = response.headers["etag"] ?? ""
         guard try TaskBasis.fingerprint([token.name,card.name,card.organization,fresh]) == token.checksum
         else { throw ComponentAdapterError.conflict }
+        try requireDisplay(card.name,card.organization)
         let writable = access.update && scopes.contains("card.update") && card.editable && token.revision != nil && DAVRow.strong(fresh)
         if op != "update" {
             let values = try card.details(field).enumerated().map { i, row -> CJ in
-                .object(["index":.int(i+1),"label":.string(row.label),"value":.string(row.value)])
+                try requireDisplay(row.label,row.value)
+                return .object(["index":.int(i+1),"label":.string(row.label),"value":.string(row.value)])
             }
             return .object(["items":.array(values),"writable":.bool(writable)])
         }
         guard writable, let original = token.revision, let selected = input["selectedName"]?.stringValue, card.name.utf8.elementsEqual(selected.utf8),
               let index = input["index"]?.intValue, let previous = input["previous"]?.stringValue,
               let value = input["value"]?.stringValue else { throw ComponentAdapterError.denied }
+        if field == "name" || field == "organization" { try requireDisplay(value) }
         // The approved reference checksum verified the exact original strong
         // tag above. The conditional PUT also covers edits after this GET.
         let draft = SyncDraft(id:token.name,baseVersion:original,content:input)
