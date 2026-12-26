@@ -2,6 +2,7 @@ import AidesCore
 @testable import AidesExecution
 import Foundation
 import Testing
+import Vapor
 @testable import AidesServer
 
 struct ChatCardActionTests {
@@ -48,7 +49,7 @@ struct ChatCardActionTests {
 
     #if DEBUG
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TASKS_ZIP"] != nil),
-          arguments: ["confirm", "deny", "rename", "complete", "disable", "revoke", "peer"])
+          arguments: ["confirm", "deny", "rename", "complete", "disable", "revoke", "peer", "wire"])
     func installedTaskRow(_ scenario: String) async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_TASKS_ZIP"])
         let package = try ComponentArchive.unpack(Data(contentsOf: URL(fileURLWithPath: path)))
@@ -111,6 +112,13 @@ struct ChatCardActionTests {
         let id = try #require(block.componentChatID)
         let card = try state.chatCard(task: task, id: id, device: f.peer)
         #expect(card.rows.count == 2 && card.action == "edit" && card.page == page)
+        if scenario == "wire" {
+            try await exerciseEndpoint(service: service, task: task, card: id)
+            let current = await latest()
+            #expect(current.components.datasets[dataset]?.records["tasks"] ==
+                    [Self.row("A"), Self.row("B", status: "done", version: 2)])
+            return
+        }
         let key = UUID()
         func call(_ phase: String, _ digest: CJ? = nil, index: Int = 1, number: UUID? = nil,
                   device: UUID? = nil) async throws -> CJ {
@@ -185,6 +193,58 @@ struct ChatCardActionTests {
             #expect(final.components.receipts[key]?["resultDigest"] != nil)
             #expect(throws: (any Error).self) { try final.chatCard(task: task, id: id, device: f.peer) }
         }
+    }
+
+    /// Use the actual paired HTTP responder and negotiated display header.
+    /// Run with two devices racing for review of one row.
+    private func exerciseEndpoint(service: AidesService, task: UUID, card: UUID) async throws {
+        let left = try await service.pair(code: service.host.createInvite(), name: "Left")
+        let right = try await service.pair(code: service.host.createInvite(), name: "Right")
+        let app = try await Application.make(.testing)
+        do {
+            configureRoutes(app, service: service)
+            @Sendable func send(_ raw: String, token: String, negotiated: Bool = true) async throws -> Response {
+                var headers = HTTPHeaders()
+                headers.bearerAuthorization = .init(token: token)
+                if negotiated { headers.add(name: ChatPresentationProtocol.header, value: ChatPresentationProtocol.version) }
+                let path = "/api/v1/chat/" + task.uuidString + "/cards/" + card.uuidString + "/action"
+                let request = Request(application: app, method: .POST, url: URI(string: path), headers: headers,
+                                      collectedBody: ByteBuffer(string: raw), on: app.eventLoopGroup.next())
+                return try await app.responder.current.respond(to: request).get()
+            }
+            let a = UUID().uuidString, b = UUID().uuidString
+            let review = #"{"phase":"review","index":1,"requestID":"\#(a)"}"#
+            let duplicate = #"{"index":0,"phase":"review","index":1,"requestID":"\#(a)"}"#
+            let forged = #"{"id":"B","phase":"review","index":1,"requestID":"\#(a)"}"#
+            #expect(try await send(review, token: left.token, negotiated: false).status == .badRequest)
+            #expect(try await send(duplicate, token: left.token).status == .badRequest)
+            #expect(try await send(forged, token: left.token).status == .conflict)
+            #expect(try await send(review, token: "not-a-session").status == .unauthorized)
+            async let first = send(review, token: left.token)
+            async let second = send(review.replacingOccurrences(of: a, with: b), token: right.token)
+            let responses = try await [first, second]
+            let winner = try #require(responses.firstIndex { $0.status == .ok })
+            #expect(responses[1 - winner].status == .conflict)
+            #expect(responses[winner].headers.first(name: .cacheControl) == "no-store")
+            let key = winner == 0 ? a : b
+            let token = winner == 0 ? left.token : right.token
+            let other = winner == 0 ? right.token : left.token
+            let details = try JSONDecoder().decode(CJ.self, from: #require(responses[winner].body.data))
+            let digest = try details.field("reviewDigest")
+            let confirm = #"{"phase":"confirm","index":1,"requestID":"\#(key)","reviewDigest":"\#(digest)"}"#
+            #expect(try await send(confirm, token: other).status == .conflict)
+            let answer = try await send(confirm, token: token)
+            #expect(answer.status == .ok)
+            let result = try JSONDecoder().decode(CJ.self, from: #require(answer.body.data))
+            #expect(result["status"] == .string("ok"))
+            let query = #"{"phase":"receipt","index":1,"requestID":"\#(key)"}"#
+            let receipt = try await send(query, token: token)
+            #expect(try JSONDecoder().decode(CJ.self, from: #require(receipt.body.data)) == result)
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+        try await app.asyncShutdown()
     }
     #endif
 }
