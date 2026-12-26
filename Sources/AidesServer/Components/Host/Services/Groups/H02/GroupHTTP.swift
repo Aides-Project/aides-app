@@ -8,9 +8,9 @@ enum GroupHTTP {
     static let discordAgent = "DiscordBot (https://github.com/Aides-Project, 0.8.3)"
 
     static func shop(_ endpoint: ServiceEndpoint) -> Bool {
-        endpoint.scheme == "https" && !endpoint.privateNetwork &&
-            endpoint.authority.wholeMatch(of: /[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.myshopify\.com/) != nil &&
-            (try? endpoint.url().path).map { ["", "/"].contains($0) } == true
+        // Match the exact OAuth and ReviewedRelay origin before injecting credentials.
+        guard !endpoint.privateNetwork, let origin = try? endpoint.url().absoluteString else { return false }
+        return origin.wholeMatch(of: #/https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com/#) != nil
     }
 
     static func trello(_ secret: String) throws -> (key: String, token: String, authorization: String) {
