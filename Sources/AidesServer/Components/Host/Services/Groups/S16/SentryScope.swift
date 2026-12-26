@@ -19,6 +19,7 @@ struct SentryScope: Sendable {
     }
 
     let operation: String
+    let resource: String
     let org: String
     let project: String
     let environment: String
@@ -67,6 +68,7 @@ struct SentryScope: Sendable {
                   parts[8].wholeMatch(of: /[a-f0-9]{40}/) != nil else { throw ComponentAdapterError.denied }
         }
         self.operation = operation
+        resource = selector
         org = subject
         project = parts[1]
         environment = parts[2]
