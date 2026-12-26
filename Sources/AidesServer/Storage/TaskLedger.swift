@@ -262,6 +262,15 @@ extension ServerState: WorkspaceLedger {
                             sequence: (previous?.sequence ?? 0) + 1, status: task.status, phase: phase,
                             verified: final?.verified ?? previous?.verified ?? 0, missing: final?.missing ?? previous?.missing ?? 0,
                             reason: reason, date: task.updatedAt)
+        // Interrupting a parent also ends every outstanding worker. A retry
+        // has a new attempt and must not inherit the previous workers.
+        if task.status.isTerminal || task.status == .waiting, let workers = previous?.workers {
+            progress.workers = workers.map { worker in
+                var snapshot = worker
+                snapshot.finish(.cancelled, at: task.updatedAt)
+                return snapshot
+            }
+        }
         if task.operationSeal != nil {
             if let change = context.operationChange, change.revision == app.revision, change.run == task.id {
                 progress.operation = change.action

@@ -83,6 +83,9 @@ public struct TurnSelection: Codable, Sendable {
     public var approveRecord: Bool?
     public var canvasSummary: CanvasSummarySelection?
     public var canvasRevision: CanvasRevisionSelection?
+    /// Ordered document IDs also bind the one-turn delegation to the exact
+    /// selection. Changing either reference requires a new explicit choice.
+    public var analysisDocuments: [UUID]?
     public var documents: [UUID] = []
     public var approved: [UUID] = []
     public var lookup = false
@@ -95,8 +98,19 @@ public struct TurnSelection: Codable, Sendable {
 }
 
 extension TurnSelection {
+    public func permitsAnalysis(local: Bool) -> Bool {
+        documents.count == 2 && Set(documents).count == 2 && approved.count == 2 &&
+            Set(approved) == Set(documents) && (local || lookup) &&
+            canvasRevision == nil && canvasSummary == nil && reference == nil &&
+            skill == nil && record == nil && approveRecord != true
+    }
+
+    public func acceptsAnalysis(local: Bool) -> Bool {
+        analysisDocuments == nil || (analysisDocuments == documents && permitsAnalysis(local: local))
+    }
+
     public var scopedCanvasSummary: CanvasSummarySelection? {
-        guard canvasRevision == nil, let choice = canvasSummary, choice.version >= 0,
+        guard analysisDocuments == nil, canvasRevision == nil, let choice = canvasSummary, choice.version >= 0,
               documents == [choice.documentID], approved == [choice.documentID],
               !lookup, reference == nil, skill == nil, record == nil, approveRecord != true else { return nil }
         return choice
@@ -161,7 +175,10 @@ public struct ContextOptions: Codable, Sendable {
     public let revision: Int
     public let items: [TurnOption]
     public let unavailableAccounts: [AccountAccessIssue]?
-    public init(revision: Int, items: [TurnOption], unavailableAccounts: [AccountAccessIssue]? = nil) {
+    public let supportsDocumentAnalysis: Bool?
+    public init(revision: Int, items: [TurnOption], unavailableAccounts: [AccountAccessIssue]? = nil,
+                supportsDocumentAnalysis: Bool? = nil) {
+        self.supportsDocumentAnalysis = supportsDocumentAnalysis
         self.unavailableAccounts = unavailableAccounts
         self.revision = revision
         self.items = items

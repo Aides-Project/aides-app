@@ -15,7 +15,7 @@ public struct CanvasRevisionSelection: Codable, Equatable, Sendable {
 
 extension TurnSelection {
     package var scopedCanvasRevision: CanvasRevisionSelection? {
-        guard let choice = canvasRevision, choice.source.purpose == .edit, choice.source.reference.revision > 0,
+        guard analysisDocuments == nil, let choice = canvasRevision, choice.source.purpose == .edit, choice.source.reference.revision > 0,
               choice.parameters.count <= CanvasLimits.controlCount, canvasSummary == nil,
               !lookup, documents.isEmpty, approved.isEmpty, approvePreference != true,
               skill == nil, reference == nil, record == nil, approveRecord != true else { return nil }

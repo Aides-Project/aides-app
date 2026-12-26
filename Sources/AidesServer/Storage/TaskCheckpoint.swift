@@ -53,7 +53,7 @@ extension StateStore where State == ServerState {
     func recordProgress(_ claim: ClaimedReply, stepID: UUID, expectedStep: Int, phase: TaskPhase,
                         verified: Int = 0, missing: Int = 0, reason: ProgressReason? = nil,
                         checkpoint: TaskCheckpoint? = nil, now: Date = .now,
-                        operation: OperationEntry? = nil,
+                        operation: OperationEntry? = nil, workers: [AnalysisWorkerProgress]? = nil,
                         check: @Sendable (ServerState) throws -> Void = { _ in }) throws -> TaskProgress {
         try auxiliary { state, tx in
             try Task.checkCancellation()
@@ -108,6 +108,13 @@ extension StateStore where State == ServerState {
                 originMessageID: claim.origin, attemptID: claim.owner.attemptID, sequence: previous.display.sequence + 1,
                 status: .running, phase: phase, stepID: stepID, verified: verified, missing: missing, reason: reason, date: now)
             event.operation = operation?.operation.action
+            if let workers {
+                guard pin.selection?.analysisDocuments != nil, operation == nil, checkpoint == nil,
+                      workers.map(\.ordinal) == [1, 2], workers[0].id != workers[1].id,
+                      previous.display.workers.map({ $0.map(\.id) == workers.map(\.id) }) ?? (expectedStep == 0)
+                else { throw ObsoleteAttempt() }
+                event.workers = workers
+            }
             try ledger.append(event, to: &entry, step: step, checkpointStep: checkpoint?.step ?? previous.checkpointStep)
             try ledger.commit(entry, after: head)
             return event

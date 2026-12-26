@@ -221,6 +221,7 @@ extension ServerState {
     func validateSelection(_ selection: TurnSelection, chat: Chat, model: ModelProfile) throws {
         let connection = app.cloudConnection(for: model)
         guard selection.revision == contextRevision, selection.documents.count <= 8,
+              selection.acceptsAnalysis(local: model.kind.isLocal),
               selection.canvasSummary == nil || hasCanvasSelection(selection, chat: chat, model: model),
               selection.approved.count <= 64, selection.modelID == model.id,
               selection.connectionID == connection?.id, selection.credentialRevision == connection?.credentialRevision
@@ -324,7 +325,8 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         let catalog = try gateway.options(draft, device: device, in: state)
         let issues = state.unavailableAccountTools(in: catalog.scope)
         return try json(ContextOptions(revision: catalog.scope.revision, items: catalog.options(),
-                                       unavailableAccounts: issues.isEmpty ? nil : issues))
+                                       unavailableAccounts: issues.isEmpty ? nil : issues,
+                                       supportsDocumentAnalysis: true))
     }
     api.post("context", "preview", ":id", ":revision") { request in
         let device = try await service.authenticatedDevice(request)
