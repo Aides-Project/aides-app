@@ -35,7 +35,7 @@ struct ProjectEditDiskTests {
         #expect(record.plan.items.map(\.status) == [.verified, .verified, .verified, .verified, .denied])
         for i in [1, 3] {
             let recovery = try #require(record.results[ids[i]]?.recovery)
-            #expect(try recovery.chunk(0..<recovery.size) == before)
+            #expect(try recovery.chunk(0..<recovery.size, recovery: true) == before)
             #expect(recovery.identity != record.root.identity)
             #expect(recovery.name == ids[i].uuidString + ".txt")
         }

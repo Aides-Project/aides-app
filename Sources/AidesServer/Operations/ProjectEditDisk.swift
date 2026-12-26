@@ -12,7 +12,7 @@ extension OperationGateway {
             let recovery = try editRecoveryRoot(record)
             guard recovery.identity != record.root.identity else { throw ComponentAdapterError.denied }
             return try record.root.withParent { project in
-                try recovery.withParent { storage in
+                try recovery.withParent(recovery: true) { storage in
                     let disk = ProjectEditDisk(permit: permit, recovery: recovery, project: project, storage: storage)
                     return try disk.apply(in: state)
                 }
@@ -72,7 +72,7 @@ private struct ProjectEditDisk {
             }
         }
         return try FileSaveDisk.commitLock.withLock {
-            try recovery.withParent { _ in }
+            try recovery.withParent(recovery: true) { _ in }
             if item.kind == .delete { try FileSaveDisk.vacant(slot, in: storage) }
             // Includes the case-folded vacancy check for moves and creates.
             try permit.validate(in: state)
@@ -98,7 +98,7 @@ private struct ProjectEditDisk {
             do {
                 guard fsync(from) == 0, from == to || fsync(to) == 0 else { throw ComponentAdapterError.unknown }
                 try root.withParent { _ in }
-                try recovery.withParent { _ in }
+                try recovery.withParent(recovery: true) { _ in }
                 if !swap {
                     var missing = stat()
                     guard fstatat(from, old, &missing, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else {
@@ -138,7 +138,7 @@ private struct ProjectEditDisk {
     private func check(_ pin: ComponentFilePin, _ dir: ComponentFilePin, _ fd: Int32,
                        _ name: String, _ data: Data?) throws -> String {
         guard let data, pin.name == name, pin.root.path == dir.root.path, pin.identity == dir.identity,
-              pin.size == data.count, try pin.chunk(0..<pin.size) == data else {
+              pin.size == data.count, try pin.chunk(0..<pin.size, recovery: dir.identity == recovery.identity) == data else {
             throw ComponentAdapterError.conflict
         }
         return try FileSaveDisk.stamp(FileSaveDisk.pinnedInfo(fd, pin))
