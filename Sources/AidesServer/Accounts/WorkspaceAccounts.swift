@@ -35,6 +35,7 @@ struct WorkspaceConnection: Codable, Equatable, Sendable {
 extension ServerState: WorkspaceCommit {
     mutating func prepareWorkspaceCommit() {
         reconcileAccounts()
+        pruneUnownedArtifacts()
     }
 
     /// Every registration path (including pre-Accounts clients) is reconciled

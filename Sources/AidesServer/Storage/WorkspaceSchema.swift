@@ -81,9 +81,20 @@ extension ServerState: WorkspaceMigration {
         let old: Data
         if let version = try AppJSON.decoder().decode(Header.self, from: payload).schemaVersion {
             if version == Self.currentSchema { return nil }
-            guard version == 2 || version == 3 else { throw StorageError("Unsupported Aides workspace version.") }
+            guard (2...4).contains(version) else { throw StorageError("Unsupported Aides workspace version.") }
             old = payload
         } else { old = try V1Upgrade(payload, rows: rows).encoded() }
+        // No pre-v5 writer had the authority to create a presentation or
+        // artifact. Preserve old text verbatim, including fenced examples.
+        guard !rows.keys.contains(where: { $0.hasPrefix("artifact:") || $0.hasPrefix("cards:") }) else {
+            throw StorageError("Unexpected presentation data in a legacy workspace.")
+        }
+        if try AppJSON.decoder().decode(Header.self, from: old).schemaVersion == 4 {
+            var state = try AppJSON.decoder().decode(Self.self, from: old)
+            state.schemaVersion = currentSchema
+            state.discardLegacyPresentations()
+            return try AppJSON.encoder().encode(state)
+        }
         guard var root = try JSONSerialization.jsonObject(with:old) as? [String:Any],
               root["accounts"] == nil, root["accountRetirements"] == nil else {
             throw StorageError("Invalid legacy workspace.")
@@ -96,11 +107,19 @@ extension ServerState: WorkspaceMigration {
         root["accounts"] = try JSONSerialization.jsonObject(with:AppJSON.encoder().encode(WorkspaceAccounts()))
         var result = try AppJSON.decoder().decode(ServerState.self,from:JSONSerialization.data(withJSONObject:root))
         if prototype { try result.quarantinePrototype() }
-        // Old hosts reject version 4. They cannot discard pause or revocation
-        // state by opening this database and writing an earlier schema.
+        result.discardLegacyPresentations()
+        // Older hosts reject the new version before writing any rows.
         result.indexLegacyMailScopes()
         try result.migrateAccounts()
         return try AppJSON.encoder().encode(result)
+    }
+
+    private mutating func discardLegacyPresentations() {
+        for i in app.chats.indices {
+            for j in app.chats[i].messages.indices where app.chats[i].messages[j].presentation != nil {
+                app.chats[i].messages[j].presentation = nil
+            }
+        }
     }
 
     func validateRuns() throws {

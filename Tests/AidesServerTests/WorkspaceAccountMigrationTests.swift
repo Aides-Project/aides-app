@@ -56,7 +56,7 @@ struct WorkspaceAccountMigrationTests {
         #expect(backup == [original])
         #expect(migrated.accounts.identities.count == 2 && migrated.accounts.links.count == 2)
         #expect(migrated.accounts.identities.values.allSatisfy { $0.proof == nil && $0.name == "Shared" })
-        #expect(migrated.schemaVersion == 4 && migrated.contextRevision == 5 && migrated.app.metrics.requests == 5)
+        #expect(migrated.schemaVersion == ServerState.currentSchema && migrated.contextRevision == 5 && migrated.app.metrics.requests == 5)
         let binding = try #require(migrated.bindings?.first)
         let settings = try #require(migrated.components.settings[binding.id])
         let id = try settings.identifier("connection")

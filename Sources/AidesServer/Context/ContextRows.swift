@@ -21,6 +21,9 @@ extension KeyedEncodingContainer {
 
 struct ContextRows: Sendable {
     // Ephemeral coverage markers. These are never encoded as context rows.
+    var pendingChatCards = [UUID:[ChatCardRecord]]()
+    var chatCards = [UUID:[ChatCardRecord]]()
+    var artifacts = [UUID: ArtifactRecord]()
     var mail = [UUID:MailTurn]()
     var modelApprovals = [UUID:ModelTaskApproval]()
     var pageResults = [UUID:PageDecisionResult]()
@@ -46,7 +49,7 @@ struct ContextRows: Sendable {
     var summaries: [UUID: TurnSummary] = [:]
     var notes: [UUID: ContextNote] = [:]
     var forgotten: [UUID: Bool] = [:]
-    var isEmpty: Bool { calls.isEmpty && notes.isEmpty && forgotten.isEmpty && summaries.isEmpty && requests.isEmpty && traces.isEmpty }
+    var isEmpty: Bool { artifacts.isEmpty && chatCards.isEmpty && calls.isEmpty && notes.isEmpty && forgotten.isEmpty && summaries.isEmpty && requests.isEmpty && traces.isEmpty }
 }
 
 extension ServerState: WorkspaceRows {
@@ -80,6 +83,8 @@ extension ServerState: WorkspaceRows {
             result["dataset:" + id.uuidString] = try set.recordRow
         }
         if let workspaceID { result["catalog:" + workspaceID.uuidString] = try $installed.split()?.bytes }
+        try put("artifact", artifacts)
+        try put("cards", context.chatCards.mapValues { $0.filter { $0.expires == nil } }.filter { !$0.value.isEmpty })
         try put("request", context.requests)
         try put("call", context.calls)
         try put("note", context.notes)
@@ -95,6 +100,17 @@ extension ServerState: WorkspaceRows {
             let parts = key.split(separator: ":")
             guard parts.count == 2, let id = UUID(uuidString: String(parts[1])) else { throw StorageError("Invalid context row") }
             switch parts[0] {
+            case "cards":
+                context.chatCards[id] = (try? decoder.decode([ChatCardRecord].self, from: data))?.filter {
+                    $0.expires == nil && $0.task == id
+                }
+            case "artifact":
+                let record = try decoder.decode(ArtifactRecord.self, from: data)
+                guard record.workspaceID == workspaceID, record.blobID == id,
+                      key == "artifact:" + id.uuidString, artifacts[id] == nil else {
+                    throw StorageError("Mismatched artifact row.")
+                }
+                artifacts[id] = record
             case "catalog":
                 guard id == workspaceID, installed == nil, let digest = externalCatalog, digest == LocalImport.digest(data) else {
                     throw StorageError("Mismatched component catalog.")

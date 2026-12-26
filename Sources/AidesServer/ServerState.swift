@@ -9,7 +9,7 @@ struct PendingChatAttachments: Codable, Sendable {
 }
 
 struct ServerState: Codable, Sendable {
-    static let currentSchema = 4
+    static let currentSchema = 5
     var schemaVersion = Self.currentSchema
     var accounts = WorkspaceAccounts()
     var accountRetirements: [UUID:CJ]?
@@ -42,6 +42,13 @@ struct ServerState: Codable, Sendable {
     var disabledMemory: Set<ContextScope>?
     var contextRevision: Int?
     @PrivateRows var context = ContextRows()
+    // Kept in the transaction's private rows. Neither blob identifiers nor
+    // storage metadata belong in AppState, the model trace or the sync log.
+    var artifacts: [UUID: ArtifactRecord] {
+        get { context.artifacts }
+        _modify { yield &context.artifacts }
+        set { context.artifacts = newValue }
+    }
     var tokenOwners: [String: UUID] = [:]
     // Legacy replies have no context request. Never synthesize grants for them.
     var legacyAttempts: [UUID: UUID]?
@@ -147,6 +154,7 @@ struct ServerState: Codable, Sendable {
         runs[index].status = status
         if status.isTerminal {
             let task = runs[index].id
+            context.pendingChatCards[task] = nil
             finishAgentReceipts(task)
             if status != .completed { context.mail[task] = nil }
             context.mail[task]?.pending.removeAll()
@@ -160,6 +168,7 @@ struct ServerState: Codable, Sendable {
     }
 
     mutating func revise() {
+        pruneChatCards()
         if !context.mail.isEmpty { pruneMail() }
         if !context.modelApprovals.isEmpty { pruneModelReviews() }
         if !context.appleReviews.isEmpty { pruneAppleReviews() }
