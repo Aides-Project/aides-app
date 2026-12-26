@@ -130,3 +130,41 @@ extension EcoE01bTests {
         #expect(await peer.steps.isEmpty)
     }
 }
+
+extension EcoE01bTests {
+    @Test func pairedWritesExcludeSameCalendarAndThrottleOnlyOneSubject() async throws {
+        let gate = OutlookCalendarGate()
+        let result = try await gate.edit("tenant:alice",calendar:"A") {
+            await #expect(throws:ComponentAdapterError.conflict) {
+                try await gate.edit("tenant:alice",calendar:"A") { .null }
+            }
+            return try await gate.edit("tenant:bob",calendar:"A") { .string("separate") }
+        }
+        #expect(result == .string("separate"))
+        let now = Date.now
+        await gate.throttle("tenant:alice",seconds:60,now:now)
+        await gate.throttle("tenant:alice",seconds:1,now:now)
+        await #expect(throws:ComponentAdapterError.unavailable) {
+            try await gate.check("tenant:alice",now:now.addingTimeInterval(10))
+        }
+        try await gate.check("tenant:bob",now:now)
+        try await gate.check("tenant:alice",now:now.addingTimeInterval(61))
+        _ = try await gate.edit("tenant:alice",calendar:"A") { .null }
+    }
+
+    @Test func transportAndAuthorizationErrorsDoNotTriggerNewWrites() async throws {
+        for status in [401,403,429,500,503] {
+            let peer = OutlookCalendarPeer([.init("GET","me/calendars/cal1",.null,status)])
+            await #expect(throws:(any Error).self) {
+                try await peer.api().change("cancel",Self.draft(),invocation:UUID())
+            }
+            #expect(await peer.sent.isEmpty)
+            #expect(await peer.steps.isEmpty)
+        }
+        let input = try Self.draft()
+        for failure in [ServiceTransportError.timeout,.connection] {
+            let api = OutlookCalendarGraph(resource:"cal1",binding:"A",subject:"user1",write:true) { _,_,_,_ in throw failure }
+            await #expect(throws:failure) { try await api.change("move",input,invocation:UUID()) }
+        }
+    }
+}
