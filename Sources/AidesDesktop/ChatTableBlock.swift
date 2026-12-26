@@ -210,10 +210,10 @@ struct ChatDataTable: View {
             }
             Button(label("Copy visible data", "复制当前结果")) { copy(filtered) }
                 .disabled(rows.isEmpty)
-            Button(label("Export current result as CSV…", "将当前结果导出为 CSV…")) { export(filtered) }
+            Button(label("Export current result as CSV…", "将当前结果导出为 CSV…")) { export(filtered, scope: L10n.text("Rows in the current result")) }
                 .disabled(rows.isEmpty)
             Button(label("Export all loaded rows as CSV…", "将已载入的全部行导出为 CSV…")) {
-                export(Array(table.rows.indices))
+                export(Array(table.rows.indices), scope: L10n.text("All loaded rows"))
             }.disabled(table.rows.isEmpty)
         } label: {
             Label(label("Table actions", "表格操作"), systemImage: "ellipsis.circle")
@@ -231,7 +231,7 @@ struct ChatDataTable: View {
             Button(label("Copy selected rows", "复制所选行")) { copy(indices) }
             Button(label("Attach selected rows to draft", "将所选行引用到草稿")) { cite(indices) }
                 .disabled(selection?.ask == nil)
-            Button(label("Export selected rows as CSV…", "将所选行导出为 CSV…")) { export(indices) }
+            Button(label("Export selected rows as CSV…", "将所选行导出为 CSV…")) { export(indices, scope: L10n.text("Selected rows only")) }
         }.disabled(busy || indices.isEmpty)
     }
 
@@ -333,16 +333,22 @@ struct ChatDataTable: View {
         }
     }
 
-    private func export(_ indices: [Int]) {
-        guard panel == nil else { return }
-        let picker = NSSavePanel()
-        picker.allowedContentTypes = [.commaSeparatedText]
-        picker.nameFieldStringValue = "Table.csv"
+    private func export(_ indices: [Int], scope: String) {
+        guard !busy, !indices.isEmpty, indices.allSatisfy(table.rows.indices.contains),
+              context.isCurrent, let parent = NSApp.keyWindow, parent.isVisible, parent.attachedSheet == nil else { return }
+        let choice = ReadingExport(basename: "Table", suffix: "csv",
+                                   scope: L10n.text("CSV · \(scope) · \(indices.count) of \(table.totalRows) rows"))
+        let picker = choice.panel()
         panel = picker
-        picker.begin { response in
+        picker.beginSheetModal(for: parent) { response in
             guard panel === picker else { return }
             panel = nil
             guard response == .OK, let destination = picker.url else { return }
+            guard parent.isVisible, choice.accepts(destination) else {
+                failure = label("Could not save the CSV. Choose a new filename and try again.",
+                                "无法保存 CSV，请换一个文件名后重试。")
+                return
+            }
             perform(.export, indices: indices) { text in
                 let bytes = Data(text.utf8)
                 do { try PlotExport.write(bytes, to: destination) }

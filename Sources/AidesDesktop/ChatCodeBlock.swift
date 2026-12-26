@@ -3,6 +3,28 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension ChatCodeSyntax {
+    // Only mapped extensions. Do not use the untrusted fence language as a filename.
+    var exportChoice: ReadingExport {
+        let ext = switch self {
+        case .swift: "swift"
+        case .python: "py"
+        case .js: "js"
+        case .ts: "ts"
+        case .shell: "sh"
+        case .sql: "sql"
+        case .json: "json"
+        case .html: "html"
+        case .css: "css"
+        case .yaml: "yaml"
+        case .diff: "diff"
+        case .mermaid: "mmd"
+        case .plain: "txt"
+        }
+        return ReadingExport(basename:"Code", suffix:ext, scope:L10n.text("Code example · UTF-8 · .\(ext)"))
+    }
+}
+
 struct ChatCodeSnippet {
     let source: String
     let syntax: ChatCodeSyntax
@@ -153,19 +175,17 @@ struct ChatCodeView: View {
     }
 
     private func save() {
-        guard !streaming, panel == nil, canExport() else { return }
-        let picker = NSSavePanel()
-        // Always start with an inert name. The language string is untrusted.
-        picker.nameFieldStringValue = "Code.txt"
-        picker.allowedContentTypes = [.plainText]
-        picker.allowsOtherFileTypes = true
+        guard !streaming, panel == nil, canExport(), let parent = NSApp.keyWindow,
+              parent.isVisible, parent.attachedSheet == nil else { return }
+        let choice = syntax.exportChoice
+        let picker = choice.panel()
         failed = false
         panel = picker
-        picker.begin { response in
+        picker.beginSheetModal(for: parent) { response in
             guard panel === picker else { return }
             panel = nil
             guard response == .OK, let destination = picker.url else { return }
-            guard canExport() else { failed = true; return }
+            guard parent.isVisible, canExport(), choice.accepts(destination) else { failed = true; return }
             do { try ChatCodeSnippet.save(source, to: destination) }
             catch { failed = true }
         }

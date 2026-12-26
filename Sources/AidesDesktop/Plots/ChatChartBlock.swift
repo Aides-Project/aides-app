@@ -141,17 +141,21 @@ private struct ChatChartPanel: View {
     }
 
     private func export(png: Bool, hidden: Set<Int>) {
-        guard pending == nil, panel == nil, context.isCurrent else { return }
+        guard pending == nil, panel == nil, context.isCurrent, let parent = NSApp.keyWindow,
+              parent.isVisible, parent.attachedSheet == nil else { return }
         failed = false
-        let picker = NSSavePanel()
-        picker.allowedContentTypes = png ? [.png] : [.commaSeparatedText]
         let filename = hidden.isEmpty ? "Chart" : "Chart-filtered"
-        picker.nameFieldStringValue = filename + (png ? ".png" : ".csv")
+        let count = data.indices(hiding: hidden).count
+        let series = hidden.isEmpty ? L10n.text("Chart · all data") : L10n.text("Chart · visible series")
+        let scope = png ? L10n.text("Full range · PNG · \(count) points") : L10n.text("Source rows · CSV · \(count) points")
+        let choice = ReadingExport(basename: filename, suffix: png ? "png" : "csv", scope: series + "\n" + scope)
+        let picker = choice.panel()
         panel = picker
-        picker.begin { response in
+        picker.beginSheetModal(for: parent) { response in
             guard panel === picker else { return }
             panel = nil
             guard response == .OK, let destination = picker.url else { return }
+            guard parent.isVisible, choice.accepts(destination), context.isCurrent else { failed = true; return }
             pending = Task {
                 defer { if !Task.isCancelled { pending = nil } }
                 do {

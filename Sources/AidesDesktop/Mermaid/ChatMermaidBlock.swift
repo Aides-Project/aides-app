@@ -196,17 +196,17 @@ struct ChatMermaidView: View {
     }
 
     private func export(_ layout: MermaidLayout) {
-        guard panel == nil, canExport() else { failed = true; return }
-        let picker = NSSavePanel()
-        picker.allowedContentTypes = [.png]
-        picker.nameFieldStringValue = "Diagram.png"
+        guard panel == nil, canExport(), let parent = NSApp.keyWindow,
+              parent.isVisible, parent.attachedSheet == nil else { failed = true; return }
+        let choice = ReadingExport(basename: "Diagram", suffix: "png", scope: L10n.text("Complete diagram · PNG"))
+        let picker = choice.panel()
         panel = picker
         failed = false
-        picker.begin { response in
+        picker.beginSheetModal(for: parent) { response in
             guard panel === picker else { return }
             panel = nil
             guard response == .OK, let url = picker.url else { return }
-            guard canExport(), let png = MermaidGraphic.png(layout, scheme: scheme) else { failed = true; return }
+            guard parent.isVisible, choice.accepts(url), canExport(), let png = MermaidGraphic.png(layout, scheme: scheme) else { failed = true; return }
             do { try PlotExport.write(png, to: url) }
             catch { failed = true }
         }
