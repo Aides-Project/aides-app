@@ -330,6 +330,17 @@ extension OAuthServiceProfile {
         return (try? Self.validateReference(op)) != nil
     }
 
+    // File selection helpers have independent H1 grants. They cannot borrow a
+    // connection, invoke an HTTP method, or satisfy an OAuth operation check.
+    private func localFileRead(_ op: CJ) -> Bool {
+        guard native, id == "dropbox", let name = op["id"]?.stringValue,
+              ["list","read"].contains(name), op["connection"] == nil,
+              op["resources"] == .array([.string("folder")]), op["effects"] == .array([.string("read")]),
+              op["availability"] == .array([.string("view")]) else { return false }
+        return op["execution"] == .object(["adapter":.string("host"),"version":.int(1),
+                                           "capability":.string("file"),"action":.string(name)])
+    }
+
     /// The caller must also resolve this exact installation in the current
     /// workspace, and recheck the live account, binding and execution grant.
     func matches(_ installed: InstalledComponent) -> Bool {
@@ -342,7 +353,8 @@ extension OAuthServiceProfile {
               let body = installed.definitions?[connector.entry],
               body["connections"]?.list.first?["origin"] == .string(origin),
               let operations = body["operations"]?.arrayValue, !operations.isEmpty,
-              operations.allSatisfy({ matches(operation:$0) })
+              operations.contains(where:{ $0["execution"]?["profile"]?["id"] == .string(profileID) }),
+              operations.allSatisfy({ matches(operation:$0) || localFileRead($0) })
         else { return false }
         if native {
             return body["connections"]?.list.count == 1 && body["connections"]?.list.first?["id"] == .string(id)
