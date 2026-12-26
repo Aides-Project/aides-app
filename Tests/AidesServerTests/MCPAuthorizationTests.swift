@@ -61,6 +61,32 @@ struct MCPAuthorizationTests {
         }
     }
 
+    @Test func tokenEndpointMustProveTheWholeGrant() throws {
+        let review = try configuration(.registered("fixed"))
+        let fields: [String:CJ] = [
+            "iss":.string(issuer),"aud":.array([.string(resource)]),"scope":.string("highlights:read"),
+            "access_token":.string("isolated"),"refresh_token":.string("rotation")
+        ]
+        func validate(_ changes: [String:CJ]) throws {
+            try review.validateGrant(.object(fields.merging(changes) { _,new in new }),requested:["highlights:read"])
+        }
+        try validate([:])
+        let missingAudience = fields.filter { $0.key != "aud" }
+        #expect(throws:ComponentAdapterError.denied) {
+            try review.validateGrant(.object(missingAudience),requested:["highlights:read"])
+        }
+        for change: [String:CJ] in [
+            ["iss":.string(issuer + "/wrong")],
+            ["aud":.array([.string(resource),.string("https://origin.test")])],
+            ["resource":.string(resource + "/elsewhere")],
+            ["scope":.string("highlights:read highlights:read")],
+            ["scope":.string("highlights:read highlights:write")],
+            ["scope":.null],["access_token":.string("rotation")],["access_token":.string("bad value")]
+        ] {
+            #expect(throws:ComponentAdapterError.denied) { try validate(change) }
+        }
+    }
+
     @Test func instanceBindsTenantPortPrivateNetworkAndDeviceControl() throws {
         func bound(_ base: String, _ target: String, _ local: Bool) throws -> MCPAuthorization {
             try MCPAuthorization(id:"homeassistant",resource:target,issuer:base,
