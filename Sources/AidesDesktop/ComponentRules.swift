@@ -93,9 +93,8 @@ struct ComponentRules: View {
 
     private func manage(_ rule: ComponentJSON, _ action: String, _ label: String) {
         let detail = details(rule)
-        let summary = rule.fieldName + "\n" + (detail.isEmpty ? operationLabel(rule) : detail)
-        confirmation = ComponentConfirmation(title: L10n.text("Automations"), summary: summary,
-            button: label, destructive: action == "removeRule") {
+        confirmation = .automation(name: rule.fieldName, detail: detail.isEmpty ? operationLabel(rule) : detail,
+                                   button: label, destructive: action == "removeRule") {
             var payload: ComponentClient.Payload = ["rule": .string(rule.fieldID)]
             payload["ruleVersion"] = rule["version"]
             payload["workspaceID"] = client.catalog?["workspaceID"]
@@ -103,6 +102,16 @@ struct ComponentRules: View {
             if action == "pauseRule" { payload["enabled"] = .bool(!(rule["configuredEnabled"]?.boolValue ?? rule.flag("enabled"))) }
             try await client.change(action, payload, at: revision)
         }
+    }
+}
+
+extension ComponentConfirmation {
+    /// A handoff and a direct edit use the same human-facing confirmation.
+    /// Only their commit paths differ. A chat must answer its pending review.
+    static func automation(name: String, detail: String, button: String, destructive: Bool = false,
+                           perform: @escaping @MainActor () async throws -> Void) -> Self {
+        Self(title: L10n.text("Automations"), summary: name + "\n" + detail,
+             button: button, destructive: destructive, perform: perform)
     }
 }
 
