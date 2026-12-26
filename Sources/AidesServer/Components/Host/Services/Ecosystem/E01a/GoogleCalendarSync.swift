@@ -23,7 +23,7 @@ extension GoogleCalendarService {
         let changes:[SyncChange] = try items.map { record in
             let id = try GoogleCalendarEvent.identifier(record["id"]?.stringValue)
             if record["status"] == .string("cancelled") { return .delete(id) }
-            let event = try GoogleCalendarEvent(record,resource:resource,agent:false,editable:false)
+            let event = try GoogleCalendarEvent(record,resource:resource,agent:false,binding:binding,editable:false)
             return .upsert(id,.object(["id":.string(id),"version":.string(event.version),"title":.string(event.title),
                 "start":.string(event.time.start),"end":.string(event.time.end),"master":.bool(event.master)]))
         }

@@ -44,11 +44,33 @@ enum EcoE01a: ServiceAdapter {
         let route = session.route
         let account = try session.principal()
         guard account.entry == route.profile, account.declaration == route.profile,
-              request.binding.entry == route.profile, request.operation["connection"] == .string(route.profile)
+              account.method == "oauth", account.installation.uuidString == request.binding.component,
+              !account.expired, account.endpoint == nil, !account.privateNetwork,
+              request.profile == route.profile, request.binding.entry == route.profile,
+              let grant = request.purposeGrant, grant.expiresAt > .now, grant.allowed.isSuperset(of:route.uses),
+              request.operation["connection"] == .string(route.profile)
         else { throw ComponentAdapterError.denied }
+        if let selector = request.selector {
+            guard request.settings["resources"]?.strings.contains(selector) == true else {
+                throw ComponentAdapterError.denied
+            }
+        }
+        let binding = try TaskBasis.fingerprint([account.workspace.uuidString,account.installation.uuidString,
+            account.id.uuidString,account.generation.uuidString,account.subject,request.binding.id.uuidString,
+            request.binding.generation?.uuidString ?? "",String(request.binding.version),route.profile])
         let service = try GoogleCalendarService(selector:request.selector,input:request.input,
             agent:route.profile == "googlecalendaragent",operation:route.operation,
-            send:{ try await session.send($0,path:$1,query:$2,headers:$3) },
+            binding:binding,canWrite:account.scopes.contains("write"),
+            send:{ command,path,query,headers in
+                let result = try await session.send(command,path:path,query:query,headers:headers)
+                if [400,401,403,404,429].contains(result.status) {
+                    switch command {
+                    case .post,.patch,.delete: session.rejectSpecializedMutation()
+                    default: break
+                    }
+                }
+                return result
+            },
             tool:{ try await session.workspaceMCP(tool:$0,arguments:$1) })
         if route.operation == "refresh" || route.operation == "cached" {
             return try await service.synchronize(session)
@@ -62,7 +84,8 @@ enum EcoE01a: ServiceAdapter {
 struct GoogleCalendarService: Sendable {
     typealias Send = @Sendable (ServiceCommand,[String],[URLQueryItem],[String:String]) async throws -> ServiceResponse
     typealias Tool = @Sendable (String,[String:CJ]) async throws -> CJ
-    let resource, operation: String
+    let resource, operation, binding: String
+    let canWrite: Bool
     let agent: Bool
     let input: CJ
     let send: Send
@@ -75,10 +98,13 @@ struct GoogleCalendarService: Sendable {
     static func valid(_ id:String) -> Bool {
         id.utf8.count <= 256 && id.wholeMatch(of:/[a-zA-Z0-9._+#'-]+@[a-zA-Z0-9._-]+/) != nil
     }
-    init(selector:String?, input:CJ, agent:Bool, operation:String, send:@escaping Send, tool:@escaping Tool) throws {
+    init(selector:String?, input:CJ, agent:Bool, operation:String, binding:String = "", canWrite:Bool = true,
+         send:@escaping Send, tool:@escaping Tool) throws {
         guard let offset = (input["offset"] ?? .int(0)).intValue, (0...(operation == "cached" ? 2040 : 248)).contains(offset),
               offset % Self.size == 0 else { throw ComponentAdapterError.invalid }
         self.offset = offset
+        self.binding = binding
+        self.canWrite = canWrite
         if operation == "calendars" {
             guard !agent, selector == nil, input["resource"] == nil else { throw ComponentAdapterError.denied }
             resource = ""
@@ -144,7 +170,7 @@ struct GoogleCalendarService: Sendable {
             raw = try Self.decode(await send(.get,path+[id],[],[:]))
         }
         guard raw["id"] == .string(id) else { throw ComponentAdapterError.conflict }
-        return try GoogleCalendarEvent(raw,resource:resource,agent:agent)
+        return try GoogleCalendarEvent(raw,resource:resource,agent:agent,binding:binding,editable:canWrite)
     }
 
     static func token(_ value:CJ?) throws -> String? {
@@ -187,7 +213,7 @@ struct GoogleCalendarService: Sendable {
                                          "role":.string(access),"primary":.bool(item["primary"] == .bool(true))]))
                 } else if item["status"] != .string("cancelled") {
                     let editable = ["writer","owner"].contains(raw["accessRole"]?.stringValue ?? "")
-                    rows.append(try GoogleCalendarEvent(item,resource:resource,agent:agent,editable:editable).row)
+                    rows.append(try GoogleCalendarEvent(item,resource:resource,agent:agent,binding:binding,editable:canWrite && editable).row)
                 }
             }
             page = try Self.token(raw["nextPageToken"])
