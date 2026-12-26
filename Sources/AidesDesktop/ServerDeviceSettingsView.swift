@@ -1,6 +1,12 @@
 import AidesCore
 import SwiftUI
 
+extension Date {
+    var deviceTimestamp: String {
+        formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale))
+    }
+}
+
 struct ServerDeviceSettingsView: View {
     let workspace: Workspace
     var devicesOnly = false
@@ -281,7 +287,7 @@ private struct ServerSettings: View {
     private func retainedRow(_ item: SavedWorkspace, pending: Bool) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(verbatim: item.name).desktopUIFont(.body, weight: .medium)
-            Text(verbatim: item.owner + " · " + item.lastUsed.formatted()).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim: item.owner + " · " + item.lastUsed.deviceTimestamp).desktopUIFont(.caption).foregroundStyle(.secondary)
             Text(verbatim: item.identity.path).desktopUIFont(.caption).textSelection(.enabled)
             if let original = renameItem, original.id == item.id {
                 SettingsField(L10n.text("Name")) {
@@ -456,7 +462,7 @@ private struct PairedDeviceSettings: View {
                                status, profile.verifiedHost == true ? L10n.text("Local proof verified") : nil]
                 Text(verbatim: details.compactMap { $0 }.joined(separator: " · "))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
-                Text(L10n.text("Last seen \(profile.lastSeen.formatted())"))
+                Text(L10n.text("Last seen \(profile.lastSeen.deviceTimestamp)"))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
                 if let grant = profile.grant {
                     Label(grant.label, systemImage: "folder").desktopUIFont(.callout)

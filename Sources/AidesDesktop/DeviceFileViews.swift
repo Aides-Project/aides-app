@@ -233,7 +233,7 @@ private struct FolderHandoff: View {
         if let pending = profile.access?.pending {
             VStack(alignment:.leading, spacing:6) {
                 Text(verbatim:L10n.text("Folder requested by") + " · " + workspace.deviceLabel(pending.requester))
-                Text(verbatim:workspace.deviceLabel(profile.id) + " · " + pending.expires.formatted())
+                Text(verbatim:workspace.deviceLabel(profile.id) + " · " + pending.expires.deviceTimestamp)
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
                 if let chat = workspace.state.chats.first(where:pending.matches) {
                     let area = workspace.state.areas.first { $0.id == pending.area }?.name
@@ -314,7 +314,7 @@ struct FileReview: View {
             DecisionLabels(lines: DecisionDevices(origin: b.origin, executor: b.target, approver: ticket.approver)
                 .labels(in: workspace, reviewing: ticket.status == .pending))
             if let grant = files.board.profiles.first(where:{ $0.id == b.target })?.grant, grant.version == b.generation {
-                Text(verbatim:grant.label + " · " + String(b.steps.count) + " · " + ticket.basis.expires.formatted())
+                Text(verbatim:grant.label + " · " + String(b.steps.count) + " · " + ticket.basis.expires.deviceTimestamp)
             }
             if ticket.status == .dispatched {
                 ProgressView(value:Double(ticket.outcomes.filter { $0 != .ready }.count),total:Double(b.steps.count))
