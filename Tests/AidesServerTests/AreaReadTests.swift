@@ -45,21 +45,74 @@ struct AreaReadTests {
                                    area: area, kind: .memory, cursor: cursor, limit: 1)
         }
 
-        mutating func run(question: String = "查看例会") throws -> ContextRequest {
-            let model = ModelProfile(name: "Synthetic", kind: .mock, endpoint: "", model: "fixture")
+        mutating func run(question: String = "查看例会", cloudLookup: Bool? = nil) throws -> ContextRequest {
+            let connection = cloudLookup.map { _ in CloudConnection(method: .openAIKey, isEnabled: true) }
+            let model = ModelProfile(name: "Synthetic", kind: connection == nil ? .mock : .openAI,
+                endpoint: "", model: "fixture", hasCredential: connection != nil, connectionID: connection?.id)
             state.app.models = [model]
+            state.app.cloudConnections = connection.map { [$0] }
             let message = Message(question, role: .user)
             state.app.chats[0].messages.append(message)
-            var task = Run(chatID: chat.id, input: message, modelID: model.id, authority: .frozen(cutoff: 0))
+            var task = Run(chatID: chat.id, input: message, modelID: model.id, authority: .frozen(cutoff: 0),
+                           approvedCloud: connection != nil)
             task.status = .running
             state.runs = [task]
             var request = ContextRequest(scope: try state.resolve(chat), deviceID: owner.id, taskID: task.id,
-                origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil,
+                origin: message.id, modelID: model.id, connectionID: connection?.id, credentialRevision: nil,
                 preferenceRevision: 0, cutoff: 0)
+            if let cloudLookup {
+                var selection = TurnSelection(revision: 0)
+                selection.modelID = model.id
+                selection.connectionID = connection?.id
+                selection.lookup = cloudLookup
+                request.selection = selection
+            }
             request.attemptID = UUID()
             try request.freeze(work: task, model: model, in: state)
             state.context.requests[task.id] = request
             return request
+        }
+    }
+
+    @Test(arguments: ["area", "project", "chat", "global", "noLookup", "private", "linked", "medical",
+                      "credential", "candidate", "expired", "later"])
+    func cloudDiscoveryOfASingleInScopeFactDoesNotGrantAmbientMemory(_ mode: String) async throws {
+        var f = Fixture()
+        let scope: ContextScope = switch mode {
+        case "project": .project(f.project.id)
+        case "chat": .chat(f.chat.id)
+        case "global": .global
+        default: .area(f.travel.id)
+        }
+        var note = ContextNote(scope: scope, topic: "例会", value: "例会 · 周五上午")
+        note.eligible = mode != "private"
+        switch mode {
+        case "linked": note.source = UUID()
+        case "medical": note.value += " medical record 888"
+        case "credential": note.topic = "password"
+        case "candidate": note.status = .candidate
+        case "expired": note.expires = .distantPast
+        case "later": note.revision = 1
+        default: break
+        }
+        f.state.context.notes = [note.id: note]
+        let pin = try f.run(cloudLookup: mode != "noLookup")
+        let allowed = ["area", "project", "chat", "global"].contains(mode)
+        let (_, catalog) = try f.gateway.runCatalog(for: pin, in: f.state, local: false, checking: nil)
+        #expect(catalog.notes.isEmpty)
+        #expect(pin.basis?.notes.isEmpty == true)
+        #expect((pin.basis?.workspaceRead?.hasSearchTargets == true) == allowed)
+        if mode == "noLookup" {
+            await #expect(throws: (any Error).self) {
+                try await f.gateway.searchWorkspace(f.input(), caller: .run(pin), in: f.state)
+            }
+            return
+        }
+        let page = try await f.gateway.searchWorkspace(f.input(), caller: .run(pin), in: f.state)
+        #expect(page.total == (allowed ? 1 : 0))
+        if allowed {
+            let source = try #require(page.hits.first?.source)
+            #expect(try await f.gateway.readWorkspace(source, caller: .run(pin), in: f.state) == note.value)
         }
     }
 
