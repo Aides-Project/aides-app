@@ -97,6 +97,7 @@ struct ActivationFooterAction: Equatable, Sendable {
         Button(title) { perform() }
             .buttonStyle(.desktopFlatProminent)
             .disabled(disabled)
+            .accessibilityLabel(Text(verbatim: title))
             .accessibilityIdentifier("activation-confirm")
     }
 }
@@ -215,6 +216,7 @@ struct ComponentSetupFlow: View {
             offered = true
         }
         .onChange(of: target.valid(in: workspace), initial: true) { _, valid in if !valid { close() } }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("component-setup")
     }
 }
