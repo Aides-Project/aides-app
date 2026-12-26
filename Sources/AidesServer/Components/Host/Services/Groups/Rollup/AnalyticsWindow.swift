@@ -62,7 +62,7 @@ struct AnalyticsWindow: Sendable {
             column[key] = data[key]
         }
         let flags = ["sampled", "thresholded", "otherRow", "stale", "truncated", "incomplete"]
-        var incomplete = partial || status != "ok" || data["next"] != nil
+        var incomplete = partial || status != "ok"
         for flag in flags where data[flag] == .bool(true) {
             incomplete = true
             column[flag] = .bool(true)
