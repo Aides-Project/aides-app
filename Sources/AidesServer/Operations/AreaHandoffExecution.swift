@@ -64,7 +64,8 @@ struct AreaHandoffExecution: Sendable {
     private func perform(_ record: AreaHandoffRecord, request: ContextRequest) async throws -> UUID {
         switch record.proposal.action {
         case .shiftEvent: return try await CalendarHandoff.execute(self, record: record, request: request)
-        case .markRead, .rename, .pauseRule: throw ComponentAdapterError.denied
+        case .markRead: return try await MailHandoff.execute(self, record: record, request: request)
+        case .rename, .pauseRule: throw ComponentAdapterError.denied
         }
     }
 
@@ -94,7 +95,9 @@ struct AreaHandoffExecution: Sendable {
         case .shiftEvent:
             let move = try CalendarHandoff(record, binding: binding, request: request, in: state)
             try move.check(payload: payload, id: id, request: request, binding: binding, in: state)
-        case .markRead, .rename, .pauseRule: throw ComponentAdapterError.denied
+        case .markRead:
+            try MailHandoff.check(record, request: request, binding: binding, payload: payload, id: id, in: state)
+        case .rename, .pauseRule: throw ComponentAdapterError.denied
         }
     }
 }
