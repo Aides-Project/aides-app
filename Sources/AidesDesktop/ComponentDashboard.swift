@@ -9,6 +9,7 @@ struct AreaDashboard: View {
     let show: (WorkspacePage) -> Void
     let openChat: (UUID) -> Void
     let openSettings: () -> Void
+    @ViewState private var stripeFocus = StripeTileFocus()
     @ViewState private var xeroFocus = XeroTileFocus()
     @ViewState private var miroFocus = MiroWidgetFocus()
     @ViewState private var projectFocus = ProjectWidgetFocus()
@@ -99,11 +100,13 @@ struct AreaDashboard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("area-dashboard")
+        .environment(\.stripeTileFocus,stripeFocus)
         .environment(\.xeroTileFocus,xeroFocus)
         .environment(\.miroFocus,miroFocus)
         .environment(\.projectWidgetFocus,projectFocus)
         .environment(\.shopTileFocus,shopFocus)
         .onChange(of:selection) {
+            stripeFocus.keepOnly(selection)
             xeroFocus.keepOnly(selection)
             projectFocus.keepOnly(selection)
             shopFocus.keepOnly(selection)
@@ -111,6 +114,7 @@ struct AreaDashboard: View {
         }
         .onChange(of:client.epoch) {
             daySelection = nil
+            stripeFocus.keepOnly(nil)
             projectFocus.keepOnly(nil)
             shopFocus.keepOnly(nil)
         }
@@ -290,6 +294,9 @@ struct BoundComponentPanel: View {
         } else if client.usesAppleWeather(item) {
             ComponentWeatherPanel(workspace:workspace, client:client, binding:item, alias:title, navigate:navigate)
                 .id(client.epoch.uuidString + item.fieldID)
+        } else if StripeTileFocus.applies(item,client:client) {
+            StripeTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if XeroTileFocus.applies(item,client:client) {
             XeroTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
                 .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
@@ -450,6 +457,7 @@ struct PageReadBatch {
 
 struct ComponentPanel: View {
     let workspace: Workspace
+    @Environment(\.stripeTileFocus) private var stripeFocus
     @Environment(\.xeroTileFocus) private var xeroFocus
     @Environment(\.projectWidgetFocus) private var projectFocus
     @Environment(\.shopTileFocus) private var shopFocus
@@ -588,6 +596,51 @@ struct ComponentPanel: View {
         return alias
     }
 
+    private var isStripeView: Bool {
+        !isWidget && (binding.text("entry") == "stripe" || client.bindings.contains {
+            $0["id"] == binding["connector"] && $0.text("entry") == "stripe"
+        })
+    }
+
+    private func stripeAccess(_ page: ComponentPage) -> StripeNativeAccess? {
+        guard let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+              let access = StripeNativeAccess(client,binding:binding,page:page),
+              form.fields.text("resource") == access.account else { return nil }
+        return access
+    }
+
+    @ViewBuilder private func stripePanel(_ page: ComponentPage) -> some View {
+        if let access = stripeAccess(page), let lease = serviceDraft {
+            let read = StripeNativeResult(form,account:access.account)
+            let controls = StripeNativeControls(allowed:access.allowed,result:read) { intent in
+                guard !busy, work == nil, !uncertain, waiting == nil, lease == serviceDraft,
+                      access == stripeAccess(page), let read, access.allowed.contains(read.operation),
+                      read == StripeNativeResult(form,account:access.account) else { return }
+                switch intent {
+                case let .turn(target):
+                    guard let fields = read.turning(to:target) else { return }
+                    form.fields = fields
+                    form.clearSubmission()
+                    serviceLinks = nil
+                    perform(read.operation,row:.null)
+                case let .prefill(id):
+                    guard let fields = read.selecting(id,allowed:access.allowed) else { return }
+                    updateFields(fields)
+                }
+            }
+            ComponentRenderer(page:page,data:[:],state:Binding(get:{form.fields},set:updateFields),
+                              result:read?.output,resultAction:read?.operation,perform:perform,navigate:{ _ in },
+                              binding:binding,connector:client.bindings.first { $0["id"] == binding["connector"] },
+                              serviceLinks:serviceLinks,userEdited:{ form.userEdited($0) },stripe:controls)
+                .disabled(busy || waiting != nil || work != nil || uncertain)
+                .privacySensitive()
+        } else if !busy {
+            Text(page.copy.languages.first == "zh-Hans"
+                 ? "请检查沙箱连接，以及领域设置中的账户和读取权限，然后重新载入。"
+                 : "Check the sandbox connection, account and read access in Area settings, then reload.")
+        }
+    }
+
     private var isXeroView: Bool {
         !isWidget && (binding.text("entry") == "xero" || client.bindings.contains {
             $0["id"] == binding["connector"] && $0.text("entry") == "xero"
@@ -675,6 +728,8 @@ struct ComponentPanel: View {
                     folders:mailReads.data["folders"]?.items("items") ?? [],
                     pending:busy || waiting != nil,submit:submitReviewed,close:closeReview)
                     .disabled(busy || waiting != nil)
+            } else if let page, isStripeView {
+                stripePanel(page)
             } else if let page, isXeroView {
                 xeroPanel(page)
             } else if let page, let mail = client.mailWidget(binding) {
@@ -1001,7 +1056,7 @@ struct ComponentPanel: View {
                 discardPage()
             }
             if isShopView || nextcloudStorage != nil || (!isWidget && LarkNativeAccess.origins[binding.text("entry")] != nil) { discardPage() }
-            if isXeroView { work?.cancel(); discardPage() }
+            if isXeroView || isStripeView { work?.cancel(); discardPage() }
             clearReceived(revoke:true)
             filePreview = nil
             fileCopy = nil
@@ -1354,6 +1409,11 @@ struct ComponentPanel: View {
         }
         metSelection?.edited(from: previous, to: fields)
         if fields != previous, appleWrite?.blockedAction != nil { appleWrite = nil }
+        if fields != previous, isStripeView {
+            form.clearSubmission()
+            serviceLinks = nil
+            fields = StripeNativeAccess.edit(fields,previous:previous)
+        }
         let stagedResult = form.result
         if fields != previous, confluenceView {
             if previous["resource"] != fields["resource"] { confluenceBook = ConfluenceNotebook() }
@@ -1415,10 +1475,12 @@ struct ComponentPanel: View {
 
     private func refresh(cardSave: CardDAVPage.Receipt? = nil) async {
         guard !busy, !(isMetric || isRSS || isArtWidget) || canRead else { return }
+        let stripeLocation = stripeFocus?.take(binding)
         let xeroLocation = xeroFocus?.take(binding)
         let projectLocation = projectFocus?.take(binding)
         let shopLocation = shopFocus?.take(binding)
-        let requests = [projectLocation != nil, shopLocation != nil, xeroLocation != nil].filter { $0 }.count
+        let requests = [projectLocation != nil, shopLocation != nil, xeroLocation != nil,
+                        stripeLocation != nil].filter { $0 }.count
         guard requests <= 1 else { return }
         if requests == 1 {
             // A late navigation must not reset an existing form or its approval.
@@ -1426,7 +1488,7 @@ struct ComponentPanel: View {
                   form.actionID == nil, form.result == nil, waiting == nil, !uncertain else { return }
         }
         if isBlogger { blogger.invalidate(); form.clearSubmission() }
-        if confluenceView || isShopView || isXeroView { form.clearSubmission(); serviceLinks = nil }
+        if confluenceView || isShopView || isXeroView || isStripeView { form.clearSubmission(); serviceLinks = nil }
         ProjectRowSelection.reset(&form,binding:binding)
         if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil { form.clearSubmission() }
         if binding.text("entry") == "carddav" {
@@ -1452,6 +1514,9 @@ struct ComponentPanel: View {
             let loaded = try ComponentPage(result["page"] ?? .null, assets: result["assets"]?.objectValue ?? [:],
                                            tables: item?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
             try Task.checkCancellation()
+            if isStripeView, !StripeNativeAccess.accepts(loaded) {
+                throw ComponentPage.Invalid.unsupported
+            }
             if isShopView, !ShopNativeAccess.accepts(loaded) {
                 throw ComponentPage.Invalid.unsupported
             }
@@ -1489,6 +1554,12 @@ struct ComponentPanel: View {
                     return
                 }
                 form = initial
+            } else if let stripeLocation {
+                guard isStripeView, stripeLocation.prefill(&form,view:binding,page:loaded,client:client,
+                      device:workspace.deviceID,connection:workspace.connectionRevision,online:online) else {
+                    message = L10n.text("Choose a compatible view in Area Settings.")
+                    return
+                }
             } else if let xeroLocation {
                 guard isXeroView, xeroLocation.prefill(&form,view:binding,page:loaded,client:client,
                     device:workspace.deviceID,connection:workspace.connectionRevision,online:online) else {
@@ -1740,6 +1811,10 @@ struct ComponentPanel: View {
 
     private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool,
                         readInput: ComponentJSON? = nil) async throws -> ComponentJSON {
+        if isStripeView || client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID == "stripe" {
+            guard isStripeView, !readOnly, row == .null, let page, page.action(action.fieldID) == action,
+                  stripeAccess(page)?.allowed.contains(action.fieldID) == true else { throw ComponentPage.Invalid.unsupported }
+        }
         if readOnly, !isWidget,
            client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID == "confluence" {
             throw ComponentPage.Invalid.unsupported
@@ -2367,6 +2442,12 @@ struct ComponentPanel: View {
                     }
                     // Local, paired and approved reads all arrive here. A
                     // receipt cannot revive a selection from an older grant.
+                    if isStripeView {
+                        guard let page, let access = stripeAccess(page),
+                              let read = StripeNativeResult(form,account:access.account),
+                              access.allowed.contains(read.operation) else { discardPage(); return }
+                        return
+                    }
                     if isShopView {
                         guard let page, let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
                               let access = ShopNativeAccess(client,binding:binding,page:page),
