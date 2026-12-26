@@ -4,6 +4,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private extension CanvasTransferFile.Format {
+    var artifact: ArtifactFormat {
+        switch self {
+        case .package: .canvas
+        case .png: .png
+        case .csv: .csv
+        }
+    }
+
     var type: UTType {
         switch self {
         case .package: UTType(filenameExtension: rawValue, conformingTo: .data) ?? .data
@@ -69,7 +77,7 @@ struct ChatCanvasTransfer: View {
                 try Task.checkCancellation()
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let destination = try CanvasTransferFile.Destination(url, format: format)
+                let destination = try ArtifactFileDestination(url, format: format.artifact)
                 let download = try await context.artifact(for: .export)
                 guard download.format == .canvas else { throw CanvasTransferData.Failure.restricted }
                 let payload = try await Self.prepare(format, download.data, document, frame)
@@ -85,7 +93,7 @@ struct ChatCanvasTransfer: View {
                 try await Self.write(destination, bytes, expires: context.lifetime.expiresAt)
             } catch {
                 guard !Task.isCancelled, context.isCurrent else { return }
-                if case CanvasTransferData.Failure.destination = error {
+                if case ArtifactFileDestination.Failure.destination = error {
                     failure = L10n.text("Check the folder and choose a new filename.")
                 } else {
                     failure = L10n.text("Check export access and the current data. For a 3D picture, start the scene first.")
@@ -107,7 +115,7 @@ struct ChatCanvasTransfer: View {
         }
     }
 
-    nonisolated private static func write(_ destination: CanvasTransferFile.Destination,
+    nonisolated private static func write(_ destination: ArtifactFileDestination,
                                           _ bytes: Data, expires: Date?) async throws {
         try destination.write(bytes, expiresAt: expires)
     }

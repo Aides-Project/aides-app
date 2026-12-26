@@ -4,7 +4,7 @@ import Foundation
 /// Portable files carry neither chat identity nor a grant. These helpers only
 /// prepare bytes. The originating host must separately authorize every export.
 enum CanvasTransferData {
-    enum Failure: Error { case restricted, invalid, destination }
+    enum Failure: Error { case restricted, invalid }
 
     static func package(_ document: CanvasDocument, frame: CanvasFrame) throws -> Data {
         guard document.isIndependentExample else { throw Failure.restricted }

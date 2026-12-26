@@ -32,7 +32,7 @@ struct CanvasTransferTests {
         let url = dir.appending(path: "test.aidescanvas")
         let original = document()
         let package = try Transfer.package(original, frame: frame)
-        try File.Destination(url, format: .package).write(package, expiresAt: nil)
+        try ArtifactFileDestination(url, format: .canvas).write(package, expiresAt: nil)
         let copy = try File.read(url)
         #expect(copy.work == original.work)
         #expect(copy.manifest.offlineOnly && copy.manifest.dependencies["quickjs"] != nil)
@@ -87,7 +87,7 @@ struct CanvasTransferTests {
         let dir = try directory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let old = dir.appending(path: "old.csv"), alias = dir.appending(path: "alias.aidescanvas")
-        let target = try File.Destination(old, format: .csv)
+        let target = try ArtifactFileDestination(old, format: .csv)
         let csv = Data("label,total\nA,1".utf8)
         #expect(throws: (any Error).self) { try target.write(csv, expiresAt: .distantPast) }
         #expect(!FileManager.default.fileExists(atPath: old.path))
@@ -97,9 +97,9 @@ struct CanvasTransferTests {
         #expect(try Data(contentsOf: old) == prior)
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: old)
         #expect(throws: (any Error).self) { try File.read(alias) }
-        #expect(throws: (any Error).self) { try File.Destination(alias, format: .package) }
-        #expect(throws: (any Error).self) { try File.Destination(dir.appending(path: "bad.app"), format: .csv) }
-        let png = try File.Destination(dir.appending(path: "bad.png"), format: .png)
+        #expect(throws: (any Error).self) { try ArtifactFileDestination(alias, format: .canvas) }
+        #expect(throws: (any Error).self) { try ArtifactFileDestination(dir.appending(path: "bad.app"), format: .csv) }
+        let png = try ArtifactFileDestination(dir.appending(path: "bad.png"), format: .png)
         #expect(throws: (any Error).self) { try png.write(csv, expiresAt: nil) }
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).count == 2)
     }
