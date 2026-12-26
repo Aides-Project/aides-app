@@ -59,6 +59,23 @@ struct ServiceSession: Sendable {
               headers: [String: String] = [:], limit: Int = 2_097_152,
               trailingSlash: Bool = false) async throws -> ServiceResponse {
         var endpoint = try endpoint()
+        if route.profile == "trakt" {
+            guard case .official(TraktHTTP.api) = route.endpoint, route.origin == TraktHTTP.api,
+                  try principal().method == "oauth", !trailingSlash else { throw ComponentAdapterError.denied }
+            switch command {
+            case .get: break
+            case .traktUndo(let id):
+                guard route.operation == "undo", request.input["play"] == .string(String(id)),
+                      request.caller == "view", query.isEmpty
+                else { throw ComponentAdapterError.denied }
+            case .post:
+                let resource = try endpoint.url(segments: path).path(percentEncoded: true)
+                guard TraktHTTP.writes[resource]?.operation == route.operation,
+                      request.caller == "view", query.isEmpty
+                else { throw ComponentAdapterError.denied }
+            default: throw ComponentAdapterError.denied
+            }
+        }
         switch command {
         case .dropboxDownload, .dropboxUpload:
             guard route.profile == "dropbox", route.origin == "https://api.dropboxapi.com",
@@ -113,12 +130,17 @@ struct ServiceSession: Sendable {
             if reviewed {
                 guard let host = request.host else { throw ComponentAdapterError.denied }
                 let live = try HostAccountVault(host: host).read(account)
+                if route.profile == "trakt" {
+                    guard let client = live.oauth?.client, client == plan.headers["trakt-api-key"]
+                    else { throw ComponentAdapterError.denied }
+                }
                 guard !live.expired, live.refreshPending != true, live.access == secret else {
                     throw ComponentAdapterError.denied
                 }
             }
         }
-        try await check()
+        if route.profile == "trakt" { try await recheck() }
+        else { try await check() }
         if plan.mutating {
             try mutation.withLock {
                 guard $0 == .none else { throw ComponentAdapterError.denied }

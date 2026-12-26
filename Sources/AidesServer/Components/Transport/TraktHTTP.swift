@@ -40,8 +40,9 @@ enum TraktHTTP {
         }
     }
 
-    static let writes = [
-        "/sync/watchlist": "update", "/sync/watchlist/remove": "update",
-        "/sync/ratings": "update", "/sync/history": "create", "/sync/history/remove": "update"
+    static let writes: [String: (operation: String, action: String)] = [
+        "/sync/watchlist": ("add", "update"), "/sync/watchlist/remove": ("remove", "update"),
+        "/sync/ratings": ("rate", "update"), "/sync/history": ("watched", "create"),
+        "/sync/history/remove": ("undo", "update")
     ]
 }
