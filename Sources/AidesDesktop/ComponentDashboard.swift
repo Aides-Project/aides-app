@@ -429,6 +429,7 @@ struct ComponentPanel: View {
         return !serviceDraft.current(client,binding:binding,page:page,online:online)
     }
 
+    @ViewState private var metPreview: MetPreview?
     @ViewState private var comparisonApproval: ComponentJSON?
 
     private var comparison: ComponentComparison? {
@@ -614,6 +615,12 @@ struct ComponentPanel: View {
                 }
                 let shown = displayData
                 let credit = OpenMeteoAttribution(client: client, binding: binding, page: page, data: shown)
+                if let metPreview, form.actionID == "object", let result = form.result,
+                   metPreview.detail == MetPreviewDetail(result), metPreview.active() {
+                    MetPreviewPanel(preview: metPreview, chinese: page.copy.languages.first == "zh-Hans")
+                        .id(metPreview.scope)
+                        .onAppear { scroll?.scrollTo(metPreview.scope, anchor: .top) }
+                }
                 ComponentRenderer(page: page, data: shown, state: Binding(get:{form.fields},set:{ updated in updateFields(updated) }),
                                   result: form.actionID == "thread" ? inbox?.labeled(form.result) ?? form.result : form.result,
                                   resultAction: form.actionID, fileReceipt:fileReceipt, perform: perform, navigate: open, binding: binding,
@@ -941,6 +948,8 @@ struct ComponentPanel: View {
     private func launch(_ operation: @escaping @MainActor () async -> Void) {
         // Claim the launch synchronously, before SwiftUI can deliver a second click.
         guard !busy, work == nil else { return }
+        metPreview?.end()
+        metPreview = nil
         work = Task {
             defer { work = nil }
             guard !Task.isCancelled else { return }
@@ -1101,6 +1110,7 @@ struct ComponentPanel: View {
 
     private func updateFields(_ proposed: ComponentJSON) {
         let previous = form.fields
+        if proposed != previous { metPreview?.end(); metPreview = nil }
         var fields = inbox == nil ? proposed : InboxAccount.fields(proposed, after:previous)
         if inbox != nil && (InboxAccount.filters + ["cursor"]).contains(where:{ fields[$0] != previous[$0] }) {
             data["inbox"] = nil
@@ -1707,6 +1717,8 @@ struct ComponentPanel: View {
                     }
                     var visible = response["data"]
                     if let action, let output = visible {
+                        metPreview = MetPreview.approved(workspace: workspace, client: client, binding: binding,
+                                                         action: action, result: output, approval: approval)
                         serviceLinks = ComponentServiceLinks(workspace: workspace, client: client, binding: binding,
                                                              action: action, result: output, approval: approval)
                         if let op = client.nativeHostOperation(action, page: binding), ServiceLinks.privateOutput(op) {
@@ -1724,7 +1736,7 @@ struct ComponentPanel: View {
                     comparisonApproval = form.actionID == "compare" ? approval : nil
                     // A new list request can replace the selected row and its
                     // one-shot button. Keep it after a read, refresh after a write.
-                    if comparison != nil || serviceLinks?.links.readOnly == true { return }
+                    if metPreview != nil || comparison != nil || serviceLinks?.links.readOnly == true { return }
                     rememberAppleWrite()
                 }
                 // Loading an editor or staging an attachment changes only its
