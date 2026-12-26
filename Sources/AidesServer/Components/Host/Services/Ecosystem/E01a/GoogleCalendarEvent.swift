@@ -25,13 +25,13 @@ struct GoogleInterval: Sendable {
     }
 
     init(_ start: String, _ end: String, maximumDays: Int? = nil) throws {
+        self.start = start
+        self.end = end
         from = try Self.instant(start)
         until = try Self.instant(end)
         guard (start.count == 10) == (end.count == 10), until > from,
               maximumDays.map({ until.timeIntervalSince(from) <= Double($0 * 86400 + (start.count == 10 ? 0 : 3600)) }) != false
         else { throw ComponentAdapterError.invalid }
-        self.start = start
-        self.end = end
     }
 
     init(input: CJ, allowDefault: Bool, query: Bool) throws {
