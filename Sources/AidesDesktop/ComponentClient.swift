@@ -36,7 +36,11 @@ final class ComponentClient {
     private(set) var catalog: ComponentJSON?
     private(set) var message: String?
     private(set) var busy = false
-    private(set) var epoch = UUID()
+    var mastoBookmarks = [MastoTileState.Grant:MastoTileState.Event]()
+    @ObservationIgnored private var reconcilesLocalDrafts = false
+    private(set) var epoch = UUID() {
+        didSet { mastoBookmarks.removeAll() }
+    }
     private var refreshID = UUID()
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
     private let transport: @MainActor (Payload, Bool) async throws -> ComponentJSON
@@ -80,6 +84,7 @@ final class ComponentClient {
                UUID(uuidString: id) != expected { throw CancellationError() }
             return result
         }
+        reconcilesLocalDrafts = !workspace.isPreview
     }
 
     var widgetRevision: Int? { catalog?["widgetRevision"]?.intValue }
@@ -177,6 +182,10 @@ final class ComponentClient {
                 return item.updating("locales", old["locales"])
             }
             catalog = next.updating("installations",.array(packages))
+            pruneMastoBookmarks()
+            if reconcilesLocalDrafts && !languagesOnly && project == nil && area != nil {
+                MastoDrafts.shared.reconcile(client: self)
+            }
             message = nil
             watchExpiry()
         } catch {
