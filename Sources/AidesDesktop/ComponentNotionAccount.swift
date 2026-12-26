@@ -50,33 +50,40 @@ struct ComponentNotionAccount: View {
 
     var body: some View {
         Section {
-            Text(L10n.text("Notion internal connection")).desktopUIFont(.headline)
-            Text(verbatim: NotionConnection.origin).desktopUIFont(.callout).textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.text("Notion internal connection")).desktopUIFont(.headline)
+                Text(verbatim: NotionConnection.origin).desktopUIFont(.callout).textSelection(.enabled)
+            }
             if let replacing {
                 Text(verbatim: replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
                 Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
                     .desktopUIFont(.callout)
             } else {
-                Text(L10n.text("Ask a workspace owner to create an internal connection with Read content. Aides rejects personal tokens."))
-                    .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
-                if let url = URL(string:"https://app.notion.com/developers/connections") {
-                    Link(L10n.text("Manage Notion connections"), destination:url).desktopLink()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L10n.text("Ask a workspace owner to create an internal connection with Read content. Aides rejects personal tokens."))
+                        .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
+                    if let url = URL(string:"https://app.notion.com/developers/connections") {
+                        Link(L10n.text("Manage Notion connections"), destination:url).desktopLink()
+                    }
+                    Text(L10n.text("In Content access, share only the page or database you need. Notion also shares its child pages. Each Area still needs a separate selection."))
+                        .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
                 }
-                Text(L10n.text("In Content access, share only the page or database you need. Notion also shares its child pages. Each Area still needs a separate selection."))
-                    .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
-                TextField("", text: $draft.name).desktopInput(label: L10n.text("Account name"))
-                TextField("", text: $draft.subject)
-                    .desktopInput(label: L10n.text("Notion workspace ID"))
-                    .onChange(of: draft.subject) { secret = "" }
-                Text(L10n.text("Use lowercase UUIDs with hyphens. The host checks the workspace when you use the connection."))
-                    .desktopUIFont(.caption)
-                    .foregroundStyle(!draft.subject.isEmpty && !NotionConnection.validID(draft.subject.trimmed)
-                        ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(.secondary))
+                DesktopEditableField(L10n.text("Account name"), text: $draft.name, kind: .name)
+                VStack(alignment: .leading, spacing: 6) {
+                    DesktopEditableField(L10n.text("Notion workspace ID"), text: $draft.subject)
+                        .onChange(of: draft.subject) { secret = "" }
+                    Text(L10n.text("Use lowercase UUIDs with hyphens. The host checks the workspace when you use the connection."))
+                        .desktopUIFont(.caption)
+                        .foregroundStyle(!draft.subject.isEmpty && !NotionConnection.validID(draft.subject.trimmed)
+                            ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(.secondary))
+                }
             }
-            SecureField("", text: $secret).desktopInput(label: L10n.text("Internal connection token"))
-            if !secret.isEmpty && !NotionConnection.validToken(secret) {
-                Text(L10n.text("Check the token for spaces or extra characters."))
-                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+            VStack(alignment: .leading, spacing: 6) {
+                DesktopEditableField(L10n.text("Internal connection token"), text: $secret, secure: true)
+                if !secret.isEmpty && !NotionConnection.validToken(secret) {
+                    Text(L10n.text("Check the token for spaces or extra characters."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                }
             }
         }
         Section {

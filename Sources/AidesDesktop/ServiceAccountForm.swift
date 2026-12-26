@@ -194,30 +194,36 @@ struct ServiceAccountForm: View {
 
     var body: some View {
         if let replacing {
-            Text(verbatim:replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
-            Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
-                .desktopUIFont(.callout)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim:replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
+                Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
+                    .desktopUIFont(.callout)
+            }
         } else {
-            TextField("",text:$draft.name).desktopInput(label:L10n.text("Account name"))
+            DesktopEditableField(L10n.text("Account name"), text: $draft.name, kind: .name)
             if let source, source.needsLogin {
-                TextField("",text:$draft.subject).desktopInput(label:accountLabel)
-                if !draft.subject.isEmpty && !source.validSubject(draft.subject.trimmed) {
-                    Text(L10n.text("Check the user ID or username in this service’s account settings."))
-                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                VStack(alignment: .leading, spacing: 6) {
+                    DesktopEditableField(accountLabel, text: $draft.subject)
+                    if !draft.subject.isEmpty && !source.validSubject(draft.subject.trimmed) {
+                        Text(L10n.text("Check the user ID or username in this service’s account settings."))
+                            .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                    }
                 }
             }
             if profile?.fieldID == "shopify", let endpoint = profile?["endpoint"]?.stringValue {
                 Text(verbatim: ccText("Approved store", "获准店铺") + " · " + endpoint)
                     .desktopUIFont(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             } else if source?.id == "mastodon" {
-                TextField("", text:$draft.endpoint, prompt:Text(verbatim:"https://social.example.org"))
-                    .desktopInput(label:ccText("Mastodon instance", "Mastodon 实例地址"))
-                    .onChange(of:draft.endpoint) { _,_ in draft.privateNetwork = false }
-                Text(ccText("Enter the public HTTPS address of your instance in lowercase, without a port, path or trailing slash. Aides registers a new client there for each sign-in.",
-                            "输入实例的公共 HTTPS 地址，使用小写，不含端口、路径和末尾斜线。每次登录时，Aides 都会在该实例注册新的客户端。"))
-                    .desktopUIFont(.caption).fixedSize(horizontal:false,vertical:true)
-                if !draft.endpoint.isEmpty && !MastodonSignIn.accepts(draft.endpoint) {
-                    Text(MastodonSignIn.Failure.instance.message).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                VStack(alignment: .leading, spacing: 6) {
+                    DesktopEditableField(ccText("Mastodon instance", "Mastodon 实例地址"), text: $draft.endpoint,
+                                         placeholder: "https://social.example.org")
+                        .onChange(of:draft.endpoint) { _,_ in draft.privateNetwork = false }
+                    Text(ccText("Enter the public HTTPS address of your instance in lowercase, without a port, path or trailing slash. Aides registers a new client there for each sign-in.",
+                                "输入实例的公共 HTTPS 地址，使用小写，不含端口、路径和末尾斜线。每次登录时，Aides 都会在该实例注册新的客户端。"))
+                        .desktopUIFont(.caption).fixedSize(horizontal:false,vertical:true)
+                    if !draft.endpoint.isEmpty && !MastodonSignIn.accepts(draft.endpoint) {
+                        Text(MastodonSignIn.Failure.instance.message).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    }
                 }
             } else if source?.bound == true { instance }
             if let profile {
@@ -250,39 +256,41 @@ struct ServiceAccountForm: View {
             }
         }
         if profile == nil {
-            if source?.id == "youtubepublic" {
-                Text(L10n.text("Only the authorized YouTube project operator may provide the approved search key. Do not use a personal API key."))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            VStack(alignment: .leading, spacing: 6) {
+                if source?.id == "youtubepublic" {
+                    Text(L10n.text("Only the authorized YouTube project operator may provide the approved search key. Do not use a personal API key."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                }
+                if source?.id == "raindrop" {
+                    Text(L10n.text("A personal Raindrop token can access your entire account. Use your own token only in a trusted personal workspace."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                }
+                if source?.isBot == true {
+                    Text(ccText("Use a dedicated bot. Enter its user ID and bot token, never a personal account token. Each chat must be linked and confirmed separately before messages can be exchanged.",
+                                "请使用专用机器人，填写机器人的用户 ID 和令牌，切勿输入个人账户令牌。每个会话均需单独绑定并确认后方可收发消息。"))
+                        .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                if source?.id == "trello" {
+                    Text(ccText("Use the 24-character lowercase member ID. Enter the API key and token together as APIKEY:TOKEN.",
+                                "使用 24 位小写成员 ID。将 API 密钥与令牌按 APIKEY:TOKEN 格式一并输入。"))
+                        .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                if source?.id == "stripe" {
+                    Text(ccText("Use an acct_ ID and a read-only rk_test_ key from the same sandbox. Never enter a live or unrestricted key.",
+                                "请使用同一沙箱中的 acct_ 账户 ID 和只读的 rk_test_ 密钥。切勿输入生产密钥或全权限密钥。"))
+                        .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                if source?.id == "sentry" {
+                    Text(ccText("Use the organization’s numeric ID and its read-only internal integration token.",
+                                "请使用组织的数字 ID 和该组织内部集成的只读令牌。"))
+                        .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                if source?.id == "wordpress" {
+                    Text(L10n.text("Self-hosted WordPress only. WordPress.com needs a separate sign-in service that is unavailable. Create a 24-character application password in your site profile. Never enter your login password."))
+                        .desktopUIFont(.callout)
+                }
+                DesktopEditableField(credentialLabel, text: $secret, secure: true)
             }
-            if source?.id == "raindrop" {
-                Text(L10n.text("A personal Raindrop token can access your entire account. Use your own token only in a trusted personal workspace."))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-            }
-            if source?.isBot == true {
-                Text(ccText("Use a dedicated bot. Enter its user ID and bot token, never a personal account token. Each chat must be linked and confirmed separately before messages can be exchanged.",
-                            "请使用专用机器人，填写机器人的用户 ID 和令牌，切勿输入个人账户令牌。每个会话均需单独绑定并确认后方可收发消息。"))
-                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
-            }
-            if source?.id == "trello" {
-                Text(ccText("Use the 24-character lowercase member ID. Enter the API key and token together as APIKEY:TOKEN.",
-                            "使用 24 位小写成员 ID。将 API 密钥与令牌按 APIKEY:TOKEN 格式一并输入。"))
-                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
-            }
-            if source?.id == "stripe" {
-                Text(ccText("Use an acct_ ID and a read-only rk_test_ key from the same sandbox. Never enter a live or unrestricted key.",
-                            "请使用同一沙箱中的 acct_ 账户 ID 和只读的 rk_test_ 密钥。切勿输入生产密钥或全权限密钥。"))
-                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
-            }
-            if source?.id == "sentry" {
-                Text(ccText("Use the organization’s numeric ID and its read-only internal integration token.",
-                            "请使用组织的数字 ID 和该组织内部集成的只读令牌。"))
-                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
-            }
-            if source?.id == "wordpress" {
-                Text(L10n.text("Self-hosted WordPress only. WordPress.com needs a separate sign-in service that is unavailable. Create a 24-character application password in your site profile. Never enter your login password."))
-                    .desktopUIFont(.callout)
-            }
-            SecureField("",text:$secret).desktopInput(label:credentialLabel)
         }
         Section {
             ForEach(scopes,id:\.self) { scope in
@@ -326,19 +334,20 @@ struct ServiceAccountForm: View {
     }
 
     @ViewBuilder private var instance: some View {
-        TextField("", text:$draft.endpoint,prompt:Text(verbatim:"https://example.org/team"))
-            .desktopInput(label:L10n.text("Instance URL"))
-            .onChange(of:draft.endpoint) { _,_ in draft.privateNetwork = false; secret = "" }
-        Text(L10n.text("Enter the HTTPS address of your instance, including any tenant path. Omit API paths and credentials."))
-            .desktopUIFont(.caption).foregroundStyle(.secondary)
-        if !draft.endpoint.trimmed.isEmpty {
-            if !ComponentServiceSource.validInstance(draft.endpoint.trimmed) ||
-                (profile != nil && draft.endpoint.trimmed != profile?.text("issuer")) {
-                Text(L10n.text("Check the instance address. Browser sign-in requires the exact address approved by the host."))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-            } else {
-                Toggle(L10n.text("Allow this private network endpoint"),isOn:$draft.privateNetwork)
-                    .toggleStyle(.switch).onChange(of:draft.privateNetwork) { _,_ in secret = "" }
+        VStack(alignment: .leading, spacing: 6) {
+            DesktopEditableField(L10n.text("Instance URL"), text: $draft.endpoint, placeholder: "https://example.org/team")
+                .onChange(of:draft.endpoint) { _,_ in draft.privateNetwork = false; secret = "" }
+            Text(L10n.text("Enter the HTTPS address of your instance, including any tenant path. Omit API paths and credentials."))
+                .desktopUIFont(.caption).foregroundStyle(.secondary)
+            if !draft.endpoint.trimmed.isEmpty {
+                if !ComponentServiceSource.validInstance(draft.endpoint.trimmed) ||
+                    (profile != nil && draft.endpoint.trimmed != profile?.text("issuer")) {
+                    Text(L10n.text("Check the instance address. Browser sign-in requires the exact address approved by the host."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                } else {
+                    Toggle(L10n.text("Allow this private network endpoint"),isOn:$draft.privateNetwork)
+                        .toggleStyle(.switch).onChange(of:draft.privateNetwork) { _,_ in secret = "" }
+                }
             }
         }
     }

@@ -62,17 +62,19 @@ struct GitHubAccountEditor: View {
             } else {
                 Form {
                     Section {
-                        ComponentLabel(item: item)
-                        Text(verbatim:workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
-                            .fixedSize(horizontal:false, vertical:true)
-                        if let error { Text(error).desktopUIFont(.callout).foregroundStyle(DesktopWarning()) }
+                        VStack(alignment: .leading, spacing: 6) {
+                            ComponentLabel(item: item)
+                            Text(verbatim:workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
+                                .fixedSize(horizontal:false, vertical:true)
+                            if let error { Text(error).desktopUIFont(.callout).foregroundStyle(DesktopWarning()) }
+                        }
                     } header: {
                         DesktopSectionHeader(recovery == nil ? L10n.text("Connect GitHub") : L10n.text("Sign in again"))
                     }
                     if let access {
                         options(access)
                     } else if error == nil { ProgressView(L10n.text("Checking account options…")) }
-                }.formStyle(.grouped).disabled(busy || stale)
+                }.formStyle(.desktopSettings).disabled(busy || stale)
             }
             actions
         }
@@ -117,10 +119,9 @@ struct GitHubAccountEditor: View {
             Text(L10n.text("Sign in with the account for connection \(recovery.accountTag). Review its permissions before continuing."))
                 .desktopUIFont(.callout)
         } else {
-            Picker(L10n.text("Connection method"),selection:$useToken) {
-                Text(verbatim:"GitHub App").tag(false)
-                Text(L10n.text("Fine-grained access token")).tag(true)
-            }.desktopSelectionControl()
+            DesktopPicker(L10n.text("Connection method"), selection: $useToken, options: [
+                .init(false, "GitHub App"), .init(true, L10n.text("Fine-grained access token"))
+            ])
                 .onChange(of:useToken) {
                     token = ""
                     identity = .undecided
@@ -131,8 +132,8 @@ struct GitHubAccountEditor: View {
         }
         if useToken {
             GitHubTokenNotice()
-            TextField("",text:$name).desktopInput(label:L10n.text("Account name"))
-            SecureField("",text:$token).desktopInput(label:L10n.text("Access token"))
+            DesktopEditableField(L10n.text("Account name"), text: $name, kind: .name)
+            DesktopEditableField(L10n.text("Access token"), text: $token, secure: true)
         } else if let service {
             GitHubAppDetails(service:service)
             let identities = ComponentSignInIdentity.choices(service.profile)
@@ -144,7 +145,7 @@ struct GitHubAccountEditor: View {
                         error = nil
                     }
             }
-            TextField("",text:$name).desktopInput(label:L10n.text("Account name"))
+            DesktopEditableField(L10n.text("Account name"), text: $name, kind: .name)
             Section {
                 GitHubPermissions(offered:service.profile.strings("scopes"),scopes:$scopes)
             } header: { DesktopSectionHeader(L10n.text("Allow in Aides")) }

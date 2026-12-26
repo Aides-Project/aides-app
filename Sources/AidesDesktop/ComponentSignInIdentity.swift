@@ -62,20 +62,25 @@ struct ComponentSignInIdentityPicker: View {
     @Binding var selected: ComponentSignInIdentity.Target
     var showsProviderNotice = true
 
+    var options: [DesktopOption<ComponentSignInIdentity.Target>] {
+        var rows: [DesktopOption<ComponentSignInIdentity.Target>] = [
+            .init(.undecided, L10n.text("Choose an account"))
+        ]
+        for account in choices {
+            rows.append(.init(.existing(account.id), account.name + " · " + account.id.accountTag))
+        }
+        rows.append(.init(.another, L10n.text("Add another account")))
+        return rows
+    }
+
     var body: some View {
         Section {
-            Picker(L10n.text("Workspace account"),selection:$selected) {
-                Text(L10n.text("Choose an account")).tag(ComponentSignInIdentity.Target.undecided)
-                ForEach(choices) { account in
-                    Text(verbatim:account.name + " · " + String(account.id.uuidString.prefix(8)))
-                        .tag(ComponentSignInIdentity.Target.existing(account.id))
+            VStack(alignment: .leading, spacing: 6) {
+                DesktopPicker(L10n.text("Workspace account"), selection: $selected, options: options)
+                if showsProviderNotice && selected.id != nil {
+                    Text(L10n.text("Sign in with the selected account. This service gets only the permissions you choose below."))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
-                Divider()
-                Text(L10n.text("Add another account")).tag(ComponentSignInIdentity.Target.another)
-            }.desktopSelectionControl()
-            if showsProviderNotice && selected.id != nil {
-                Text(L10n.text("Sign in with the selected account. This service gets only the permissions you choose below."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
         }
     }

@@ -37,10 +37,12 @@ struct NextcloudAccountEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             Form {
                 Section {
-                    ComponentLabel(item: item)
-                    Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
-                    if let error {
-                        Text(verbatim: error).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        ComponentLabel(item: item)
+                        Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
+                        if let error {
+                            Text(verbatim: error).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 } header: {
                     DesktopSectionHeader(NextcloudCopy.title(entry))
@@ -57,7 +59,7 @@ struct NextcloudAccountEditor: View {
                     ProgressView(L10n.text("Checking account options…"))
                 }
             }
-            .formStyle(.grouped).disabled(busy || client.revision != revision)
+            .formStyle(.desktopSettings).disabled(busy || client.revision != revision)
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel")) { close() }.keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("nextcloud-cancel")
@@ -85,49 +87,60 @@ struct NextcloudAccountEditor: View {
         .onDisappear { attempt?.cancel() }
     }
 
+    private func accountOptions(_ options: NextcloudSignIn) -> [DesktopOption<NextcloudSignIn.Target>] {
+        var rows: [DesktopOption<NextcloudSignIn.Target>] = [
+            .init(.new, ccText("Add a separate account", "另建账户"))
+        ]
+        for account in options.identities {
+            rows.append(.init(.identity(account.id), account.managementLabel))
+        }
+        for row in options.recoverable {
+            rows.append(.init(.reconnect(row.id), ccText("Reconnect · ", "重新连接 · ") + row.reviewLabel))
+        }
+        return rows
+    }
+
     @ViewBuilder private func account(_ options: NextcloudSignIn) -> some View {
         Section {
-            if recovery == nil {
-                Picker(ccText("Workspace account", "工作区账户"), selection: $target) {
-                    Text(ccText("Add a separate account", "另建账户")).tag(NextcloudSignIn.Target.new)
-                    ForEach(options.identities) { account in
-                        Text(verbatim: account.managementLabel).tag(NextcloudSignIn.Target.identity(account.id))
-                    }
-                    ForEach(options.recoverable) { row in
-                        Text(verbatim: ccText("Reconnect · ", "重新连接 · ") + row.reviewLabel)
-                            .tag(NextcloudSignIn.Target.reconnect(row.id))
-                    }
+            VStack(alignment: .leading, spacing: 6) {
+                if recovery == nil {
+                    DesktopPicker(ccText("Workspace account", "工作区账户"), selection: $target,
+                                  options: accountOptions(options))
+                        .onChange(of: target) { configure(options) }
                 }
-                .desktopSelectionControl()
-                .onChange(of: target) { configure(options) }
+                if case .reconnect(let id) = target {
+                    Text(verbatim: options.recoverable.first { $0.id == id }?.reviewLabel ?? id.accountTag)
+                    Text(ccText("Use the original instance, network access and account. Select resources again after signing in.",
+                                "请使用原实例、网络范围和账户登录。登录后需重新选择资源。"))
+                } else if case .identity = target {
+                    Text(ccText("Sign in to the same instance and account to add a separate connection.",
+                                "请登录相同实例和账户，以添加独立连接。"))
+                }
             }
-            if case .reconnect(let id) = target {
-                Text(verbatim: options.recoverable.first { $0.id == id }?.reviewLabel ?? id.accountTag)
-                Text(ccText("Use the original instance, network access and account. Select resources again after signing in.",
-                            "请使用原实例、网络范围和账户登录。登录后需重新选择资源。"))
-            } else if case .identity = target {
-                Text(ccText("Sign in to the same instance and account to add a separate connection.",
-                            "请登录相同实例和账户，以添加独立连接。"))
-            }
-            TextField("", text: $name).desktopInput(label: L10n.text("Account name"))
+            DesktopEditableField(L10n.text("Account name"), text: $name, kind: .name)
                 .onChange(of: name) { confirmed = false }
-            TextField("", text: $address).desktopInput(label: ccText("HTTPS instance URL", "HTTPS 实例地址"))
-                .accessibilityIdentifier("nextcloud-instance")
-                .onChange(of: address) { confirmed = false }
-            Text(ccText("Include the port and deployment path, for example https://cloud.example:8443/work. Leave out the DAV endpoint.",
-                        "请包含端口和部署子路径，例如 https://cloud.example:8443/work。省略 DAV 接口路径。"))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
-            Toggle(ccText("Allow this instance on a private network", "允许此实例使用私有网络"), isOn: $privateNetwork)
-                .onChange(of: privateNetwork) { confirmed = false }
-            if !address.isEmpty {
-                if NextcloudSignIn.valid(address.trimmed, privateNetwork: privateNetwork),
-                   let url = URLComponents(string: address.trimmed), let host = url.host {
-                    let network = privateNetwork ? ccText("Private network", "私有网络") : ccText("Public network", "公网")
-                    Text(verbatim: "https://" + host + ":\(url.port ?? 443)" + (url.path.isEmpty ? "/" : url.path) + " · " + network)
-                        .desktopUIFont(.body, weight: .medium).textSelection(.enabled)
-                } else {
-                    Text(ccText("Check the HTTPS root, port and network access.", "请检查 HTTPS 根地址、端口和网络范围。"))
-                        .foregroundStyle(DesktopWarning())
+            VStack(alignment: .leading, spacing: 6) {
+                DesktopEditableField(ccText("HTTPS instance URL", "HTTPS 实例地址"), text: $address)
+                    .accessibilityIdentifier("nextcloud-instance")
+                    .onChange(of: address) { confirmed = false }
+                Text(ccText("Include the port and deployment path, for example https://cloud.example:8443/work. Leave out the DAV endpoint.",
+                            "请包含端口和部署子路径，例如 https://cloud.example:8443/work。省略 DAV 接口路径。"))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(ccText("Allow this instance on a private network", "允许此实例使用私有网络"), isOn: $privateNetwork)
+                    .toggleStyle(.switch)
+                    .onChange(of: privateNetwork) { confirmed = false }
+                if !address.isEmpty {
+                    if NextcloudSignIn.valid(address.trimmed, privateNetwork: privateNetwork),
+                       let url = URLComponents(string: address.trimmed), let host = url.host {
+                        let network = privateNetwork ? ccText("Private network", "私有网络") : ccText("Public network", "公网")
+                        Text(verbatim: "https://" + host + ":\(url.port ?? 443)" + (url.path.isEmpty ? "/" : url.path) + " · " + network)
+                            .desktopUIFont(.body, weight: .medium).textSelection(.enabled)
+                    } else {
+                        Text(ccText("Check the HTTPS root, port and network access.", "请检查 HTTPS 根地址、端口和网络范围。"))
+                            .foregroundStyle(DesktopWarning())
+                    }
                 }
             }
         }
@@ -146,6 +159,7 @@ struct NextcloudAccountEditor: View {
                     Text(verbatim: NextcloudCopy.permission(scope) +
                          (scope == options.required ? ccText(" (required)", "（必选）") : ""))
                 }
+                .toggleStyle(.switch)
                 .help(scope).accessibilityIdentifier("nextcloud-scope-" + scope)
             }
             if entry == "nextcloud", selected.contains("dav.agent") != selected.contains("dav.local") {
@@ -155,6 +169,7 @@ struct NextcloudAccountEditor: View {
             }
             Toggle(ccText("I confirm the instance, port, path, network and permissions.",
                           "我已核实实例、端口、路径、网络和权限。"), isOn: $confirmed)
+                .toggleStyle(.checkbox)
                 .disabled(!NextcloudSignIn.valid(address.trimmed, privateNetwork: privateNetwork) ||
                           name.trimmed.isEmpty || !selected.contains(options.required))
                 .accessibilityIdentifier("nextcloud-confirm-instance")

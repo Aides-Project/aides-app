@@ -48,17 +48,21 @@ struct ComponentMailForm: View {
         Section {
             Text(profile.title).desktopUIFont(.headline)
             if let replacing {
-                Text(verbatim: replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
-                Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
-                    .desktopUIFont(.callout)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
+                    Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
+                        .desktopUIFont(.callout)
+                }
             } else {
-                TextField("",text:$draft.name).desktopInput(label:L10n.text("Account name"))
-                TextField("",text:$draft.subject)
-                    .desktopInput(label:profile.sending ? L10n.text("Full sender address") : L10n.text("IMAP username"))
-                    .onChange(of:draft.subject) { secret = "" }
-                if !draft.subject.isEmpty && !profile.acceptsLogin(draft.subject.trimmed) {
-                    Text(L10n.text("Check the login and choose the matching mail provider."))
-                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                DesktopEditableField(L10n.text("Account name"), text: $draft.name, kind: .name)
+                VStack(alignment: .leading, spacing: 6) {
+                    DesktopEditableField(profile.sending ? L10n.text("Full sender address") : L10n.text("IMAP username"),
+                                         text: $draft.subject)
+                        .onChange(of:draft.subject) { secret = "" }
+                    if !draft.subject.isEmpty && !profile.acceptsLogin(draft.subject.trimmed) {
+                        Text(L10n.text("Check the login and choose the matching mail provider."))
+                            .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                    }
                 }
                 if !profile.preset {
                     customServer
@@ -73,23 +77,25 @@ struct ComponentMailForm: View {
             if let endpoint {
                 Text(verbatim:endpoint).desktopUIFont(.callout).textSelection(.enabled)
             }
-            if profile.preset {
-                Text(L10n.text("With two-factor authentication on, open Sign-In & Security in your Apple Account. Generate a different app-specific password for each connection. Never enter your Apple Account password here."))
-                    .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
-                profile.managePassword
-            } else {
-                Text(L10n.text("Use two-factor authentication and a separate app-specific password for each connection."))
-                    .desktopUIFont(.callout)
-            }
-            if reservedEndpoint {
-                Text(L10n.text("This service requires its own sign-in. Choose its dedicated connection."))
-                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
-            }
-            SecureField("",text:$secret).desktopInput(label:L10n.text("App-specific password"))
-                .disabled(!passwordReady)
-            if !secret.isEmpty && !ManualConnectionPolicy.validSecret(secret, declaration:profile.rawValue, subject:draft.subject.trimmed) {
-                Text(L10n.text("Check the password length and remove any surrounding spaces or line breaks."))
-                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+            VStack(alignment: .leading, spacing: 6) {
+                if profile.preset {
+                    Text(L10n.text("With two-factor authentication on, open Sign-In & Security in your Apple Account. Generate a different app-specific password for each connection. Never enter your Apple Account password here."))
+                        .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
+                    profile.managePassword
+                } else {
+                    Text(L10n.text("Use two-factor authentication and a separate app-specific password for each connection."))
+                        .desktopUIFont(.callout)
+                }
+                if reservedEndpoint {
+                    Text(L10n.text("This service requires its own sign-in. Choose its dedicated connection."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                }
+                DesktopEditableField(L10n.text("App-specific password"), text: $secret, secure: true)
+                    .disabled(!passwordReady)
+                if !secret.isEmpty && !ManualConnectionPolicy.validSecret(secret, declaration:profile.rawValue, subject:draft.subject.trimmed) {
+                    Text(L10n.text("Check the password length and remove any surrounding spaces or line breaks."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                }
             }
         }
         Section {
@@ -114,28 +120,29 @@ struct ComponentMailForm: View {
     }
 
     @ViewBuilder private var customServer: some View {
-        TextField("",text:$draft.mailServer.host,prompt:Text(verbatim:profile.sending ? "smtp.example.com" : "imap.example.com"))
-            .desktopInput(label:L10n.text("Mail server"))
+        DesktopEditableField(L10n.text("Mail server"), text: $draft.mailServer.host,
+                             placeholder: profile.sending ? "smtp.example.com" : "imap.example.com")
             .onChange(of:draft.mailServer) { _,_ in
                 draft.privateNetwork = false
                 secret = ""
             }
-        HStack {
-            TextField("",text:$draft.mailServer.port).desktopInput(label:L10n.text("Port"))
-            if profile.sending {
-                Picker(L10n.text("Encryption"),selection:$draft.mailServer.startTLS) {
-                    Text(verbatim:"TLS").tag(false)
-                    Text(verbatim:"STARTTLS").tag(true)
-                }.desktopSelectionControl().onChange(of:draft.mailServer.startTLS) { _,startTLS in
-                    if draft.mailServer.port == (startTLS ? "465" : "587") {
-                        draft.mailServer.port = startTLS ? "587" : "465"
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                DesktopEditableField(L10n.text("Port"), text: $draft.mailServer.port)
+                if profile.sending {
+                    DesktopPicker(L10n.text("Encryption"), selection: $draft.mailServer.startTLS, options: [
+                        .init(false, "TLS"), .init(true, "STARTTLS")
+                    ]).onChange(of: draft.mailServer.startTLS) { _, startTLS in
+                        if draft.mailServer.port == (startTLS ? "465" : "587") {
+                            draft.mailServer.port = startTLS ? "587" : "465"
+                        }
                     }
-                }
-            } else { Text(verbatim:"TLS") }
-        }
-        if !draft.mailServer.host.isEmpty && endpoint == nil {
-            Text(L10n.text("Check the provider, server, encrypted port and private network setting."))
-                .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                } else { Text(verbatim:"TLS") }
+            }
+            if !draft.mailServer.host.isEmpty && endpoint == nil {
+                Text(L10n.text("Check the provider, server, encrypted port and private network setting."))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+            }
         }
         Toggle(L10n.text("Allow this private network endpoint"),isOn:$draft.privateNetwork)
             .toggleStyle(.switch).disabled(draft.mailServer.host.trimmed.isEmpty).onChange(of:draft.privateNetwork) { secret = "" }

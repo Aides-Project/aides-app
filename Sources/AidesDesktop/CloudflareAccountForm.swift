@@ -14,6 +14,18 @@ struct CloudflareAccountForm: View {
         CloudflareConnection.permissions.dropFirst(2).filter { replacing?.strings("scopes").contains($0) ?? true }
     }
 
+    var methods: [DesktopOption<String>] {
+        [.init("token", "API Token"), .init("oauth", "OAuth", disabled: offered.isEmpty)]
+    }
+
+    var method: Binding<String> {
+        Binding(get: { draft.method }, set: { value in
+            guard value != draft.method, methods.contains(where: { $0.value == value && !$0.disabled }) else { return }
+            secret = ""
+            draft.selectCloudflareMethod(value)
+        })
+    }
+
     var body: some View {
         Section {
             Text(verbatim:CloudflareConnection.origin).desktopUIFont(.callout).textSelection(.enabled)
@@ -22,35 +34,34 @@ struct CloudflareAccountForm: View {
                 note(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
             } else {
                 if !recovery {
-                    Picker(L10n.text("Connection method"),selection:Binding(get:{ draft.method },set:{ value in
-                        guard value != draft.method else { return }
-                        secret = ""
-                        draft.selectCloudflareMethod(value)
-                    })) {
-                        Text(verbatim:"API Token").tag("token")
-                        Text(verbatim:"OAuth").tag("oauth").disabled(offered.isEmpty)
-                    }.desktopSelectionControl()
-                    if offered.isEmpty {
-                        note("OAuth · " + ComponentAccountAccess.Failure.unavailable(standard:false,status:availability))
+                    VStack(alignment: .leading, spacing: 6) {
+                        DesktopPicker(L10n.text("Connection method"), selection: method, options: methods)
+                        if offered.isEmpty {
+                            note("OAuth · " + ComponentAccountAccess.Failure.unavailable(standard:false,status:availability))
+                        }
                     }
                 }
-                TextField("",text:$draft.name).desktopInput(label:L10n.text("Account name"))
-                TextField("",text:$draft.subject).desktopInput(label:L10n.text("Cloudflare Account ID"))
-                let invalid = !draft.subject.isEmpty && !CloudflareConnection.validID(draft.subject.trimmed)
-                Text(L10n.text("Enter the 32 lowercase hexadecimal characters of the Account ID, not a Zone ID."))
-                    .desktopUIFont(.caption).foregroundStyle(invalid ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(.secondary))
+                DesktopEditableField(L10n.text("Account name"), text: $draft.name, kind: .name)
+                VStack(alignment: .leading, spacing: 6) {
+                    DesktopEditableField(L10n.text("Cloudflare Account ID"), text: $draft.subject)
+                    let invalid = !draft.subject.isEmpty && !CloudflareConnection.validID(draft.subject.trimmed)
+                    Text(L10n.text("Enter the 32 lowercase hexadecimal characters of the Account ID, not a Zone ID."))
+                        .desktopUIFont(.caption).foregroundStyle(invalid ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(.secondary))
+                }
             }
             if browser {
                 note(L10n.text("Confirm the same account in Cloudflare. Aides requests Account Settings Read to verify it, Zone Read to list zones and offline access to renew this connection."))
             } else {
-                note(L10n.text("Use a restricted user API token for the selected resources. Never enter a Global API Key. Grant Zone Read to list zones and DNS Read only to view records."))
-                SecureField("",text:$secret).desktopInput(label:L10n.text("Cloudflare API token"))
-                if !secret.isEmpty && !CloudflareConnection.validToken(secret) {
-                    Text(L10n.text("Check the token for spaces or extra characters."))
-                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
-                }
-                if !draft.scopes.contains("account.read") {
-                    note(L10n.text("Testing this token checks only whether it is active. Aides checks zone access when you read a zone."))
+                VStack(alignment: .leading, spacing: 6) {
+                    note(L10n.text("Use a restricted user API token for the selected resources. Never enter a Global API Key. Grant Zone Read to list zones and DNS Read only to view records."))
+                    DesktopEditableField(L10n.text("Cloudflare API token"), text: $secret, secure: true)
+                    if !secret.isEmpty && !CloudflareConnection.validToken(secret) {
+                        Text(L10n.text("Check the token for spaces or extra characters."))
+                            .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                    }
+                    if !draft.scopes.contains("account.read") {
+                        note(L10n.text("Testing this token checks only whether it is active. Aides checks zone access when you read a zone."))
+                    }
                 }
             }
         }
