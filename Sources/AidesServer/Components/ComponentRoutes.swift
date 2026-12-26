@@ -301,6 +301,24 @@ extension OperationGateway {
 }
 
 extension OperationGateway {
+    /// The owner-chat worker and the paired settings route share this exact
+    /// configuration transaction. No rule invocation or background event.
+    /// The callback sees the stored rule and records the result before the
+    /// single revision bump, so TaskLedger observes the same commit.
+    func manage(_ pause: CJ, device: UUID, state: inout ServerState,
+                didChange: (inout ServerState) throws -> Void = { _ in }) throws {
+        let scope = try policy.page(device, in: state)
+        guard pause["action"] == .string("pauseRule"),
+              let revision = pause["revision"]?.intValue, revision == state.contextRevision,
+              revision < Int.max else { throw Abort(.conflict) }
+        let grant = ComponentAdministration(workspace: registry.workspace, identity: scope.workspace,
+                                            device: device, expiry: .now + .seconds(30))
+        try grant.check(registry, in: state)
+        try state.editAutomation(pause, device: device)
+        try didChange(&state)
+        try state.editContext(revision, device: device)
+    }
+
     func manage(_ p:CJ, device:UUID, service:AidesService, distribution:ComponentDistribution = .init()) async throws -> CJ {
         let action = try p.field("action")
         let state = await service.store.snapshot()
@@ -453,6 +471,10 @@ extension OperationGateway {
                 try current.saveWidgetLayout(p, device: device)
                 return .object([:])
             }
+            if action == "pauseRule" {
+                try manage(p, device: device, state: &current)
+                return .object([:])
+            }
             try current.editContext(revision,device:device)
             switch action {
             case "install":
@@ -496,7 +518,7 @@ extension OperationGateway {
                 let id = try p.identifier("binding")
                 current.detach([id])
                 current.bindings?.removeAll { $0.id == id }
-            case "automate","pauseRule","removeRule":
+            case "automate","removeRule":
                 if action == "automate" {
                     let binding = try current.activeBinding(p.identifier("binding"))
                     try current.installed?[binding.component]?.requireClient(p)
