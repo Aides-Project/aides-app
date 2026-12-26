@@ -149,6 +149,8 @@ struct OAuthServiceProfile: Equatable, Sendable {
         else { throw invalidProfile }
         if table {
             guard minimumCapability == 2, id.count <= 55, !native || Self.requiresNative(id),
+                  ComponentServiceSource.source(id) == nil, !ComponentServiceSource.reserves(origin),
+                  !ComponentServiceSource.reserves(issuer),
                   let policy = RefreshPolicy(rawValue:try text("refreshPolicy")),
                   let local = object["scopes"]?.objectValue, (1...32).contains(local.count),
                   local.allSatisfy({ key, value in
@@ -274,6 +276,7 @@ extension OAuthServiceProfile {
               connection["id"] == .string(entry), let origin = connection["origin"]?.stringValue, validOrigin(origin),
               connector["resources"] == .array([.object(["id": .string("service"), "type": .string("resource")])])
         else { throw invalidProfile }
+        if profile.hasPrefix("oauth.v2."), ComponentServiceSource.reserves(origin) { throw invalidProfile }
         for op in operations {
             guard op["connection"] == .string(entry), op["execution"]?["profile"]?["id"] == .string(profile),
                   profile.hasPrefix("oauth.") else { throw invalidProfile }
@@ -283,7 +286,8 @@ extension OAuthServiceProfile {
 
     static func validateTableReference(_ op: CJ, profile: String) throws {
         let id = String(profile.dropFirst("oauth.v2.".count))
-        guard validID(id), id.count <= 55, let operation = op["id"]?.stringValue, PackageContract.validID(operation),
+        guard validID(id), id.count <= 55, ComponentServiceSource.source(id) == nil,
+              let operation = op["id"]?.stringValue, PackageContract.validID(operation),
               let action = op["execution"]?["action"]?.stringValue, ["read","create","update","delete"].contains(action),
               op["connection"] == .string(id), op["resources"] == .array([.string("service")]),
               let callers = op["availability"]?.strings, !callers.isEmpty, callers.count == Set(callers).count,
