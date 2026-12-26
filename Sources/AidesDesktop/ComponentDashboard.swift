@@ -544,6 +544,10 @@ struct ComponentPanel: View {
 
     @ViewState private var serviceLinks: ComponentServiceLinks?
     @ViewState private var metSelection: MetSelection?
+    private var cardAccess: CardDAVAccess? {
+        guard binding.text("entry") == "carddav", !isWidget else { return nil }
+        return online ? CardDAVAccess.resolve(client, binding: binding) : .closed
+    }
     @ViewState private var cardOffer: CardDAVOffer?
     @ViewState private var cardReceipt: CardDAVPage.Receipt?
     @ViewState private var drivePaging = ComponentDrivePaging()
@@ -881,7 +885,7 @@ struct ComponentPanel: View {
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
                                     ? form.stagedMailRow(page) : nil, locationContext:locationContext, openMeteo:credit,
                                   comparison: comparison, serviceLinks: serviceLinks, metSelection: metSelection,
-                                  userEdited: serviceDraft == nil ? nil : { form.userEdited($0) })
+                                  userEdited: serviceDraft == nil ? nil : { form.userEdited($0) }, cardAccess: cardAccess)
                     .disabled(busy || waiting != nil || uncertain)
                 if let cardOffer, cardOffer.read.expires != nil, form.actionID == "emails",
                    form.result != nil, form.submittedFields == form.fields, cardOffer.read.source.page == binding {
@@ -1430,11 +1434,12 @@ struct ComponentPanel: View {
                 fields = folders.resetSelection(in:fields)
             }
         }
-        if binding.text("entry") == "carddav", let page {
+        if let cardAccess, let page {
+            fields = cardAccess.editing(fields, previous: previous)
             if CardDAVPage.changesSearch(fields, from: previous) {
                 data["search"] = nil
                 offers["search"] = nil
-                fields = CardDAVPage.resetRow(fields, page: page)
+                fields = cardAccess.editing(CardDAVPage.resetRow(fields, page: page), previous: previous)
                 clearReceipt()
             } else if fields != previous {
                 clearReceipt()
@@ -1634,6 +1639,8 @@ struct ComponentPanel: View {
             if isXeroView, page == nil, xeroLocation == nil {
                 form.fields = XeroNativePeriod.month(loaded.content["state"] ?? .object([:]))
             }
+            let cards = cardAccess
+            if let cards { form.fields = cards.editing(form.fields, previous: form.fields) }
             let initialLoad = page == nil
             page = loaded
             // Health dataSources authorize the explicit native review only.
@@ -1676,7 +1683,8 @@ struct ComponentPanel: View {
             let generation = drivePaging.generation
             let draft = ComponentServiceDraft(client,binding:binding,page:loaded)
             var batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
-                only:sources?.initial(on:loaded,fields:form.fields,continuing:opening != nil) ?? client.storageSources(loaded,binding:binding),
+                only:cards?.sources ?? sources?.initial(on:loaded,fields:form.fields,continuing:opening != nil)
+                    ?? client.storageSources(loaded,binding:binding),
                 drive:listing, driveActions:actions, accountBound:accountBound, invoke: { source in
                 let first = try await invoke(source,row:.null,readOnly:true)
                 if account != nil, source.fieldID == "inbox", first["data"]?.text("status") == "restricted" {
@@ -1916,6 +1924,7 @@ struct ComponentPanel: View {
                 throw ComponentPage.Invalid.missingValue
             }
         }
+        let previousCardResult = binding.text("entry") == "carddav" ? form.result : nil
         var input: ComponentJSON
         let driveActions = client.driveActions(binding)
         let documents = client.serviceDocuments(binding)
@@ -1936,6 +1945,13 @@ struct ComponentPanel: View {
             input = try driveActions.request(action,row:row,data:values,page:page,form:&form)
         } else {
             input = try form.begin(action,row:row,data:values,page:page)
+        }
+        if let cards = cardAccess {
+            guard let page, readOnly ? page.sources.contains(action) : page.action(action.fieldID) == action,
+                  readOnly || serviceDraft?.current(client, binding: binding, page: page, online: online) == true,
+                  cards.permits(action, input: input, readOnly: readOnly, row: row,
+                                listing: values["search"], prior: previousCardResult)
+            else { throw ComponentPage.Invalid.unsupported }
         }
         if let cloud {
             switch action.fieldID {
