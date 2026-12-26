@@ -96,5 +96,46 @@ struct ChatLongHistoryNativeTests {
         #expect(regions.contains { $0.string == tail && !$0.visibleRect.isEmpty })
         #expect(ChatReplyCopy.text(for: chat.messages[1]) == source)
     }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TIMELINE_SCALE"] == "1"))
+    func offscreenTablesReleaseTheirViewsAndSupportScrollingToTheFinalRow() async throws {
+        let workspace = Workspace(preview: true)
+        workspace.state = AppState()
+        var chat = Chat(title: "Large inline tables", role: .task)
+        let values: [ComponentJSON] = (0..<5_000).map { index in
+            .array([.number(Double(index)), .number(Double(index % 20))])
+        }
+        let table = ComponentJSON.object([
+            "columns": .array([.string("Index"), .string("Value")]), "rows": .array(values)
+        ])
+        let block = MessageBlock(id: "data", kind: "table", fallback: "Recorded rows", payload: table)
+        let answer = Message("Rows", role: .assistant, presentation: .init(blocks: [block]))
+        try #require(answer.presentation != nil)
+        for index in 0..<50 {
+            let response = Message("Rows", role: .assistant, presentation: answer.presentation)
+            chat.messages += [Message("Show table \(index)", role: .user), response]
+        }
+        workspace.state.chats = [chat]
+        let fixture = ChatTimelineFixture(workspace: workspace, chat: chat, width: 720, height: 740)
+        defer { fixture.window.close() }
+        func tables() -> [NSTableView] { fixture.find(NSTableView.self).filter { $0.numberOfRows == 5_000 } }
+        try await fixture.settle { !tables().isEmpty }
+        try await fixture.settle()
+        #expect(tables().count <= 4)
+        let shown = try #require(tables().last)
+        shown.scrollRowToVisible(4_999)
+        shown.selectRowIndexes([4_999], byExtendingSelection: false)
+        try await fixture.settle()
+        #expect(shown.selectedRow == 4_999)
+        #expect(shown.rows(in: shown.visibleRect).length < 100)
+        #expect(NSMaxRange(shown.rows(in: shown.visibleRect)) == 5_000)
+        if ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_LIVE"] != "1" {
+            fixture.simulateVisibility(false)
+            try await fixture.settle { tables().isEmpty }
+            fixture.simulateVisibility(true)
+            try await fixture.settle { !tables().isEmpty }
+        }
+        #expect(workspace.state.metrics.requests == 0)
+    }
 }
 #endif
