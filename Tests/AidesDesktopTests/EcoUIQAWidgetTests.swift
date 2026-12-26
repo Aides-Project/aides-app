@@ -47,7 +47,8 @@ extension EcoUIQATests {
                     "entry": .string(key), "area": .string(area.uuidString), "installation": install,
                     "enabled": .bool(true), "version": .number(1)])
                 let card = binding.updating("kind", .string("widget")).updating("entry", entry["id"])
-                    .updating("connector", connector).updating("id", .string(UUID().uuidString))
+                    .updating("connector", connector).updating("connectorVersion", .number(1))
+                    .updating("id", .string(UUID().uuidString))
                 let view = card.updating("kind", .string("view")).updating("entry", .string(target))
                     .updating("id", .string(UUID().uuidString))
                 let other = view.updating("connector", .string(UUID().uuidString))
