@@ -278,7 +278,7 @@ struct ComponentUpdatePolicyField: View {
     var body: some View {
         let label = location == .center ? ccText("Update policy", "更新策略") : L10n.text("Updates")
         VStack(alignment: .leading, spacing: 6) {
-            DesktopPicker(label, selection: Binding(get: { item.componentUpdatePolicy }, set: change),
+            DesktopPicker(label, selection: Binding(get: { item.componentUpdatePolicy }, set: { change($0) }),
                           options: options)
                 .accessibilityIdentifier("component-update-policy-" + item.fieldID)
             Text(verbatim: item.componentUpdatePolicyDescription)
