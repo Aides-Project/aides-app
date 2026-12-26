@@ -1,3 +1,4 @@
+#if DEBUG
 import AidesCore
 import Foundation
 import Testing
@@ -37,3 +38,4 @@ struct ComponentSetupAppearanceTests {
         }
     }
 }
+#endif

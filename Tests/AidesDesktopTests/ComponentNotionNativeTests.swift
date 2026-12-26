@@ -27,11 +27,14 @@ extension ComponentNotionBindingTests {
             for dark in [false, true] {
                 local.language = dark ? .simplifiedChinese : .english
                 let type = DesktopTypography(ui: dark ? 18 : 14)
+                let theme: DesktopTheme = dark ? .study : .blueprint
+                let palette = theme.palette(dark: dark)
                 @MainActor func shot(_ name: String, _ body: some View, width: CGFloat = 540, height: CGFloat) async throws {
                     let size = NSRect(x: 0, y: 0, width: width, height: height)
-                    let root = body.frame(width: width, height: height).background(Color(nsColor: .windowBackgroundColor))
+                    let root = body.frame(width: width, height: height).background(palette.surface.color)
+                        .foregroundStyle(palette.text.color, palette.secondary.color)
                         .environment(\.desktopTypography, type)
-                        .environment(\.desktopAccent, DesktopAccent(dark ? .orange : .blue))
+                        .environment(\.desktopAccent, DesktopAccent(theme: theme))
                         .environment(\.colorScheme, dark ? .dark : .light)
                         .font(type.uiFont(.body))
                     let window = NSWindow(contentRect: size, styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -43,6 +46,15 @@ extension ComponentNotionBindingTests {
                     view.layoutSubtreeIfNeeded()
                     try await Task.sleep(for: .milliseconds(200))
                     view.layoutSubtreeIfNeeded()
+                    if name == "page" || name == "source" {
+                        @MainActor func descendants(_ parent: NSView) -> [NSView] {
+                            parent.subviews.flatMap { [$0] + descendants($0) }
+                        }
+                        let views = descendants(view)
+                        let picker = try #require(views.compactMap { $0 as? DesktopPickerTrigger }.first)
+                        #expect(picker.accessibilityRole() == .popUpButton)
+                        #expect(!views.compactMap { $0 as? NSTextField }.contains { $0.isEditable })
+                    }
                     let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
                     view.cacheDisplay(in: view.bounds, to: image)
                     let data = try #require(image.representation(using: .png, properties: [:]))
@@ -55,14 +67,14 @@ extension ComponentNotionBindingTests {
                     entry: choice, replacing: account(NotionConnection.permissions)), height: 555)
                 let permissions = Form {
                     ComponentNotionAccount(replacing: nil, draft: .constant(draft), secret: .constant(""))
-                }.formStyle(.grouped)
+                }.formStyle(.desktopSettings)
                 try await shot("permissions", permissions, width: 500, height: dark ? 800 : 675)
                 for (name, selector) in [("page",page), ("source",source)] {
                     let form = Form {
                         Section {
                             ComponentNotionResources(draft: .constant(binding(selector))).id("grant")
                         } header: { DesktopSectionHeader(L10n.text("Resources")) }
-                    }.formStyle(.grouped)
+                    }.formStyle(.desktopSettings)
                     try await shot(name, form, width: dark ? 450 : 504, height: dark ? 630 : 520)
                 }
             }
