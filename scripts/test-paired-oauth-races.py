@@ -88,8 +88,9 @@ def revoke_during_exchange(b, c, response, issuer):
         finally:
             gate.unlink()
         rejected = job.result(timeout=15)
-    # The already authenticated exchange maps an interrupted provider reply to HTTP 400.
-    assert rejected == {"http": 400}
+    # WorkspaceSessionMiddleware rechecks the requester before returning even
+    # an interrupted provider response. A revoked session must get no result.
+    assert rejected == {"http": 401}
     assert b.send("sync") == {"http": 401}
 
 
