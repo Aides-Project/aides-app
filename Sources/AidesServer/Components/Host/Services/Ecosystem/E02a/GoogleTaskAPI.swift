@@ -7,18 +7,27 @@ struct GoogleTaskAPI: Sendable {
     let input: CJ
     let agent: Bool
     let today: String
+    let account: String
+    let canWrite: Bool
     let binding: String
     let send: Exchange
     var path: [String] { ["lists",resource,"tasks"] }
 
-    init(selector: String?, input: CJ, agent: Bool, today: String, binding: String = "", send: @escaping Exchange) throws {
+    init(selector: String?, input: CJ, agent: Bool, today: String, binding: String = "",
+         account: String = "", canWrite: Bool = false, send: @escaping Exchange) throws {
         guard let fields = input.objectValue, fields.values.allSatisfy({ $0.stringValue != nil }),
               input["resource"]?.stringValue == selector, !agent || selector != nil else { throw ComponentAdapterError.denied }
-        self.resource = try selector.map(Self.id) ?? ""
+        if agent, let selector, ["~default","~lists"].contains(selector) {
+            resource = selector
+        } else {
+            resource = try selector.map(Self.id) ?? ""
+        }
         self.input = input
         self.agent = agent
         self.today = today
         self.binding = binding
+        self.account = account
+        self.canWrite = canWrite
         self.send = send
     }
 
@@ -94,9 +103,33 @@ struct GoogleTaskAPI: Sendable {
     }
 
     func run(_ operation: String) async throws -> CJ {
+        if resource == "~lists" || operation == "directory" {
+            guard agent, operation == "directory", resource == "~lists" else { throw ComponentAdapterError.denied }
+            return try await directory()
+        }
         guard (operation == "lists") == resource.isEmpty else { throw ComponentAdapterError.denied }
         if operation == "tasks" || operation == "lists" { return try await browse(lists:operation == "lists") }
         return try await change(operation)
+    }
+
+    // list_task_lists accepts pageSize only. Return a partial receipt when the
+    // service reports more lists or the private turn would exceed its byte budget.
+    private func directory() async throws -> CJ {
+        let raw = try await send(.mcp("list_task_lists",["pageSize":.int(100)]))
+        guard raw.objectValue != nil, raw["error"] == nil,
+              let lists = (raw["taskLists"] ?? .array([])).arrayValue, lists.count <= 100,
+              var more = (raw["hasMoreItems"] ?? .bool(false)).boolValue else { throw ComponentAdapterError.invalid }
+        var ids = Set<String>(), items = [CJ](), size = 0
+        for list in lists {
+            guard let id = list["id"]?.stringValue, let title = list["title"]?.stringValue,
+                  title.utf16.count <= 1024, ids.insert(id).inserted else { throw ComponentAdapterError.invalid }
+            if id != "~default" { _ = try Self.id(id) }
+            let item = CJ.object(["resource":.string(id),"title":.string(title)])
+            size += try JSONEncoder().encode(item).count
+            if size > 7100 { more = true; break }
+            items.append(item)
+        }
+        return .object(["items":.array(items),"status":.string(more ? "partial" : "ok")])
     }
 
     func page(lists: Bool, token: String) async throws -> ([CJ],String) {
@@ -174,7 +207,20 @@ struct GoogleTaskAPI: Sendable {
             items.append(row)
             return false
         }
-        return .object(["items":.array(items),"resource":.string(resource),
-                        "status":.string(more ? "partial" : "ok"),"next":.string(more ? String(offset + items.count) : "")])
+        let next = CJ.string(more ? String(offset + items.count) : "")
+        if lists {
+            items = items.map { row in
+                var cells = row.objectValue ?? [:]
+                cells["next"] = next
+                return .object(cells)
+            }
+        }
+        var response: [String:CJ] = ["items":.array(items),"resource":.string(resource),
+                                    "status":.string(more ? "partial" : "ok"),"next":next]
+        if !agent && !lists {
+            response["account"] = .string(account)
+            response["canWrite"] = .bool(canWrite)
+        }
+        return .object(response)
     }
 }

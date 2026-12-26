@@ -186,3 +186,33 @@ extension EcoE02aTests {
         #expect(await remove.calls.map(\.method) == ["GET","GET","DELETE","GET","GET"])
     }
 }
+
+extension EcoE02aTests {
+    @Test func directoryIsAnIndependentAgentGrant() async throws {
+        let wire = GoogleTaskWire([(200,.object(["hasMoreItems":.bool(true),"taskLists":.array([
+            .object(["id":.string("~default"),"title":.string("Work")]),
+            .object(["id":.string("L"),"title":.string("Work")])])]))])
+        let input = CJ.object(["resource":.string("~lists")])
+        let api = try GoogleTaskAPI(selector:"~lists",input:input,agent:true,today:"2028-03-01") {
+            try await wire.receive($0)
+        }
+        await #expect(throws:ComponentAdapterError.denied) { try await api.run("tasks") }
+        await #expect(throws:ComponentAdapterError.denied) { try await client(wire,agent:true).run("directory") }
+        let result = try await api.run("directory")
+        #expect(result["status"] == .string("partial"))
+        #expect(result["items"]?.list.count == 2)
+        #expect(await wire.calls.map(\.method) == ["list_task_lists"])
+    }
+
+    @Test func nativeListPickerIncludesContinuationOnlyAndNoModelMetadata() async throws {
+        let lists: [CJ] = (0..<26).map { i in .object(["id":.string("list"+String(i)),"title":.string("Work")]) }
+        let wire = GoogleTaskWire([(200,Self.page(lists))])
+        let api = try GoogleTaskAPI(selector:nil,input:.object([:]),agent:false,today:"2028-03-01") {
+            try await wire.receive($0)
+        }
+        let rows = try await api.run("lists")
+        #expect(rows["items"]?.list.first?["next"] == .string("25"))
+        #expect(rows["account"] == nil)
+        #expect(await wire.calls.first?.path == ["users","@me","lists"])
+    }
+}
