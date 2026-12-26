@@ -235,6 +235,53 @@ import Testing
         #expect(f.media.index?.text("locale") == "en")
     }
 
+    @Test func verifiedReviewHasItsOwnWarmFirstFrameWithoutNetworkOrParentScope() async throws {
+        let f = MediaFixture()
+        let locale = ccText("en", "zh")
+        let device = try #require(UUID(uuidString: f.device))
+        let host = ComponentUpdateHost(workspace: UUID(uuidString: f.workspace), device: device, address: "local", reset: 1)
+        let index = f.catalog.updating("revision", .number(7)).updating("schemaVersion", .number(1))
+            .updating("registryVersion", .number(2)).updating("cached", .bool(false))
+            .updating("selections", .object(["calendar": .object(["status": .string("installable")])]))
+        f.index = f.index.updating("locale", .string(locale))
+        f.stamp = ISO8601DateFormatter().string(from: Date())
+        await f.media.load(client: f.client, catalog: index, locale: locale)
+        let parent = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
+        #expect(await f.image(parent) != nil)
+
+        var actions = [String]()
+        let client = ComponentClient(area: nil) { payload in
+            let action = payload["action"]?.stringValue ?? ""
+            actions.append(action)
+            guard action == "catalog" else { throw ServerError.invalidResponse }
+            return .object(["workspaceID": .string(f.workspace), "memberships": .bool(true),
+                            "revision": .number(7), "installations": .array([])])
+        }
+        await client.refresh()
+        let review = try OfficialReview(index: index, target: .init(id: "calendar"), device: device,
+                                        installations: [], revision: 7)
+        let ticket = OfficialInstallTicket(review)
+        let request = try #require(OfficialArtworkRequest(ticket: ticket, installed: nil, client: client, host: host))
+        let sheet = CenterMedia(pipeline: f.media.pipeline, useSeed: false)
+        defer { sheet.reset(); f.media.reset() }
+        await request.prepareReview(client: client, media: sheet, entry: review.entry, scale: 1) { nil }
+        #expect(sheet.index == nil)
+        await request.prepareReview(client: client, media: sheet, entry: review.entry, scale: 1) { host }
+        // Before SwiftUI starts the refresh task, body must already see authorized pixels.
+        let first = try #require(sheet.references(for: review.artworkEntry(in: client.catalog),
+                                                  kind: "color", scale: 1).first)
+        #expect(first.scope != parent.scope && !sheet.allows(parent) && !f.media.allows(first))
+        #expect(sheet.pipeline.peek(first, from: sheet) != nil)
+        #expect(actions == ["catalog"])
+        await request.load(client: client, media: sheet, scale: 1) { host }
+        #expect(sheet.allows(first) && !sheet.loading)
+        #expect(actions == ["catalog"])
+        #expect(f.requests.compactMap { $0["kind"]?.stringValue } == ["index", "asset"])
+        client.invalidate()
+        #expect(sheet.pipeline.peek(first, from: sheet) == nil)
+        #expect(f.media.pipeline.peek(parent, from: f.media) != nil)
+    }
+
     @Test func coldDeepLinkRebindsArtworkToVerifiedInstallationBeforeCenterResumes() async throws {
         let f = MediaFixture()
         let device = try #require(UUID(uuidString: f.device))
@@ -271,6 +318,8 @@ import Testing
         let review = try OfficialReview(index: index, target: target, device: device, installations: [], revision: 7)
         let ticket = OfficialInstallTicket(review)
         let initial = try #require(OfficialArtworkRequest(ticket: ticket, installed: nil, client: client, host: host))
+        await initial.prepareReview(client: client, media: f.media, entry: review.entry, scale: 1) { host }
+        #expect(f.requests.isEmpty && actions == ["catalog", "index"])
         await initial.load(client: client, media: f.media, scale: 1) { host }
         let first = try #require(f.media.references(for: review.artworkEntry(in: client.catalog),
                                                     kind: "color", scale: 1).first)
