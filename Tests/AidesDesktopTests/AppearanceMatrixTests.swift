@@ -235,7 +235,18 @@ struct AppearanceMatrixTests {
             }
             let narrowTheme = try narrow.control(DesktopPickerTrigger.self, id: "settings-theme")
             #expect(narrowTheme.accessibilityValue() as? String == "蓝图")
-            #expect(narrowTheme.bounds.width > 0 && narrowTheme.visibleRect.width == narrowTheme.bounds.width)
+            // NSViewRepresentable can have a fractional point size. Compare
+            // the clip against the painted area at backing-pixel precision.
+            let painted = narrowTheme.convertToBacking(narrowTheme.bounds)
+            let visible = narrowTheme.convertToBacking(narrowTheme.visibleRect)
+            let frame = narrowTheme.convert(narrowTheme.bounds, to: narrow.host)
+            print("Narrow theme frame (pt) \(frame), bounds (px) \(painted), visible (px) \(visible)")
+            #expect(frame.width > 0 && frame.height > 0)
+            #expect(narrow.host.bounds.contains(frame))
+            #expect(visible.contains(painted.insetBy(dx: 1, dy: 1)))
+            #expect(search.accessibilityLabel() == "搜索组件")
+            #expect(search.placeholderAttributedString?.string == "搜索")
+            #expect(search.font?.pointSize == DesktopTypography(ui: 20).pointSize(for: .sidebar))
             try narrow.save("appearance-zh-blueprint-narrow", in: directory)
             try center.save("components-zh-blueprint", in: directory)
             try await chatWindow(workspace, width: 820, name: "workspace-zh-blueprint", in: directory, defaults: defaults)
