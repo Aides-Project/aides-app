@@ -102,6 +102,29 @@ struct AnalyticsSummary {
         return true
     }
 
+    /// The combined grant already bounds connector and account lifetimes.
+    /// Page grants are independent. Only columns carrying data constrain the
+    /// report, so a denied sibling cannot hide an unrelated authorized result.
+    func displayExpiry(grant: Date, settings: [UUID: ComponentJSON], now: Date = .now) -> Int? {
+        var deadline = min(grant, now.addingTimeInterval(300))
+        var included = false
+        for (source, selection) in query.selections {
+            guard let binding = columns[source.rawValue]?["binding"] else { continue }
+            guard binding == .string(selection.page.uuidString),
+                  let page = settings[selection.page]?.objectValue else { return nil }
+            included = true
+            if let field = page["expires"] {
+                guard let seconds = field.intValue else { return nil }
+                deadline = min(deadline, Date(timeIntervalSince1970: Double(seconds)))
+            }
+        }
+        // The wire protocol transmits whole seconds. Do not issue a deadline
+        // that has already elapsed by the time it is rounded down.
+        let seconds = deadline.timeIntervalSince1970.rounded(.down)
+        guard included, seconds > now.timeIntervalSince1970 else { return nil }
+        return Int(exactly: seconds)
+    }
+
     var domain: String { AnalyticsWindow.domainStatus(host: host, site: site) }
 
     var coverage: String {

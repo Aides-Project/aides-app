@@ -80,6 +80,13 @@ extension GroupRollupQueryTests {
         #expect(!accepted && summary.coverage == "partial" && summary.domain == "unverified")
         #expect(summary.columns["ga4"]?["current"] == .number(7))
         #expect(summary.columns["searchconsole"] == .object(["status": .string("offline")]))
+        let now = Date(timeIntervalSince1970: 1000)
+        let settings: [UUID:ComponentJSON] = [page: .object([:]), other: .object(["expires": .number(999)])]
+        let expiry = summary.displayExpiry(grant: now.addingTimeInterval(500), settings: settings, now: now)
+        #expect(expiry == 1300) // A status-only source is not a participant.
+        #expect(summary.displayExpiry(grant: .distantFuture, settings: [:], now: now) == nil)
+        #expect(summary.displayExpiry(grant: .distantFuture,
+            settings: [page: .object(["expires": .string("bad")])], now: now) == nil)
     }
 }
 
@@ -116,6 +123,15 @@ extension GroupRollupQueryTests {
             #expect(summary.columns["searchconsole"]?["change"] == .number(-0.25))
             #expect(summary.columns["ga4"]?["unit"] == .string("sessions"))
             #expect(summary.columns["searchconsole"]?["unit"] == .string("clicks"))
+            let now = Date(timeIntervalSince1970: 1000)
+            let settings: [UUID:ComponentJSON] = [
+                page: .object(["expires": .number(1100)]), other: .object(["expires": .number(1010)])
+            ]
+            #expect(summary.displayExpiry(grant: .distantFuture, settings: settings, now: now) == 1010)
+            #expect(summary.displayExpiry(grant: now.addingTimeInterval(5), settings: settings, now: now) == 1005)
+            #expect(summary.displayExpiry(grant: .distantFuture, settings: settings,
+                                          now: now.addingTimeInterval(10)) == nil)
+            #expect(summary.displayExpiry(grant: now, settings: settings, now: now) == nil)
         }
     }
 }
