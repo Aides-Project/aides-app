@@ -12,9 +12,9 @@ struct MixedChatDeliveryTests {
     enum Route: CaseIterable, Sendable {
         case local, cloud, text, forged, truncatedHeader, truncatedBody, bareChart, conflict, plainConflict
         case noSum, noSumForged, noSumHeader, noSumBody
-        case localChinese, localTruncated
+        case localChinese, localRephrased, localTruncated
 
-        var usesMLX: Bool { self == .local || self == .localChinese || self == .localTruncated }
+        var usesMLX: Bool { [.local, .localChinese, .localRephrased, .localTruncated].contains(self) }
 
         var requestsSum: Bool {
             switch self {
@@ -49,9 +49,11 @@ struct MixedChatDeliveryTests {
         let area = Area(name: "Practice", icon: .book, sortOrder: 0)
         let chat = Chat(title: "Practice", role: .task, areaID: area.id)
         let csv = "day,minutes\nMonday,20\nTuesday,30"
-        let question = route == .localChinese ? "给我折线图，并导出 CSV。用一句话回答两天共练习几分钟。" :
-            "Show a line chart and export CSV." +
-            (route.requestsSum ? " Sum the practice minutes for both days." : "")
+        let question: String = switch route {
+        case .localChinese: "给我折线图，并导出 CSV。用一句话回答两天共练习几分钟。"
+        case .localRephrased: "Show a line chart and export CSV. Reply in a single sentence with the total number of minutes."
+        default: "Show a line chart and export CSV." + (route.requestsSum ? " Sum the practice minutes for both days." : "")
+        }
         let reads = Mutex<[UUID]>([])
         let registry = ComponentRegistry(workspace: host.directory, onDocumentRead: { id in
             reads.withLock { $0.append(id) }
@@ -90,13 +92,19 @@ struct MixedChatDeliveryTests {
         let summary = "Practice increased by 10 minutes. Total time was 50 minutes."
         @Sendable func answer(_ instructions: String) throws -> String {
             calls.withLock { $0 += 1 }
+            if route.usesMLX {
+                #expect(!instructions.contains("AIDES-PRESENTATION"))
+                #expect(!instructions.contains("Allowed source tokens"))
+                #expect(!instructions.contains("Optional presentation protocol"))
+                if route == .localTruncated { return "{\"summar" }
+                return route == .localChinese ? "两天共练习了 999 分钟。" : "Total time was 999 minutes."
+            }
             let lines = instructions.split(separator: "\n")
             let header = try #require(lines.first { $0.hasPrefix("AIDES-PRESENTATION/1 ") })
             let line = try #require(lines.first { $0.hasPrefix("Allowed source tokens: ") })
             let source = line.dropFirst("Allowed source tokens: ".count).dropLast()
             #expect(!instructions.contains("Monday"))
             switch route {
-            case .localChinese: return "两天共练习了 999 分钟。"
             case .text: return summary
             case .plainConflict: return "Incorrect total 999 minutes."
             case .bareChart: return #"{"kind":"line","points":[{"y":15},{"y":15}]}"#
@@ -107,7 +115,7 @@ struct MixedChatDeliveryTests {
                   {"kind":"chart","source":"\#(source)","fallback":"999","payload":{"kind":"line","title":"999"}}]}
                 """#
             case .truncatedHeader, .noSumHeader: return String(header.prefix(14))
-            case .truncatedBody, .noSumBody, .localTruncated: return "{\"summar"
+            case .truncatedBody, .noSumBody: return "{\"summar"
             case .forged, .noSumForged:
                 return String(header) + "\n" + #"""
                 {"summary":"Tests passed.","blocks":[
@@ -185,7 +193,11 @@ struct MixedChatDeliveryTests {
         }
         #expect(saved.agentReceipts(claim.run.id).isEmpty)
         if route.requestsSum {
-            let expected = route == .localChinese ? "两天合计 50 分钟。" : "Total for both days is 50 minutes."
+            let expected: String = switch route {
+            case .localChinese: "两天合计 50 分钟。"
+            case .localRephrased: "Total across 2 rows is 50 minutes."
+            default: "Total for both days is 50 minutes."
+            }
             #expect(reply.text == expected)
             #expect(blocks.first?.text == reply.text)
             #expect(!blocks.contains { $0.fallback.contains("999") })
