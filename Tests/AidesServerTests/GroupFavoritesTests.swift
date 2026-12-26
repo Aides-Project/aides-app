@@ -46,6 +46,32 @@ struct GroupFavoritesTests {
             "widgets/shelf.json":Data(widget.utf8)])
     }
 
+    private func checkSourceRevocation(_ saved: ServerState, dataset: UUID, binding: ComponentBinding,
+                                       detail: String, registry: ComponentRegistry) throws {
+        let original = try #require(saved.components.datasets[dataset])
+        #expect(LocalDatasetUse.sensitive(original, in:saved))
+        #expect(throws: (any Error).self) { _ = try RecordDatasetSearch(dataset, in:saved) }
+        var denied = saved
+        #expect(throws: (any Error).self) {
+            _ = try denied.editDataset(.object(["action":.string("export"),"dataset":.id(dataset)]),in:registry)
+        }
+        var userCopy = ComponentDataset(area:original.area,name:"Independent",definition:original.definition)
+        userCopy.records = original.records
+        denied.components.datasets[userCopy.id] = userCopy
+        var fields = try #require(denied.components.settings[binding.id]?.objectValue)
+        fields["operations"] = .array((fields["operations"]?.strings ?? []).filter { $0 != detail }.map(CJ.string))
+        denied.components.settings[binding.id] = .object(fields)
+        denied.revise()
+        #expect(denied.components.datasets[dataset]?.records.isEmpty == true)
+        #expect(denied.components.datasets[userCopy.id]?.records == original.records)
+        var expired = saved
+        fields = try #require(expired.components.settings[binding.id]?.objectValue)
+        fields["expires"] = .int(1)
+        expired.components.settings[binding.id] = .object(fields)
+        expired.revise()
+        #expect(expired.components.datasets[dataset]?.records.isEmpty == true)
+    }
+
     @Test(arguments: ["wikipedia", "wikidata"])
     func nativeApprovalAndWidget(_ entry: String) async throws {
         let detail = entry == "met" ? "object" : (entry == "wikidata" ? "getentity" : "article")
@@ -145,8 +171,13 @@ struct GroupFavoritesTests {
         #expect(projected["data"]?["items"] == .array([.object(fields)]))
         #expect(projected["recordOffers"] == nil)
         let savedState = await service.store.snapshot()
+        let package = try #require(savedState.installed?[binding.component])
+        let read = try #require(package.definition(binding)?["operations"]?.list.first(where: { $0["id"] == .string("saved") }))
+        let grant = try DataPurposePolicy.grant(for: read,binding:binding,state:savedState)
+        #expect(grant?.allowed == [.display])
         #expect(savedState.context.knowledgeFavorites.isEmpty)
         #expect(savedState.components.datasets[dataset]?.favoriteBinding == binding.id)
+        try checkSourceRevocation(savedState, dataset:dataset, binding:binding, detail:detail, registry:registry)
         await #expect(throws: ComponentAdapterError.denied) { try await invoke("save",input,device:owner.id) }
         let stale = CJ.object(["revision":.int(0),"id":.id(id),"version":.int(1)])
         await #expect(throws: ComponentAdapterError.conflict) { try await invoke("remove",stale,device:owner.id) }
