@@ -120,6 +120,47 @@ import Testing
 }
 
 @MainActor struct CenterMediaTests {
+    @Test(arguments: [1, 2])
+    func listingWarmsOnlyAuthorizedLocalColorIconsAtDisplayScale(scale: Int) async throws {
+        let f = MediaFixture()
+        let seed = try #require(await CenterSeed.load(locale: "en"))
+        let rows = seed.index.items("entries").map {
+            $0.updating("repository", .string("Aides-Project/comp-" + $0.fieldID))
+        }
+        let entries = Array(rows.reversed().dropLast())
+        let catalog = f.catalog.updating("entries", .array(entries))
+        let pipeline = ImagePipeline(store: ImageStore(directory: nil))
+        let media = CenterMedia(pipeline: pipeline)
+        await media.prepare(locale: "en")
+        #expect(media.listingIcons(scale: scale).isEmpty)
+        await media.bind(client: f.client, catalog: catalog, locale: "en", scale: scale)
+        let icons = media.listingIcons(scale: scale)
+        #expect(icons.map(\.resource) == entries.prefix(48).map(\.fieldID))
+        #expect(icons.allSatisfy { $0.kind == "color" && $0.scale == scale })
+        pipeline.clearMemory()
+        let stopped = Task { @MainActor in await media.warmListingIcons(icons) }
+        stopped.cancel()
+        await stopped.value
+        #expect(icons.allSatisfy { pipeline.peek($0, from: media) == nil })
+        await media.warmListingIcons(icons)
+        #expect(icons.allSatisfy { pipeline.peek($0, from: media) != nil })
+        f.client.invalidate()
+        #expect(media.listingIcons(scale: scale).isEmpty)
+        #expect(icons.allSatisfy { pipeline.peek($0, from: media) == nil })
+        #expect(f.requests.isEmpty)
+    }
+
+    @Test func listingDoesNotDownloadMissingOrUnmatchedIcons() async {
+        let f = MediaFixture()
+        await f.load()
+        let icons = f.media.listingIcons(scale: 1)
+        #expect(icons.map(\.resource) == ["calendar"])
+        #expect(f.media.listingIcons(scale: 2).isEmpty)
+        await f.media.warmListingIcons(icons)
+        #expect(icons.allSatisfy { f.media.pipeline.peek($0, from: f.media) == nil })
+        #expect(f.requests.map { $0["kind"] } == [.string("index")])
+    }
+
     @Test(arguments: [false, true])
     func packagedArtSurvivesPNGOnlyAndUnavailableMappings(modern: Bool) async throws {
         let f = MediaFixture()

@@ -215,6 +215,30 @@ final class CenterMedia: ImageSource {
         }
     }
 
+    // Follow the signed list order, using only matched, current-scale icons.
+    // Bound speculative work even if the catalog grows. At 2× these 48 RGBA
+    // icons total about 3.8 MiB within the pipeline's existing LRU budget.
+    func listingIcons(scale: Int) -> [ImageReference] {
+        guard valid, let catalog, let projection else { return [] }
+        return catalog.items("entries").prefix(48).compactMap { entry in
+            projection.files[entry.fieldID]?.first { $0.kind == "color" && $0.scale == scale }
+        }
+    }
+
+    func warmListingIcons(_ icons: [ImageReference]) async {
+        // Leave local slots free for visible rows. The view owns cancellation
+        // and the pipeline rechecks access even for a memory hit.
+        await withTaskGroup(of: Void.self) { group in
+            for (index, icon) in icons.enumerated() {
+                if index >= 2 { await group.next() }
+                guard !Task.isCancelled else { break }
+                group.addTask(priority: .utility) { [self] in
+                    _ = await pipeline.load(icon, from: self, priority: .utility, localOnly: true)
+                }
+            }
+        }
+    }
+
     func resumeLayout() { frozen = index }
 
     func load(client: ComponentClient, catalog: ComponentJSON, locale: String) async {

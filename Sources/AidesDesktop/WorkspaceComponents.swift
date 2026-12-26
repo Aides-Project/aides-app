@@ -78,6 +78,8 @@ struct WorkspaceComponents: View {
     }
 
     var body: some View {
+        let icons = model.catalog != nil && model.connected
+            ? model.media.listingIcons(scale: displayScale > 1 ? 2 : 1) : []
         GeometryReader { geometry in
             let layout = CenterLayout(size: geometry.size, font: type.uiSize)
             ZStack(alignment: .leading) {
@@ -119,6 +121,9 @@ struct WorkspaceComponents: View {
             model.presentReview = nil
             model.draft = nil
             model.reset()
+        }
+        .task(id: icons, priority: .utility) {
+            await model.media.warmListingIcons(icons)
         }
         .task(id: refresh) {
             if !rendered && model.catalog != nil { rendered = true; return }
