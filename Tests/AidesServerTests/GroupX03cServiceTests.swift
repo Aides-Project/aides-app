@@ -15,7 +15,9 @@ private actor ContactReplay: CardStore {
         card = card.replacingOccurrences(of:"FN:Alex",with:"FN:" + name)
             .replacingOccurrences(of:"ORG:Studio",with:"ORG:" + organization)
     }
-
+    func labelPhone(_ label:String) {
+        card = card.replacingOccurrences(of:"TEL;TYPE=work:",with:"item1.X-ABLabel:" + label + "\r\nitem1.TEL:")
+    }
     func simulate(_ new:Mode) { mode = new }
     func access() throws -> CardAccess {
         requests.append("PROPFIND")
@@ -123,6 +125,45 @@ struct GroupX03cServiceTests {
             }
         }
         #expect(await store.requests.isEmpty)
+    }
+
+    @Test func nativeSummariesGateEachFieldAndRecheckRevocation() async throws {
+        let draft:[String:CJ] = ["name":.string("Alex"),"organization":.string("East"),"phone":.string(""),"email":.string("")]
+        for (scope,value) in [("card.email","help@example.invalid"),("card.phone","+1 (202) 555-0100")] {
+            for isName in [true,false] {
+                let replay = ContactReplay()
+                await replay.changeSummary(name:isName ? value : "Alex",organization:isName ? "Alex" : value)
+                let allowed = CardOperations(book:replay,refs:refs,scopes:["card.read","card.agent",scope])
+                let limited = CardOperations(book:replay,refs:refs,scopes:["card.read","card.agent"])
+                let revoked = CardOperations(book:replay,refs:refs,scopes:all.subtracting([scope]))
+                for view in [limited,revoked] {
+                    await #expect(throws:ComponentAdapterError.denied) { try await view.run("search",query) }
+                    await #expect(throws:ComponentAdapterError.denied) { try await view.run("duplicates",.object(draft)) }
+                }
+                await #expect(throws:ComponentAdapterError.denied) { try await allowed.run("lookup",query) }
+                let result = try await allowed.run("search",query)
+                let review = try await allowed.run("duplicates",.object(draft))
+                for page in [result,review] {
+                    #expect(page["items"]?.arrayValue?.first?[isName ? "name" : "organization"] == .string(value))
+                }
+                let id = try #require(result["items"]?.arrayValue?.first?["id"])
+                let other = scope == "card.phone" ? "emails" : "phones"
+                await #expect(throws:ComponentAdapterError.denied) { try await revoked.run(other,.object(["id":id])) }
+                let token = try #require(review["review"])
+                let approved = draft.merging(["review":token,"separate":.bool(true)]) { _,value in value }
+                await #expect(throws:ComponentAdapterError.denied) { try await revoked.run("create",.object(approved)) }
+                #expect(await replay.requests.contains("PUT") == false)
+            }
+        }
+    }
+
+    @Test func phoneLabelsCannotExposeAnUnauthorizedMailbox() async throws {
+        await store.labelPhone("help@example.invalid")
+        let id = try await selection()
+        let limited = CardOperations(book:store,refs:refs,scopes:all.subtracting(["card.email"]))
+        await #expect(throws:ComponentAdapterError.denied) { try await limited.run("phones",.object(["id":id])) }
+        let result = try await service.run("phones",.object(["id":id]))
+        #expect(result["items"]?.arrayValue?.first?["label"] == .string("help@example.invalid"))
     }
 
     @Test func generationsBooksAndFieldsDoNotShareAuthority() async throws {
