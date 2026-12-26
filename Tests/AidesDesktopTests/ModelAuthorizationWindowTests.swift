@@ -85,6 +85,9 @@ extension ModelAuthorizationWindowTests {
                 ]
                 for (step, content) in views {
                     let root = content.frame(width: size.width, height: size.height)
+                        .defaultAppStorage(prefs)
+                        .buttonStyle(.desktopFlat)
+                        .desktopColors()
                         .background(dark ? Color(white: 0.12) : Color.white)
                         .font(type.uiFont(.body))
                         .environment(\.desktopTypography, type)
@@ -98,7 +101,9 @@ extension ModelAuthorizationWindowTests {
                     defer { window.close() }
                     window.contentView = view
                     view.layoutSubtreeIfNeeded()
-                    try await Task.sleep(for: .milliseconds(130))
+                    // The static chooser needs no server read. Capture its first layout
+                    // in this test task, before AppKit's independent focus callback.
+                    if step != "chooser" { try await Task.sleep(for: .milliseconds(130)) }
                     view.layoutSubtreeIfNeeded()
                     #expect(!window.isVisible && view.bounds.size == size)
                     let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
