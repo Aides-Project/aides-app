@@ -81,7 +81,8 @@ struct GroupH01XeroTests {
         #expect(blocked.impact["xero"]?.list.count == 1)
         #expect(blocked.impact["xero"]?.list.first?["subject"] == nil)
         request["xeroRevokeAll"] = .bool(true)
-        #expect(throws:ComponentAdapterError.self) { try RetirementScope(.object(request),device:device) }
+        // Preview rejects the field at schema validation, before any provider decision.
+        #expect(throws:StorageError.self) { _ = try RetirementScope(.object(request),device:device) }
         request["remove"] = nil
         request["action"] = .string("accountDisconnect")
         let id = UUID()
@@ -89,6 +90,8 @@ struct GroupH01XeroTests {
         let remote = try RetirementScope(.object(request),device:device)
         #expect(remote.previewScope == preview)
         #expect(throws:ComponentAdapterError.denied) { try AccountRetirement(remote,in:state) }
+        request["xeroRevokeAll"] = .bool(false)
+        #expect(throws:ComponentAdapterError.invalid) { _ = try RetirementScope(.object(request),device:device) }
         request["xeroRevokeAll"] = nil
         let local = try RetirementScope(.object(request),device:device)
         #expect(local == preview)
