@@ -27,7 +27,9 @@ struct ServiceResourceSelection {
         self.profile = profiles.count == 1 ? profile : entry
         self.origin = connector.items("connections").first { $0.fieldID == entry }?.text("origin")
         self.operations = operations
-        let slots = Set(connector.items("resources").filter { $0.text("type") == "resource" }.map(\.fieldID))
+        let slots = Set(connector.items("resources").filter {
+            $0.text("type") == "resource" || (profile == "paperless" && $0.fieldID == "tag")
+        }.map(\.fieldID))
         resourceOperations = Set(operations.filter { !slots.isDisjoint(with:$0.strings("resources")) }.map(\.fieldID))
     }
 
@@ -41,6 +43,7 @@ struct ServiceResourceSelection {
     }
 
     func permitted(_ account: ComponentJSON?) -> Set<String> {
+        if profile == "paperless" { return PaperlessSelection.permitted(self,account:account) }
         let approved: Set<String>
         if let account, accepts(account) { approved = Set(account.strings("serviceOperations")) }
         else { approved = [] }
@@ -74,6 +77,7 @@ struct ServiceResourceSelection {
               binding.text("connection") == (account?.fieldID ?? ""),
               binding.text("entry") == entry, binding.text("installation") == installation,
               account.map(accepts) ?? true else { return false }
+        if profile == "paperless" { return PaperlessSelection.tag(binding) != nil }
         let resources = binding.strings("resources")
         guard resources.count == binding.items("resources").count, Set(resources).count == resources.count,
               resources.allSatisfy(validID) else { return false }
@@ -86,6 +90,7 @@ struct ServiceResourceSelection {
         else { return false }
         if let fixed { return id == fixed }
         switch profile {
+        case "paperless": return PaperlessSelection.validID(id)
         case "zotero": return id.wholeMatch(of: #/(users|groups)/[1-9][0-9]*/#) != nil
         case "todoist": return id.wholeMatch(of: /[a-zA-Z0-9_-]{1,128}/) != nil
         case "linear":
@@ -101,6 +106,7 @@ struct ServiceResourceSelection {
 
     var help: String {
         switch profile {
+        case "paperless": L10n.text("Enter one numeric tag ID from Paperless. Changing the tag clears file access for this connection.")
         case "zotero": L10n.text("Enter a library ID such as users/123 or groups/456.")
         case "todoist": L10n.text("Enter the ID of each Todoist project you want to use, including destinations for moves.")
         case "linear": L10n.text("Pair each organization ID with its team ID, separated by a slash.")
@@ -125,7 +131,13 @@ struct ServiceResourceEditor: View {
     }
 
     var body: some View {
-        if let fixed = service.fixed {
+        if service.profile == "paperless" {
+            TextField("",text:Binding(get:{ selection.joined(separator:", ") },set:{ update([$0]) }))
+                .desktopInput(label:L10n.text("Paperless category tag ID"))
+                .accessibilityIdentifier("paperless-tag")
+            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+        } else if let fixed = service.fixed {
             Toggle(isOn:Binding(get:{ selection == [fixed] },set:{ update($0 ? [fixed] : []) })) {
                 Text(fixed == "library" ? L10n.text("Use this account’s library") : L10n.text("Use this service with the selected account"))
                 Text(verbatim:fixed).desktopUIFont(.caption).foregroundStyle(.secondary)
@@ -137,7 +149,7 @@ struct ServiceResourceEditor: View {
             Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         }
-        if !selection.allSatisfy(service.validID) || Set(selection).count != selection.count {
+        if (service.profile == "paperless" && selection.count != 1) || !selection.allSatisfy(service.validID) || Set(selection).count != selection.count {
             Text(L10n.text("Check for empty or repeated IDs, extra spaces and invalid formats."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
         } else if selection.isEmpty && !service.resourceOperations.isDisjoint(with:value.strings("operations")) {
