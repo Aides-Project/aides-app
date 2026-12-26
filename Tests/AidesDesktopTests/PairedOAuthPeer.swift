@@ -19,14 +19,16 @@ final class PairedOAuthPeer: XCTestCase {
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
         configuration.httpShouldSetCookies = false
-        configuration.timeoutIntervalForResource = 12
+        configuration.timeoutIntervalForResource = env["AIDES_PAIR_WINDOWS"] == "1" ? 45 : 12
         let session = URLSession(configuration: configuration, delegate: PeerTrust(anchor), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let peer = try Peer(port: port)
         try await ServerClient.$testSession.withValue(session) {
             var data = Data()
             while true {
-                let chunk = pipe.availableData
+                // The long polls and any open windows must keep receiving changes
+                // while this process waits for the next command.
+                let chunk = await Task.detached { pipe.availableData }.value
                 if chunk.isEmpty { break }
                 data.append(chunk)
                 while let end = data.firstIndex(of: 10) {
@@ -73,6 +75,7 @@ private final class PeerTrust: NSObject, URLSessionTaskDelegate {
     private var server: ServerClient
     private var listener: OAuthLoopbackReceiver?
     private let apple = PairedApplePeer()
+    private var windows: PairedCenterWindows?
     private lazy var components = ComponentClient(area: nil) { [unowned self] fields in
         try await self.server.post(["components", "manage"], body: fields)
     }
@@ -88,6 +91,15 @@ private final class PeerTrust: NSObject, URLSessionTaskDelegate {
             let credential: AccountCredential = try await server.post(["pair"], body: body)
             server.credential = credential
             return .object(["id": .string(credential.deviceID.uuidString), "pid": .number(Double(getpid()))])
+        case "openWindows":
+            guard ProcessInfo.processInfo.environment["AIDES_PAIR_WINDOWS"] == "1", windows == nil,
+                  let area = UUID(uuidString: message.text("area")) else { throw ServerError.invalidAddress }
+            let initial: SyncBootstrap = try await server.get(["sync", "bootstrap"])
+            windows = try PairedCenterWindows(server: server, initial: initial, area: area, local: message.flag("local"))
+            return .bool(true)
+        case "windows":
+            guard let windows else { throw ServerError.invalidAddress }
+            return try windows.observe(message)
         case "apple":
             guard let workspace = UUID(uuidString: message.text("workspace")) else { throw ServerError.invalidResponse }
             return try await apple.run(server, workspace: workspace)
