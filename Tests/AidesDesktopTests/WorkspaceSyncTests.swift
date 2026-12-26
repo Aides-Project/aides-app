@@ -95,6 +95,31 @@ struct WorkspaceSyncTests {
         #expect(advanced.state == nil && advanced.sync.cursor.position == 2 && advanced.events == [done])
     }
 
+    @Test func changedPresentationWithSameIDRequiresFreshBootstrap() throws {
+        let before = baseline
+        var finished = task
+        finished.status = .completed
+        func patch(_ revision: Int) -> ReplyPatch {
+            let block = MessageBlock(id: "b1", kind: "markdown", fallback: "Hello", text: "**Hello**")
+            let answer = Message("Hello", role: .assistant, now: origin.createdAt, id: task.id,
+                                 presentation: .init(revision: revision, blocks: [block]))
+            return ReplyPatch(task: finished, chatID: chat.id, originMessageID: origin.id, message: answer)
+        }
+        func changes(_ revision: Int) -> SyncPage {
+            let commit = SyncCommit(position: Int64(revision), previousRevision: revision - 1, revision: revision,
+                                    events: [], patches: [patch(revision)], invalidate: false)
+            return SyncPage(cursor: cursor(Int64(revision)), revision: revision, hasMore: false, reset: false,
+                            commits: [commit])
+        }
+        let merged = try WorkspaceSync(before).merging(changes(1), into: before.state)
+        let state = try #require(merged.state)
+        #expect(state.chats[0].messages[1].presentation?.revision == 1)
+        #expect(throws: WorkspaceSync.Repair.bootstrap) {
+            try merged.sync.merging(changes(2), into: state)
+        }
+        #expect(merged.sync.cursor.position == 1 && state.chats[0].messages.count == 3)
+    }
+
     @Test func invalidPageNeverAcknowledgesAPartialMerge() throws {
         let before = baseline
         let sync = WorkspaceSync(before)
@@ -128,6 +153,11 @@ struct WorkspaceSyncTests {
         drafts.receive(draft("B", generation: 1, attempt: owner, originID: origin.id))
         drafts.receive(draft("D", generation: 9, attempt: old, originID: origin.id))
         #expect(drafts.preview(for: chat.id, in: current.state, progress: progress)?.text == "C")
+        drafts.receive(draft("", generation: 3, attempt: owner, originID: origin.id))
+        drafts.receive(draft("Late", generation: 2, attempt: owner, originID: origin.id))
+        #expect(drafts.preview(for: chat.id, in: current.state, progress: progress) == nil)
+        drafts.receive(draft("Retry", generation: 4, attempt: owner, originID: origin.id))
+        #expect(drafts.preview(for: chat.id, in: current.state, progress: progress)?.text == "Retry")
         progress[task.id] = event(3, phase: .started, attempt: UUID())
         #expect(drafts.preview(for: chat.id, in: current.state, progress: progress) == nil)
         var stopped = current.state

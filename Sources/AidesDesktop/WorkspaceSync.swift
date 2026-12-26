@@ -112,7 +112,12 @@ struct WorkspaceSync {
             }
         }
         state.chats[index].modelID = patch.modelID
-        if let message = patch.message, !state.chats[index].messages.contains(where: { $0.id == message.id }) {
+        if let message = patch.message,
+           let prior = state.chats[index].messages.first(where: { $0.id == message.id }) {
+            // An append-only delta must not replace a revision, restore expired
+            // private data or silently keep an older, more privileged projection.
+            guard prior == message else { throw Repair.bootstrap }
+        } else if let message = patch.message {
             switch message.role {
             case .user:
                 guard message.id == patch.originMessageID else { throw Repair.bootstrap }
@@ -160,7 +165,7 @@ struct ReplyDrafts {
 
     func preview(for chat: UUID, in state: AppState, progress: [UUID: TaskProgress]?) -> ReplyPreview? {
         candidates.first { draft in
-            guard draft.chatID == chat,
+            guard !draft.text.isEmpty, draft.chatID == chat,
                   state.tasks.contains(where: {
                       $0.id == draft.id && $0.status == .running && $0.isReply(in: chat, to: draft.originMessageID)
                   })
