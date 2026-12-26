@@ -47,9 +47,13 @@ enum GroupS03c: ServiceAdapter {
             guard reply.body.isEmpty else { throw ComponentAdapterError.invalid }
             return .null
         }
+        // The strict document decoder requires an object root. Site discovery
+        // and user search both return arrays. Keep duplicate-key checks intact.
+        let bytes = Data(#"{"result":"#.utf8) + reply.body + Data("}".utf8)
         guard OAuthStandardService.isJSON(reply),
-              let data = try? ComponentJSONDocument.decode(reply.body,path:"jira",maxDepth:24,
-                                                          unsignedNumberKeys:["total","startAt","maxResults"]),
+              let envelope = try? ComponentJSONDocument.decode(bytes,path:"jira",maxDepth:25,
+                                                              unsignedNumberKeys:["total","startAt","maxResults"]),
+              envelope.objectValue?.count == 1, let data = envelope["result"],
               data.objectValue != nil || data.arrayValue != nil, data["error"] == nil,
               data["errors"] == nil || data["errors"] == .object([:]),
               data["errorMessages"] == nil || data["errorMessages"] == .array([])

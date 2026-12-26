@@ -84,7 +84,34 @@ actor JiraReplay {
     }
 
     nonisolated func api(_ op: String, _ inputs: [String:String]) throws -> JiraAPI {
-        try F.api(F.scope(op,inputs)) { cmd,path,query in try await self.fetch(cmd,path,query) }
+        let scope = try F.scope(op,inputs)
+        let endpoint = try ServiceEndpoint(official:JiraScope.origin)
+        return JiraAPI(scope:scope,now:.now) { command,path,query in
+            let target = try endpoint.url(segments:path,query:query)
+            let plan = try command.prepare(on:endpoint,path:path,action:scope.route.action,headers:[:],profile:"jira")
+            #expect(target.host == "api.atlassian.com" && target.scheme == "https")
+            #expect(target.path == "/" + path.joined(separator:"/"))
+            #expect(plan.mutating == (plan.method != "GET"))
+            let payload: CJ
+            if path == ["me"] { payload = F.account }
+            else if path == ["oauth","token","accessible-resources"] { payload = F.access }
+            else if path == scope.base + ["project","10"] { payload = F.project }
+            else {
+                guard path.starts(with:scope.base) else { throw ComponentAdapterError.denied }
+                let params = Dictionary(uniqueKeysWithValues:query.map { ($0.name,$0.value ?? "") })
+                let request: ServiceCommand
+                if let body = plan.body {
+                    let decoded = try ComponentJSONDocument.decode(body,path:"jira-request")
+                    request = plan.method == "POST" ? .post(decoded) : .replace(decoded)
+                } else { request = .get }
+                payload = try await self.fetch(request,Array(path.dropFirst(scope.base.count)),params)
+            }
+            let status = !plan.mutating ? 200 : payload == .null ? 204 : 201
+            let bytes = status == 204 ? Data() : try JSONEncoder().encode(payload)
+            let reply = ServiceResponse(status:status,headers:["content-type":"application/json"],body:bytes)
+            let expected = !plan.mutating ? 200 : ["create","comment"].contains(op) ? 201 : 204
+            return try GroupS03c.decode(reply,expected:expected)
+        }
     }
 }
 
@@ -153,6 +180,23 @@ struct GroupS03cWorkflowTests {
         #expect(receipt["items"]?.list.first?["key"] == .string("TEST-100"))
         #expect(receipt["verified"] == .bool(true))
         #expect(await replay.writes == 1)
+    }
+
+    @Test func rejectChangedAssigneeAndWrongType() async throws {
+        let replay = JiraReplay()
+        let candidates = try await replay.api("members",["id":"100","query":"Jor"]).read()
+        #expect(candidates["items"]?.list.first == .object(["id":.string("711:writer"),"title":.string("Jordan")]))
+        var data = try await base(replay)
+        data["member"] = "711:writer"
+        data["memberName"] = "Renamed"
+        let assign = try replay.api("assign",data)
+        await #expect(throws:ComponentAdapterError.denied) { try await assign.write() }
+        let types = try await replay.api("types",[:]).read()
+        #expect(types["items"]?.list.first?["title"] == .string("Bug"))
+        let wrong = try replay.api("create",["type":"1","typeName":"Task","title":"Review",
+                                              "formVersion":String(repeating:"a",count:64)])
+        await #expect(throws:ComponentAdapterError.conflict) { try await wrong.write() }
+        #expect(await replay.writes == 0)
     }
 
     @Test func commentAndEditReceipts() async throws {
