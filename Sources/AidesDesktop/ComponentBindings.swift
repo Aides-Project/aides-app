@@ -431,7 +431,10 @@ struct ComponentBindingEditor: View {
             return gitHubDirectory?.selection(draft.value,epoch:client.epoch)?.allowed(account:selectedAccount) ?? []
         }
         if let standard { return selectedAccount == nil ? [] : [standard.operation] }
-        if let serviceResources { return serviceResources.permitted(selectedAccount) }
+        if let serviceResources {
+            let all = serviceResources.permitted(selectedAccount)
+            return draft.ecosystemFile.map { all.intersection($0.operations) } ?? all
+        }
         if cloudflare {
             return CloudflareBinding.permitted(connector,binding:draft.value,account:selectedAccount,official:item.isOfficial)
         }
