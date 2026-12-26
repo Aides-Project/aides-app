@@ -99,9 +99,10 @@ struct ServiceSession: Sendable {
         try ServiceCredentials.apply(secret, account: account, endpoint: endpoint, url: &destination, headers: &fields)
         let reviewed = HostCapability.isEcosystemProfile(route.profile)
         if reviewed {
+            let authorization = fields["Authorization"]
             credentials.withLock { values in
                 values.insert(secret)
-                if let basic = fields["Authorization"], basic.hasPrefix("Basic ") {
+                if let basic = authorization, basic.hasPrefix("Basic ") {
                     values.insert(String(basic.dropFirst(6)))
                     values.insert(secret.replacingOccurrences(of: " ", with: ""))
                 }
