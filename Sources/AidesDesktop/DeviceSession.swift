@@ -18,6 +18,7 @@ final class DeviceSession {
     private(set) var systemGrant: UUID?
     private(set) var changingAccess = false
     @ObservationIgnored private var apple: AppleDesktopBridge?
+    @ObservationIgnored private var fileRootsStarted = false
     private let sampler = SystemSampler()
     private var systemKey: String { "aides.systemMonitor." + key }
     private(set) var alias = ""
@@ -58,7 +59,10 @@ final class DeviceSession {
         changingAccess = false
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = nil
-        AppleFileRoots.shared.stop()
+        if fileRootsStarted {
+            AppleFileRoots.shared.stop()
+            fileRootsStarted = false
+        }
     }
 
     func start(_ workspace:Workspace,id:UUID,device:UUID) {
@@ -67,6 +71,11 @@ final class DeviceSession {
         self.workspaceID = id
         self.device = device
         startAppleServices(workspace, id: id, device: device)
+        #if DEBUG
+        // A bridge fixture must not touch saved preferences, folder bookmarks,
+        // local proof helpers or native Apple adapters.
+        if workspace.testingAppleRegistry != nil { return }
+        #endif
         systemGrant = UserDefaults.standard.string(forKey:systemKey).flatMap(UUID.init(uuidString:))
         waitingForHostProof = workspace.isLocalMode
         let generation = epoch
@@ -122,6 +131,7 @@ final class DeviceSession {
                 try? await Task.sleep(for:.seconds(4))
             }
         }
+        fileRootsStarted = true
         AppleFileRoots.shared.start(workspace: id, device: device, protected: { [weak self] in self?.protected }) {
             [weak self, weak workspace] in
             guard let self, let workspace, self.epoch == generation, !workspace.isConnectionBusy,
@@ -137,8 +147,13 @@ final class DeviceSession {
     private func startAppleServices(_ workspace: Workspace, id: UUID, device: UUID) {
         guard let client = try? workspace.authenticated(), client.credential?.deviceID == device,
               client.requests != nil else { return }
-        apple = AppleDesktopBridge(workspace: id, device: device,
-            registry: AppleServiceRegistry(AppleDesktopAdapters.make()),
+        let registry: AppleServiceRegistry
+        #if DEBUG
+        registry = workspace.testingAppleRegistry?() ?? AppleServiceRegistry(AppleDesktopAdapters.make())
+        #else
+        registry = AppleServiceRegistry(AppleDesktopAdapters.make())
+        #endif
+        apple = AppleDesktopBridge(workspace: id, device: device, registry: registry,
             connected: { [weak workspace] in
                 guard let workspace, !workspace.isConnectionBusy, workspace.currentWorkspaceID == id,
                       workspace.deviceID == device, let active = try? workspace.authenticated() else { return false }
