@@ -36,7 +36,7 @@ extension HostRequest {
         else { throw ComponentAdapterError.denied }
         let account = try HostAccount.decode(row)
         try account.validateOwner(in:state)
-        try account.validateAuthorization(in:state)
+        try account.validateAuthorization(in:state,operation:operation)
         guard target == state.devices?.host, (credentialOwner ?? target) == account.owner,
               id == account.id, .string(account.declaration) == declaration,
               account.installation.uuidString == binding.component, account.entry == binding.entry
@@ -116,13 +116,15 @@ extension ServerState {
             else { throw ComponentAdapterError.denied }
         }
         let key = try row.identifier("installation"), entry = try row.field("entry"), origin = try row.field("origin")
-        guard !ComponentOAuthService.required(entry:entry,declaration:"",origin:origin),
+        guard !HostAccount.reservedService(entry:entry,declaration:"",origin:origin),
+              !ComponentOAuthService.required(entry:entry,declaration:"",origin:origin),
               !OAuthProvider.requiresStandard(entry:entry,declaration:"",origin:origin,in:self),
               let package = installed?[key.uuidString],
               let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
               let body = package.definitions?[connector.entry], !HostAccount.referencesStandard(body),
               body["operations"]?.list.contains(where: {
                   guard let declaration = $0["connection"]?.stringValue,
+                        !HostAccount.reservedService(entry:entry,declaration:declaration,origin:origin),
                         !ComponentOAuthService.required(entry:entry,declaration:declaration,origin:origin),
                         !OAuthProvider.requiresStandard(entry:entry,declaration:declaration,origin:origin,in:self)
                   else { return false }
@@ -153,7 +155,9 @@ extension ServerState {
         if row["generation"] == nil && !host {
             // Existing legacy HTTP accounts remain removable, but cannot
             // supply a raw API key to an OAuth-only host.
-            guard !ComponentOAuthService.required(entry:row["entry"]?.text ?? "",declaration:declaration.text,
+            guard !HostAccount.reservedService(entry:row["entry"]?.text ?? "",declaration:declaration.text,
+                                               origin:row["origin"]?.text ?? ""),
+                  !ComponentOAuthService.required(entry:row["entry"]?.text ?? "",declaration:declaration.text,
                                                    origin:row["origin"]?.text ?? ""),
                   !OAuthProvider.requiresStandard(entry:row["entry"]?.text ?? "",declaration:declaration.text,
                                                   origin:row["origin"]?.text ?? "",in:self),
@@ -164,7 +168,7 @@ extension ServerState {
         }
         let account = try HostAccount.decode(row)
         try account.validateOwner(in:self)
-        try account.validateAuthorization(in:self)
+        try account.validateAuthorization(in:self,operation:operation)
         guard host, account.id == id, declaration == .string(account.declaration),
               !account.expired || operation["execution"]?["capability"] == .string("account"),
               definition["connections"]?.list.first(where:{ $0["id"] == declaration })?["origin"] == .string(account.origin)

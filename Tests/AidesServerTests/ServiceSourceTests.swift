@@ -41,3 +41,75 @@ struct ServiceSourceTests {
         #expect(!permits("reader",UUID().uuidString,"Token demo"))
     }
 }
+
+struct ServiceSourceGrantTests {
+    private func route(_ name: String, scope: String, write: Bool = false) -> ServiceRoute {
+        ServiceRoute(profile:"paperless", operation:name, action:write ? "update" : "read",
+                     origin:"https://paperless.invalid",endpoint:.bound,methods:["token"],
+                     scopes:[scope],callers:["view"],inputs:["resource"])
+    }
+
+    private func operation(_ route: ServiceRoute, caller: String = "view") -> CJ {
+        .object(["id":.string(route.operation), "availability":.array([.string(caller)]),
+                 "connection":.string(route.profile),
+                 "execution":.object(["adapter":.string("host"),"capability":.string("service"),
+                    "action":.string(route.action),"profile":.object(["id":.string(route.profile)])])])
+    }
+
+    private func grant(_ catalog: [ServiceRoute], component: String = "paperless",
+                       caller: String = "view", operations: [ServiceRoute]? = nil) throws -> ServiceSourceGrant {
+        let source = try #require(ComponentServiceSource.source("paperless"))
+        let definition = CJ.object([
+            "connections":.array([.object(["id":.string(source.id),"origin":.string(source.origin)])]),
+            "operations":.array((operations ?? catalog).map { operation($0,caller:caller) })
+        ])
+        return try ServiceSourceGrant(source:source,component:component,definition:definition,catalog:catalog)
+    }
+
+    private func account(_ changes: [String:CJ] = [:]) throws -> HostAccount {
+        var fields: [String:CJ] = ["entry":.string("paperless"), "declaration":.string("paperless"),
+            "origin":.string("https://paperless.invalid"), "method":.string("token"), "name":.string("Fixture"),
+            "subject":.id(UUID()), "privateNetwork":.bool(false), "permissions":.array([.string("read")]),
+            "endpoint":.string("https://example.org:4443/tenant")]
+        for key in ["id","generation","workspace","installation","owner"] { fields[key] = .id(UUID()) }
+        return try HostAccount.decode(.object(fields.merging(changes) { _, value in value }))
+    }
+
+    @Test func routeIntersectionAndOperationDowngrade() throws {
+        let read = route("list",scope:"read")
+        let write = route("edit",scope:"write",write:true)
+        let approved = try grant([read,write])
+        #expect(approved.scopes == ["read","write"])
+        try approved.validate(account(),operation:operation(read))
+        #expect(throws:ComponentAdapterError.denied) {
+            try approved.validate(account(),operation:operation(write))
+        }
+        let readOnly = try grant([read,write],operations:[read])
+        #expect(readOnly.scopes == ["read"])
+        #expect(throws:ComponentAdapterError.denied) {
+            try readOnly.validate(account(["permissions":.array([.string("read"),.string("write")])]))
+        }
+        #expect(throws:ComponentAdapterError.denied) { try grant([read,read]) }
+        #expect(throws:ComponentAdapterError.denied) { try grant([],operations:[read]) }
+        #expect(throws:ComponentAdapterError.denied) { try grant([read],component:"other") }
+        #expect(throws:ComponentAdapterError.denied) { try grant([read],caller:"agent") }
+    }
+
+    @Test func rejectAliasedAndUnboundGrants() throws {
+        let approved = try grant([route("list",scope:"read")])
+        let invalid: [[String:CJ]] = [
+            ["entry":.string("other")],["declaration":.string("immich")],["method":.string("appPassword")],
+            ["origin":.string("https://example.org")],["endpoint":.null],
+            ["endpoint":.string("https://paperless.invalid")],["endpoint":.string("https://api.zotero.org/private")],
+            ["endpoint":.string("https://example.org/api")],["endpoint":.string("https://example.org/../tenant")],
+            ["endpoint":.string("https://192.168.1.20")],["endpoint":.string("https://127.0.0.1")]
+        ]
+        for changes in invalid {
+            #expect(throws:(any Error).self) { try approved.validate(account(changes)) }
+        }
+        try approved.validate(account(["endpoint":.string("https://192.168.1.20/tenant"),"privateNetwork":.bool(true)]))
+        #expect(HostAccount.reservedService(entry:"other",declaration:"other",origin:"https://API.ZOTERO.ORG.:443"))
+        #expect(HostAccount.reservedService(entry:"other",declaration:"todoist",origin:"https://example.org"))
+        #expect(!HostAccount.reservedService(entry:"webdav",declaration:"webdav",origin:"https://webdav.invalid"))
+    }
+}

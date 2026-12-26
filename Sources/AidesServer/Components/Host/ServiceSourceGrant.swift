@@ -1,0 +1,110 @@
+import AidesCore
+import Foundation
+
+/// Resolve the credential-bearing portion of one installed connector. Never
+/// infer a scope from the package, the service label or another installation.
+struct ServiceSourceGrant {
+    let source: ComponentServiceSource
+    private let routes: [String:ServiceRoute]
+
+    init(source: ComponentServiceSource, component: String, definition: CJ,
+         catalog: [ServiceRoute] = ServiceHost.adapters.flatMap { $0.routes }) throws {
+        let denied = ComponentAdapterError.denied
+        guard source.component == component,
+              definition["connections"]?.list.filter({ $0["id"] == .string(source.id) })
+                .map({ $0["origin"] }) == [.string(source.origin)],
+              let operations = definition["operations"]?.arrayValue else { throw denied }
+        let plans = Dictionary(grouping:catalog.filter { $0.profile == source.id }, by: \.operation)
+        var approved: [String:ServiceRoute] = [:]
+        for operation in operations where operation["connection"] == .string(source.id) {
+            guard let execution = operation["execution"], execution["adapter"] == .string("host")
+            else { throw denied }
+            if execution["capability"] == .string("account"), execution["action"] == .string("status") { continue }
+            guard let name = operation["id"]?.stringValue, approved[name] == nil,
+                  let candidates = plans[name], candidates.count == 1, let route = candidates.first,
+                  route.origin == source.origin, route.methods.contains(source.method), !route.scopes.isEmpty,
+                  execution["profile"]?["id"] == .string(source.id),
+                  execution["action"] == .string(route.action),
+                  execution["capability"] == .string(route.action == "refresh" ? "sync" : "service"),
+                  let callers = operation["availability"]?.strings, !callers.isEmpty,
+                  route.callers.isSuperset(of:callers) else { throw denied }
+            switch route.endpoint {
+            case .bound: guard source.bound else { throw denied }
+            case .official(let base):
+                guard !source.bound, base == source.origin || base.hasPrefix(source.origin + "/") else { throw denied }
+            default: throw denied
+            }
+            approved[name] = route
+        }
+        guard !approved.isEmpty else { throw denied }
+        self.source = source
+        routes = approved
+    }
+
+    var scopes: Set<String> {
+        routes.values.reduce(into: Set<String>()) {
+            $0.formUnion($1.scopes)
+            $0.formUnion($1.optionalScopes)
+        }
+    }
+
+    func validate(_ account: HostAccount, operation: CJ? = nil) throws {
+        guard account.entry == source.id, account.declaration == source.id, account.method == source.method,
+              account.origin == source.origin, source.validSubject(account.subject),
+              account.scopes.isSubset(of:scopes),
+              routes.values.contains(where: { $0.scopes.isSubset(of:account.scopes) })
+        else { throw ComponentAdapterError.denied }
+        if source.bound {
+            _ = try ServiceEndpoint.selfHosted(account)
+        } else if account.endpoint != nil || account.privateNetwork { throw ComponentAdapterError.denied }
+        guard let operation, operation["execution"]?["capability"] != .string("account") else { return }
+        guard let name = operation["id"]?.stringValue, let route = routes[name],
+              operation["connection"] == .string(account.declaration),
+              operation["execution"]?["profile"]?["id"] == .string(route.profile),
+              operation["execution"]?["action"] == .string(route.action),
+              route.scopes.isSubset(of:account.scopes)
+        else { throw ComponentAdapterError.denied }
+    }
+}
+
+extension ServerState {
+    /// Only the paired management form receives this scope list. It is a
+    /// suggestion, never accepted back without repeating route validation.
+    func manualServiceScopes(_ query: CJ) -> CJ? {
+        guard let id = query["installation"]?.uuid, let entry = query["entry"]?.stringValue,
+              let source = ComponentServiceSource.source(entry), source.method != "oauth",
+              !OAuthProvider.requiresStandard(entry:entry,declaration:entry,origin:source.origin,in:self),
+              let package = installed?[id.uuidString], package.installation == id, package.generation != nil,
+              let connector = package.manifest.connectors?.first(where: { $0.id == entry }),
+              let body = package.definitions?[connector.entry],
+              let grant = try? ServiceSourceGrant(source:source,component:package.manifest.id,definition:body)
+        else { return nil }
+        return .array(grant.scopes.sorted().map(CJ.string))
+    }
+}
+
+extension HostAccount {
+    /// Keep ordinary HTTP secrets and alias connectors away from reviewed
+    /// native routes, including before the first signed snapshot is received.
+    static func reservedService(entry: String, declaration: String, origin: String, endpoint: String? = nil) -> Bool {
+        HostCapability.isEcosystemProfile(entry.lowercased()) ||
+        HostCapability.isEcosystemProfile(declaration.lowercased()) ||
+        ComponentServiceSource.reserves(origin) || ComponentServiceSource.reserves(endpoint)
+    }
+
+    func validateService(in package: InstalledComponent, body: CJ, operation: CJ?) throws {
+        guard Self.reservedService(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint) else { return }
+        guard package.installation == installation, package.generation != nil, entry == declaration,
+              !ComponentServiceSource.reserves(endpoint) else { throw ComponentAdapterError.denied }
+        if let source = ComponentServiceSource.source(entry) {
+            let grant = try ServiceSourceGrant(source:source,component:package.manifest.id,definition:body)
+            try grant.validate(self,operation:operation)
+        } else {
+            // Other ecosystem services have a separate verified OAuth path.
+            // Neither an unsigned native declaration nor a public route is
+            // allowed to turn a user-supplied string into an access token.
+            guard HostCapability.isEcosystemProfile(entry), method == "oauth",
+                  endpoint == nil, !privateNetwork else { throw ComponentAdapterError.denied }
+        }
+    }
+}
