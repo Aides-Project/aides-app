@@ -14,7 +14,7 @@ struct ChatMathSpan: AttributedStringKey {
 /// Foundation Markdown runs. Code and link destinations must not be rewritten.
 struct ChatMathMarkdown {
     private(set) var markdown: String
-    private var originals: [(text: String, display: Bool)] = []
+    private var originals: [(text: String, display: Bool?)] = []
     private var marker = ""
 
     init(_ source: String) {
@@ -85,6 +85,13 @@ struct ChatMathMarkdown {
             }
             guard j < chars.count, j > body, chars[j...].starts(with: closing),
                   width > 1 || (!chars[j - 1].isWhitespace && chars[safeMath: j + 1]?.isNumber != true) else {
+                if c == "\\" {
+                    // Markdown alone would consume the backslash of an
+                    // unclosed TeX opener, including during streaming.
+                    result += String(chars[start..<i]) + marker + String(originals.count) + "Z"
+                    originals.append((String(chars[i..<body]), nil))
+                    start = body
+                }
                 i += width
                 continue
             }
@@ -116,8 +123,8 @@ struct ChatMathMarkdown {
                 else { output.append(AttributedString(marker, attributes: run.attributes)); continue }
                 let original = originals[number]
                 var formula = AttributedString(original.text, attributes: run.attributes)
-                if !blocked {
-                    formula[ChatMathSpan.self] = .init(number: number, display: original.display)
+                if !blocked, let display = original.display {
+                    formula[ChatMathSpan.self] = .init(number: number, display: display)
                 }
                 output.append(formula)
                 rest = rest[rest.index(after: end)...]

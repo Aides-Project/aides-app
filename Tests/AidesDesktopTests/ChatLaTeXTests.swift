@@ -39,6 +39,7 @@ struct ChatLaTeXTests {
         $$
 
         An unclosed $x + 100
+        And an unfinished \(x+y
         """#
         let math = ChatMathMarkdown(raw)
         let restored = math.restore(try AttributedString(markdown: math.markdown))
@@ -51,6 +52,7 @@ struct ChatLaTeXTests {
         #expect(text.contains(#"x&=1\\"#))
         #expect(text.contains("$12.50–$19"))
         #expect(text.contains("An unclosed $x + 100"))
+        #expect(text.contains(#"And an unfinished \(x+y"#))
         #expect(!text.contains("AIDES"))
         #expect(restored.runs.contains { $0.link?.absoluteString == "https://example.org/$raw$" })
     }
