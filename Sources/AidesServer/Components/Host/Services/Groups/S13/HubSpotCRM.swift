@@ -12,13 +12,31 @@ struct HubSpotCRM: Sendable {
 
     static let activities = ["calls", "meetings", "notes", "emails"]
 
+    // Flags are optional in the reviewed tool shapes. Only an absent flag
+    // or an explicit JSON false clears it. Null, 0 and "false" are not proof.
+    private static func clear(_ row: CJ, _ flags: [String]) -> Bool {
+        flags.allSatisfy { row[$0] == nil || row[$0] == .bool(false) }
+    }
+
+    private static func visible(_ row: CJ) -> Bool {
+        row.objectValue != nil && row["error"] == nil && row["errors"] == nil &&
+            clear(row, ["sensitive", "archived", "isError"]) &&
+            (row["success"] == nil || row["success"] == .bool(true)) && row["status"] != .string("error")
+    }
+
+    private static func complete(_ row: CJ) -> Bool {
+        clear(row, ["partial", "redacted", "truncated", "incomplete"])
+    }
+
     struct Access {
         let types: [String: CJ]
         let sensitive: Bool
 
         init(_ body: CJ) throws {
             guard let rows = body["objectTypes"]?.arrayValue, rows.count <= 512,
-                  body["errors"] == nil, body["partial"] != .bool(true) else { throw ComponentAdapterError.denied }
+                  HubSpotCRM.visible(body), HubSpotCRM.complete(body),
+                  body["sensitiveDataEnabled"] == nil || body["sensitiveDataEnabled"]?.boolValue != nil
+            else { throw ComponentAdapterError.denied }
             var result: [String: CJ] = [:]
             for row in rows {
                 let name = try row.field("name")
@@ -30,8 +48,9 @@ struct HubSpotCRM: Sendable {
         }
 
         func canRead(_ name: String) -> Bool {
-            types[name]?["canRead"] == .bool(true) && types[name]?["sensitive"] != .bool(true) &&
-                !(sensitive && HubSpotCRM.activities.contains(name))
+            guard let type = types[name], type["canRead"] == .bool(true),
+                  HubSpotCRM.visible(type), HubSpotCRM.complete(type) else { return false }
+            return !(sensitive && HubSpotCRM.activities.contains(name))
         }
 
         func full(_ name: String) -> Bool {
@@ -56,6 +75,7 @@ struct HubSpotCRM: Sendable {
         var seen = Set<String>()
         return try rows.compactMap { row in
             if row["archived"] == .bool(true) { return nil }
+            guard visible(row), complete(row) else { throw ComponentAdapterError.denied }
             let id = try row.field("id")
             guard HubSpotScope.key(id), seen.insert(id).inserted else { throw ComponentAdapterError.invalid }
             var item: [String: CJ] = ["id": .string(id), "title": .string(try label(row["label"]) ?? id)]
@@ -77,8 +97,9 @@ struct HubSpotCRM: Sendable {
 
     static func id(_ row: CJ) throws -> String {
         let id = try row.field("id")
-        guard HubSpotScope.record(id), row["archived"] != .bool(true), row["sensitive"] != .bool(true),
-              row["properties"]?.objectValue != nil else { throw ComponentAdapterError.denied }
+        guard HubSpotScope.record(id), visible(row), complete(row),
+              let fields = row["properties"], visible(fields), complete(fields)
+        else { throw ComponentAdapterError.denied }
         return id
     }
 
@@ -119,8 +140,8 @@ struct HubSpotCRM: Sendable {
                 "filterGroups": .array([group]), "sorts": .array([order]),
                 "limit": .int(limit), "offset": .int(pages.offset)
             ])
-            guard body["errors"] == nil, body["error"] == nil, body["isError"] != .bool(true),
-                  let rows = body["results"]?.arrayValue, rows.count <= limit,
+            guard Self.visible(body) else { throw ComponentAdapterError.denied }
+            guard let rows = body["results"]?.arrayValue, rows.count <= limit,
                   let total = body["total"]?.intValue, total >= 0,
                   body["offset"] == nil || body["offset"] == .int(pages.offset),
                   body["objectType"] == nil || body["objectType"] == .string(type)
@@ -135,7 +156,7 @@ struct HubSpotCRM: Sendable {
                 }
             }
             let more = try pages.advance(count: rows.count, total: total)
-            let partial = body["partial"] != nil && body["partial"] != .bool(false) || body["redacted"] == .bool(true)
+            let partial = !Self.complete(body)
             if i == page { return Page(rows: rows, more: more, partial: partial) }
             guard more, !partial else { throw ComponentAdapterError.conflict }
         }
@@ -145,7 +166,10 @@ struct HubSpotCRM: Sendable {
     func checkDeal(_ id: String, pipeline: String) async throws {
         let body = try await read(.objects, ["objectType": .string("deals"), "objectIds": .array([.string(id)]),
                                              "properties": .array([.string("pipeline")])])
-        guard body["errors"] == nil, let rows = body["results"]?.arrayValue, rows.count == 1,
+        guard Self.visible(body), Self.complete(body),
+              body["objectType"] == nil || body["objectType"] == .string("deals"),
+              let rows = body["results"]?.arrayValue, rows.count == 1,
+              rows[0]["objectType"] == nil || rows[0]["objectType"] == .string("deals"),
               try Self.id(rows[0]) == id, rows[0]["properties"]?["pipeline"] == .string(pipeline)
         else { throw ComponentAdapterError.denied }
     }
