@@ -60,6 +60,16 @@ struct ServiceSession: Sendable {
         guard (0...ServiceTransport.maximum).contains(limit),
               (plan.body?.count ?? 0) <= ServiceTransport.maximum else { throw ComponentAdapterError.limit }
         let endpoint = try endpoint()
+        if case .publicAPI = route.endpoint {
+            let expected = try route.publicEndpoint(for: request.operation)
+            guard account == nil, try expected.url() == endpoint.url() else { throw ComponentAdapterError.denied }
+            try PublicServiceAPI.check(plan, endpoint: endpoint, url: url, limit: limit)
+            try await check()
+            let result = try await transport.send(endpoint, url: url, method: "GET", headers: plan.headers,
+                                                  limit: limit, timeout: 15, beforeWrite: { try await check() })
+            try await check()
+            return result
+        }
         let account = try principal()
         var fields = plan.headers
         let secret = try await request.accountSecret(account, requiring: route.scopes)
@@ -168,8 +178,21 @@ extension ServiceSession {
     /// change. Reserve once just before the first frame with possible effects.
     /// Success stays dispatched so a failed read-back cannot look like refusal.
     func beginSpecializedMutation() async throws {
-        guard case .specialized = route.endpoint,
-              ["create", "update", "send", "delete"].contains(route.action)
+        guard case .specialized = route.endpoint else { throw ComponentAdapterError.denied }
+        try await reserveMutation()
+    }
+
+    func beginRemoteMCPMutation() async throws {
+        switch route.endpoint {
+        case .official, .bound: break
+        default: throw ComponentAdapterError.denied
+        }
+        guard try principal().method == "oauth", route.methods == ["oauth"] else { throw ComponentAdapterError.denied }
+        try await reserveMutation()
+    }
+
+    private func reserveMutation() async throws {
+        guard ["create", "update", "send", "delete"].contains(route.action)
         else { throw ComponentAdapterError.denied }
         try await check()
         try mutation.withLock {

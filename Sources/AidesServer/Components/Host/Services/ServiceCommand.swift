@@ -22,7 +22,9 @@ enum ServiceCommand: Sendable {
         var allowed: Set<String> = ["accept", "if-match", "if-none-match", "if-modified-since",
                                     "prefer", "consistencylevel", "notion-version"]
         switch self {
-        case .get: allowed.formUnion(["range", "if-range"])
+        case .get:
+            allowed.formUnion(["range", "if-range"])
+            if ["data.sec.gov", "www.sec.gov"].contains(endpoint.authority) { allowed.insert("user-agent") }
         case .post, .patch: allowed.insert("idempotency-key")
         case .put: allowed.insert("content-type")
         default: break

@@ -16,7 +16,7 @@ struct ServiceEndpoint: Sendable {
     let authority: String
     private let base: URLComponents
     private let root: [String]
-    private let privatePeer = OSAllocatedUnfairLock<SocketAddress?>(initialState: nil)
+    private var privatePeer = OSAllocatedUnfairLock<SocketAddress?>(initialState: nil)
 
     /// Reuse this endpoint across a sequence of pages/requests. A private DNS
     /// name must resolve to one unambiguous peer throughout the operation.
@@ -32,6 +32,16 @@ struct ServiceEndpoint: Sendable {
             }
         }
         return selected
+    }
+
+    /// Narrow the root without losing the private peer pin shared by a
+    /// multi-step authorization. Neither authority nor tenant may change.
+    func sharingPeer(at url: String) throws -> ServiceEndpoint {
+        _ = try validate(url)
+        var child = try ServiceEndpoint(bound: url, privateNetwork: privateNetwork)
+        guard child.authority == authority else { throw ServiceTransportError.endpoint }
+        child.privatePeer = privatePeer
+        return child
     }
 
     init(official: String) throws {

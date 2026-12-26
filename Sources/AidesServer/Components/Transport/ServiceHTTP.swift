@@ -129,7 +129,7 @@ extension ServiceTransport {
         try await flush(parts)
     }
 
-    private static func fields(_ endpoint: ServiceEndpoint, url: URL, method: String, headers: [String: String],
+    static func fields(_ endpoint: ServiceEndpoint, url: URL, method: String, headers: [String: String],
                                size: Int?) throws -> HTTPHeaders {
         let methods = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE", "PROPFIND", "MKCOL", "COPY", "MOVE"]
         var allowed: Set<String> = [
@@ -137,6 +137,9 @@ extension ServiceTransport {
             "range", "content-range", "prefer", "consistencylevel", "notion-version", "depth", "destination",
             "overwrite", "mcp-protocol-version", "mcp-session-id", "idempotency-key"
         ]
+        if ["data.sec.gov", "www.sec.gov"].contains(endpoint.authority), method == "GET", !endpoint.privateNetwork {
+            allowed.insert("user-agent")
+        }
         // Workspace MCP is never a generic HTTP resource. Limit both the exact
         // endpoint and mirrored headers, even for callers outside the adapter.
         let drive = endpoint.host == "drivemcp.googleapis.com"
@@ -195,7 +198,7 @@ extension ServiceTransport {
                     if options && key == "allow" {
                         fields[key] = [fields[key], value].compactMap { $0 }.joined(separator: ",")
                     } else if ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
-                        "transfer-encoding", "content-type", "mcp-session-id"].contains(key) ||
+                        "transfer-encoding", "content-type", "mcp-session-id", "www-authenticate"].contains(key) ||
                         (github && key == "x-ratelimit-remaining") {
                         guard fields.updateValue(value, forKey: key) == nil else { throw ServiceTransportError.response }
                     }
