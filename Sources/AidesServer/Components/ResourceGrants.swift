@@ -73,7 +73,8 @@ extension ServerState {
         if let slots = config["slots"] {
             guard let grant = slots[key] else { throw invalid }
             let set = try checkSlot(grant,key:key,binding:binding,definition:definition)
-            guard docs == (set.definition == ComponentDataset.documents),
+            guard set.permitsFavoriteAccess(binding, execution: execution),
+                  docs == (set.definition == ComponentDataset.documents),
                   !writing || grant["permissions"]?.strings.contains("manage") == true else { throw invalid }
             if let fields = grant["fields"] {
                 guard let names = fields[try execution.field("collection")]?.strings else { throw invalid }
@@ -82,6 +83,7 @@ extension ServerState {
             return (set,nil)
         }
         guard !docs, let id = config["dataset"]?.uuid, let set = components.datasets[id], set.area == binding.area,
+              set.permitsFavoriteAccess(binding, execution: execution),
               descriptors.contains(where:{ $0["id"]?.text == key && $0 == set.definition }),
               !writing || set.manager?.uuidString == binding.component else { throw invalid }
         return (set,nil)

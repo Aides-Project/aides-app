@@ -31,6 +31,7 @@ struct ContextRows: Sendable {
     var modelApprovals = [UUID:ModelTaskApproval]()
     var pageResults = [UUID:PageDecisionResult]()
     var serviceLinks = [UUID:ServiceLinkPermit]()
+    var knowledgeFavorites = [UUID:KnowledgeFavoriteOffer]()
     var comparisonExports = [UUID:ComparisonExport]()
     var appleReviews = [UUID:AppleReview]()
     var driveChoices = [String:GoogleDriveChoiceLease]()

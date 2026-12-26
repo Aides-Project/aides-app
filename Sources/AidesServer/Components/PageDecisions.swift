@@ -107,6 +107,7 @@ extension ServerState {
 
     mutating func keepPageResult(_ result: CJ, id: UUID, serviceView: ServiceDisplayUse? = nil) {
         if let serviceView {
+            offerKnowledgeFavorite(result, id: id, display: serviceView)
             offerComparisonExport(result, id: id, display: serviceView)
             if let origin = components.receipts[id]?["device"], origin == components.receipts[id]?["approver"] {
                 offerServiceLinks(result, id: id, display: serviceView, until: serviceView.grant.expiresAt)

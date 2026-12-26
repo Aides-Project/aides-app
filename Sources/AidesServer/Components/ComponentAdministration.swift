@@ -600,6 +600,8 @@ extension ServerState {
             try requireArea(set.area)
             guard payload["area"] == nil || payload["area"]?.uuid == set.area else { throw Abort(.forbidden) }
             guard set.copiesVerified != false else { throw Abort(.conflict) }
+            // No raw export, migration or ownership transfer of source-bound rows.
+            guard set.favoriteBinding == nil || action == "deleteDataset" else { throw Abort(.forbidden) }
             switch action {
             case "copyDetail":
                 guard set.definition == ComponentDataset.documents, let doc = documents?.first(where:{
