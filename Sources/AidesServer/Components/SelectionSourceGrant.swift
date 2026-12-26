@@ -47,6 +47,9 @@ enum SelectionSourceGrant {
     }
 
     private static func pin(_ source:CJ, request:CJ, in state:ServerState) throws -> String {
+        if source["cardApproval"] != nil {
+            return try CardEmailOffer.draftPin(source, request: request, in: state)
+        }
         let denied = ComponentAdapterError.denied
         guard request["action"] == .string("invoke"), request["readOnly"] == .bool(false),
               request["project"] == nil, source.objectValue?.count == 6,

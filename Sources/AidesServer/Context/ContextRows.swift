@@ -33,6 +33,7 @@ struct ContextRows: Sendable {
     var mail = [UUID:MailTurn]()
     var modelApprovals = [UUID:ModelTaskApproval]()
     var pageResults = [UUID:PageDecisionResult]()
+    var contactOffers = [UUID:CardEmailOffer]()
     var serviceLinks = [UUID:ServiceLinkPermit]()
     var knowledgeFavorites = [UUID:KnowledgeFavoriteOffer]()
     var metImages = [UUID:MetImagePermit]()

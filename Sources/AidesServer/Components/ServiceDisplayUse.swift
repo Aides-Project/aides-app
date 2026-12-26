@@ -79,6 +79,9 @@ extension ServerState {
     mutating func pruneServicePreviews() {
         pruneKnowledgeFavorites()
         pruneMetImages()
+        for (id, offer) in context.contactOffers where (try? offer.check(in: self)) == nil {
+            context.contactOffers[id] = nil
+        }
         for (key, permit) in context.serviceLinks where permit.expires <= .now ||
             components.receipts[key] == nil || !permit.display.valid(in: self) {
             context.serviceLinks[key] = nil
