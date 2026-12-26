@@ -433,7 +433,11 @@ struct ComponentBindingEditor: View {
         if let standard { return selectedAccount == nil ? [] : [standard.operation] }
         if let serviceResources {
             let all = serviceResources.permitted(selectedAccount)
-            return draft.ecosystemFile.map { all.intersection($0.operations) } ?? all
+            guard EcosystemFilePicker.handles(entry.fieldID) else { return all }
+            if let pick = draft.ecosystemFile { return all.intersection(pick.operations) }
+            // A newly selected file expands this set, so the existing activation
+            // observer can reapply the requested actions except those switched off.
+            return all.intersection(serviceResources.unscopedCreation)
         }
         if cloudflare {
             return CloudflareBinding.permitted(connector,binding:draft.value,account:selectedAccount,official:item.isOfficial)

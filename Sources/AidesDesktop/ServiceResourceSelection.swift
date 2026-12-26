@@ -49,6 +49,11 @@ struct ServiceResourceSelection {
         }.map(\.fieldID))
     }
 
+    var unscopedCreation: Set<String> {
+        guard !entry.hasSuffix("agent"), !resourceOperations.contains("create") else { return [] }
+        return ["create"]
+    }
+
     var fixed: String? {
         if profile == "oauth.v2." + entry { return entry }
         if ["reader","readwise","readwiseagent"].contains(profile) { return "library" }
