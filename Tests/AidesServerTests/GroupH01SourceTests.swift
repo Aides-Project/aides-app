@@ -71,7 +71,7 @@ extension GroupH01SourceTests {
         let workspace = UUID()
         let mastodon = try GroupMastodonOAuth.profile()
         let namespace = try #require(mastodon.identityNamespace)
-        let proof = try #require(namespace.proof(subject:"a.example.org:5",workspace:workspace))
+        let proof = try #require(try namespace.proof(subject:"a.example.org:5",workspace:workspace))
         #expect(try namespace.proof(subject:"b.example.org:5",workspace:workspace) != proof)
         #expect(try namespace.proof(subject:"oauth",workspace:workspace) == nil)
         #expect(!ManualConnectionPolicy.validSecret("token",declaration:"mastodon",subject:"a.example.org:5"))
@@ -81,7 +81,7 @@ extension GroupH01SourceTests {
             #expect(!ComponentOAuthService.matches(entry:id,declaration:"other",origin:origin))
         }
         let portal = OAuthIdentityNamespace(provider:"HubSpot",domain:"hubspot")
-        let first = try #require(portal.proof(subject:"123:5",workspace:workspace))
+        let first = try #require(try portal.proof(subject:"123:5",workspace:workspace))
         #expect(try portal.proof(subject:"456:5",workspace:workspace) != first)
         #expect(try portal.proof(subject:"5",workspace:workspace) == nil)
     }
