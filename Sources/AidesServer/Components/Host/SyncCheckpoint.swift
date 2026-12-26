@@ -13,6 +13,9 @@ struct ServiceSyncCursor: Equatable, Sendable {
 enum SyncChange: Sendable {
     case upsert(String, CJ)
     case delete(String)
+    /// Monotonic provider revision per ID. Nil is a tombstone. Opaque
+    /// cursors and ETags are never ordered as numbers or strings.
+    case versioned(String, CJ?, revision: Int)
 }
 
 enum ServiceSyncPage: Sendable {
@@ -37,6 +40,46 @@ struct SyncCheckpoint: Codable, Sendable {
     struct RecordSet: Codable, Sendable {
         var rows: [String:CJ] = [:]
         var token: String?
+        // Optional for pre-upgrade snapshots and cursor-only providers.
+        // Deleted rows keep just the version until the next full scan.
+        var revisions: [String:Int]?
+
+        mutating func apply(_ change: SyncChange) throws {
+            let id: String, value: CJ?, revision: Int?
+            switch change {
+            case let .upsert(key, row): (id, value, revision) = (key, row, nil)
+            case let .delete(key): (id, value, revision) = (key, nil, nil)
+            case let .versioned(key, row, version): (id, value, revision) = (key, row, version)
+            }
+            guard SyncCheckpoint.validID(id), revision.map({ $0 >= 0 }) != false else {
+                throw ComponentAdapterError.invalid
+            }
+            // Canonically equivalent Swift strings can be different provider IDs.
+            if let index = rows.index(forKey: id), !rows[index].key.utf8.elementsEqual(id.utf8) {
+                throw ComponentAdapterError.conflict
+            }
+            if let index = revisions?.index(forKey: id), let previous = revisions?[index] {
+                guard previous.key.utf8.elementsEqual(id.utf8), let revision else {
+                    throw ComponentAdapterError.conflict
+                }
+                if revision < previous.value { return }
+                if revision == previous.value {
+                    guard rows[id] == value else { throw ComponentAdapterError.conflict }
+                    return
+                }
+            } else if revision != nil, rows[id] != nil {
+                // Changing revision semantics requires a new queryVersion.
+                throw ComponentAdapterError.conflict
+            }
+            if let revision {
+                if revisions == nil { revisions = [:] }
+                revisions?[id] = revision
+            }
+            rows[id] = value
+            guard rows.count <= 2048, (revisions?.count ?? 0) <= 4096 else {
+                throw ComponentAdapterError.limit
+            }
+        }
     }
     struct Round: Codable, Sendable {
         var data: RecordSet
@@ -89,22 +132,7 @@ struct SyncCheckpoint: Codable, Sendable {
                 round.complete = true
             }
             round.next = next
-            for change in changes {
-                let id: String, value: CJ?
-                switch change {
-                case let .upsert(key, row): id = key; value = row
-                case let .delete(key): id = key; value = nil
-                }
-                guard (1...512).contains(id.utf8.count), !id.contains(where: { $0.isNewline || $0 == "\0" }) else {
-                    throw ComponentAdapterError.invalid
-                }
-                // Swift keys compare canonically equivalent Unicode strings as equal.
-                // Never silently conflate two byte-distinct remote identifiers.
-                if let index = round.data.rows.index(forKey: id),
-                   !round.data.rows[index].key.utf8.elementsEqual(id.utf8) { throw ComponentAdapterError.conflict }
-                round.data.rows[id] = value
-                guard round.data.rows.count <= 2048 else { throw ComponentAdapterError.limit }
-            }
+            for change in changes { try round.data.apply(change) }
         }
         round.pages += 1
         draft = round
@@ -114,6 +142,10 @@ struct SyncCheckpoint: Codable, Sendable {
         guard let draft, draft.complete else { throw ComponentAdapterError.invalid }
         committed = draft.data
         self.draft = nil
+    }
+
+    static func validID(_ id: String) -> Bool {
+        (1...512).contains(id.utf8.count) && !id.contains(where: { $0.isNewline || $0 == "\0" })
     }
 
     private static func validToken(_ token: String) -> Bool {
