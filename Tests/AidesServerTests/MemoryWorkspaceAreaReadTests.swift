@@ -162,7 +162,8 @@ struct MemoryWorkspaceAreaReadTests {
         let late = ContextNote(scope: .area(f.area.id), value: "例会新增")
         f.state.context.notes[late.id] = late
         f.state.app.revision += 1
-        f.state.context.traces[f.task.id]?.completedAtRevision = f.state.app.revision
+        let revision = f.state.app.revision
+        f.state.context.traces[f.task.id]?.completedAtRevision = revision
         let current = f.access(request: pin, frozen: frozen, local: true)
         #expect(try await adapter.search("例会", access: current).hits.isEmpty)
         await #expect(throws: StorageError.self) { try await adapter.read(source, access: current) }
