@@ -29,6 +29,7 @@ enum EcosystemGraphOAuth {
         let client: UUID
         let repositoryID: Int
         let reviewNumber: Int
+        let checks: Set<TrustedOAuth.Check>
         let scopes: Set<String>
     }
 
@@ -37,16 +38,20 @@ enum EcosystemGraphOAuth {
     private static let production: [Registration] = []
     #if DEBUG && !AIDES_RELEASE_BUILD
     private static let testing: [Registration] = []
-    #else
-    private static let testing: [Registration] = []
     #endif
 
+    private static let requiredChecks: Set<TrustedOAuth.Check> = [
+        .publicClient, .loopbackPKCE, .identity, .refresh, .revocation, .distribution,
+        .humanOnly, .regionalAccess, .adminAccess, .delegated, .scopeMapping, .apiPermissions
+    ]
     private static let required: Set<String> = ["openid","offline_access","User.Read"]
 
     static var installed: [OAuthProvider] {
         guard let environment = TrustedOAuth.buildEnvironment else { return [] }
-        let registrations = production.filter { $0.environment == .production }
-            + testing.filter { $0.environment == .testing }
+        var registrations = production.filter { $0.environment == .production }
+        #if DEBUG && !AIDES_RELEASE_BUILD
+        registrations += testing.filter { $0.environment == .testing }
+        #endif
         let legacy = (TrustedOAuth.testing + TrustedOAuth.production).compactMap {
             UUID(uuidString:$0.registration.clientID)
         }
@@ -70,7 +75,7 @@ enum EcosystemGraphOAuth {
         let client = row.client.uuidString.lowercased()
         let id = row.product.rawValue
         let permissions = row.product.permissions.filter { row.scopes.contains($0.value) }
-        guard client != "00000000-0000-0000-0000-000000000000",
+        guard row.checks == requiredChecks, client != "00000000-0000-0000-0000-000000000000",
               (1...999_999_999_999).contains(row.reviewNumber),
               permissions["read"] != nil, required.union(permissions.values) == row.scopes
         else { throw ComponentAdapterError.invalid }

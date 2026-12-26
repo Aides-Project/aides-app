@@ -8,11 +8,17 @@ struct EcosystemGraphOAuthTests {
     typealias Graph = EcosystemGraphOAuth
     private static let required: Set<String> = ["User.Read", "openid", "offline_access"]
 
+    static let checks: Set<TrustedOAuth.Check> = [
+        .publicClient,.loopbackPKCE,.identity,.refresh,.revocation,.distribution,
+        .humanOnly,.regionalAccess,.adminAccess,.delegated,.scopeMapping,.apiPermissions
+    ]
+
     private func row(_ product: Graph.Product = .mstodo, client: UUID = UUID(),
                      environment: TrustedOAuth.Environment = .testing, repository: Int = 1,
+                     checks: Set<TrustedOAuth.Check> = Self.checks,
                      scopes: Set<String> = ["Tasks.Read","Tasks.ReadWrite"]) -> Graph.Registration {
         .init(product:product,environment:environment,client:client,repositoryID:repository,
-              reviewNumber:1,scopes:Self.required.union(scopes))
+              reviewNumber:1,checks:checks,scopes:Self.required.union(scopes))
     }
 
     private func reviewed(_ rows: [Graph.Registration], reserved: Set<UUID> = []) -> [OAuthProvider] {
@@ -26,6 +32,9 @@ struct EcosystemGraphOAuthTests {
         #expect(reviewed([read]).first?.scopes == ["read"])
         #expect(reviewed([read],reserved:[client]).isEmpty)
         #expect(reviewed([row(repository:0)]).isEmpty)
+        for check in Self.checks {
+            #expect(reviewed([row(checks:Self.checks.subtracting([check]))]).isEmpty)
+        }
         #expect(reviewed([row(environment:.production)]).isEmpty)
         #expect(reviewed([row(client:client,environment:.production),read]).isEmpty)
         #expect(reviewed([read, row()]).isEmpty)
