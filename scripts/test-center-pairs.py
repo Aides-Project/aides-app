@@ -47,6 +47,13 @@ class Link(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):
+            # A cancelled SwiftUI task closes its connection during a scope change.
+            self.close_connection = True
+
     def forward(self):
         assert self.path.startswith("/api/v1/")
         length = int(self.headers.get("Content-Length", 0))
@@ -215,15 +222,63 @@ def calendar(peers, view):
     # Calendar 1.3.0 lacks a delete operation. A forged one cannot remove the event.
     statuses = [denied(p, "invoke", **page(view), requestID=uid(), readOnly=False,
                        operation="delete", input={"id": record["id"]}) for p in peers]
-    assert len(set(statuses)) == 1 and events(writer, view) == fresh
+    assert statuses == [403, 403, 403] and events(writer, view) == fresh
     print("undeclared deletion denied", *statuses, flush=True)
+
+
+def install_during_scan(writer, editor, archive):
+    # Simulate only the failed index check. Do not release it until the Area
+    # has the new revision from its *real* subscription on the same desktop.
+    wait_windows([editor], time.monotonic(), "before scan", installed=0, checking=False, loading=False)
+    editor.link.checking.clear()
+    editor.link.release.clear()
+    try:
+        editor.ask("windows", check=True)
+        assert editor.link.checking.wait(timeout=5)
+        start = time.monotonic()
+        receipt = edit(writer, "install", zip=base64.b64encode(archive).decode())
+        wait_windows([editor], start, "scan held", checking=True, installed=0, revision=writer.revision())
+    finally:
+        editor.link.release.set()
+    wait_windows([editor], start, "scan failed", checking=False, checkFailed=True, installed=1)
+    return start, receipt
+
+
+def permissions(peers, review, before):
+    writer, editor, observer = peers
+    prior = binding(before, "connector")
+    selected = set(prior["operations"])
+    # schedule proposes commit. Reducing writes must remove both operations.
+    for actor, operations in [(editor, selected - {"commit", "schedule"}), (writer, selected)]:
+        prepared = dict(review, revision=actor.revision(), intent={"operations": {"calendar": sorted(operations)}})
+        preview = call(actor, "activationPreview", **prepared)
+        connector = next(row for row in preview["entries"] if row["kind"] == "connector")
+        assert connector["status"] == "ready" and set(connector["operations"]) == operations
+        start = time.monotonic()
+        call(actor, "activate", **prepared, digest=preview["digest"], requestID=uid())
+        catalog = observe([actor, *(p for p in peers if p != actor)], start, "commit=" + str("commit" in operations),
+                          review["area"], pages=1, members=1)
+        current = binding(catalog, "connector")
+        assert current["id"] == prior["id"] and set(current["operations"]) == operations
+        view = binding(catalog, "view")
+        saved = events(observer, view)
+        assert saved["total"] == 1
+        if "commit" not in operations:
+            for peer in peers:
+                assert denied(peer, "invoke", **page(view), requestID=uid(), readOnly=False, operation="commit",
+                              input=dict(records=[saved["items"][0]], revision=saved["revision"])) == 403
+            assert events(writer, view) == saved
+    return view
 
 
 def round_trip(peers, archive, area, other, legacy):
     writer, editor, observer = peers
     print("legacy" if legacy else "fresh", "installer", writer.name, "editor", editor.name, flush=True)
-    start = time.monotonic()
-    receipt = edit(writer, "install", zip=base64.b64encode(archive).decode())
+    if legacy:
+        start = time.monotonic()
+        receipt = edit(writer, "install", zip=base64.b64encode(archive).decode())
+    else:
+        start, receipt = install_during_scan(writer, editor, archive)
     member = dict(workspaceID=writer.workspace, area=area, installation=receipt["installation"],
                   generation=receipt["generation"])
     catalog = observe(peers, start, "install", area, pages=0, widgets=0, members=0, joined=0, indexUnavailable=True)
@@ -261,7 +316,7 @@ def round_trip(peers, archive, area, other, legacy):
     else:
         assert set(connector["operations"]) == {"list", "agenda", "commit", "schedule"}
         assert card["widgetLayout"]["hidden"]
-    for hidden, actor in ((not legacy, writer), (legacy, editor), (not legacy, writer)):
+    for hidden, actor in ((legacy, editor), (not legacy, writer)):
         start = time.monotonic()
         layout = dict(area=area, revision=catalog["revision"], widgetRevision=catalog["widgetRevision"],
                       items=[dict(id=card["id"], version=card["version"], hidden=hidden, size="medium", name="")])
@@ -277,6 +332,7 @@ def round_trip(peers, archive, area, other, legacy):
     wait_windows([observer], time.monotonic(), "restore area", pages=1, members=1)
     view = binding(catalog, "view")
     calendar(peers, view)
+    view = permissions(peers, review, catalog)
     toggle = dict(workspaceID=writer.workspace, area=area)
     previous = writer.revision()
     start = time.monotonic()
@@ -347,6 +403,15 @@ def run(products, root):
                     assert all(board(peer).get("host") == (a.id if host else None) for peer in peers)
                     print("resource host", "verified A" if host else "absent", flush=True)
                     round_trip([first, second, c], archive, area, other, legacy)
+            revision = a.revision()
+            before = time.monotonic()
+            request = dict(area=area, workspaceID=a.workspace, revision=revision, enabled=False)
+            with ThreadPoolExecutor(3) as pool:
+                results = list(pool.map(lambda p: p.send("manage", operation="areaEnabled", body=request), peers))
+            assert sum("ok" in r for r in results) == 1 and results.count({"http": 409}) == 2
+            raced = observe(peers, before, "same revision race", area, pages=0)
+            assert raced["revision"] == revision + 1 and not raced["areaEnabled"]
+            edit(c, "areaEnabled", area=area, workspaceID=c.workspace, enabled=True)
             print("restart with open windows", flush=True)
             server.stop()
             server.start()
