@@ -7,6 +7,7 @@ struct GroupRoutesTests {
         let registered = ServiceHost.adapters.flatMap { $0.routes }
         for adapter in GroupAdapters.all {
             #expect(!adapter.routes.isEmpty)
+            #expect(EcosystemAdapters.all.contains { ObjectIdentifier($0) == ObjectIdentifier(adapter) })
             for route in adapter.routes {
                 #expect(HostCapability.isGroupProfile(route.profile))
                 #expect(registered.filter {
