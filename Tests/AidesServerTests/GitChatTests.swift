@@ -59,9 +59,12 @@ struct GitChatTests {
         let connector = #"""
         {"resources":[{"id":"repository","type":"directory"}],"operations":[
          {"id":"status","name":"Status","effects":["read"],"availability":["view","agent"],"resources":["repository"],
-          "input":{"type":"object"},"output":{"type":"object","properties":{"items":{"type":"array",
+          "input":{"type":"object"},"output":{"type":"object","properties":{
+          "repository":{"type":"string"},"branch":{"type":"string"},"count":{"type":"integer"},
+          "head":{"type":"string"},"clean":{"type":"boolean"},"reason":{"type":"string"},
+          "items":{"type":"array",
           "items":{"type":"object","properties":{"path":{"type":"string"},"index":{"type":"string"},
-          "worktree":{"type":"string"},"previous":{"type":"string"}}}}}},
+          "worktree":{"type":"string"},"label":{"type":"string"},"previous":{"type":"string"}}}}}},
           "execution":{"adapter":"host","capability":"command","profile":{"id":"git"},"action":"status","version":1}},
          {"id":"diff","name":"Diff","effects":["read"],"availability":["view","agent"],"resources":["repository"],
           "input":{"type":"object","properties":{"path":{"type":"string"}}},"output":{"type":"object",
