@@ -174,7 +174,7 @@ struct ServiceAccountForm: View {
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
             if source?.method == "appPassword" {
-                Text(L10n.text("Create a 24-character application password in your WordPress profile. Keep your regular password private."))
+                Text(L10n.text("Self-hosted WordPress only. WordPress.com needs a separate sign-in service that is unavailable. Create a 24-character application password in your site profile. Never enter your login password."))
                     .desktopUIFont(.callout)
             }
             SecureField("",text:$secret).desktopInput(label:credentialLabel)
