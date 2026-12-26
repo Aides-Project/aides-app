@@ -118,7 +118,8 @@ struct WorkspaceLookupTests {
             #expect(beforeRead.trace.sources.isEmpty && !beforeRead.input.blocks.contains { $0.text.contains("车票") })
             let catalog = try turn.plan(.lookup, model: f.model).input.reviewableText()
             let handle = try #require(handles(in: catalog).first)
-            #expect(catalog.contains("财务") && !catalog.contains("synthetic"))
+            #expect(catalog.contains("财务") && catalog.contains("交通") && !catalog.contains("synthetic"))
+            #expect(catalog.contains("车票未提交") == !cloud)
             #expect(!catalog.contains(f.note.id.uuidString) && !catalog.contains(f.finance.id.uuidString))
             await #expect(throws: LookupFailure.self) {
                 try await turn.evaluate(self.read("w000000000000"), latest: f.latest)

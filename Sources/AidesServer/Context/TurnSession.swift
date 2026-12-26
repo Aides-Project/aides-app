@@ -1252,8 +1252,18 @@ private extension TurnSession {
         let handle = "w" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
         workspaceHandles[handle] = source
         let label = workspaceLabel(source, in: state)
-        let sample = hit.map { Self.bounded($0.title, bytes: 96) + " " + Self.bounded($0.excerpt, bytes: 160) } ?? ""
-        workspaceDirectory.append(handle + " " + label + " " + sample)
+        // Discovery may disclose an ordinary title to a cloud planner, never
+        // a preview. Only read_workspace can promote a hit to model evidence.
+        var line = handle + " " + label
+        if let hit {
+            if local {
+                line += " " + Self.bounded(hit.title, bytes: 96) + " " + Self.bounded(hit.excerpt, bytes: 160)
+            } else if !source.localOnly, CloudBoundary.classify(hit.title) == .ordinary,
+                      let title = hit.title.split(whereSeparator: \.isNewline).first {
+                line += " " + Self.bounded(String(title), bytes: 64)
+            }
+        }
+        workspaceDirectory.append(line)
     }
 
     private mutating func openWorkspace(_ source: WorkspaceSource, required: Bool,
