@@ -44,7 +44,10 @@ struct RSSBindingPicker: View {
             set: { draft.selectRSS($0) }),prompt:Text(verbatim:"https://example.org/feed.xml"))
             .desktopInput(label:L10n.text("Public RSS or Atom URL"))
             .accessibilityIdentifier("rss-feed-url")
-        Text(L10n.text("Use one public HTTPS feed per connector. Changing the URL clears operation and cloud permissions."))
+        Text(draft.sourceDefaults == nil
+            ? L10n.text("Use one public HTTPS feed per connector. Changing the URL clears operation and cloud permissions.")
+            : ccText("Use one public HTTPS feed. Check the requested actions before saving. Changing the URL clears cloud access.",
+                     "填写一个公开的 HTTPS 订阅地址。保存前请核对所请求的操作。更改地址会清除云端访问权限。"))
             .desktopUIFont(.callout).foregroundStyle(.secondary)
         if !draft.value.items("resources").isEmpty && RSSBinding.source(draft.value) == nil {
             Text(L10n.text("Enter a direct HTTPS URL without credentials, private addresses, tracking parameters or fragments."))

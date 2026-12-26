@@ -155,7 +155,7 @@ struct AdditionalSourceScope: Equatable {
     let allowed: Set<String>
 
     init(connector: ComponentJSON, value: ComponentJSON, permitted: Set<String>?,
-         hasAccount: Bool, hasDirectory: Bool, gitHub: Bool) {
+         hasAccount: Bool, hasDirectory: Bool, gitHub: Bool, files: ComponentSourceFileAccess? = nil) {
         self.gitHub = gitHub
         operations = connector.items("operations")
         let apple = !AppleSourceScope.operations(connector).isEmpty
@@ -168,9 +168,14 @@ struct AdditionalSourceScope: Equatable {
             if op["connection"] != nil && !hasAccount { pending.insert(id) }
             guard let execution = op["execution"] else { continue }
             let adapter = execution.text("adapter")
-            if (["files", "cli", "mcp"].contains(adapter) ||
+            if (["files", "cli"].contains(adapter) || (adapter == "mcp" && execution["program"] != nil) ||
                 (adapter == "host" && execution.text("capability") == "command")) && !hasDirectory {
                 pending.insert(id)
+            }
+            let capability = execution.text("capability")
+            if adapter == "host", ["file","format"].contains(capability) ||
+                (capability == "model" && !op.items("resources").isEmpty) || op.strings("resources").contains("attachments") {
+                if files?.permits(op) != true { allowed.remove(id) }
             }
             guard adapter == "storage", value.text("dataset").isEmpty else { continue }
             let action = execution.text("action")

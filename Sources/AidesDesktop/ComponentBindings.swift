@@ -479,8 +479,12 @@ struct ComponentBindingEditor: View {
     }
     private var additionalScope: AdditionalSourceScope? {
         guard draft.sourceDefaults != nil, let connector else { return nil }
+        let files = ComponentSourceFileAccess(
+            actions: fileChoices.roles.contains("source") ? fileChoices.actions : [],
+            singleFile: fileChoices.pins["source"]?.name != nil || fileChoices.remote["source"]?.scope.folder == false,
+            metric: fileChoices.metric?.isValid == true, create: fileChoices.roles.contains("output"))
         return AdditionalSourceScope(connector: connector, value: draft.value, permitted: permitted,
-            hasAccount: selectedAccount != nil, hasDirectory: directorySelected, gitHub: gitHub)
+            hasAccount: selectedAccount != nil, hasDirectory: directorySelected, gitHub: gitHub, files: files)
     }
     private var missingSource: Bool {
         guard draft.value.flag("enabled"), let scope = additionalScope else { return false }

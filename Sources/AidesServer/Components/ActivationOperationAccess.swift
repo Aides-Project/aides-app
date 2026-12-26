@@ -97,24 +97,8 @@ extension ActivationSource {
     private func fileAccess(_ operation: CJ, resources: [String]) -> Bool {
         let source = files["source"].flatMap { resources.contains($0.resource) ? $0 : nil }
         let output = files["output"].flatMap { resources.contains($0.resource) ? $0 : nil }
-        let read = source?.actions.contains("read") == true
-        let create = output?.actions.contains("create") == true
-        if ComponentCellMetric.supports(operation) {
-            return source?.metric?.isValid == true && source?.actions == ["metric"]
-        }
-        let execution = operation["execution"]
-        if execution?["capability"] == .string("format") {
-            return read || (execution?["action"] == .string("transform") && create)
-        }
-        if execution?["capability"] != .string("file") { return read }
-        switch execution?["action"]?.text {
-        case "list": return source?.actions.contains("list") == true || source?.pin.name != nil || create
-        case "create": return create
-        case "update", "delete": return source?.actions.contains(execution?["action"]?.text ?? "") == true
-        case "move": return source?.actions.contains("move") == true && create
-        case "read" where execution?["profile"]?["id"] == .string("receipt"): return create || read
-        default: return read
-        }
+        return ComponentSourceFileAccess(actions: source?.actions ?? [], singleFile: source?.pin.name != nil,
+            metric: source?.metric?.isValid == true, create: output?.actions.contains("create") == true).permits(operation)
     }
 
     private func serviceIssue(_ profile: String, name: String, operation: CJ, resources: [String],

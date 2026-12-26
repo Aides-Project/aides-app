@@ -249,3 +249,23 @@ extension ComponentDetailTests {
         #expect(client.bindingSource(active.updating("area",.string(UUID().uuidString))) == L10n.text("Review required"))
     }
 }
+
+extension ComponentDetailTests {
+    @Test func fileActionsFollowTheSelectedPinAndOutputGrant() {
+        let ids = ["list","read","update","create","move","delete"]
+        let ops = ids.map { id in
+            ComponentJSON.object(["id":.string(id), "execution":.object([
+                "adapter":.string("host"), "capability":.string("file"), "action":.string(id)])])
+        }
+        func scope(_ actions: Set<String>, output: Bool = false) -> AdditionalSourceScope {
+            AdditionalSourceScope(connector:.object(["operations":.array(ops)]), value:.object([:]), permitted:nil,
+                hasAccount:false, hasDirectory:false, gitHub:false, files:ComponentSourceFileAccess(actions:actions,
+                    singleFile:false, metric:false, create:output))
+        }
+        #expect(scope([]).allowed.isEmpty)
+        #expect(scope(["read"]).allowed == ["read"])
+        #expect(scope(["list","move"]).allowed == ["list"])
+        #expect(scope(["list","move"], output:true).allowed == ["list","create","move"])
+        #expect(scope(["list","read","update","move","delete"], output:true).allowed == Set(ids))
+    }
+}
