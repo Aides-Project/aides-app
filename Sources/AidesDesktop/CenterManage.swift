@@ -257,7 +257,6 @@ struct CenterSettingsPanel<Content: View>: View {
     @ViewBuilder var content: () -> Content
     @Environment(CenterModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.desktopPalette) private var palette
     @ViewState private var history = History(entry: .component)
 
     private enum Page: Hashable {
@@ -302,7 +301,6 @@ struct CenterSettingsPanel<Content: View>: View {
                 }
             }
         }
-        .background(palette.surface.color)
         .environment(\.accountNavigation, AccountNavigation { id, connection in
             guard id == workspace.currentWorkspaceID else { return }
             leave(.page(.accounts(connection.map { AccountLocation(workspace: id, destination: .connection($0)) })))

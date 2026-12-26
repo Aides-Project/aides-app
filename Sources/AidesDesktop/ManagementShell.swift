@@ -45,6 +45,7 @@ extension View {
 }
 
 private struct ManagementSheetSizing: ViewModifier {
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var size: CGSize
 
     init(preferred: CGSize?) {
@@ -56,6 +57,7 @@ private struct ManagementSheetSizing: ViewModifier {
             .frame(minWidth: min(300, size.width), idealWidth: size.width, maxWidth: .infinity,
                    minHeight: min(260, size.height), idealHeight: size.height, maxHeight: .infinity)
             .presentationSizing(.fitted)
+            .presentationBackground(palette.surface.color)
     }
 }
 
