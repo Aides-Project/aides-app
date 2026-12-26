@@ -97,15 +97,14 @@ enum GroupS05: ServiceAdapter {
         }, confirm: { patch, fresh in
             try session.confirmMiroPosition(patch, readback: fresh)
         })
-        do {
-            let result = try await route.action == "read" ? api.runRead() : gate.write(api)
-            try session.requireSelectedPurposes()
-            return result
-        } catch let delay as MiroThrottle {
-            guard route.action == "read" else { throw ComponentAdapterError.unavailable }
-            return api.result("rateLimited", fields: ["retryAfter":.int(delay.seconds)])
-        } catch let error as ServiceTransportError where route.action == "read" && [.timeout,.connection].contains(error) {
-            return api.result("offline")
+        let result: CJ
+        if route.action == "read" {
+            result = try await api.runRead()
+        } else {
+            do { result = try await gate.write(api) }
+            catch is MiroThrottle { throw ComponentAdapterError.unavailable }
         }
+        try session.requireSelectedPurposes()
+        return result
     }
 }

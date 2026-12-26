@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import os
 import Testing
 @testable import AidesServer
 
@@ -62,5 +63,50 @@ struct GroupS05ReadTests {
         let foreign = CJ.object(["id":.string(scope.board),"team":.object(["id":.string("12")]),"name":.string("Foreign")])
         await #expect(throws: ComponentAdapterError.denied) { try await F.read(scope, metadata: foreign).runRead() }
         await #expect(throws: ServiceTransportError.pagination) { try await F.read(scope, cycle: true).runRead() }
+    }
+}
+
+extension GroupS05ReadTests {
+    @Test func emptyOfflineBackoffAndIncompletePages() async throws {
+        let scope = try F.scope()
+        for mode in ["empty","timeout","connection","throttle","partial"] {
+            let api = MiroAPI(scope: scope, send: { request in
+                guard case let .get(path, query) = request else { throw ComponentAdapterError.denied }
+                if path == scope.path { return F.board }
+                switch mode {
+                case "timeout": throw ServiceTransportError.timeout
+                case "connection": throw ServiceTransportError.connection
+                case "throttle": throw MiroThrottle(seconds: 23)
+                case "partial" where path.last == "items":
+                    let id = Int(query.last?.name == "cursor" ? query.last?.value ?? "" : "1") ?? 0
+                    return F.page([F.item(String(id))], cursor: String(id + 1))
+                default: return F.page([])
+                }
+            }, confirm: { _,_ in throw ComponentAdapterError.denied })
+            let result = try await api.runRead()
+            switch mode {
+            case "empty": #expect(result["status"] == .string("empty") && result["boardVersion"] != nil)
+            case "partial":
+                #expect(result["status"] == .string("partial") && result["boardVersion"] == nil)
+                #expect(result["items"]?.list.count == 10)
+            case "throttle": #expect(result["status"] == .string("rateLimited") && result["retryAfter"] == .int(23))
+            default: #expect(result["status"] == .string("offline") && result["name"] == nil)
+            }
+        }
+    }
+
+    @Test func teamTransferWhileReading() async throws {
+        let scope = try F.scope()
+        let checks = OSAllocatedUnfairLock(initialState: 0)
+        let api = MiroAPI(scope: scope, send: { request in
+            guard case let .get(path, _) = request else { throw ComponentAdapterError.denied }
+            if path == scope.path {
+                let count = checks.withLock { $0 += 1; return $0 }
+                return count == 1 ? F.board : .object(["id":.string(scope.board),"team":.object(["id":.string("121")])])
+            }
+            return F.page(path.last == "items" ? [F.shape] : [])
+        }, confirm: { _,_ in throw ComponentAdapterError.denied })
+        await #expect(throws: ComponentAdapterError.denied) { try await api.runRead() }
+        #expect(checks.withLock { $0 } == 2)
     }
 }
