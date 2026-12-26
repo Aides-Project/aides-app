@@ -276,6 +276,12 @@ struct BoundComponentPanel: View {
             ComponentNotesPanel(workspace: workspace, client: client, binding: item, alias: title)
                 .environment(\.selectionSource, item)
                 .id(client.epoch.uuidString + item.fieldID)
+        } else if SentryNativePanel.applies(item,client:client) {
+            SentryNativePanel(workspace:workspace,client:client,binding:item,title:title)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+        } else if SentryTileFocus.applies(item,client:client) {
+            SentryTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if client.miroView(item) {
             MiroPanel(workspace:workspace,client:client,binding:item,title:title,focus:miroFocus)
                 .id(client.epoch.uuidString + item.fieldID)
