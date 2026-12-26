@@ -287,7 +287,7 @@ extension ComponentJSON {
 extension ComponentApprovalSheet {
     init(source: String, approval: ComponentJSON, waiting: Binding<ComponentJSON?>,
          devices: [String] = [], resolve: @escaping (ComponentJSON, Bool) -> Void) {
-        self.init(source: source, summary: approval.text("summary"), detail: approval["review"], devices: devices) { choice in
+        self.init(source: source, summary: approval.text("summary"), detail: approval["review"], devices: devices, cancelEffect: .leavePending) { choice in
             guard waiting.wrappedValue == approval else { return }
             waiting.wrappedValue = nil
             // Esc and Cancel dismiss this sheet. The pending review stays in Activity.

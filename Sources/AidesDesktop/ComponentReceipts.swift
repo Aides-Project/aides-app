@@ -232,15 +232,21 @@ struct ComponentApprovalSheet: View {
     let summary: String
     let detail: ComponentJSON?
     var devices: [String] = []
+    var cancelEffect: ReviewCancelEffect = .deny
     let decide: (Bool?) -> Void
+    @ViewState private var submission = ReviewSubmission()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PageHeading(L10n.text("Aides · Review operation"))
+        VStack(alignment: .leading, spacing: 0) {
+            Label(L10n.text("Aides · Review operation"), systemImage: "checkmark.shield")
+                .desktopUIFont(.body, weight: .semibold)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.vertical, 14)
+            Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 12) {
+                    reviewField("Source", source)
                     DecisionLabels(lines: devices)
-                    Text(source).desktopUIFont(.callout).foregroundStyle(.secondary)
                     Divider()
                     if let fields = OperationReview(summary: summary, detail: detail) {
                         reviewField("Operation", fields.operation)
@@ -260,34 +266,57 @@ struct ComponentApprovalSheet: View {
                         Text(L10n.text("Operation, effects, destination and content")).desktopUIFont(.headline)
                         Text(summary).fixedSize(horizontal: false, vertical: true)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 16)
+                .textSelection(.enabled)
             }
-            HStack {
-                Button(L10n.text("Cancel")) { decide(nil) }.keyboardShortcut(.cancelAction).buttonStyle(.desktopFlat)
-                Spacer()
-                Button(L10n.text("Deny"), role: .destructive) { decide(false) }.buttonStyle(.desktopFlat)
-                    .accessibilityIdentifier("component-review-deny")
-                Button(L10n.text("Allow once")) { decide(true) }.buttonStyle(.desktopFlatProminent)
-                    .accessibilityIdentifier("component-review-allow")
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L10n.text(cancelEffect.notice)).desktopUIFont(.callout)
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                ViewThatFits(in: .horizontal) {
+                    HStack { cancel; Spacer(); decisions }
+                    VStack(alignment: .trailing, spacing: 6) {
+                        cancel
+                        HStack { decisions }
+                    }.frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
+            .padding(.vertical, 12)
+            .disabled(submission.submitted)
         }
         .desktopUIFont(.body)
-        .padding(24)
-        .frame(minWidth: 360, idealWidth: 540, maxWidth: 680,
-               minHeight: 340, idealHeight: devices.isEmpty ? 440 : 540, maxHeight: 720)
+        .padding(.horizontal, 16)
+        .reviewSheetSize()
         .privacySensitive()
         .environment(\.openURL, OpenURLAction { _ in .discarded })
     }
 
-    @ViewBuilder
-    private func reviewField(_ label: LocalizedText, _ value: String) -> some View {
-        if !value.isEmpty {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(L10n.text(label)).foregroundStyle(.secondary).frame(width: 112, alignment: .leading)
-                Text(verbatim: value).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+    private var cancel: some View {
+        Button(cancelEffect == .deny ? L10n.text("Cancel") : L10n.text("Close"), role: .cancel) {
+            submit(nil)
         }
+        .keyboardShortcut(.cancelAction)
+        .buttonStyle(.desktopFlat)
+        .accessibilityIdentifier("component-review-cancel")
+        .accessibilityHint(L10n.text(cancelEffect.notice))
+    }
+
+    @ViewBuilder private var decisions: some View {
+        Button(L10n.text("Deny"), role: .destructive) { submit(false) }.buttonStyle(.desktopFlat)
+            .accessibilityIdentifier("component-review-deny")
+        Button(L10n.text("Allow once")) { submit(true) }.buttonStyle(.desktopFlatProminent)
+            .accessibilityIdentifier("component-review-allow")
+    }
+
+    private func submit(_ choice: Bool?) {
+        guard submission.begin() else { return }
+        decide(choice)
+    }
+
+    @ViewBuilder private func reviewField(_ label: LocalizedText, _ value: String) -> some View {
+        if !value.isEmpty { ReviewField(title: L10n.text(label), value: value) }
     }
 }
 
@@ -387,7 +416,7 @@ struct ComponentReceipts: View {
         .desktopUIFont(.body)
         .sheet(item: Binding(get: { inbox?.reviewing }, set: { if $0 == nil { inbox?.dismiss() } })) { review in
             ComponentApprovalSheet(source: review.item.source, summary: review.summary, detail: review.detail,
-                devices: review.item.devices.labels(in: workspace, reviewing: true)) { choice in
+                devices: review.item.devices.labels(in: workspace, reviewing: true), cancelEffect: .leavePending) { choice in
                 guard let choice else { inbox?.dismiss(); return }
                 Task { await inbox?.decide(review.item, allow: choice, review: review) }
             }

@@ -87,8 +87,9 @@ struct ServiceApprovalView: View {
             review.discard()
         }
         .onChange(of: review.prompt?.id) { _, id in if opened != id { opened = nil } }
+        .onChange(of: opened.map(review.canOpen)) { _, live in if live == false { opened = nil } }
         .sheet(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } })) {
-            if let prompt = review.prompt, prompt.id == opened {
+            if let prompt = review.prompt, prompt.id == opened, review.canOpen(prompt.id) {
                 ServiceApprovalSheet(prompt: prompt, devices: devices) { choice in
                     let id = prompt.id
                     Task { await review.respond(to: id, choice: choice) }
@@ -103,21 +104,22 @@ struct ServiceApprovalSheet: View {
     let prompt: ServiceApprovalPrompt
     var devices: [String] = []
     let respond: (String?) -> Void
+    @ViewState private var submission = ReviewSubmission()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Label(L10n.text(prompt.gmailReview?.title ?? "Service approval"), systemImage: "checkmark.shield")
-                .desktopUIFont(.title3, weight: .semibold)
+                .desktopUIFont(.body, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
                 .padding(16)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     DecisionLabels(lines: devices)
-                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
-                        detail(L10n.text("Service provider"), prompt.provider)
-                        detail(L10n.text("Account"), prompt.account)
-                        detail(L10n.text("Requested tool"), prompt.tool)
+                    VStack(alignment: .leading, spacing: 8) {
+                        ReviewField(title: L10n.text("Service provider"), value: prompt.provider)
+                        ReviewField(title: L10n.text("Account"), value: prompt.account)
+                        ReviewField(title: L10n.text("Requested tool"), value: prompt.tool)
                     }
                     if !devices.isEmpty {
                         Text(L10n.text("Connected account credentials stay on the workspace host."))
@@ -139,7 +141,7 @@ struct ServiceApprovalSheet: View {
                     }
                     Divider()
                     ForEach(prompt.choices) { choice in
-                        Button { respond(choice.id) } label: {
+                        Button { submit(choice.id) } label: {
                             ViewThatFits(in: .horizontal) {
                                 HStack {
                                     Text(verbatim: choice.label)
@@ -157,6 +159,7 @@ struct ServiceApprovalSheet: View {
                             .padding(.vertical, 9)
                         }
                         .buttonStyle(.desktopFlat)
+                        .accessibilityIdentifier("service-approval-choice-\(choice.id)")
                         .accessibilityLabel(Text(verbatim: choice.label))
                         .accessibilityValue(Text(L10n.text(effect(choice))))
                     }
@@ -170,14 +173,16 @@ struct ServiceApprovalSheet: View {
                     .desktopUIFont(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button(L10n.text("Cancel"), role: .cancel) { respond(nil) }
+                Button(L10n.text("Cancel"), role: .cancel) { submit(nil) }
+                    .accessibilityIdentifier("service-approval-cancel")
                     .keyboardShortcut(.cancelAction)
                     .buttonStyle(.desktopFlat)
             }
             .padding(16)
         }
         .desktopUIFont(.body)
-        .frame(width: 500, height: devices.isEmpty ? 510 : 552)
+        .disabled(submission.submitted)
+        .reviewSheetSize(width: 640, height: 610)
         .privacySensitive()
         .environment(\.openURL, OpenURLAction { _ in .discarded })
     }
@@ -192,12 +197,9 @@ struct ServiceApprovalSheet: View {
             .foregroundStyle(choice.persistent ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(.primary))
     }
 
-    private func detail(_ title: String, _ value: String) -> some View {
-        GridRow(alignment: .firstTextBaseline) {
-            Text(title).desktopUIFont(.callout).foregroundStyle(.secondary)
-            Text(verbatim: value).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-        }
-        .accessibilityElement(children: .combine)
+    private func submit(_ choice: String?) {
+        guard submission.begin() else { return }
+        respond(choice)
     }
 
     private func field(_ title: String, _ value: String) -> some View {
