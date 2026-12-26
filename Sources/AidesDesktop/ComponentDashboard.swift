@@ -476,6 +476,7 @@ struct ComponentPanel: View {
     @ViewState private var serviceLinks: ComponentServiceLinks?
     @ViewState private var metSelection: MetSelection?
     @ViewState private var cardOffer: CardDAVOffer?
+    @ViewState private var cardReceipt: CardDAVPage.Receipt?
     @ViewState private var drivePaging = ComponentDrivePaging()
     @ViewState private var data = [String: ComponentJSON]()
     @ViewState private var offers = [String: [ComponentJSON]]()
@@ -716,7 +717,8 @@ struct ComponentPanel: View {
                 }
                 ComponentRenderer(page: page, data: shown, state: Binding(get:{form.fields},set:{ updated in updateFields(updated) }),
                                   result: form.actionID == "thread" ? inbox?.labeled(form.result) ?? form.result : form.result,
-                                  resultAction: form.actionID, fileReceipt:fileReceipt, perform: perform, navigate: open, binding: binding,
+                                  resultAction: cardReceipt?.action ?? form.actionID,
+                                  detachedReceipt: cardReceipt?.value ?? fileReceipt, perform: perform, navigate: open, binding: binding,
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
                                   appleDevice: { id in
                                       workspace.state.devices.contains(where: { $0.id == id }) ? workspace.deviceLabel(id) : nil
@@ -1166,6 +1168,11 @@ struct ComponentPanel: View {
     }
 
     private func clearReceipt() {
+        if binding.text("entry") == "carddav" {
+            cardOffer = nil
+            cardReceipt = nil
+            form.clearSubmission()
+        }
         fileReceipt = nil
         form.result = nil
         if driveListing != nil || nextcloudStorage != nil {
@@ -1261,6 +1268,16 @@ struct ComponentPanel: View {
                 fields = folders.resetSelection(in:fields)
             }
         }
+        if binding.text("entry") == "carddav", let page {
+            if CardDAVPage.changesSearch(fields, from: previous) {
+                data["search"] = nil
+                offers["search"] = nil
+                fields = CardDAVPage.resetRow(fields, page: page)
+                clearReceipt()
+            } else if fields != previous {
+                clearReceipt()
+            }
+        }
         metSelection?.edited(from: previous, to: fields)
         if fields != previous, appleWrite?.blockedAction != nil { appleWrite = nil }
         let stagedResult = form.result
@@ -1316,7 +1333,7 @@ struct ComponentPanel: View {
         }
     }
 
-    private func refresh() async {
+    private func refresh(cardSave: CardDAVPage.Receipt? = nil) async {
         guard !busy, !(isMetric || isRSS || isArtWidget || isBotWidget) || canRead else { return }
         let projectLocation = projectFocus?.take(binding)
         if projectLocation != nil {
@@ -1326,6 +1343,10 @@ struct ComponentPanel: View {
         }
         ProjectRowSelection.reset(&form,binding:binding)
         if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil { form.clearSubmission() }
+        if binding.text("entry") == "carddav" {
+            clearReceipt()
+            cardReceipt = cardSave
+        }
         if isMetric { clearMetric() }
         if nextcloudStorage != nil, nextcloudStage != nil { clearReceipt() }
         if isArtWidget || isBotWidget || client.mailWidget(binding) != nil { data = [:] }
@@ -1576,6 +1597,7 @@ struct ComponentPanel: View {
         nextcloudStage = nil
         serviceDraft = nil
         cardOffer = nil
+        cardReceipt = nil
         serviceLinks = nil
         comparisonApproval = nil
         fileSources = nil
@@ -1869,6 +1891,7 @@ struct ComponentPanel: View {
                 if route == .save { saveReceipt = nil }
             }
             fileReceipt = nil
+            cardReceipt = nil
             appleWrite = nil
             await apply { try await invoke(action, row: row, readOnly: false) }
         }
@@ -2069,8 +2092,20 @@ struct ComponentPanel: View {
                     if ProjectRowSelection.preservesResult(form,binding:binding,client:client,page:page) { return }
                     // A new list request can replace the selected row and its
                     // one-shot button. Keep it after a read, refresh after a write.
-                    if binding.text("entry") == "carddav", form.actionID == "emails" {
-                        if cardOffer?.accept(response, approval: approval, workspace: workspace) != true { cardOffer = nil }
+                    if binding.text("entry") == "carddav", let page, let action,
+                       let operation = client.nativeHostOperation(action, page: binding),
+                       let effect = CardDAVPage.received(&form, page: page, operation: operation) {
+                        switch effect {
+                        case .keepRead:
+                            if action.fieldID != "emails" ||
+                                cardOffer?.accept(response, approval: approval, workspace: workspace) != true {
+                                cardOffer = nil
+                            }
+                        case .refresh(let receipt):
+                            data["search"] = nil
+                            offers["search"] = nil
+                            await refresh(cardSave: receipt)
+                        }
                         return
                     }
                     if metPreview != nil || comparison != nil || serviceLinks?.links.readOnly == true { return }

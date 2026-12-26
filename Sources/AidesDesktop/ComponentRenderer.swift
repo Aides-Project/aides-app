@@ -29,7 +29,7 @@ struct ComponentRenderer: View {
     @Binding var state: ComponentJSON
     var result: ComponentJSON?
     var resultAction: String? = nil
-    var fileReceipt: ComponentJSON? = nil
+    var detachedReceipt: ComponentJSON? = nil
     let perform: (String, ComponentJSON) -> Void
     let navigate: (String) -> Void
     var binding: ComponentJSON? = nil
@@ -85,14 +85,16 @@ struct ComponentRenderer: View {
     @ViewState private var submittedRow: ComponentJSON?
     @Environment(\.componentReference) private var reference
 
+    private var isCardDAV: Bool { CardDAVPage.applies(binding, connector: connector) }
+
     var body: some View {
         VStack(alignment:.leading, spacing:16) {
             if let git { GitStatusLine(git:git) }
-            // A committed file change can remove the selected row. Render the
+            // A committed change can remove the selected row. Render the
             // declared receipt once outside that editor after the re-read.
-            if let fileReceipt, let resultAction, let node = page.resultNode(for:resultAction) {
+            if let detachedReceipt, let resultAction, let node = page.resultNode(for:resultAction) {
                 let labels = page.resultLabels(for:node,actionID:resultAction,connector:connector,webDAVOperations:webDAVOperations)
-                PresentationResult(node:node,title:page.localize(node.text("title")),result:fileReceipt,
+                PresentationResult(node:node,title:page.localize(node.text("title")),result:detachedReceipt,
                     columns:node.strings("fields").map { PageColumn($0,in:node,page:page,resultLabels:labels) },
                     query:"",reference:nil)
             }
@@ -104,7 +106,7 @@ struct ComponentRenderer: View {
             if let editing {
                 HStack {
                     Button {
-                        if templates != nil { clearReceipt?(); submittedRow = nil }
+                        if templates != nil || isCardDAV { clearReceipt?(); submittedRow = nil }
                         self.editing = nil
                     } label: {
                         Label(L10n.text("Back"),systemImage:"chevron.left")
@@ -116,7 +118,7 @@ struct ComponentRenderer: View {
             } else {
                 controls(openMeteo?.controls ?? page.controls,row:.null)
             }
-            if page.rendersResult, result != nil || fileReceipt != nil, let resultAction,
+            if page.rendersResult, result != nil || detachedReceipt != nil, let resultAction,
                page.resultNode(for:resultAction) == nil {
                 Label(L10n.text("Completed"),systemImage:"checkmark.circle")
                     .foregroundStyle(.secondary)
@@ -393,7 +395,7 @@ struct ComponentRenderer: View {
             return AnyView(HStack {
                 Spacer()
                 Button {
-                    if templates != nil { clearReceipt?(); submittedRow = nil }
+                    if templates != nil || isCardDAV { clearReceipt?(); submittedRow = nil }
                     editing = node
                 } label: {
                     Label(title,systemImage:"square.and.pencil")
@@ -502,7 +504,10 @@ struct ComponentRenderer: View {
                 reference:useReference(node), highlightedRecord:highlightedRecord?.source == node.text("source") ? highlightedRecord?.record : nil,
                 openRow:openDay, scroll:scroll, reset:{ item in
                     if node.text("source") == "inbox" { resetReceived?() }
-                    if drive != nil || storage?.nextcloud != nil { clearReceipt?() }
+                    if drive != nil || storage?.nextcloud != nil ||
+                        (isCardDAV && CardDAVPage.clearOnSelection(item, detached: detachedReceipt)) {
+                        clearReceipt?()
+                    }
                     if page.editor == nil || submittedRow != .null { submittedRow = nil }
                     state = ComponentPage.reset(children, in:state, defaults:page.content["state"],row:item)
                 }, editor:{ item in
