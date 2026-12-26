@@ -96,6 +96,7 @@ struct ReaderDocument: Sendable {
 
 struct ReaderPage: Sendable {
     let documents: [ReaderDocument]
+    let total: Int
     let skipped: Int
     let next: String?
 
@@ -107,6 +108,7 @@ struct ReaderPage: Sendable {
         guard let results = json["results"]?.arrayValue, results.count <= limit,
               let count = json["count"]?.intValue, count >= results.count,
               let cursor = json["nextPageCursor"] else { throw ComponentAdapterError.invalid }
+        total = count
         if cursor == .null || cursor == .string("") { next = nil }
         else {
             guard let raw = cursor.stringValue, Self.validCursor(raw) else { throw ComponentAdapterError.invalid }
