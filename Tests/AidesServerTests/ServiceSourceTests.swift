@@ -190,3 +190,74 @@ extension ServiceSourceTests {
         #expect(!HostAccount.sharedOAuthOrigin(entry:"googlecalendar",declaration:"googlecalendar",origin:"https://drive.googleapis.com"))
     }
 }
+
+#if DEBUG
+struct ServiceAccountLifecycleTests {
+    /// Isolated local installation with two real, independently scoped service
+    /// routes. Exercise paired devices without making a provider request.
+    @Test func manualConnectionsNarrowAndRetireIndependently() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let fixture = try await AccountFixture(root)
+        let manifest = #"""
+        {"id":"readwise","name":"Fixture","schemaVersion":1,"version":"1.0.0","minAidesVersion":"0.8.3",
+         "connectors":[{"id":"readwise","name":"Readwise","entry":"connector/readwise.json"}]}
+        """#
+        let connector = #"""
+        {"connections":[{"id":"readwise","origin":"https://readwise.io"}],
+         "resources":[{"id":"library","type":"resource"}],"operations":[
+          {"id":"books","name":"Books","effects":["read","outbound"],"availability":["view"],
+           "resources":["library"],"connection":"readwise","input":{"type":"object"},"output":{"type":"object"},
+           "execution":{"adapter":"host","capability":"service","action":"read","version":1,"profile":{"id":"readwise"}}},
+          {"id":"editnote","name":"Edit","effects":["update","outbound"],"availability":["view"],
+           "resources":["library"],"connection":"readwise","input":{"type":"object"},"output":{"type":"object"},
+           "execution":{"adapter":"host","capability":"service","action":"update","version":1,"profile":{"id":"readwise"}}}]}
+        """#
+        let token = UUID()
+        let archive = LocalImport(source:"test", files:["component.json":Data(manifest.utf8),
+            "connector/readwise.json":Data(connector.utf8)])
+        let service = fixture.service
+        let gateway = OperationGateway(registry:ComponentRegistry(workspace:service.host.directory,testImports:true))
+        try archive.stage(in:service.host.directory,id:token)
+        let before = await service.store.snapshot()
+        let workspace = try #require(before.workspaceID)
+        let result = try await gateway.manage(.object(["action":.string("install"),"token":.id(token),
+            "revision":.int(before.contextRevision ?? 0),"hostCapabilities":HostCapability.advertisement]),
+            device:fixture.owner.id,service:service)
+        let installation = try result.identifier("installation")
+        let ready = await service.store.snapshot()
+        let query = CJ.object(["installation":.id(installation),"entry":.string("readwise")])
+        #expect(ready.manualServiceScopes(query)?.strings == ["highlights.read","highlights.write"])
+        let fields: [String:CJ] = ["installation":.id(installation),"entry":.string("readwise"),
+            "origin":.string("https://readwise.io"),"method":.string("token"),"declaration":.string("readwise"),
+            "subject":.id(UUID()),"name":.string("Same"), "secret":.string("fixture-one"),
+            "scopes":.array([.string("highlights.read"),.string("highlights.write")])]
+        let first = try await fixture.manage("connect",fields,as:fixture.remote.id).identifier("connection")
+        let second = try await fixture.manage("connect",fields.merging(["subject":.id(UUID()),
+            "secret":.string("fixture-two")]){ _,new in new }).identifier("connection")
+        let connected = await service.store.snapshot()
+        let original = try HostAccount.decode(#require(connected.components.connections[first]))
+        #expect(connected.accounts.links[first]?.account != connected.accounts.links[second]?.account)
+        #expect(original.catalogProjection(in:connected)["serviceOperations"]?.strings == ["books","editnote"])
+        let lease = try connected.connectionLease(first)
+        _ = try await fixture.manage("rotateAccount",["connection":.id(first),"secret":.string("fixture-three"),
+            "scopes":.array([.string("highlights.read")])])
+        let narrowed = await service.store.snapshot()
+        let live = try HostAccount.decode(#require(narrowed.components.connections[first]))
+        #expect(try narrowed.connectionLease(first) != lease)
+        #expect(throws:ComponentAdapterError.self) { try fixture.vault.read(original) }
+        #expect(live.catalogProjection(in:narrowed)["serviceOperations"]?.strings == ["books"])
+        #expect(live.catalogProjection(in:narrowed)["subject"] == nil)
+        let directory = try await fixture.manage("accounts",["workspaceID":.id(workspace)],as:fixture.remote.id)
+        let encoded = try JSONEncoder().encode(directory)
+        #expect(encoded.range(of:Data("fixture-three".utf8)) == nil)
+        #expect(encoded.range(of:Data(live.subject.utf8)) == nil)
+        _ = try await fixture.manage("disconnect",["connection":.id(first)],as:fixture.remote.id)
+        let revoked = await service.store.snapshot()
+        #expect(throws:ComponentAdapterError.self) { try revoked.connectionLease(first) }
+        #expect(throws:ComponentAdapterError.self) { try fixture.vault.read(live) }
+        let other = try HostAccount.decode(#require(revoked.components.connections[second]))
+        #expect(try fixture.vault.read(other).access == "fixture-two")
+    }
+}
+#endif

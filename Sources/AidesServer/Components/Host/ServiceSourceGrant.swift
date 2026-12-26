@@ -170,3 +170,40 @@ extension ServiceSourceGrant {
         }
     }
 }
+
+extension HostAccount {
+    /// Advertise eligible operations only. The actual resource, installation,
+    /// scope and account lease must still pass at save and invocation time.
+    func catalogProjection(in state: ServerState) -> CJ {
+        let row = projection
+        guard let package = state.installed?[installation.uuidString],
+              let connector = package.manifest.connectors?.first(where: { $0.id == entry }),
+              let body = package.definitions?[connector.entry],
+              let operations = body["operations"]?.arrayValue, var fields = row.objectValue,
+              operations.contains(where: { HostCapability.isEcosystemProfile($0["execution"]?["profile"]?["id"]?.stringValue) })
+        else { return row }
+        fields["serviceOperations"] = .array([])
+        guard (try? state.requireActiveConnection(id)) != nil, (try? validateOwner(in:state)) != nil,
+              (try? validateAuthorization(in:state)) != nil, !expired else { return .object(fields) }
+        let manual = ComponentServiceSource.source(entry).flatMap {
+            try? ServiceSourceGrant(source:$0,component:package.manifest.id,definition:body)
+        }
+        let standard = Self.referencesStandard(body) ? state.oauthIdentity(entry)?.profile : nil
+        let permitted = operations.compactMap { operation -> String? in
+            guard operation["connection"] == .string(declaration),
+                  let name = operation["id"]?.stringValue,
+                  operation["availability"]?.strings.contains(where:{ HostContract.permits(operation,$0) }) == true
+            else { return nil }
+            if let manual {
+                guard (try? manual.validate(self,operation:operation)) != nil else { return nil }
+            } else if let standard {
+                guard standard.permits(scopes,for:operation) else { return nil }
+            } else {
+                guard (try? validateOAuthRoute(operation)) != nil else { return nil }
+            }
+            return name
+        }
+        fields["serviceOperations"] = .array(permitted.sorted().map(CJ.string))
+        return .object(fields)
+    }
+}
