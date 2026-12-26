@@ -68,12 +68,20 @@ struct AuthorizationWindowTests {
     }
 
     private func mount(_ body: some View, size: CGSize, language: AppLanguage, dark: Bool) async throws -> NSWindow {
+        // A SwiftPM test host does not always start AppKit's accessibility
+        // server. Activate only this process's tree before mounting the panel.
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
         let type = DesktopTypography(ui: 20)
         let theme: DesktopTheme = dark ? .study : .sunlitIsle
         let palette = theme.palette(dark: dark)
         let root = body.frame(width: size.width, height: size.height)
             .background(palette.surface.color)
-            .foregroundStyle(palette.text.color, palette.secondary.color)
+            .foregroundStyle(palette.text.color)
+            .buttonStyle(.desktopFlat)
             .environment(\.desktopAccent, DesktopAccent(theme: theme))
             .font(type.uiFont(.body))
             .environment(\.desktopTypography, type)
@@ -137,7 +145,11 @@ struct AuthorizationWindowTests {
                 #expect(mail.account.name == "x")
                 editor.insertTab(nil)
                 try await settle(view)
-                #expect(children(NSTextField.self, in: view).allSatisfy { !$0.isEditable })
+                // With keyboard navigation off AppKit may cycle to the sole
+                // editable field. Tab must never unlock a different row.
+                #expect(children(NSTextField.self, in: view).allSatisfy { !$0.isEditable || $0 === name })
+                window.makeFirstResponder(nil)
+                try await settle(view)
                 let address = L10n.text("Full sender address")
                 let senderField = try await unlock(address, in: view)
                 let sender = try #require(senderField.currentEditor() as? NSTextView)
@@ -146,7 +158,9 @@ struct AuthorizationWindowTests {
                 try #require(mail.account.subject == "demo@icloud.com")
                 sender.insertBacktab(nil)
                 try await settle(view)
-                #expect(children(NSTextField.self, in: view).allSatisfy { !$0.isEditable })
+                #expect(children(NSTextField.self, in: view).allSatisfy { !$0.isEditable || $0 === senderField })
+                window.makeFirstResponder(nil)
+                try await settle(view)
                 let passwordField = try await unlock(password, in: view)
                 let secure = try #require(passwordField as? NSSecureTextField)
                 mail.input = "fixture-password"

@@ -72,7 +72,7 @@ import Testing
                     let palette = theme.palette(dark: dark)
                     let root = view.frame(width: size.width, height: size.height)
                         .background(palette.surface.color)
-                        .foregroundStyle(palette.text.color, palette.secondary.color)
+                        .foregroundStyle(palette.text.color)
                         .defaultAppStorage(preferences)
                         .environment(\.desktopTypography, typography)
                         .environment(\.desktopAccent, DesktopAccent(theme: theme))
