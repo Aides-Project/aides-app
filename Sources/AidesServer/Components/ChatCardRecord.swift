@@ -1,0 +1,216 @@
+import AidesCore
+import Foundation
+
+/// Private host metadata. A row ID never arrives from the model or client.
+/// Only summaries with no expiry are included in workspace rows.
+struct ChatCardRecord: Codable, Sendable {
+    struct Row: Codable, Sendable {
+        let id: String
+        let version: Int
+
+        init?(_ value: CJ) {
+            guard let id = value["id"]?.stringValue, (1...256).contains(id.utf8.count),
+                  let version = value["version"]?.intValue, version >= 0 else { return nil }
+            self.id = id
+            self.version = version
+        }
+    }
+
+    let card: ComponentChatCard
+    let source: SourceLocation
+    let stamp: String
+    let attempt: UUID
+    let revision: Int?
+    let records: [Row?]
+    let declaration: String
+    let pageGrant: String?
+    let receipt: UUID?
+    let authorizedBy: [UUID]
+    let seal: String
+
+    var expires: Date? { card.expires }
+    var task: UUID { card.task }
+
+    struct Authority {
+        let binding: ComponentBinding
+        let package: InstalledComponent
+        let operation: ComponentContextRead
+        let execution: CJ
+        let settings: CJ
+        let stamp: String
+
+        init(state: ServerState, request: ContextRequest, source: SourceLocation, operation name: String) throws {
+            let denied = ComponentAdapterError.denied
+            try state.requirePairedDevice(request.deviceID)
+            try request.validateFormat()
+            let binding = try state.activeBinding(source.id)
+            guard request.scope.workspaceID == state.workspaceID,
+                  let chat = state.app.chats.first(where: { $0.id == request.scope.chatID }),
+                  request.accepts(try state.resolve(chat)), request.deviceTurn?.clarify != true,
+                  let basis = request.basis, basis.agentVersion == 1,
+                  basis.componentEpoch == state.components.areaEpochs?[binding.area],
+                  binding.kind == .connector, binding.area == request.scope.areaID,
+                  binding.projects.isEmpty || binding.projects.contains(where: { $0 == request.scope.projectID }),
+                  binding.version == source.version, binding.generation != nil,
+                  let package = state.installed?[binding.component], package.installation != nil,
+                  package.generation != nil, basis.allows(binding, package: package),
+                  let settings = state.components.settings[binding.id],
+                  let item = try ComponentContextRead.available(binding, package: package, state: state,
+                                                               basis: basis, offset: 0).first(where: { $0.id == name }),
+                  let execution = item.descriptor["execution"], execution["proposes"] == nil,
+                  item.descriptor["availability"]?.strings.contains("agent") == true,
+                  source.position.hasPrefix("operation/" + name + "/" + String(item.revision ?? -1) + "/")
+            else { throw denied }
+            let target = request.deviceTurn?.target
+            let cloud = !basis.target.provider.isLocal
+            if let target { try state.requirePairedDevice(target) }
+            if AppleHost.matches(execution) {
+                _ = try AppleHost.selection(item.descriptor, caller: "agent", binding: binding, settings: settings,
+                                            state: state, cloud: cloud, target: target)
+            } else if SystemSamplingHost.matches(execution) {
+                _ = try SystemSamplingHost.selection(settings, state: state, cloud: cloud, target: target)
+            } else if let target, target != request.deviceTurn?.host { throw denied }
+            if execution["adapter"] == .string("cli") {
+                guard let path = state.components.directories[binding.id],
+                      settings["directoryID"]?.text == (try ComponentAdapterHost.directoryID(URL(fileURLWithPath: path)))
+                else { throw denied }
+            }
+            self.binding = binding
+            self.package = package
+            self.operation = item
+            self.execution = execution
+            self.settings = settings
+            self.stamp = try state.actionStamp(request)
+        }
+
+        /// A temporary Agent-only declaration may live on an unrelated human
+        /// View. It never borrows that View's identity, grant or navigation.
+        func match(in state: ServerState, request: ContextRequest, entryPath: String? = nil)
+            throws -> (path: String, summary: ChatSummaryDeclaration, page: ComponentBinding?) {
+            let denied = ComponentAdapterError.denied
+            for (kind, entry) in package.manifest.entries where kind == .view || kind == .widget {
+                guard entryPath == nil || entryPath == entry.entry,
+                      let page = package.definitions?[entry.entry],
+                      let summary = try ChatSummaryDeclaration.parse(page).first(where: {
+                          $0.connector == binding.entry && $0.operation == operation.id
+                      }), summary.layout != "map" else { continue }
+                let required = (entry.requires ?? []).filter { $0.hasPrefix("connector:") }
+                if summary.mode == "temporary", required != ["connector:" + binding.entry] {
+                    return (entry.entry, summary, nil)
+                }
+                guard required == ["connector:" + binding.entry], let basis = request.basis else { throw denied }
+                let candidates = (state.bindings ?? []).filter { candidate in
+                    candidate.kind == kind && candidate.component == binding.component &&
+                    candidate.area == binding.area && candidate.entry == entry.id &&
+                    (candidate.projects.isEmpty || candidate.projects.contains(where: { $0 == request.scope.projectID })) &&
+                    candidate.generation != nil && basis.allows(candidate, package: package) &&
+                    (try? state.activeBinding(candidate.id)) != nil &&
+                    (try? state.pageConnector(candidate).id) == binding.id
+                }
+                guard candidates.count <= 1 else { throw denied }
+                if let candidate = candidates.first { return (entry.entry, summary, candidate) }
+            }
+            throw denied
+        }
+
+        var collection: CJ? {
+            guard execution["adapter"] == .string("storage"), execution["action"] == .string("list"),
+                  let sets = package.definition(binding)?["datasets"]?.arrayValue else { return nil }
+            let set = execution["slot"].map { slot in sets.first { $0["id"] == slot } }
+                ?? (sets.count == 1 ? sets.first : nil)
+            return set?["collections"]?.list.first { $0["id"] == execution["collection"] }?["schema"]
+        }
+    }
+
+    init(state: ServerState, request: ContextRequest, source: SourceLocation, operation: String,
+         result: CJ, partial: Bool, receipt: UUID? = nil, reviewers: [UUID] = [], now: Date = .now) throws {
+        let denied = ComponentAdapterError.denied
+        let grant = try Authority(state: state, request: request, source: source, operation: operation)
+        let match = try grant.match(in: state, request: request)
+        guard let attempt = request.attemptID, let installation = grant.package.installation,
+              let output = grant.operation.descriptor["output"], let layout = match.summary.layout else { throw denied }
+        let projection = try ChatCardProjection(result, fields: match.summary.fields, schema: output,
+                                                collection: grant.collection)
+        let execution = grant.execution
+        let lease = state.context.mail[request.taskID]
+        if ContentUse.privateTurn(execution) {
+            guard receipt != nil, lease?.binding == source.id,
+                  lease?.active(request.taskID, in: state) == true else { throw denied }
+        } else if lease != nil { throw denied }
+        // Native, local-file, service and private results cannot outlive their
+        // current device lease. Only repeatable workspace data can be durable.
+        let adapter = execution["adapter"]?.text
+        let temporary = match.summary.mode == "temporary" || lease != nil
+            || (adapter != "storage" && adapter != "javascript")
+            || grant.settings["connection"] != nil || grant.operation.effects.contains("outbound")
+        var expiry: Date?
+        if temporary {
+            var end = now.addingTimeInterval(300)
+            if let lease { end = min(lease.expires, end) }
+            if let receipt, let review = state.context.appleReviews[receipt] { end = min(end, review.expires) }
+            if let seconds = grant.settings["expires"]?.intValue { end = min(end, Date(timeIntervalSince1970: Double(seconds))) }
+            guard end > .now else { throw denied }
+            expiry = end
+        }
+        let page = match.page.flatMap { $0.kind == .view && match.summary.mode == "summary" ? $0.id : nil }
+        var action: String?
+        if let ref = match.summary.action, page != nil, grant.collection != nil, !temporary,
+           let name = grant.package.definitions?[match.path]?["actions"]?.list.first(where: {
+               $0["id"] == .string(ref)
+           })?["operation"]?.stringValue, grant.settings["operations"]?.strings.contains(name) == true,
+           let op = grant.package.definition(grant.binding)?["operations"]?.list.first(where: { $0["id"] == .string(name) }),
+           OperationEligibility.permits(op, "view"), !projection.partial, !partial,
+           projection.records.allSatisfy({ $0 != nil }), !projection.records.isEmpty {
+            action = ref
+        }
+        if adapter == "storage" {
+            guard result["revision"]?.intValue == grant.operation.revision, grant.operation.revision != nil else { throw denied }
+        }
+        let rows = grant.collection != nil ? projection.records : Array(repeating: nil, count: projection.rows.count)
+        let card = ComponentChatCard(id: UUID(), task: request.taskID, installation: installation,
+            binding: source.id, page: page, component: grant.package.manifest.name, operation: operation,
+            source: String(grant.operation.choiceTitle.prefix(160)), layout: layout, fields: match.summary.fields,
+            rows: projection.rows, partial: partial || projection.partial, createdAt: now, expires: expiry, action: action)
+        self.card = card
+        self.attempt = attempt
+        self.source = source
+        self.revision = grant.operation.revision
+        self.records = rows
+        self.declaration = match.path
+        self.pageGrant = try match.page.map { try state.pageGrant($0, grant.binding) }
+        self.stamp = grant.stamp
+        self.receipt = receipt
+        self.authorizedBy = reviewers
+        self.seal = try Self.seal(card, rows: rows, stamp: grant.stamp, source: source)
+    }
+
+    private static func seal(_ card: ComponentChatCard, rows: [Row?], stamp: String, source: SourceLocation) throws -> String {
+        try TaskBasis.fingerprint([TaskBasis.fingerprint(card), TaskBasis.fingerprint(rows),
+                                   stamp, TaskBasis.fingerprint(source)])
+    }
+
+    func verify(in state: ServerState, request: ContextRequest, device: UUID, now: Date = .now) throws {
+        let denied = ComponentAdapterError.denied
+        guard task == request.taskID, card.binding == source.id, records.count == card.rows.count,
+              expires == nil || (device == request.deviceID && (expires ?? .distantPast) > now),
+              seal == (try Self.seal(card, rows: records, stamp: stamp, source: source)) else { throw denied }
+        let grant = try Authority(state: state, request: request, source: source, operation: card.operation)
+        guard grant.package.installation == card.installation, stamp == grant.stamp,
+              revision == grant.operation.revision else { throw denied }
+        let match = try grant.match(in: state, request: request, entryPath: declaration)
+        guard card.fields == match.summary.fields, card.layout == match.summary.layout,
+              pageGrant == (try match.page.map { try state.pageGrant($0, grant.binding) }),
+              card.page == nil || card.page == match.page?.id,
+              card.action == nil || card.action == match.summary.action else { throw denied }
+        for reviewer in authorizedBy { try state.requirePairedDevice(reviewer) }
+        if ContentUse.privateTurn(grant.execution) {
+            guard expires != nil, let lease = state.context.mail[task], lease.binding == source.id,
+                  lease.active(task, in: state) else { throw denied }
+        }
+        if let receipt {
+            guard let row = state.components.receipts[receipt], row["status"] == .string("ok"),
+                  row["source"] == .string("agent"), row["task"]?.uuid == task,
+                  row["binding"]?.uuid == source.id, row["device"]?.uuid == request.deviceID else { throw denied }
+        }
+    }
+}

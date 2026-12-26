@@ -706,6 +706,21 @@ struct TurnSession: Sendable {
         let location = SourceLocation(target.id, version:target.version, position:position)
         let excerpt = String(decoding:bytes.prefix(8192),as:UTF8.self)
         let partial = bytes.count > 8192 || projection?.partial == true
+        // Ordinary, non-mutating reads may not have an approval journal.
+        // Capture this exact Gateway output while its attempt is live. Only
+        // fitted sources can be promoted by the reply transaction.
+        if !operation.mutatingAction,
+           let card = try? ChatCardRecord(state: await latest(), request: request,
+                source: location, operation: operation.id, result: result, partial: partial) {
+            let pin = request
+            try await componentStore.update { state in
+                _ = try access.gateway.policy.scope(for: pin, in: state)
+                var items = state.context.pendingChatCards[pin.taskID] ?? []
+                items.removeAll { $0.attempt != pin.attemptID || $0.source == card.source }
+                if items.count < 18 { items.append(card) }
+                state.context.pendingChatCards[pin.taskID] = items
+            }
+        }
         if let projection {
             let json = String(decoding: try JSONEncoder.sortedComponent(projection.planning), as: UTF8.self)
             fileResults.append((location, operation.handle + actionSuffix + " result " + json))

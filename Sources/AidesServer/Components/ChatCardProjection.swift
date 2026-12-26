@@ -1,0 +1,90 @@
+import AidesCore
+import Foundation
+
+/// Flatten only selected scalar leaves. Paths below the same array element
+/// share a row. Independent arrays never get joined by their numeric offsets.
+struct ChatCardProjection {
+    static let maxRows = 48
+    static let maxBytes = 24 * 1024
+    static let maxScalarBytes = 2048
+
+    private(set) var rows = [[String:CJ]]()
+    private(set) var records = [ChatCardRecord.Row?]()
+    private(set) var partial: Bool
+    private var remaining = maxBytes
+    private var groups = [String:Int]()
+    private var visited = 0
+
+    init(_ result: CJ, fields: [String], schema: CJ, collection: CJ? = nil) throws {
+        guard (1...12).contains(fields.count), fields.count == Set(fields).count else {
+            throw ComponentAdapterError.invalid
+        }
+        partial = ["partial","truncated","hasMore"].contains { result[$0] == .bool(true) }
+            || (result["total"]?.intValue ?? 0) > (result["items"]?.arrayValue?.count ?? Int.max)
+            || result["next"]?.stringValue?.isEmpty == false
+        var output = schema
+        if let collection, var object = schema.objectValue, schema["type"] == .string("object"),
+           schema["properties"]?["items"] == nil, schema["additionalProperties"] != .bool(false) {
+            var properties = object["properties"]?.objectValue ?? [:]
+            properties["items"] = .object(["type":.string("array"), "items":collection])
+            object["properties"] = .object(properties)
+            output = .object(object)
+        }
+        for field in fields {
+            let path = field.split(separator: ".", omittingEmptySubsequences: false)
+            guard (1...3).contains(path.count), path.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 64 }) else {
+                throw ComponentAdapterError.invalid
+            }
+            try collect(result, schema: output, path: path[...], field: field, group: "", row: nil, depth: 0)
+        }
+    }
+
+    private mutating func collect(_ value: CJ, schema: CJ, path: ArraySlice<Substring>, field: String,
+                                  group: String, row: ChatCardRecord.Row?, depth: Int) throws {
+        guard depth <= 9 else { throw ComponentAdapterError.limit }
+        visited += 1
+        guard visited <= 4096, remaining > 0 else { partial = true; return }
+        if schema["type"] == .string("array") {
+            guard let array = value.arrayValue, let item = schema["items"] else { throw ComponentAdapterError.invalid }
+            if array.count > Self.maxRows { partial = true }
+            let prefix = field.split(separator: ".").dropLast(path.count).joined(separator: ".")
+            for (index, element) in array.prefix(Self.maxRows).enumerated() {
+                if visited >= 4096 || remaining <= 0 { partial = true; break }
+                let identity = prefix == "items" && group.isEmpty ? ChatCardRecord.Row(element) : nil
+                try collect(element, schema: item, path: path, field: field,
+                            group: group + "/" + prefix + ":" + String(index), row: identity, depth: depth + 1)
+            }
+            return
+        }
+        if let next = path.first {
+            let key = String(next)
+            guard schema["type"] == .string("object"), value.objectValue != nil,
+                  let property = schema["properties"]?[key] else { throw ComponentAdapterError.invalid }
+            guard let child = value[key] else { return }
+            // Credential-bearing keys are suppressed even for local inference.
+            let probe = CJ.object([key:.bool(true)])
+            guard try AgentProjection.publicResult(probe) == probe else { throw ComponentAdapterError.denied }
+            try collect(child, schema: property, path: path.dropFirst(), field: field,
+                        group: group, row: row, depth: depth + 1)
+            return
+        }
+        let excluded: Set<String> = ["credential","resource","account","dataset","reference","attachment"]
+        guard !excluded.contains(schema["format"]?.text ?? ""), value.objectValue == nil,
+              value.arrayValue == nil else { throw ComponentAdapterError.denied }
+        guard value != .null else { return }
+        try ComponentSchema.check(value, schema)
+        guard (value.stringValue?.utf8.count ?? 0) <= Self.maxScalarBytes,
+              try AgentProjection.publicResult(value) == value else { partial = true; return }
+        let cost = try JSONEncoder.sortedComponent(value).count + field.utf8.count + 8
+        guard cost <= remaining else { partial = true; return }
+        let index = groups[group] ?? rows.count
+        guard index < Self.maxRows else { partial = true; return }
+        if index == rows.count {
+            groups[group] = index
+            rows.append([:])
+            records.append(row)
+        }
+        remaining -= cost
+        rows[index][field] = value
+    }
+}
