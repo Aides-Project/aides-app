@@ -26,6 +26,38 @@ struct AuthorizationWindowTests {
         view.layoutSubtreeIfNeeded()
     }
 
+    // Locked values have no AppKit field. Find the real edit button in our
+    // own accessibility tree, then obtain the new editor after each press.
+    private func pencil(_ label: String, in view: NSView) throws -> AnyObject {
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+        let window = try #require(view.window)
+        _ = view.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
+        let action = DesktopLocalization.shared.language.resolved == .simplifiedChinese ? "编辑" + label : "Edit " + label
+        var nodes = [view as AnyObject]
+        var seen = Set<ObjectIdentifier>()
+        while let node = nodes.popLast(), seen.count < 800 {
+            guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+            if node.accessibilityLabel?() == action || node.accessibilityTitle?() == action { return node }
+            nodes += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+        }
+        Issue.record("Missing edit button for \(label)")
+        throw ServerError.invalidResponse
+    }
+
+    private func unlock(_ label: String, in view: NSView) async throws -> NSTextField {
+        let button = try pencil(label, in: view)
+        try #require(button.isAccessibilityEnabled?() == true)
+        _ = button.accessibilityPerformPress?()
+        try await settle(view)
+        let fields = children(NSTextField.self, in: view).filter(\.isEditable)
+        try #require(fields.count == 1)
+        let field = try #require(fields.first)
+        try #require(view.window?.makeFirstResponder(field) == true)
+        return field
+    }
+
     private func capture(_ name: String, _ view: NSView) throws {
         let directory = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["AIDES_AUTHORIZATION_WINDOWS"]))
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -37,15 +69,19 @@ struct AuthorizationWindowTests {
 
     private func mount(_ body: some View, size: CGSize, language: AppLanguage, dark: Bool) async throws -> NSWindow {
         let type = DesktopTypography(ui: 20)
+        let theme: DesktopTheme = dark ? .study : .sunlitIsle
+        let palette = theme.palette(dark: dark)
         let root = body.frame(width: size.width, height: size.height)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(palette.surface.color)
+            .foregroundStyle(palette.text.color, palette.secondary.color)
+            .environment(\.desktopAccent, DesktopAccent(theme: theme))
             .font(type.uiFont(.body))
             .environment(\.desktopTypography, type)
             .environment(\.colorScheme, dark ? .dark : .light)
             .environment(\.locale, Locale(identifier: language.rawValue))
         let view = NSHostingView(rootView: root)
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                              styleMask: .titled, backing: .buffered, defer: false)
+        let window = NSPanel(contentRect: NSRect(origin: .zero, size: size),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         window.ignoresMouseEvents = true
         window.alphaValue = 0
         window.isReleasedWhenClosed = false
@@ -70,16 +106,16 @@ struct AuthorizationWindowTests {
                     ComponentMailForm(profile: .icloudsmtp, replacing: nil,
                         draft: Binding(get: { mail.account }, set: { mail.account = $0 }),
                         secret: Binding(get: { mail.input }, set: { mail.input = $0 }), offered: [])
-                }.formStyle(.grouped)
+                }.formStyle(.desktopSettings)
                 let window = try await mount(form, size: CGSize(width: 410, height: 925),
                                              language: language, dark: language == .english)
                 defer { window.close() }
                 let view = try #require(window.contentView)
-                let fields = children(NSTextField.self, in: view).filter { $0.isEditable || $0 is NSSecureTextField }
-                    .sorted { $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY }
-                try #require(fields.count == 3)
-                let secure = try #require(fields.last as? NSSecureTextField)
-                #expect(!secure.isEnabled)
+                window.orderBack(nil)
+                try await settle(view)
+                let password = L10n.text("App-specific password")
+                #expect(children(NSTextField.self, in: view).allSatisfy { !$0.isEditable })
+                #expect(try pencil(password, in: view).isAccessibilityEnabled?() == false)
                 try capture("mail-" + language.rawValue, view)
                 let switches = children(NSSwitch.self, in: view)
                 try #require(switches.count == 3)
@@ -91,8 +127,8 @@ struct AuthorizationWindowTests {
                 #expect(Set(mail.account.scopes) == Set(ComponentMailProfile.icloudsmtp.permissions))
                 #expect(switches.allSatisfy { $0.state == .on })
 
-                try #require(window.makeFirstResponder(fields[0]))
-                let editor = try #require(fields[0].currentEditor() as? NSTextView)
+                let name = try await unlock(L10n.text("Account name"), in: view)
+                let editor = try #require(name.currentEditor() as? NSTextView)
                 let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                     timestamp: 0, windowNumber: window.windowNumber, context: nil,
                     characters: "x", charactersIgnoringModifiers: "x", isARepeat: false, keyCode: 7))
@@ -101,30 +137,33 @@ struct AuthorizationWindowTests {
                 #expect(mail.account.name == "x")
                 editor.insertTab(nil)
                 try await settle(view)
-                let second = try #require(fields[1].currentEditor() as? NSTextView)
-                second.insertBacktab(nil)
-                try await settle(view)
-                let previous = try #require(fields[0].currentEditor() as? NSTextView)
-                previous.insertTab(nil)
-                try await settle(view)
-                let sender = try #require(fields[1].currentEditor() as? NSTextView)
+                #expect(children(NSTextField.self, in: view).allSatisfy { !$0.isEditable })
+                let address = L10n.text("Full sender address")
+                let senderField = try await unlock(address, in: view)
+                let sender = try #require(senderField.currentEditor() as? NSTextView)
                 sender.insertText("demo@icloud.com", replacementRange: NSRange(location:0,length:0))
                 try await settle(view)
                 try #require(mail.account.subject == "demo@icloud.com")
-                #expect(secure.isEnabled && secure.acceptsFirstResponder)
-                // Let SwiftUI bind a synthetic value. Focusing NSSecureTextField
-                // itself can ask AppKit to order even a hidden window onscreen.
-                mail.input = "x"
+                sender.insertBacktab(nil)
                 try await settle(view)
-                #expect(secure.stringValue.count == 1)
-                let masksInput = secure.accessibilityValue() != mail.input
-                #expect(masksInput)
-                sender.selectAll(nil)
-                sender.keyDown(with: event)
+                #expect(children(NSTextField.self, in: view).allSatisfy { !$0.isEditable })
+                let passwordField = try await unlock(password, in: view)
+                let secure = try #require(passwordField as? NSSecureTextField)
+                mail.input = "fixture-password"
+                try await settle(view)
+                #expect(secure.stringValue.count == mail.input.count)
+                #expect(secure.accessibilityValue() != mail.input)
+                window.makeFirstResponder(nil)
+                try await settle(view)
+                #expect(children(NSSecureTextField.self, in: view).isEmpty)
+                let updated = try await unlock(address, in: view)
+                let next = try #require(updated.currentEditor() as? NSTextView)
+                next.selectAll(nil)
+                next.keyDown(with: event)
                 try await settle(view)
                 #expect(mail.account.subject == "x" && mail.input.isEmpty)
-                #expect(secure.stringValue.isEmpty && !secure.isEnabled)
-                #expect(!window.isVisible)
+                #expect(try pencil(password, in: view).isAccessibilityEnabled?() == false)
+                #expect(window.alphaValue == 0 && window.ignoresMouseEvents)
             }
         }
     }
@@ -154,29 +193,35 @@ struct AuthorizationWindowTests {
                         } else {
                             ComponentStorageForm(profile:.webdav, replacing:nil, oauthScopes:[], draft:draft, secret:secret)
                         }
-                    }.formStyle(.grouped)
+                    }.formStyle(.desktopSettings)
                     let window = try await mount(form, size:CGSize(width:540, height:1100),
                                                  language:language, dark:language == .simplifiedChinese)
                     defer { window.close() }
                     let view = try #require(window.contentView)
-                    @MainActor func password() throws -> NSSecureTextField {
-                        try #require(children(NSSecureTextField.self, in:view).first)
-                    }
-                    #expect(try !password().isEnabled)
+                    window.orderBack(nil)
+                    try await settle(view)
+                    let password = L10n.text("App-specific password")
+                    #expect(children(NSSecureTextField.self, in: view).isEmpty)
+                    #expect(try pencil(password, in: view).isAccessibilityEnabled?() == false)
                     if profile == nil { mail.account.endpoint = "https://files.example.test/Reports/" }
                     else { mail.account.mailServer.host = "mail.example.test" }
                     try await settle(view)
-                    #expect(try password().isEnabled)
                     try capture(name + "-" + language.rawValue, view)
+                    let field = try await unlock(password, in: view)
+                    let secure = try #require(field as? NSSecureTextField)
                     mail.input = "x"
                     try await settle(view)
-                    #expect(try password().stringValue.count == 1)
+                    #expect(secure.stringValue.count == 1)
+                    window.makeFirstResponder(nil)
+                    try await settle(view)
+                    #expect(children(NSSecureTextField.self, in: view).isEmpty)
                     if profile == nil { mail.account.endpoint = "https://files.example.test/Other/" }
                     else { mail.account.mailServer.host = "another.example.test" }
                     try await settle(view)
                     #expect(mail.input.isEmpty)
-                    #expect(try password().stringValue.isEmpty)
-                    #expect(!window.isVisible)
+                    let reopened = try await unlock(password, in: view)
+                    #expect(reopened.stringValue.isEmpty)
+                    #expect(window.alphaValue == 0 && window.ignoresMouseEvents)
                 }
             }
         }
@@ -243,7 +288,7 @@ struct AuthorizationWindowTests {
                     workspace.files.board.profiles = [.init(sender.id, alias: "Desk", enabled: false), profile]
                     let form = Form {
                         Section { DeviceControls(workspace: workspace, target: target.id) }
-                    }.formStyle(.grouped)
+                    }.formStyle(.desktopSettings)
                     let window = try await mount(form, size: CGSize(width: 410, height: 550),
                                                  language: language, dark: language == .simplifiedChinese)
                     defer { window.close() }
