@@ -4,6 +4,7 @@ import Vapor
 
 /// Private read previews expire in memory. They never enter Run events or model input.
 actor FileViews {
+    let pages = FolderPageRelay()
     private var pending: [UUID:(Date,Data)] = [:]
     func put(_ bytes:Data,for id:UUID) {
         pending = pending.filter { $0.value.0 > .now }
@@ -45,6 +46,23 @@ extension AidesService {
         let principal = try gateway.policy.page(device,in:snapshot)
         guard principal.workspace == call.workspace else { throw Abort(.forbidden) }
         let current = snapshot.devices ?? DeviceBoard()
+        if call.action == .browseFolder || call.action == .deliverFolderPage {
+            var reply = DeviceReply(current)
+            if call.action == .browseFolder {
+                guard let query = call.pageQuery else { throw Abort(.badRequest) }
+                let probe = FolderPageProbe(requester: device, query: query)
+                _ = try gateway.policy.folderPage(probe, in: snapshot)
+                reply.page = try await fileViews.pages.browse(probe)
+                let latest = await store.snapshot()
+                try latest.requirePairedDevice(device)
+                _ = try gateway.policy.folderPage(probe, in: latest)
+                reply.board = latest.devices ?? DeviceBoard()
+            } else {
+                guard let id = call.pageID else { throw Abort(.badRequest) }
+                try await fileViews.pages.deliver(id, page: call.page, from: device, state: snapshot)
+            }
+            return reply
+        }
         if call.action == .poll {
             var board = current
             if current.needsAccessRefresh(in:snapshot) || current.tickets.contains(where:{
@@ -60,8 +78,12 @@ extension AidesService {
             } catch ComponentAdapterError.denied {
                 throw Abort(.forbidden)
             }
+            if call.systemDelivery == nil {
+                reply.pageProbes = await fileViews.pages.poll(device, state: await store.snapshot())
+            }
             let latest = await store.snapshot()
             try latest.requirePairedDevice(device)
+            reply.pageProbes = reply.pageProbes?.filter { (try? gateway.policy.folderPage($0, in: latest)) != nil }
             guard latest.workspaceID == call.workspace else { throw Abort(.forbidden) }
             reply.board = latest.devices ?? DeviceBoard()
             if let grant = reply.systemProbe?.grant ?? call.systemDelivery?.probe.grant {
@@ -79,6 +101,13 @@ extension AidesService {
             else { throw Abort(.forbidden) }
             onHost = true
         }
+        let page: FolderPage?
+        if call.action == .planFromPage {
+            page = try await fileViews.pages.recheck(call, requester: device, state: snapshot)
+        } else {
+            guard call.pageID == nil, call.page == nil else { throw Abort(.badRequest) }
+            page = nil
+        }
         var payload: Data?
         if call.action == .plan, call.operation == .save, let run = call.run {
             payload = try await artifact(run,message:call.artifact,device:device)
@@ -89,7 +118,7 @@ extension AidesService {
         }
         let local = onHost, bytes = payload
         let reply = try await store.update { state -> DeviceReply in
-            try gateway.fileAction(call,device:device,local:local,payload:bytes,state:&state)
+            try gateway.fileAction(call,device:device,local:local,payload:bytes,state:&state,page:page)
         }
         if let id = call.decision?.id {
             if call.action == .receipt, let bytes = call.data { await fileViews.put(bytes,for:id) }
@@ -106,7 +135,7 @@ extension AidesService {
 }
 
 extension OperationGateway {
-    func fileAction(_ input:DeviceCall,device:UUID,local:Bool,payload:Data?,state:inout ServerState) throws -> DeviceReply {
+    func fileAction(_ input:DeviceCall,device:UUID,local:Bool,payload:Data?,state:inout ServerState,page:FolderPage? = nil) throws -> DeviceReply {
         let scope = try policy.page(device,in:state)
         guard scope.workspace == input.workspace else { throw Abort(.forbidden) }
         var board = state.devices ?? DeviceBoard()
@@ -146,7 +175,7 @@ extension OperationGateway {
             board.profiles.append(p)
         case .access:
             try policy.editAccess(input, device:device, board:&board, state:state)
-        case .plan:
+        case .plan, .planFromPage:
             guard let run = input.run, let pin = state.context.requests[run],
                   let chat = state.app.chats.first(where:{ $0.id == pin.scope.chatID }),
                   let action = input.operation, let target = input.target,
@@ -154,9 +183,18 @@ extension OperationGateway {
                   grant.version == input.grant, action != .save || payload != nil,
                   !board.tickets.contains(where:{ $0.basis.run == run && [.approved,.dispatched,.pending,.unknown].contains($0.status) })
             else { throw Abort(.conflict) }
-            let steps = try policy.steps(input,action:action,grant:grant)
+            let inventory: FolderGrant
+            if input.action == .planFromPage {
+                guard let page, page.probe.rechecking == input.pageID, input.pageID != nil, page.probe.requester == device,
+                      page.probe.query.chat == chat.id, let snapshot = page.inventory(for: grant),
+                      try policy.folderPage(page.probe, in: state) == grant else { throw Abort(.conflict) }
+                inventory = snapshot
+            } else {
+                inventory = grant
+            }
+            let steps = try policy.steps(input,action:action,grant:inventory)
             let basis = FileBasis(run:run,caller:device,origin:pin.deviceID,grant:grant,policy:chat.approval?.version,
-                                  action:action,steps:steps,artifact:input.artifact,data:payload)
+                                  action:action,steps:steps,artifact:input.artifact,data:payload,inventoryPage:page?.probe.id)
             _ = try policy.validated(basis,in:state,board:board)
             if board.tickets.count >= 128 {
                 guard let done = board.tickets.firstIndex(where:{ [.verified,.failed,.denied].contains($0.status) && $0.basis.expires < .now })

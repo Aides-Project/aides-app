@@ -79,6 +79,7 @@ package struct DeviceProfile: Codable, Sendable, Identifiable {
     // Independent of file access. An older client advertises no sampling grant.
     package var systemGrant: UUID?
     package var access: DeviceAccess?
+    package var folderPaging: Bool?
     package var online: Bool { version == 1 && abs(lastSeen.timeIntervalSinceNow) < 30 }
     package var systemAvailable: Bool {
         systemGrant != nil && online
@@ -156,12 +157,13 @@ package struct FileBasis: Codable, Equatable, Sendable {
     package let policy: UUID?
     package let action: FileAction
     package let steps: [FileStep]
+    package let inventoryPage: UUID?
     package let artifact: UUID?
     package let digest: String?
     package let bytes: Int
     package let expires: Date
     package init(run:UUID,caller:UUID,origin:UUID,grant:FolderGrant,policy:UUID?,action:FileAction,steps:[FileStep],
-                 artifact:UUID? = nil, data:Data? = nil, expires:Date = .now.addingTimeInterval(600)) {
+                 artifact:UUID? = nil, data:Data? = nil, expires:Date = .now.addingTimeInterval(600), inventoryPage:UUID? = nil) {
         self.id = UUID()
         self.run = run
         self.caller = caller
@@ -173,6 +175,7 @@ package struct FileBasis: Codable, Equatable, Sendable {
         self.policy = policy
         self.action = action
         self.steps = steps
+        self.inventoryPage = inventoryPage
         self.artifact = artifact
         self.digest = data.map { LocalImport.digest($0) }
         self.bytes = data?.count ?? 0
@@ -210,9 +213,13 @@ package struct DeviceBoard: Codable, Sendable {
 package struct DeviceCall: Codable, Sendable {
     package enum Action: String, Codable, Sendable {
         case poll, register, access, plan, decide, claim, check, receipt, cancel, view
+        case browseFolder, deliverFolderPage, planFromPage
     }
     package let action: Action
     package let workspace: UUID
+    package var pageQuery: FolderPageQuery?
+    package var pageID: UUID?
+    package var page: FolderPage?
     package var accessVersion: Int?
     package var edit: DeviceAccessEdit?
     package var profile: DeviceProfile?
@@ -237,6 +244,8 @@ package struct DeviceCall: Codable, Sendable {
 }
 
 package struct DeviceReply: Codable, Sendable {
+    package var pageProbes: [FolderPageProbe]?
+    package var page: FolderPage?
     package var systemProbe: SystemProbe?
     package var board: DeviceBoard
     package var data: Data?
