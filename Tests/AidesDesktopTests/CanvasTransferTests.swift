@@ -103,4 +103,52 @@ struct CanvasTransferTests {
         #expect(throws: (any Error).self) { try png.write(csv, expiresAt: nil) }
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).count == 2)
     }
+
+    @Test func refuseChangedDirectoryAndIncorrectSuffix() throws {
+        let dir = try directory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let folder = dir.appending(path: "chosen")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let url = folder.appending(path: "notes.md")
+        let selected = try ArtifactFileDestination(url, format: .markdown)
+        #expect(throws: (any Error).self) { try ArtifactFileDestination(url, format: .text) }
+        try FileManager.default.moveItem(at: folder, to: dir.appending(path: "moved"))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        #expect(throws: (any Error).self) { try selected.write(Data("sample".utf8), expiresAt: nil) }
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @MainActor @Test func recheckGrantAfterCaptureAndBeforePublishing() async throws {
+        let dir = try directory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let doc = document()
+        let bytes = try doc.encoded(validators: .standard)
+        let access = ArtifactAccess(workspaceID: UUID(), areaID: nil, chatID: UUID(), messageID: UUID(),
+                                    reference: .init(id: UUID(), revision: 1), purpose: .export)
+        let descriptor = ArtifactDescriptor(access: access, format: .canvas, byteCount: bytes.count,
+                                            sha256: ArtifactFormat.digest(bytes), expiresAt: nil)
+        let granted = try #require(descriptor.verified(bytes, for: access))
+        let target = dir.appending(path: "image.png")
+        let destination = try ArtifactFileDestination(target, format: .png)
+        var captured = false
+        var reads = [ArtifactPurpose]()
+        do {
+            try await File.export(.png, to: destination, document: doc, frame: frame, authorize: { purpose in
+                reads.append(purpose)
+                guard !captured else { throw Transfer.Failure.restricted }
+                return granted
+            }, png: {
+                captured = true
+                return Data([1])
+            }, lease: { nil })
+            Issue.record("Published after the source was revoked")
+        } catch Transfer.Failure.restricted { }
+        #expect(reads == [.export, .export] && captured)
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        let copy = dir.appending(path: "example.aidescanvas")
+        let package = try ArtifactFileDestination(copy, format: .canvas)
+        try await File.export(.package, to: package, document: doc, frame: frame,
+                              authorize: { _ in granted }, png: { throw Transfer.Failure.invalid }, lease: { nil })
+        #expect(try File.read(copy).savedState == frame.state)
+    }
 }

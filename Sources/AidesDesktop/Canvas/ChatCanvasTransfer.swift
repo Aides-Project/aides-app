@@ -78,19 +78,11 @@ struct ChatCanvasTransfer: View {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 let destination = try ArtifactFileDestination(url, format: format.artifact)
-                let download = try await context.artifact(for: .export)
-                guard download.format == .canvas else { throw CanvasTransferData.Failure.restricted }
-                let payload = try await Self.prepare(format, download.data, document, frame)
-                let bytes: Data
-                if let payload { bytes = payload } else { bytes = try await png() }
-
-                // Rendering or serializing may outlive the grant. Recheck the
-                // same immutable artifact immediately before the local write.
-                let fresh = try await context.artifact(for: .export)
-                guard fresh.format == .canvas, fresh.sha256 == download.sha256, context.isCurrent else {
-                    throw CanvasTransferData.Failure.restricted
+                try await CanvasTransferFile.export(format, to: destination, document: document, frame: frame,
+                                                    authorize: context.artifact(for:), png: png) {
+                    guard context.isCurrent else { throw CancellationError() }
+                    return context.lifetime.expiresAt
                 }
-                try await Self.write(destination, bytes, expires: context.lifetime.expiresAt)
             } catch {
                 guard !Task.isCancelled, context.isCurrent else { return }
                 if case ArtifactFileDestination.Failure.destination = error {
@@ -100,24 +92,6 @@ struct ChatCanvasTransfer: View {
                 }
             }
         }
-    }
-
-    nonisolated private static func prepare(_ format: CanvasTransferFile.Format, _ bytes: Data,
-                                            _ document: CanvasDocument, _ frame: CanvasFrame) async throws -> Data? {
-        try Task.checkCancellation()
-        guard try CanvasDocument.decode(bytes, validators: .standard) == document else {
-            throw CanvasTransferData.Failure.restricted
-        }
-        switch format {
-        case .package: return try CanvasTransferData.package(document, frame: frame)
-        case .csv: return try CanvasTransferData.csv(document, frame: frame)
-        case .png: return nil
-        }
-    }
-
-    nonisolated private static func write(_ destination: ArtifactFileDestination,
-                                          _ bytes: Data, expires: Date?) async throws {
-        try destination.write(bytes, expiresAt: expires)
     }
 }
 

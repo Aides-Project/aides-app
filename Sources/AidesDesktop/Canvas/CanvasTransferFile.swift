@@ -25,4 +25,41 @@ enum CanvasTransferFile {
               before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec else { throw Failure.invalid }
         return try CanvasTransferData.unpack(bytes)
     }
+
+    /// No render before an explicit export grant. Rendering can outlive it,
+    /// so the exact same artifact must still be exportable before writing.
+    @MainActor
+    static func export(_ format: Format, to destination: ArtifactFileDestination, document: CanvasDocument,
+                       frame: CanvasFrame, authorize: (ArtifactPurpose) async throws -> ArtifactDownload,
+                       png: () async throws -> Data, lease: () throws -> Date?) async throws {
+        let download = try await authorize(.export)
+        guard download.format == .canvas, download.access.purpose == .export else { throw Failure.restricted }
+        let payload = try await prepare(format, download.data, document, frame)
+        let bytes: Data
+        if let payload { bytes = payload } else { bytes = try await png() }
+        let fresh = try await authorize(.export)
+        guard fresh.format == .canvas, fresh.access == download.access, fresh.sha256 == download.sha256 else {
+            throw Failure.restricted
+        }
+        let expires = try [lease(), download.expiresAt, fresh.expiresAt].compactMap { $0 }.min()
+        try await write(destination, bytes, expires: expires)
+    }
+
+    private static func prepare(_ format: Format, _ bytes: Data,
+                                _ document: CanvasDocument, _ frame: CanvasFrame) async throws -> Data? {
+        try Task.checkCancellation()
+        guard try CanvasDocument.decode(bytes, validators: .standard) == document else {
+            throw CanvasTransferData.Failure.restricted
+        }
+        switch format {
+        case .package: return try CanvasTransferData.package(document, frame: frame)
+        case .csv: return try CanvasTransferData.csv(document, frame: frame)
+        case .png: return nil
+        }
+    }
+
+    private static func write(_ destination: ArtifactFileDestination,
+                              _ bytes: Data, expires: Date?) async throws {
+        try destination.write(bytes, expiresAt: expires)
+    }
 }
