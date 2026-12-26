@@ -2,5 +2,8 @@
   "Choose a source on this Mac. Review file access before saving the connection.": "请选择这台 Mac 上的来源。保存连接前请复核文件访问权限。",
   "Enter latitude from −90 to 90 and longitude from −180 to 180.": "请输入 −90 至 90 之间的纬度和 −180 至 180 之间的经度。",
   "Choose a folder on this workspace host. Review access before saving the connection.": "请选择工作区主机上的文件夹。保存连接前请复核访问权限。",
-  "These sources look identical. Rename one in the original app and try again.": "这些来源无法区分。请在原应用中重命名其中一项后重试。"
+  "These sources look identical. Rename one in the original app and try again.": "这些来源无法区分。请在原应用中重命名其中一项后重试。",
+  "Review the Google Drive item": "复核 Google 云端硬盘项目",
+  "Use this item": "使用此项目",
+  "Choose one file in your browser.": "请在浏览器中选择一个文件。"
 }

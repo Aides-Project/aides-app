@@ -66,6 +66,7 @@ struct GoogleDriveResourcePicker: View {
         case discover, list([Int]), authorize, select(GoogleDriveChoice)
     }
     @ViewState private var request: Request? = .discover
+    @ViewState private var candidate: GoogleDriveSelection?
     @ViewState private var availability: GoogleDriveChoiceScope.Availability?
     @ViewState private var page: GoogleDriveChoicePage?
     @ViewState private var offsets: [Int] = []
@@ -86,14 +87,30 @@ struct GoogleDriveResourcePicker: View {
                         .desktopUIFont(.caption).foregroundStyle(.secondary)
                 }
             }
-            if request != nil {
-                HStack {
+            if let candidate, candidate.scope == scope, scope.current(client), request == nil {
+                Divider()
+                DesktopSectionHeader(L10n.text("Review the Google Drive item"))
+                itemLabel(candidate.item)
+                Text(L10n.text("Changing the item clears previous operation and file permissions. Uploads and downloads create new files only."))
+                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+                SettingsActions {
+                    Button(L10n.text("Cancel")) { self.candidate = nil }
+                    Button(L10n.text("Use this item")) {
+                        guard candidate.scope == scope, scope.current(client), draft.value.text("connection") == scope.connection,
+                              self.candidate == candidate, request == nil else { return }
+                        // Reconfirm the same provider ID and metadata after review.
+                        request = .select(candidate.item)
+                    }
+                    .accessibilityIdentifier("drive-confirm-item")
+                }
+            } else if request != nil {
+                SettingsActions {
                     ProgressView().controlSize(.small)
                     if request == .authorize {
                         Text(L10n.text("Choose one item in your browser with the same Google account."))
                             .desktopUIFont(.callout)
                     }
-                    Button(L10n.text("Cancel")) { request = nil }
+                    Button(L10n.text("Cancel")) { request = nil; candidate = nil }
                 }
             } else if availability == nil || availability == .unavailable {
                 if let failure {
@@ -118,21 +135,32 @@ struct GoogleDriveResourcePicker: View {
             } else if let status, let message = status.message {
                 Text(message).desktopUIFont(.callout).foregroundStyle(.secondary)
             }
-            Text(L10n.text("Changing the item clears previous operation and file permissions. Uploads and downloads create new files only."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+            if candidate == nil {
+                Text(L10n.text("Changing the item clears previous operation and file permissions. Uploads and downloads create new files only."))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+            }
         }
+        .privacySensitive()
+        .accessibilityIdentifier("drive-resource-picker")
         .task(id:request) {
             if let request { await perform(request) }
         }
-        .onChange(of:request,initial:true) { _, value in choosing = value != nil }
-        .onDisappear { page = nil; choosing = false }
+        .onChange(of: request != nil || candidate != nil, initial: true) { _, value in choosing = value }
+        .onChange(of: scope.current(client), initial: true) { _, live in
+            if !live { candidate = nil; page = nil; request = nil; availability = nil }
+        }
+        .onChange(of: scope) { candidate = nil; page = nil; offsets = []; request = .discover }
+        .onDisappear { page = nil; candidate = nil; choosing = false }
     }
 
     @ViewBuilder private func list(_ page: GoogleDriveChoicePage) -> some View {
         if !page.items.isEmpty {
             Menu {
                 ForEach(page.items) { item in
-                    Button { request = .select(item) } label: {
+                    Button {
+                        guard scope.current(client), draft.value.text("connection") == scope.connection else { return }
+                        candidate = GoogleDriveSelection(scope: scope, item: item)
+                    } label: {
                         Label(item.title + " · " + identity(item),systemImage:item.folder ? "folder" : "doc")
                     }
                 }
@@ -140,7 +168,7 @@ struct GoogleDriveResourcePicker: View {
                 Text(L10n.text("Authorized files and folders"))
             }.desktopSelectionControl()
         }
-        HStack {
+        SettingsActions {
             if offsets.count > 1 {
                 Button(L10n.text("Previous")) { request = .list(Array(offsets.dropLast())) }
             }
@@ -158,8 +186,11 @@ struct GoogleDriveResourcePicker: View {
     private func itemLabel(_ item: GoogleDriveChoice) -> some View {
         VStack(alignment:.leading,spacing:3) {
             Label(item.title,systemImage:item.folder ? "folder" : "doc").desktopUIFont(.headline)
-            Text(verbatim:identity(item)).desktopUIFont(.caption).foregroundStyle(.secondary)
-        }.accessibilityElement(children:.combine)
+            DisclosureGroup(L10n.text("Technical details")) {
+                Text(verbatim:identity(item)).desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }.desktopUIFont(.caption)
+        }.accessibilityElement(children:.contain)
     }
 
     private func perform(_ action: Request) async {
@@ -187,7 +218,6 @@ struct GoogleDriveResourcePicker: View {
                 response = try await scope.choices(client,selectedID:id)
             case .list(let history):
                 response = try await scope.choices(client,offset:history.last ?? 0)
-                offsets = history
             case .authorize:
                 guard case .picker(let registration) = availability else { return }
                 let session = try ComponentOAuthSession.capture(workspace,id:scope.workspace,picker:scope)
@@ -201,17 +231,29 @@ struct GoogleDriveResourcePicker: View {
             try Task.checkCancellation()
             guard scope.current(client), action == request, draft.value.text("connection") == scope.connection else { return }
             status = response.status
-            if case .list = action, [.ok,.partial,.empty].contains(response.status) {
+            if case .list(let history) = action, [.ok,.partial,.empty].contains(response.status) {
+                offsets = history
                 page = response
             } else if response.status == .ok, let item = response.items.first {
-                draft.selectStorage(.googledrive,account:scope.connection,folder:item.id,files:&files)
-                selection = .init(scope:scope,item:item)
+                let value = GoogleDriveSelection(scope: scope, item: item)
+                if action == .authorize {
+                    candidate = value
+                } else if case .select = action {
+                    guard candidate == value else { throw ServerError.invalidResponse }
+                    draft.selectStorage(.googledrive,account:scope.connection,folder:item.id,files:&files)
+                    candidate = nil
+                    selection = value
+                } else if action == .discover, value.matches(scope, binding: draft.value) {
+                    selection = value
+                }
             } else {
-                selection = nil
+                candidate = nil
+                if action == .discover || response.status == .restricted { selection = nil }
             }
         } catch {
-            guard !Task.isCancelled, request == action else { return }
-            selection = nil
+            guard !Task.isCancelled, request == action, scope.current(client) else { return }
+            candidate = nil
+            if action == .discover { selection = nil }
             accountMismatch = error is GoogleDriveChoiceScope.AccountMismatch
             if action == .discover && availability == nil {
                 failure = ComponentAccountAccess.Failure.message(error,browser:true)

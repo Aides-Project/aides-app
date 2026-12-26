@@ -104,17 +104,20 @@ struct DriveAgentPicker: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
-            Text(L10n.text("Google Drive Agent file access")).desktopUIFont(.headline)
+            DesktopSectionHeader(L10n.text("Google Drive Agent file access"))
             if registration != nil {
                 Text(L10n.text("Check the account in your browser. Google grants drive.file to the Agent app for one file, including possible edits. Aides only supports approved reads. This grant is separate from the account above and from Files."))
                     .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
                 if action == .submit {
-                    HStack {
-                        ProgressView().controlSize(.small)
+                    SettingsActions {
+                        ProgressView(L10n.text("Choose one file in your browser.")).controlSize(.small)
                         Button(L10n.text("Cancel")) { action = nil; message = L10n.text("Check your Google permissions before trying again.") }
                     }
                 } else {
-                    Button(L10n.text("Choose a file for Google Drive Agent…")) { action = .submit }
+                    Button(L10n.text("Choose a file for Google Drive Agent…")) {
+                        guard action == nil, scope.current(client) else { return }
+                        action = .submit
+                    }
                         .accessibilityIdentifier("googleDriveAgentPicker")
                 }
                 Text(L10n.text("If you chose the wrong account, revoke the Agent app in your Google Account. Other Agent connections for that account may need to sign in again."))
@@ -128,6 +131,13 @@ struct DriveAgentPicker: View {
                 Text(message).desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
         }
+        .preference(key: SettingsBusyKey.self, value: action == .submit)
+        .onAppear { if registration == nil && action == nil { action = .discover } }
+        .onChange(of: scope.current(client), initial: true) { _, live in
+            if !live { registration = nil; message = nil; action = nil }
+        }
+        .onChange(of: scope) { registration = nil; message = nil; action = .discover }
+        .onDisappear { registration = nil; message = nil; action = nil }
         .task(id:action) {
             guard let action else { return }
             await perform(action)
@@ -156,7 +166,7 @@ struct DriveAgentPicker: View {
                 let info = try await ComponentAccountAccess.discover(client:client,installation:scope.installation,
                     entry:GoogleDrivePurpose.agent.rawValue,workspace:scope.workspace,local:workspace.isLocalMode,standard:false)
                 try Task.checkCancellation()
-                guard scope.current(client) else { return }
+                guard scope.current(client), action == request else { return }
                 registration = DriveAgentPickerScope.registration(info)
                 if registration == nil {
                     message = Self.unavailable(info)
@@ -167,12 +177,13 @@ struct DriveAgentPicker: View {
                 let submitted = try await scope.submit(client:client,registration:registration,session:session,
                     open:{ NSWorkspace.shared.open($0) })
                 try Task.checkCancellation()
+                guard scope.current(client), action == request else { return }
                 message = submitted
                     ? L10n.text("Google processed the request. Aides could not verify the browser account. In a private task, choose the matching Agent connection and approve a search to check file eligibility.")
                     : L10n.text("Google file selection was cancelled.")
             }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, action == request, scope.current(client) else { return }
             registration = nil
             message = request == .discover
                 ? ComponentAccountAccess.Failure.message(error,browser:true)
