@@ -236,7 +236,7 @@ struct LanguagePicker: View {
     }
 
     var body: some View {
-        DesktopPicker(L10n.text("Language"), selection: Binding(
+        DesktopPicker(L10n.lookup("Language", language: localization.language), selection: Binding(
             get: { localization.language },
             set: { localization.language = $0 }
         ), options: Self.options(in: localization.language))
