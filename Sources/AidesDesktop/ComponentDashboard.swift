@@ -1365,6 +1365,10 @@ struct ComponentPanel: View {
                 values["filelist"] = .object(["directory":.string(directory)])
             }
         }
+        if client.privateBitmap(action,page:binding) != nil {
+            guard !readOnly, online, action == page?.action(action.fieldID),
+                  client.storageRead(action,page:binding) else { throw ComponentPage.Invalid.unsupported }
+        }
         if action.text("operation") == "previewfile", client.isDrivePreview(action,page:binding) {
             guard let storage = client.storageContext(binding),
                   storage.canPreviewWebDAV(row,listing:values["browse"],fields:form.fields) else {
@@ -1582,8 +1586,13 @@ struct ComponentPanel: View {
                         message = L10n.text("File preview unavailable. Reload and try again.")
                         return
                     }
-                    if documents == nil { form.result = output }
+                    if documents == nil, output != .null { form.result = output }
                     return
+                }
+                // A late bitmap whose triggering action disappeared must not
+                // fall through to the editor, clipboard or generic result.
+                if response["data"]?["preview"]?["type"] == .string("bitmap") {
+                    throw ServerError.invalidResponse
                 }
                 if var output = response["data"], output["contentPreview"] != nil {
                     guard submitted == form.fields, epoch == client.epoch,

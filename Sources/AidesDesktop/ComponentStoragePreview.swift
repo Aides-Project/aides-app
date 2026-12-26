@@ -40,9 +40,43 @@ extension ComponentClient {
         return ComponentStorageContext(profile:profile,account:account,binding:connector)
     }
 
+    private func permitsBitmap(_ route: ServiceBitmapPreview, operation op: ComponentJSON,
+                               action: ComponentJSON, page: ComponentJSON) -> Bool {
+        guard let binding = bindings.first(where:{ $0["id"] == page["connector"] }),
+              route.permits(op,connector:binding.text("entry"),view:page.text("entry"),source:action["id"]),
+              let package = installations.first(where:{ $0.fieldID == page.text("installation") }),
+              package["manifest"]?.fieldID == route.component, !package.flag("invalid"), !package.flag("incompatible")
+        else { return false }
+        switch route {
+        case .immich: return canPreviewImmich(op,page:page)
+        case .slides:
+            guard let id = binding.items("resources").first?.stringValue, GoogleOfficeFile.valid(id),
+                  binding.items("resources").count == 1,
+                  let account = connections.first(where:{ $0["id"] == binding["connection"] }),
+                  let service = ServiceResourceSelection(connector:package["connectors"]?[route.rawValue],
+                      entry:route.rawValue,installation:package.fieldID),
+                  service.profile == route.rawValue, service.origin == "https://slides.googleapis.com",
+                  service.accepts(account), account.text("method") == "oauth",
+                  account["scopes"] == .array([.string("file")]),
+                  account.strings("serviceOperations").contains(route.operation),
+                  binding["dataPurposes"] == nil || binding.strings("dataPurposes").contains("display"),
+                  binding["resourcePurposes"] == nil || binding["resourcePurposes"] == .null ||
+                      binding["resourcePurposes"]?[id]?.arrayValue?.contains(.string("display")) == true
+            else { return false }
+            return true
+        }
+    }
+
+    func privateBitmap(_ action: ComponentJSON, page: ComponentJSON) -> ServiceBitmapPreview? {
+        nativeHostOperation(action,page:page).flatMap { ServiceBitmapPreview($0) }
+    }
+
     func storageRead(_ action: ComponentJSON, page: ComponentJSON) -> Bool {
         guard let op = nativeHostOperation(action,page:page), op["execution"]?.text("capability") == "service",
               op["execution"]?.text("action") == "read" else { return false }
+        if let route = ServiceBitmapPreview(op) {
+            return permitsBitmap(route,operation:op,action:action,page:page)
+        }
         if op["execution"]?["profile"]?.fieldID == "paperless" {
             guard let access = serviceDocuments(page), access.service == "paperless" else { return false }
             return access.allowed.contains(op.fieldID)
@@ -56,6 +90,7 @@ extension ComponentClient {
     func isDrivePreview(_ action: ComponentJSON, page: ComponentJSON) -> Bool {
         guard let op = nativeHostOperation(action,page:page),
               op["execution"]?.text("capability") == "service" else { return false }
+        if ServiceBitmapPreview(op) != nil { return true }
         switch (op["execution"]?["profile"]?.fieldID, op.fieldID) {
         case ("paperless","preview"), ("dropbox","preview"), ("onedrive","preview"), ("googledrive","preview"), ("webdav","previewfile"): return true
         default: return false
@@ -71,6 +106,12 @@ extension ComponentClient {
                   op["output"]?["properties"]?["preview"]?["type"] == .string("object"),
                   output["kind"] == .string("staged"), output["file"] == nil, output["handle"] == nil
             else { throw ServerError.invalidResponse }
+            if let route = ServiceBitmapPreview(op) {
+                guard route.accepts(output) else { throw ServerError.invalidResponse }
+                let preview = try ComponentFilePreview(output,action:"preview",epoch:epoch)
+                output = .null
+                return preview
+            }
             if op["execution"]?["profile"]?.fieldID == "paperless" {
                 guard output["preview"]?.text("type") == "bitmap",
                       ["application/pdf","image/png","image/jpeg"].contains(output.text("mediaType")),
