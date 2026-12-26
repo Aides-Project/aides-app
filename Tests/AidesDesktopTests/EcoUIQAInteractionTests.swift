@@ -6,7 +6,7 @@ import Testing
 @testable import AidesDesktop
 
 extension EcoUIQATests {
-    @MainActor @Observable private final class Draft {
+    @MainActor @Observable fileprivate final class Draft {
         var state: ComponentJSON = .object([:])
     }
 
