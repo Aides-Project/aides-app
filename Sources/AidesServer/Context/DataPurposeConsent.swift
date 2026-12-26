@@ -39,18 +39,24 @@ struct DataPurposeConsent {
         // A client unaware of this setting must not silently undo an opt-out.
         let changed = previous != nil && previous?["connection"] != input["connection"]
         fields["dataPurposes"] = input["dataPurposes"] ?? previous?["dataPurposes"]
-        if changed && input["dataPurposes"] == nil {
+        let selected = Set(fields["resources"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+        let previousRoots = Set(previous?["resources"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+        let expanded = previous?["dataPurposes"] != nil && !selected.isSubset(of: previousRoots)
+        if (changed || expanded) && input["dataPurposes"] == nil {
             let old = try previous.map(Self.init)?.user ?? [.display]
             fields["dataPurposes"] = .array(old.contains(.display) ? [.string("display")] : [])
         }
-        if let explicit = input["resourcePurposes"] {
+        if input["resourcePurposes"] == .null {
+            // Deliberate reset in the paired editor. Missing keys have a
+            // different meaning on older clients and during source repair.
+            fields["resourcePurposes"] = nil
+        } else if let explicit = input["resourcePurposes"] {
             guard let keys = explicit.objectValue?.keys,
-                  Set(keys).isSubset(of: fields["resources"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+                  Set(keys).isSubset(of: selected)
             else { throw ComponentAdapterError.denied }
             fields["resourcePurposes"] = explicit
         } else if let old = previous?["resourcePurposes"] {
             guard let map = old.objectValue else { throw ComponentAdapterError.denied }
-            let selected = Set(fields["resources"]?.arrayValue?.compactMap(\.stringValue) ?? [])
             fields["resourcePurposes"] = .object(changed ? [:] : map.filter { selected.contains($0.key) })
         }
         _ = try Self(.object(fields))

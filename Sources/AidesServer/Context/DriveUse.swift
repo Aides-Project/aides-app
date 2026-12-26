@@ -68,13 +68,14 @@ enum DriveUse {
         guard request.profile == account.entry, request.profile == account.declaration,
               request.operation["execution"] == request.execution, request.binding.entry == request.profile,
               request.conditional == nil else { throw ComponentAdapterError.denied }
+        let use = DataPurpose.destination(caller: request.caller, local: request.localModel)
         if request.profile == view {
-            guard request.caller == "view", request.mailBasis == nil, request.localModel == nil,
+            guard use == .display, request.caller == "view", request.mailBasis == nil,
                   account.origin == "https://www.googleapis.com", account.method == "oauth",
                   account.endpoint == nil, !account.privateNetwork else { throw ComponentAdapterError.denied }
             return
         }
-        guard request.caller == "agent", request.localModel == true, request.selector == nil,
+        guard use == .localModel, request.selector == nil,
               let basis = request.mailBasis, permits(request.operation,account:row,basis:basis,
                   explicit:basis.selectedConnectors?.contains(request.binding.id) == true)
         else { throw ComponentAdapterError.denied }

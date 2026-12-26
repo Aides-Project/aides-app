@@ -20,7 +20,7 @@ struct DataPurposeConsentTests {
 
     @Test func oldClientAndNewConnectionDoNotRestorePermissions() throws {
         let previous = CJ.object([
-            "dataPurposes": .array([.string("storage")]),
+            "resources": .array([.string("one")]), "dataPurposes": .array([.string("storage")]),
             "resourcePurposes": .object(["one": .array([])]), "connection": .string("old")
         ])
         var fields = ["resources": CJ.array([.string("one")])]
@@ -30,6 +30,20 @@ struct DataPurposeConsentTests {
         try DataPurposeConsent.save(.object(["connection": .string("new")]), previous: previous, into: &fields)
         #expect(fields["dataPurposes"] == .array([]))
         #expect(fields["resourcePurposes"] == .object([:]))
+    }
+
+    @Test func resourceExpansionAndExplicitRestrictionReset() throws {
+        let previous = CJ.object([
+            "dataPurposes": .array([.string("display"), .string("cloudModel")]),
+            "resourcePurposes": .object(["one": .array([])]), "resources": .array([.string("one")])
+        ])
+        var fields = ["resources": CJ.array([.string("one"), .string("two")])]
+        try DataPurposeConsent.save(.object([:]), previous: previous, into: &fields)
+        #expect(fields["dataPurposes"] == .array([.string("display")]))
+        #expect(try DataPurposeConsent(.object(fields)).ceiling(for: ["two"]).isEmpty)
+        try DataPurposeConsent.save(.object(["resourcePurposes": .null]), previous: previous, into: &fields)
+        #expect(fields["resourcePurposes"] == nil)
+        #expect(try DataPurposeConsent(.object(fields)).ceiling(for: ["two"]) == [.display])
     }
 
     @Test func malformedAuthorizationsAreRejected() {

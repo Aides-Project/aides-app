@@ -1,0 +1,172 @@
+import AidesCore
+import Foundation
+
+/// Resolve policy from the installed operation, live binding and host-owned
+/// routes. A package can narrow callers, never grant a use or provide a pin.
+enum DataPurposePolicy {
+    private static let legacy: Set<String> = [
+        "fastmail", "outlook", "gmail", "gmailagent", "icloud", "imap", "smtp", "icloudsmtp",
+        "googledrive", "googledriveagent", "notion", "onedrive", "webdav", "rss", "cloudflare", "vercel"
+    ]
+
+    static func managed(_ execution: CJ) -> Bool {
+        guard execution["adapter"] == .string("host"),
+              execution["capability"] == .string("service") || execution["capability"] == .string("sync"),
+              let profile = execution["profile"]?["id"]?.stringValue else { return false }
+        if profile.hasPrefix("oauth.") { return profile.hasPrefix("oauth.v2.") }
+        if legacy.contains(profile) { return false }
+        // Custom test adapters are not registered production capabilities.
+        return ServiceHost.adapters.contains { adapter in adapter.routes.contains { $0.profile == profile } }
+    }
+
+    /// Never substitute a configurable endpoint for the in-process model.
+    /// A reviewed cloud call requires its own credential and authorization;
+    /// an optional local reviewer is a second independent recipient.
+    static func modelPurposes(_ basis: TaskBasis) throws -> Set<DataPurpose> {
+        guard basis.agentVersion == 1 else { throw ComponentAdapterError.denied }
+        if basis.target.provider.isLocal {
+            guard ContentUse.localGoogleModel(basis) else { throw ComponentAdapterError.denied }
+            return [.localModel, .display]
+        }
+        guard basis.approvedCloud, basis.method != nil, basis.target.connection != nil else {
+            throw ComponentAdapterError.denied
+        }
+        if let reviewer = basis.reviewer {
+            guard reviewer.provider.isLocal, reviewer.connection == nil, reviewer.endpoint.isEmpty else {
+                throw ComponentAdapterError.denied
+            }
+            return [.localModel, .cloudModel, .display]
+        }
+        return [.cloudModel, .display]
+    }
+
+    static func sensitivity(for profile: String) -> Set<DataPurpose> {
+        var ceiling = Set(DataPurpose.allCases)
+        // These sources may contain private locations, health data or files.
+        // A route declaration alone does not authorize cloud processing.
+        let id = profile.hasPrefix("oauth.v2.") ? String(profile.dropFirst("oauth.v2.".count)) : profile
+        if ["homeassistant", "immich", "paperless", "usda", "aeroapi", "dropbox"].contains(id) {
+            ceiling.remove(.cloudModel)
+        }
+        return ceiling
+    }
+
+    static func grant(for operation: CJ, binding: ComponentBinding, state: ServerState,
+                      resource: String? = nil) throws -> DataPurposeGrant? {
+        let denied = ComponentAdapterError.denied
+        guard let execution = operation["execution"] else { throw denied }
+        guard managed(execution) else { return nil }
+        guard let workspace = state.workspaceID, binding.kind == .connector,
+              let package = state.installed?[binding.component],
+              package.storageKey == binding.component, let generation = package.generation,
+              let definition = package.definition(binding),
+              definition["operations"]?.list.contains(operation) == true,
+              let settings = state.components.settings[binding.id],
+              let name = operation["id"]?.stringValue, settings["operations"]?.strings.contains(name) == true,
+              let profile = execution["profile"]?["id"]?.stringValue,
+              let action = execution["action"]?.stringValue,
+              let callers = operation["availability"]?.strings, !callers.isEmpty,
+              callers.allSatisfy({ HostContract.permits(operation, $0) }),
+              state.connectionEnabled(for: binding.id) else { throw denied }
+        let active = try state.activeBinding(binding.id)
+        let bindingPin = try TaskBasis.fingerprint(binding)
+        guard try TaskBasis.fingerprint(active) == bindingPin else { throw denied }
+        let selected = AppleSourceGrant.ordinaryResources(settings)
+        let scoped = operation["resources"]?.arrayValue?.isEmpty == false
+        if let resource {
+            guard scoped, selected.contains(resource) else { throw denied }
+        } else if scoped && selected.isEmpty { throw denied }
+        let roots = resource.map { [$0] } ?? selected
+        var pins = ["data-purpose-v1", workspace.uuidString, generation.uuidString, package.digest ?? "",
+                    package.manifest.version, bindingPin, try TaskBasis.fingerprint(operation),
+                    try state.agentGrant(binding, settings), try TaskBasis.fingerprint(roots.sorted())]
+        var expiry = Date.now.addingTimeInterval(86400)
+        if let seconds = settings["expires"]?.intValue {
+            expiry = min(expiry, Date(timeIntervalSince1970: Double(seconds)))
+        }
+
+        let principal: HostAccount?
+        if operation["connection"] != nil {
+            guard let key = settings["connection"]?.uuid, let row = state.components.connections[key] else { throw denied }
+            try state.checkConnection(row, id: key, operation: operation, definition: definition)
+            let account = try HostAccount.decode(row)
+            guard account.workspace == workspace, account.installation.uuidString == binding.component,
+                  account.entry == binding.entry, !account.expired, !ContentUse.isolated(execution, account: row)
+            else { throw denied }
+            if let seconds = account.expiresAt {
+                expiry = min(expiry, Date(timeIntervalSince1970: Double(seconds)))
+            }
+            principal = account
+        } else {
+            principal = nil
+        }
+
+        let standard = profile.hasPrefix("oauth.v2.")
+        var platform = Set(DataPurpose.allCases)
+        if standard || OAuthServiceProfile.requiresNative(profile) ||
+            (principal?.method == "oauth" && state.oauthIdentity(binding.entry) != nil) {
+            guard let principal, principal.method == "oauth", let identity = state.oauthIdentity(binding.entry),
+                  identity.profile.isActive, identity.profile.matches(package),
+                  identity.profile.permits(principal.scopes, for: operation),
+                  let signed = identity.profile.action(for: operation),
+                  !standard || selected == [identity.profile.id] else { throw denied }
+            let signedUses = Set(signed.uses.compactMap(DataPurpose.init(rawValue:)))
+            guard signedUses.count == signed.uses.count else { throw denied }
+            platform.formIntersection(signedUses)
+            pins += [identity.profile.semanticDigest, String(identity.epoch)]
+        }
+        if !standard {
+            let routes = ServiceHost.adapters.flatMap { $0.routes }.filter {
+                $0.profile == profile && $0.operation == name
+            }
+            guard routes.count == 1, let route = routes.first, route.action == action,
+                  route.callers.isSuperset(of: callers), !route.requiresResource || scoped,
+                  execution["capability"] == .string(action == "refresh" ? "sync" : "service")
+            else { throw denied }
+            if let principal {
+                guard route.methods.contains(principal.method), principal.origin == route.origin,
+                      !route.scopes.isEmpty, route.scopes.isSubset(of: principal.scopes) else { throw denied }
+            } else {
+                guard route.methods.isEmpty, route.scopes.isEmpty else { throw denied }
+            }
+            platform.formIntersection(route.uses)
+        }
+        guard !platform.isEmpty else { throw denied }
+        let consent = try DataPurposeConsent(settings)
+        let sensitivity = sensitivity(for: profile)
+        pins += [try TaskBasis.fingerprint(platform.map(\.rawValue).sorted()),
+                 try TaskBasis.fingerprint(sensitivity.map(\.rawValue).sorted())]
+        return DataPurposeGrant(source: try TaskBasis.fingerprint(pins), expiresAt: expiry, platform: platform,
+            user: consent.user, resource: consent.ceiling(for: roots),
+            selection: Set(DataPurpose.allCases), sensitivity: sensitivity)
+    }
+}
+
+extension ComponentInvocation {
+    /// HostRequest pins this selection on approval, before each write and on
+    /// delivery. A page cannot opt itself into automation or either model.
+    func purposeGrant(_ operation: CJ, in state: ServerState, selector: String?) throws -> DataPurposeGrant? {
+        guard let live = try DataPurposePolicy.grant(for: operation, binding: binding, state: state, resource: selector)
+        else { return nil }
+        guard HostContract.permits(operation, source.name) else { throw ComponentAdapterError.denied }
+        let required: Set<DataPurpose>
+        let selection: Set<DataPurpose>
+        switch source {
+        case .agent(let request):
+            guard let basis = request.basis, basis.selectedConnectors?.contains(binding.id) == true,
+                  basis.target.provider.isLocal || binding.eligible, Self.needsApproval(operation, payload: payload),
+                  basis.operationGrants?[binding.id.uuidString] == (try state.agentGrant(binding, settings))
+            else { throw ComponentAdapterError.denied }
+            required = try DataPurposePolicy.modelPurposes(basis)
+            selection = required
+        case .page:
+            required = [.display]
+            selection = [.display, .index, .vector]
+        case .rule:
+            required = [.automation, .storage]
+            selection = [.display, .automation, .storage, .index, .vector, .localModel]
+        }
+        guard required.isSubset(of: live.allowed), live.expiresAt > .now else { throw ComponentAdapterError.denied }
+        return live.restricted(to: selection)
+    }
+}
