@@ -86,6 +86,7 @@ enum ServiceHost {
     ] + (GmailOAuth.installed == nil ? [] : [GmailService.self, GmailAttachmentService.self])
       + [VercelService.self] // Its dynamic routes require a reviewed registration.
       + EcosystemAdapters.all
+      + GroupAdapters.all
 
     static func execute(_ request: HostRequest, adapters: [any ServiceAdapter.Type] = adapters,
                         transport: ServiceTransport = .init()) async throws -> CJ {
