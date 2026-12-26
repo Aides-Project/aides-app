@@ -152,6 +152,10 @@ struct AppearanceMatrixTests {
             choose(.english)
             let workspace = CanvasExamples.makeWorkspace()
             try #require(workspace.isPreview)
+            // Keep the real chat settings row visible without scrolling past
+            // the optional preview cloud accounts.
+            workspace.state.cloudConnections = []
+            workspace.state.models.removeAll { $0.connectionID != nil }
             workspace.state.settings.defaultModelID = nil
             let size = CGSize(width: 1184, height: 804)
             let model = try await center()
@@ -202,6 +206,7 @@ struct AppearanceMatrixTests {
             try await settle(models, appearance, center)
             let localModel = try models.control(DesktopPickerTrigger.self, id: "chat-settings-default-model")
             #expect(localModel.accessibilityValue() as? String == "Choose a local model")
+            #expect(!localModel.visibleRect.isEmpty)
             try models.save("models-en-study", in: directory)
             try await chatWindow(workspace, width: 1184, name: "workspace-en-study", in: directory, defaults: defaults)
 
