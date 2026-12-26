@@ -96,6 +96,8 @@ struct WorkspaceOffice: Sendable {
     static func approved(_ request: HostRequest) async throws {
         let state = await request.store.snapshot()
         guard let row = state.components.receipts[request.id],
+              row["source"] == .string("view"), row["serviceView"] == .bool(true),
+              row["chatGesture"] == nil, row["approver"]?.uuid != nil, row["pageGrant"] != nil,
               row["status"] == .string("dispatching"), row["device"]?.uuid == request.device,
               row["binding"]?.uuid == request.binding.id, row["generation"]?.uuid == request.binding.generation,
               row["version"]?.intValue == request.binding.version, row["operation"] == request.operation["id"]
