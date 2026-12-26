@@ -80,9 +80,25 @@ extension EcoUIQATests {
         try await Task.sleep(for: .milliseconds(70))
         #expect(calls.isEmpty && input.currentEditor() == nil)
         #expect(draft.state.text(node.fieldID) == "23" && input.stringValue == "23")
-        let label = input.accessibilityLabel() ?? ""
-        let caption = input.accessibilityTitle() ?? ""
-        #expect([label, caption].contains { $0 == title || $0 == title + " *" }, "Missing native name: \(title), saw \(label) / \(caption)")
+        // SwiftUI owns the accessible field. Its private NSTextField editor
+        // receives input but is not the element presented to assistive tools.
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+        _ = host.accessibilityHitTest(window.convertPoint(toScreen: NSPoint(x: 20, y: 20)))
+        var nodes = [host as AnyObject]
+        var seen = Set<ObjectIdentifier>()
+        var names = [String]()
+        while let element = nodes.popLast(), seen.count < 500 {
+            guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
+            if let accessible = element as? NSAccessibilityProtocol,
+               accessible.accessibilityValue() as? String == "23" {
+                names += [element.accessibilityLabel?(), element.accessibilityTitle?()].compactMap { $0 }
+            }
+            nodes += (element.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+        }
+        #expect(names.contains { $0 == title || $0 == title + " *" },
+                "Missing native name: \(title), saw \(names)")
         try #require(window.makeFirstResponder(input))
         let next = try #require(input.currentEditor() as? NSTextView)
         next.doCommand(by: #selector(NSResponder.insertNewline(_:)))
