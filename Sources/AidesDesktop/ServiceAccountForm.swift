@@ -36,7 +36,8 @@ extension ComponentAccountDraft {
         case "raindrop": required = ["bookmarks.read"]
         case "zotero": required = ["library.read"]
         case "homeassistant": required = ["assist.read"]
-        case "reader": required = ["documents.read"]
+        case "wordpress": required = ["posts.read"]
+        case "reader","paperless": required = ["documents.read"]
         case "readwise": required = ["highlights.read"]
         default:
             required = ReviewedAccountConsent.family(entry) != nil && scopes.contains("write") ? ["read"] : []
@@ -116,7 +117,16 @@ struct ServiceAccountForm: View {
     }
 
     private func label(_ scope: String) -> String? {
-        switch scope {
+        if source?.id == "paperless" {
+            switch scope {
+            case "documents.read": return L10n.text("Find documents in the selected category and list versions")
+            case "documents.preview": return L10n.text("Preview original and archived documents")
+            case "documents.edit": return L10n.text("Change document titles and tags")
+            case "documents.upload": return L10n.text("Upload reviewed files and check processing status")
+            default: return nil
+            }
+        }
+        return switch scope {
         case "read": L10n.text("Read service data")
         case "write": L10n.text("Make changes in this service")
         case "add": L10n.text("Add new items")

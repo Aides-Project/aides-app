@@ -307,6 +307,10 @@ struct ComponentBindingEditor: View {
         return driveSelection
     }
     private var storageRoles: Set<String>? {
+        if let serviceResources, serviceResources.uploadSource {
+            return ServiceUploadSelection.resource(draft.value) != nil &&
+                ServiceUploadSelection.transfer.isSubset(of:serviceResources.permitted(selectedAccount)) ? ["source"] : []
+        }
         if TranslationSession.recognizes(connector) { return ["source","output"] }
         if storage == .googledrive { return checkedDriveItem?.roles(selectedAccount) ?? [] }
         return storage.map { $0.acceptsResources(draft.value.strings("resources")) ? $0.fileRoles(selectedAccount) : [] }
@@ -433,6 +437,9 @@ struct ComponentBindingEditor: View {
         if let standard { return selectedAccount == nil ? [] : [standard.operation] }
         if let serviceResources {
             let all = serviceResources.permitted(selectedAccount)
+            if serviceResources.uploadSource {
+                return ServiceUploadSelection.chosen(draft.value,files:fileChoices) ? all : all.subtracting(ServiceUploadSelection.transfer)
+            }
             guard EcosystemFilePicker.handles(entry.fieldID) else { return all }
             if let pick = draft.ecosystemFile { return all.intersection(pick.operations) }
             // A newly selected file expands this set, so the existing activation
@@ -477,6 +484,10 @@ struct ComponentBindingEditor: View {
         }
         if let standard { return !standard.valid(draft.value,account:selectedAccount) }
         if let serviceResources {
+            if serviceResources.uploadSource {
+                guard ServiceUploadSelection.validFiles(draft.value,files:fileChoices,allowed:serviceResources.permitted(selectedAccount)),
+                      let permitted, Set(draft.value.strings("operations")).isSubset(of:permitted) else { return true }
+            }
             if EcosystemFilePicker.handles(entry.fieldID),
                !EcosystemFilePicker.valid(draft,account:selectedAccount) { return true }
             return !serviceResources.valid(fileBinding,account:selectedAccount)
@@ -526,7 +537,7 @@ struct ComponentBindingEditor: View {
                                                       remote: remoteDirectory) }
         if kind == "connector", RSSBinding.matches(connector), draft.value.flag("enabled"),
            RSSBinding.source(draft.value) == nil { return true }
-        if storage != nil && !fileChoices.roles.isEmpty { return invalidAccountSelection }
+        if (storage != nil || serviceResources?.uploadSource == true) && !fileChoices.roles.isEmpty { return invalidAccountSelection }
         return draft.value.flag("enabled") && (missing || invalidAccountSelection)
     }
     private var requiresConnector: Bool { entry.strings("requires").contains { $0.hasPrefix("connector:") } }
@@ -816,6 +827,10 @@ struct ComponentBindingEditor: View {
                 }.desktopSelectionControl()
             }
             if offersFilePicker {
+                if storageRoles == ["source"], serviceResources?.uploadSource == true {
+                    Text(L10n.text("Allow reading for a selected file. For a folder, also allow listing. Review each upload separately."))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
                 ComponentFilePicker(workspace:workspace, binding:fileBinding, metricOnly:metricOnly,
                                     current: storage == .googledrive && checkedDriveItem == nil ? .object([:]) :
                                         draft.value["fileSelections"] ?? .object([:]),
@@ -845,7 +860,15 @@ struct ComponentBindingEditor: View {
                 } else if !serviceResources.resourceOperations.isEmpty &&
                     (selectedAccount != nil || !serviceResources.resourceOperations.isDisjoint(with:serviceResources.permitted(nil))) {
                     ServiceResourceEditor(service:serviceResources,
-                        hint:item.componentCopy.message("connector." + entry.fieldID + ".resourceHint"),value:$draft.value)
+                        hint:item.componentCopy.message("connector." + entry.fieldID + ".resourceHint"),
+                        value:Binding(get:{ draft.value }, set:{ next in
+                            if serviceResources.uploadSource, next["resources"] != draft.value["resources"] {
+                                ServiceUploadSelection.clearFiles(draft.value,files:&fileChoices)
+                                draft.value = next.updating("operations",.array(draft.value.items("operations").filter {
+                                    !ServiceUploadSelection.transfer.contains($0.stringValue ?? "")
+                                }))
+                            } else { draft.value = next }
+                        }))
                 }
             } else if (!gitHub || (selectedAccount != nil && !gitHubApp)) && standard == nil && !notion && storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" && (appleProfile == nil || $0.fieldID != "apple") }) {
                 TextField("", text: Binding(
