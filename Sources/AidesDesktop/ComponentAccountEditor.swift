@@ -344,6 +344,7 @@ struct ComponentAccountEditor: View {
         return ComponentSignInIdentity.choices(profile)
     }
     private var busy: Bool { client.busy || signIn != nil || saving }
+    private var stale: Bool { finish != nil && client.revision != revision }
     private var workspaceID: ComponentJSON? {
         guard client.revision == revision, client.installations.contains(item),
               let channel = workspace.componentAccountChannel, let id = client.catalog?["workspaceID"],
@@ -423,7 +424,7 @@ struct ComponentAccountEditor: View {
                     genericAccount
                 }
                 if let error { Text(error).desktopUIFont(.callout).foregroundStyle(DesktopWarning()) }
-            }.formStyle(.grouped).disabled(busy)
+            }.formStyle(.grouped).disabled(busy || stale)
             if signIn != nil {
                 ProgressView(verifying ? L10n.text("Verifying sign-in on the workspace host…") :
                     L10n.text("Waiting for browser sign-in…")).controlSize(.small).desktopUIFont(.callout)
@@ -492,8 +493,12 @@ struct ComponentAccountEditor: View {
         .task(id:reload) { await loadOptions() }
         .onChange(of: ChatSession(workspace)) { close() }
         .onChange(of: workspace.componentAccountChannel) { close() }
-        .onChange(of: client.revision) {
-            if !busy && client.revision != revision { close() }
+        .onChange(of: !busy && stale) {
+            guard !busy, stale, !closed else { return }
+            secret = ""
+            guard CenterAreaStatus.current(item, in: client)?.canJoinArea == true,
+                  replacing == nil, reauthorizeConnection == nil else { close(); return }
+            error = L10n.text("Access changed or the host is unavailable. Close and review again.")
         }
         .onChange(of:verifiesIdentity) { _,verified in
             if verified { draft.subject = ""; secret = "" }

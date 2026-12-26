@@ -42,6 +42,7 @@ struct GitHubAccountEditor: View {
                                 workspace:workspaceID)
     }
     private var busy: Bool { saving || client.busy || signIn != nil }
+    private var stale: Bool { finish != nil && client.revision != revision }
     private var dirty: Bool {
         let initial: Set<String> = service?.profile.strings("scopes").contains("pulls.read") == false ? [] : ["pulls.read"]
         return name != (label ?? "") || !token.isEmpty || identity != .undecided || useToken || scopes != initial
@@ -71,7 +72,7 @@ struct GitHubAccountEditor: View {
                     if let access {
                         options(access)
                     } else if error == nil { ProgressView(L10n.text("Checking account options…")) }
-                }.formStyle(.grouped).disabled(busy)
+                }.formStyle(.grouped).disabled(busy || stale)
             }
             actions
         }
@@ -93,6 +94,13 @@ struct GitHubAccountEditor: View {
         .onChange(of: ChatSession(workspace)) { close() }
         .onChange(of:workspace.componentAccountChannel) { close() }
         .onChange(of:client.epoch) { if challenge != nil { close() } }
+        .onChange(of: !busy && stale) {
+            guard !busy, stale, !closed else { return }
+            token = ""
+            guard CenterAreaStatus.current(item, in: client)?.canJoinArea == true,
+                  recovery == nil else { close(); return }
+            error = L10n.text("Access changed or the host is unavailable. Close and review again.")
+        }
         .onChange(of:challenge?.current()) { _,current in
             if current == false { close() }
         }

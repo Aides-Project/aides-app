@@ -41,6 +41,7 @@ struct AccountRetirementRequest: Identifiable {
 struct AccountReviewSheet: View {
     let request: AccountRetirementRequest
     let client: ComponentClient
+    var devices: String? = nil
     let completion: (AccountActionReceipt) -> Void
     @Environment(\.dismiss) private var dismiss
     @ViewState private var selection = Set<UUID>()
@@ -68,13 +69,16 @@ struct AccountReviewSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(verbatim: request.account.managementLabel).desktopUIFont(.body)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let devices {
+                        Text(verbatim: devices).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    }
                     if case .installation = request.target, review == nil, !failed {
                         Text(L10n.text("Select connections to disconnect. Other installations and accounts stay connected."))
                         ForEach(request.choices) { row in
                             Toggle(isOn: Binding(get: { selection.contains(row.id) }, set: { enabled in
                                 if enabled { selection.insert(row.id) } else { selection.remove(row.id) }
                             })) {
-                                Text(verbatim: row.reviewLabel).fixedSize(horizontal: false, vertical: true)
+                                Text(verbatim: row.reviewLabel + " · " + row.accessLabel).fixedSize(horizontal: false, vertical: true)
                             }
                             .toggleStyle(.checkbox)
                             .accessibilityIdentifier("account-disconnect-select-" + row.id.uuidString)
@@ -84,7 +88,7 @@ struct AccountReviewSheet: View {
                     if let review {
                         let selected = request.choices.filter { review.scope.connections?.contains($0.id) ?? true }
                         ForEach(selected) { row in
-                            Text(verbatim: row.reviewLabel)
+                            Text(verbatim: row.reviewLabel + " · " + row.accessLabel)
                         }
                         Divider()
                         AccountImpactSummary(impact: review.impact, remove: request.remove)

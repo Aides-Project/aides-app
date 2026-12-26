@@ -79,7 +79,9 @@ struct AccountsPane: View {
         }
         .componentArtwork(client: client)
         .buttonStyle(.desktopFlat)
-        .preference(key: SettingsBusyKey.self, value: client.busy || editingMetadata || retirement != nil || pause != nil)
+        .background {
+            Color.clear.preference(key: SettingsBusyKey.self, value: client.busy || editingMetadata || retirement != nil || pause != nil)
+        }
         .onChange(of: location) {
             accountEditor = nil
             returnedConnection = nil
@@ -126,6 +128,22 @@ struct AccountsPane: View {
                 else { reload() }
             })
             .id(session.id)
+            // The directory reader is unmounted while a credential editor
+            // owns this client. Observe changes without rebasing an approval.
+            .componentRefresh(workspace, client: client, blocked: workspace.isPreview) {
+                guard accountEditor?.id == session.id, !client.busy else { return }
+                do {
+                    let state = try await client.request("revision")
+                    guard !Task.isCancelled, accountEditor?.id == session.id, !client.busy else { return }
+                    if state["revision"]?.intValue != client.revision {
+                        await client.refresh(force: true)
+                    }
+                } catch {
+                    if !Task.isCancelled && !client.busy && accountEditor?.id == session.id {
+                        client.invalidate()
+                    }
+                }
+            }
     }
 
     private var directory: some View {
@@ -172,7 +190,7 @@ struct AccountsPane: View {
             if !client.busy, pendingRead || snapshot?.directory.revision != client.revision { reload() }
         }
         .sheet(item: $retirement, onDismiss: reload) { request in
-            AccountReviewSheet(request: request, client: client) { result in
+            AccountReviewSheet(request: request, client: client, devices: workspace.accountDevices) { result in
                 latest = result
                 if result.local == .removed {
                     if case .all = request.target { returnToList = true }
@@ -278,6 +296,8 @@ struct AccountsPane: View {
             : L10n.text("Only valid connections and previously enabled choices can resume. Pending writes and approvals will not replay.")
         pause = ComponentConfirmation(title: title, summary: name + "\n" + summary,
                                       button: paused ? L10n.text("Pause") : L10n.text("Resume"), destructive: paused) {
+            guard scope.workspace == workspace.currentWorkspaceID,
+                  workspace.componentAccountChannel != nil else { throw CancellationError() }
             try await client.setPaused(paused, for: scope)
         }
     }
