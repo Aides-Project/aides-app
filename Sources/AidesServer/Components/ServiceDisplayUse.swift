@@ -79,6 +79,7 @@ extension ServerState {
     mutating func pruneServicePreviews() {
         pruneKnowledgeFavorites()
         pruneMetImages()
+        pruneBloggerTiles()
         for (id, offer) in context.contactOffers where (try? offer.check(in: self)) == nil {
             context.contactOffers[id] = nil
         }
