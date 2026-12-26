@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -51,6 +51,14 @@ test('only stalled test images retry, with a new output path and a strict limit'
 
 const canvas = '#!/bin/bash\necho OK\n'
 
+function desktopResources(resources) {
+  const source=resolve(scripts,'../../Sources/AidesDesktop/Resources')
+  mkdirSync(resources,{recursive:true})
+  for (const entry of readdirSync(source,{recursive:true,withFileTypes:true})) {
+    if (entry.isFile()) cpSync(join(entry.parentPath,entry.name),join(resources,entry.name))
+  }
+}
+
 function image(t) {
   const scratch = fixture(t)
   const {dir,write,stub} = scratch
@@ -75,8 +83,7 @@ function image(t) {
     'Frameworks/Sparkle.framework/stub','Resources/mlx.metallib','Resources/swift-transformers_Hub.bundle/stub']) {
     write(contents+'/'+file)
   }
-  cpSync(resolve(scripts,'../../Sources/AidesDesktop/Resources'),
-    join(dir,contents,'Resources/Aides_AidesDesktop.bundle/Contents/Resources'),{recursive:true})
+  desktopResources(join(dir,contents,'Resources/Aides_AidesDesktop.bundle/Contents/Resources'))
   return {...scratch,contents}
 }
 
@@ -87,7 +94,7 @@ test('both desktop bundle layouts require every translation in the active resour
   for (const nested of [false,true]) {
     const bundle = join(dir,nested ? 'mac.bundle' : 'flat.bundle')
     const resources = nested ? join(bundle,'Contents/Resources') : bundle
-    cpSync(source,resources,{recursive:true})
+    desktopResources(resources)
     if (nested) cpSync(join(source,name),join(bundle,name))
     const verify = () => run('verify-desktop-resources.sh',[bundle])
     assert.equal(verify().status,0)
@@ -100,7 +107,8 @@ test('both desktop bundle layouts require every translation in the active resour
 
 test('release verification stops before recording any mismatched mounted inputs',mac,t=>{
   const {dir,write,stub,run,contents} = image(t)
-  for (const tool of ['xcrun','spctl','python3']) stub(tool)
+  for (const tool of ['xcrun','spctl']) stub(tool)
+  stub('python3','if [[ "$2" != */privacy.py ]]; then exec /usr/bin/python3 "$@"; fi')
   stub('node','echo recorded')
   const resources = contents+'/Resources/'
   for (const file of ['Aides.txt','AidesOffice/OpenXML-LICENSE.txt','AidesOffice/LICENSE.TXT',
@@ -212,6 +220,10 @@ test('CI restore requests a rebuild instead of reusing mismatched or stale produ
   rmSync(join(dir,helper))
   reject()
   write(helper,canvas,0o755)
+  const extra=join(dir,contents,'Resources/Aides_AidesDesktop.bundle/Contents/Resources/Unexpected.js')
+  writeFileSync(extra,'unexpected')
+  reject()
+  rmSync(extra)
   const valid = restore()
   assert.equal(valid.status,0,valid.stderr)
   assert.equal(existsSync(join(destination,'AidesServer')),true)
@@ -274,4 +286,31 @@ test('optional VM packaging refuses symlinked assets before copying them',mac,t=
   const valid = install()
   assert.equal(valid.status,0,valid.stderr)
   assert.match(valid.stdout,/checked/)
+})
+
+test('renderer code and licenses must match this checkout with no shadow or external scripts',mac,t=>{
+  const {dir,write}=fixture(t)
+  const script='scripts/macos/verify-desktop-resources.sh'
+  write(script,readFileSync(join(scripts,'verify-desktop-resources.sh')))
+  const bundle=join(dir,'test.bundle')
+  const verify=()=>spawnSync('/bin/bash',[join(dir,script),bundle],{encoding:'utf8'})
+  for (const name of ['Draw.js','Canvas.wasm','Three-License.txt']) {
+    write('Sources/AidesDesktop/Resources/Canvas/'+name)
+    write('test.bundle/Contents/Resources/'+name)
+  }
+  const valid=verify()
+  assert.equal(valid.status,0,valid.stderr)
+  for (const name of ['Draw.js','Canvas.wasm','Three-License.txt']) {
+    const path=join(bundle,'Contents/Resources',name)
+    writeFileSync(path,'changed')
+    assert.equal(verify().status,1)
+    rmSync(path)
+    assert.equal(verify().status,1)
+    symlinkSync(join(dir,'Sources/AidesDesktop/Resources/Canvas',name),path)
+    assert.equal(verify().status,1)
+    rmSync(path)
+    writeFileSync(path,'fixture')
+  }
+  write('test.bundle/Draw.js')
+  assert.equal(verify().status,1)
 })

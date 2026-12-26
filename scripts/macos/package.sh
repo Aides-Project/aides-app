@@ -100,6 +100,7 @@ bash "$script_dir/prepare-mlx-metal.sh" "$swiftpm_dir/checkouts/mlx-swift" "$con
 ln -s ../Resources/swift-transformers_Hub.bundle "$contents/Helpers/swift-transformers_Hub.bundle"
 ln -s ../Resources/mlx.metallib "$contents/Helpers/mlx.metallib"
 ditto "$bin_dir/Aides_AidesDesktop.bundle" "$contents/Resources/Aides_AidesDesktop.bundle"
+bash "$script_dir/verify-desktop-resources.sh" "$contents/Resources/Aides_AidesDesktop.bundle"
 install -m 644 "$script_dir/Resources/AppIcon.icns" "$contents/Resources/AppIcon.icns"
 install -m 755 "$script_dir/aides-service" "$contents/Resources/aides-service"
 for executable in "$contents/MacOS/AidesDesktop" "$contents/Helpers/AidesServer"; do

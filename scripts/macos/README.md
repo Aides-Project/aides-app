@@ -25,6 +25,35 @@ and `qwen2.5-vl-3b-instruct-4bit` snapshots. The script copies those snapshots
 into its own workspace and tests text, vision, streaming, cancellation, and
 workspace upgrade with external networking denied.
 
+## Canvas packaging checks
+
+The workspace host uses `Contents/Helpers/AidesCanvasRunner`, a separate
+SwiftPM product that links only the vendored QuickJS target. The component
+runner has a different protocol and cannot substitute for it. The QuickJS
+[source notice](../../Vendor/quickjs/README.md) identifies the pinned archive.
+The app includes its license in `Contents/Resources/Licenses/quickjs`.
+
+Signing the runner before the app binds its SHA-256 and CDHash to the
+outer Info.plist. The app's signing identity applies to the runner without
+any desktop entitlements. Packaging, CI restoration and mounted-image checks
+require the signed runner to pass its own isolation check with an empty
+environment. Run these checks from a macOS environment that permits a child
+to establish its own sandbox. A failed CI restoration forces a source build.
+
+```sh
+codesign --verify --deep --strict "$APP"
+bash scripts/macos/canvas-runner.sh verify "$APP/Contents"
+bash scripts/macos/verify-desktop-resources.sh "$APP/Contents/Resources/Aides_AidesDesktop.bundle"
+```
+
+Use the source revision corresponding to the build. SwiftPM flattens
+`Sources/AidesDesktop/Resources` into the resource bundle. Keep trusted
+renderer scripts and their license notices there under unique filenames.
+The verifier compares these assets with the checkout, rejecting linked,
+changed or additional executable assets. The isolated context preview
+(`AIDES_CONTEXT_PREVIEW=1`) includes the signed host helper. The default
+cloud-only preview includes the resource bundle and runs no local server.
+
 ## Updating an installation
 
 Use **Aides → Check for Updates…** or the same button in **About Aides**.

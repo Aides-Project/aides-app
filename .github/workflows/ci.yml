@@ -95,7 +95,7 @@ jobs:
         run: bash scripts/check-oauth-registrations.sh
       - name: Verify packaging scripts
         run: |
-          for script in scripts/macos/{aides-service,package.sh,preview.sh,canvas-runner.sh,prepare-mlx-metal.sh,verify-mlx-dmg.sh,appcast.sh,release.sh,restore-ci-products.sh,restore-release.sh,verify-release.sh}; do
+          for script in scripts/macos/{aides-service,package.sh,preview.sh,canvas-runner.sh,verify-desktop-resources.sh,prepare-mlx-metal.sh,verify-mlx-dmg.sh,appcast.sh,release.sh,restore-ci-products.sh,restore-release.sh,verify-release.sh}; do
             bash -n "$script"
           done
           plutil -lint scripts/macos/Info.plist
