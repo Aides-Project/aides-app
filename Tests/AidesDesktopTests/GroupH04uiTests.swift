@@ -27,7 +27,8 @@ struct GroupH04uiTests {
         var next: JSON = .null
         var log: [ComponentClient.Payload] = []
         init(_ name: String) { platform = name }
-        var now: Int { BotChannelData.now }
+        let now = BotChannelData.now
+        var template = "status.zh"
         var peer: JSON {
             .object(["sender":.string("21"), "chat":.string(platform == "discord" ? "78" : "21"),
                      "guild":.string(platform == "discord" ? "79" : "")])
@@ -37,6 +38,7 @@ struct GroupH04uiTests {
         }
         var link: JSON {
             peer.updating("id", linkID).updating("consent", .bool(notify)).updating("muted", .bool(muted))
+                .updating("since", .number(Double(now - 600)))
         }
         var message: JSON {
             peer.updating("id", messageID).updating("binding", linkID).updating("text", .string("/approve $state.body"))
@@ -50,7 +52,7 @@ struct GroupH04uiTests {
         var subscription: JSON {
             peer.updating("guild", platform == "discord" ? peer["guild"] : nil).updating("binding",linkID)
                 .updating("bot",.string("80")).updating("subscription",subID).updating("event",.string("project.completed"))
-                .updating("fields",.string("status")).updating("template",.string("status.zh"))
+                .updating("fields",.string("status")).updating("template",.string(template))
                 .updating("expiresAt",.number(Double(now + 3600)))
         }
         var outbox: JSON {
