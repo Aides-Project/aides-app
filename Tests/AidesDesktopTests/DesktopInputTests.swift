@@ -157,4 +157,67 @@ struct DesktopInputTests {
         #expect(center.currentEditor() == nil)
         #expect(!window.isVisible)
     }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
+    func clearingAfterALiveLanguageChangeUsesTheNewRenderedPrompt() async throws {
+        _ = NSApplication.shared
+        func content(_ query: String, chinese: Bool) -> some View {
+            CenterSearchEditor(text: query, label: chinese ? "搜索组件" : "Search components",
+                               placeholder: chinese ? "搜索" : "Search components",
+                               request: 0, change: { _ in }, submit: {}, escape: {})
+                .frame(maxWidth: .infinity).desktopInput(.search)
+                .environment(\.desktopAccent, DesktopAccent(theme: chinese ? .blueprint : .sunlitIsle))
+                .environment(\.desktopTypography, DesktopTypography(ui: chinese ? 20 : 13))
+                .environment(\.colorScheme, chinese ? .dark : .light)
+                .frame(width: 226, height: 44)
+        }
+        let host = NSHostingView(rootView: content("", chinese: false))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        func settle() async throws {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(80))
+            host.layoutSubtreeIfNeeded()
+        }
+        // The field's placeholder property can be correct while the editor
+        // still draws the old one. Compare actual pixels away from the caret.
+        func prompt() throws -> [NSColor] {
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let scale = bitmap.pixelsWide / 226
+            var pixels = [NSColor]()
+            for y in stride(from: 12 * scale, to: 32 * scale, by: scale) {
+                for x in stride(from: 14 * scale, to: 140 * scale, by: scale) {
+                    pixels.append(try #require(bitmap.colorAt(x: x, y: y)))
+                }
+            }
+            return pixels
+        }
+        try await settle()
+        let field = try #require(editor(in: host) as? NSTextField)
+        try #require(window.makeFirstResponder(field))
+        let text = try #require(field.currentEditor() as? NSTextView)
+        text.insertText("Notes", replacementRange: text.selectedRange())
+        let selection = NSRange(location: 1, length: 2)
+        text.setSelectedRange(selection)
+        host.rootView = content("Notes", chinese: true)
+        try await settle()
+        #expect(text.selectedRange() == selection && text.font?.pointSize == 18)
+        #expect(text.textColor == NSColor(DesktopTheme.blueprint.palette(dark: true).text.color))
+        host.rootView = content("", chinese: true)
+        try await settle()
+        try #require(field.currentEditor() === text && text.string.isEmpty)
+        #expect(field.placeholderAttributedString?.string == "搜索")
+        let live = try prompt()
+        try #require(window.makeFirstResponder(nil))
+        try await settle()
+        try #require(window.makeFirstResponder(field))
+        try await settle()
+        let fresh = try prompt()
+        #expect(Set(fresh).count > 1)
+        #expect(live.elementsEqual(fresh))
+    }
 }

@@ -74,11 +74,21 @@ struct CenterSearchEditor: NSViewRepresentable {
         coordinator.parent = self
         field.isEnabled = context.environment.isEnabled
         let palette = context.environment.desktopPalette
-        field.font = .systemFont(ofSize: context.environment.desktopTypography.pointSize(for: .sidebar))
+        let font = NSFont.systemFont(ofSize: context.environment.desktopTypography.pointSize(for: .sidebar))
+        field.font = font
         field.textColor = NSColor((field.isEnabled ? palette.text : palette.secondary).color)
-        field.placeholderAttributedString = NSAttributedString(
-            string: placeholder, attributes: [.foregroundColor: NSColor(palette.secondary.color)]
+        let prompt = NSAttributedString(
+            string: placeholder, attributes: [.foregroundColor: NSColor(palette.secondary.color), .font: font]
         )
+        if field.placeholderAttributedString != prompt {
+            field.placeholderAttributedString = prompt
+            // The shared AppKit editor caches the prompt at focus time, even when
+            // typing hides it. Refresh it in place so clearing a query uses the
+            // current language, theme and font without ending the editing session.
+            if let editor = field.currentEditor() {
+                _ = field.cell?.setUpFieldEditorAttributes(editor)
+            }
+        }
         field.setAccessibilityLabel(label)
         if field.stringValue != text, !coordinator.composing(field) {
             field.stringValue = text
