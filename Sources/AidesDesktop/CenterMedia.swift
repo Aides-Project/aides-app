@@ -273,13 +273,16 @@ final class CenterMedia: ImageSource {
               let next = await CenterProjection.make(content, catalog: catalog, locale: locale,
                                                       artwork: artwork, scope: token, expiry: expiry),
               token == session, valid, !Task.isCancelled else { return }
-        // Only retain already decoded predecessors with an authorized
-        // successor of the same kind and scale. Never download a retired file.
+        // Only bridge a re-encoding of the same authorized original. Replacing
+        // the v1 PNG immediately retires its pixels, including any derivatives.
         var retained = [String: [ImageReference]]()
         for (id, files) in next.files {
             let old = (projection?.files[id] ?? []) + (prior[id] ?? [])
             for file in old where !files.contains(file) &&
-                files.contains(where: { $0.kind == file.kind && $0.scale == file.scale && $0.format == file.format }) &&
+                files.contains(where: {
+                    $0.kind == file.kind && $0.scale == file.scale && $0.format == file.format &&
+                    $0.original == file.original && $0.digest != file.digest
+                }) &&
                 retained[id]?.contains(where: { $0.kind == file.kind && $0.scale == file.scale }) != true {
                 if pipeline.peek(file, from: self) != nil { retained[id, default: []].append(file) }
             }

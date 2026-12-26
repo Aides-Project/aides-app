@@ -10,6 +10,7 @@ import Testing
     let device = UUID().uuidString
     var stamp = "2026-12-25T12:00:00Z"
     var artwork: ComponentJSON?
+    var files: ComponentJSON?
     var receipt = 1
     let workspace = UUID().uuidString
     let installation = UUID().uuidString
@@ -78,9 +79,15 @@ import Testing
         case "artworkIndex":
             guard let artwork else { throw ServerError.invalidResponse }
             content = artwork
-        case "artworkAsset": content = .string("AAAA")
+        case "artworkAsset", "asset":
+            if let digest = payload["sha256"]?.stringValue, let file = files?[digest] {
+                content = file
+            } else if payload["kind"] == .string("artworkAsset") {
+                content = .string("AAAA")
+            } else {
+                content = .string(corrupt ? "AAAA" + png.dropFirst(4) : png)
+            }
         case "detail": content = detail
-        case "asset": content = .string(corrupt ? "AAAA" + png.dropFirst(4) : png)
         default: throw ServerError.invalidResponse
         }
         active += 1
@@ -316,28 +323,54 @@ import Testing
         #expect(!f.media.permits(fileToLoad) && f.media.layout == nil)
     }
 
-    @Test func replacementKeepsVerifiedPixelsOnlyWhileStillListed() async throws {
+    @Test func replacementKeepsVerifiedPixelsOnlyForTheSameOriginal() async throws {
         let f = MediaFixture()
-        await f.load()
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Fixtures/ComponentArtwork/vectors.json")
+        let vectors = try JSONDecoder().decode(ComponentJSON.self, from: Data(contentsOf: url))
+        f.files = vectors["files"]
+        let english = try #require(vectors["center"]?["en"]?.stringValue)
+        let center = try JSONDecoder().decode(ComponentJSON.self, from: Data(english.utf8))
+        let assets = try #require(center.items("entries").first?["assets"])
+        let manifest = try CenterArtworkIndex(data: Data(vectors.text("valid").utf8)).content
+        let illustration = try #require(manifest.items("entries").first { $0.text("kind") == "illustration" })
+        let catalog = f.catalog.updating("artworkVersion", .number(1))
+        let initial = f.projected.updating("assets", assets.updating("color", .array([f.file])))
+        f.index = f.index.updating("entries", .array([initial]))
+        f.artwork = manifest
+        await f.load(catalog)
         let old = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
+        let prior = try #require(f.media.references(for: f.signed, kind: "illustration", scale: 1).first)
+        #expect(prior.format == .webp)
         #expect(await f.image(old) != nil)
-        let digest = String(repeating: "d", count: 64)
-        let file = f.file.updating("sha256", .string(digest))
-            .updating("path", .string("/component-center/v1/assets/" + digest + ".png"))
-        let next = f.projected.updating("assets", .object(["color": .array([file])]))
+        #expect(await f.image(prior) != nil)
+
+        // The icon changes originals while the illustration gets a new encoding.
+        let next = f.projected.updating("assets", assets)
         f.index = f.index.updating("entries", .array([next]))
-        await f.load()
+        let upgrade = illustration.updating("sha256", .string(String(repeating: "e", count: 64)))
+        f.artwork = manifest.updating("entries", .array([upgrade]))
+        await f.load(catalog)
         let files = f.media.references(for: f.signed, kind: "color", scale: 1)
-        #expect(files.map(\.digest) == [digest, old.digest])
-        #expect(f.media.pipeline.peek(old, from: f.media) != nil)
+        let replacement = try #require(files.first)
+        #expect(files.count == 1 && replacement.original != old.original)
+        #expect(!f.media.permits(old))
+        #expect(f.media.pipeline.peek(old, from: f.media) == nil)
+        #expect(await f.image(replacement) != nil)
+        #expect(!f.media.references(for: f.signed, kind: "color", scale: 1).contains(old))
+        #expect(f.media.pipeline.peek(old, from: f.media) == nil)
+        #expect(f.media.references(for: f.signed, kind: "illustration", scale: 1).last == prior)
+        #expect(f.media.pipeline.peek(prior, from: f.media) != nil)
         let count = f.requests.count
         #expect(await f.media.fetch(old) == nil)
+        #expect(await f.image(old) == nil)
+        #expect(await f.media.fetch(prior) == nil)
         #expect(f.requests.count == count)
         f.index = f.index.updating("entries", .array([]))
-        await f.load()
+        await f.load(catalog)
         #expect(f.media.references(for: f.signed, kind: "color", scale: 1).isEmpty)
-        #expect(f.media.pipeline.peek(old, from: f.media) == nil)
-        #expect(!f.media.permits(old))
+        #expect(f.media.pipeline.peek(replacement, from: f.media) == nil)
+        #expect(!f.media.permits(prior))
     }
 
     @Test func immediateRetryWaitsForCancelledTransportWithoutBlockingOtherKeys() async throws {
