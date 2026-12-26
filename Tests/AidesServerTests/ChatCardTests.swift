@@ -150,6 +150,7 @@ struct ChatCardTests {
         #expect((rows["cards:" + task.uuidString] == nil) == temporary)
         if temporary {
             #expect(original.presentation == nil)
+            #expect(throws: (any Error).self) { try state.chatCardDestination(task: task, id: id, device: f.owner, index: 0) }
             #expect(try state.temporaryChatCardIDs(task: task, device: f.owner) == [id])
             #expect(try state.temporaryChatCardIDs(task: task, device: f.peer).isEmpty)
             #expect(throws: (any Error).self) { try state.chatCard(task: task, id: id, device: f.peer) }
@@ -158,6 +159,9 @@ struct ChatCardTests {
             #expect(expired.context.chatCards[task] == nil)
         } else {
             #expect(try state.chatCard(task: task, id: id, device: f.peer).rows == card.rows)
+            let destination = try state.chatCardDestination(task: task, id: id, device: f.owner, index: 0)
+            #expect(destination == .object(["view":.id(page)]))
+            #expect(throws: (any Error).self) { try state.chatCardDestination(task: task, id: id, device: f.owner, index: 1) }
             let reopened = try await AidesService(host: service.host)
             let restored = await reopened.store.snapshot()
             #expect(try restored.chatCard(task: task, id: id, device: f.owner).rows == card.rows)
@@ -176,6 +180,7 @@ struct ChatCardTests {
             default: changed.app.projects[0].areaID = UUID()
             }
             #expect(throws: (any Error).self) { try changed.chatCard(task: task, id: id, device: f.owner) }
+            #expect(throws: (any Error).self) { try changed.chatCardDestination(task: task, id: id, device: f.owner, index: 0) }
             let hidden = changed.projectChatCards(original, device: f.owner)
             #expect(hidden.presentation?.blocks.contains(where: { $0.kind == "component" }) != true, "\(change)")
         }
