@@ -47,7 +47,11 @@ final class MastoDrafts {
             ? client.mastoTileAccess(binding)
             : MastoLocalAccess(client,view:binding,now:.now)
         guard let slot = slot(access) else { throw MastoDraftError.denied }
-        if pending[service] != nil { try clean(service) }
+        if pending[service] != nil {
+            // Widget rendering must not trigger a deferred write or deletion.
+            guard !countOnly else { throw MastoDraftError.unavailable }
+            try clean(service)
+        }
         return MastoDraftVault(store:store,service:service,slot:slot)
     }
 

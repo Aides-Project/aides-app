@@ -160,6 +160,9 @@ struct MastoDraftsTests {
         store.reconcile(client:restored)
         #expect(store.count(client:restored,binding:widget) == nil)
         keys.locked = false
+        let before = keys.rows
+        #expect(store.count(client:restored,binding:widget) == nil)
+        #expect(keys.rows == before)
         #expect(try store.load(client:restored,binding:view) == nil)
         #expect(keys.rows.values.allSatisfy { $0.isEmpty })
     }
