@@ -61,6 +61,7 @@ final class CenterMedia: ImageSource {
     @ObservationIgnored private var binding = UUID()
     @ObservationIgnored private var copy: Copy?
     @ObservationIgnored private var forceRefresh = false
+    @ObservationIgnored var onCatalogAdvance: ((Int) -> Void)?
 
     init(pipeline: ImagePipeline = .shared, useSeed: Bool = true) {
         self.pipeline = pipeline
@@ -83,6 +84,7 @@ final class CenterMedia: ImageSource {
     }
 
     func reset() {
+        onCatalogAdvance = nil
         clearLanguage()
         session = UUID()
         binding = UUID()
@@ -527,7 +529,22 @@ final class CenterMedia: ImageSource {
         }
         guard let reply = result, !Task.isCancelled, token == session, valid,
               reply["workspaceID"] == catalog["workspaceID"],
-              reply["catalogRevision"] == catalog["catalogRevision"] else { return nil }
+              let revision = reply["catalogRevision"]?.intValue, let location else { return nil }
+        guard revision == location.revision else {
+            // A different client may have advanced the host's signed registry
+            // without changing installations. A media receipt can revoke the
+            // old scope, but never supplies authority for its replacement.
+            if revision > location.revision {
+                let notify = onCatalogAdvance
+                Self.recent.removeAll {
+                    $0.location.host == location.host && $0.location.workspace == location.workspace &&
+                        $0.location.device == location.device && $0.location.revision < revision
+                }
+                reset()
+                notify?(revision)
+            }
+            return nil
+        }
         return reply
     }
 }

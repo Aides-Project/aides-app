@@ -46,6 +46,8 @@ final class CenterModel {
     }
     private(set) var checkedAt: Date?
     private var loadID = UUID()
+    @ObservationIgnored private var recovery: Task<Void, Never>?
+    @ObservationIgnored private var minimumCatalog: (host: ComponentUpdateHost, workspace: String, revision: Int)?
     private var session = UUID()
     private var location = CenterDestination()
     private var previous: [CenterDestination] = []
@@ -225,6 +227,9 @@ final class CenterModel {
     }
 
     func reset() {
+        recovery?.cancel()
+        recovery = nil
+        minimumCatalog = nil
         session = UUID()
         loadID = UUID()
         previous.removeAll()
@@ -303,6 +308,8 @@ final class CenterModel {
     private func refresh(fresh: [ComponentJSON]?, ifChanged: Bool = false,
                          force: Bool = false, onCatalog: (() -> Void)? = nil) async {
         guard connected, let host = ComponentUpdateHost.current(workspace) else { return }
+        recovery?.cancel()
+        recovery = nil
         let token = UUID()
         loadID = token
         loading = true
@@ -327,7 +334,10 @@ final class CenterModel {
             if !supportsMedia || media.isBound(to: client, catalog: catalog, locale: language) {
                 loading = false
                 onCatalog?()
-                if supportsMedia { await media.refresh() }
+                if supportsMedia {
+                    await media.refresh()
+                    if valid() { await recovery?.value }
+                }
                 return
             }
         }
@@ -339,24 +349,10 @@ final class CenterModel {
                                                   connection: connection, epoch: epoch)
             let index = try await client.request("index")
             guard valid() else { return }
-            guard let revision = client.revision, index["revision"]?.intValue == revision,
-                  index["workspaceID"] == client.catalog?["workspaceID"],
-                  UUID(uuidString: index.text("workspaceID")) != nil,
-                  index.text("deviceID") == host.device.uuidString,
-                  index["catalogRevision"]?.intValue != nil, index["cached"]?.boolValue != nil,
-                  let entries = index["entries"]?.arrayValue,
-                  Set(entries.map(\.fieldID)).count == entries.count else { throw ServerError.invalidResponse }
             await prepared
-            guard valid(), epoch == client.epoch, language == locale else { return }
-            await media.bind(client: client, catalog: index, locale: language, scale: scale, force: force)
-            guard valid(), epoch == client.epoch, language == locale else { return }
-            // Publish authenticated content, the matching layout and local
-            // artwork together. Neither host media nor notices gate interaction.
-            catalog = index
-            loading = false
-            reconcile()
-            onCatalog?()
-            await media.refresh()
+            try await publish(index, host: host, epoch: epoch, language: language, scale: scale,
+                              force: force, onCatalog: onCatalog, current: valid)
+            if valid() { await recovery?.value }
             await updates
         } catch {
             guard valid() else { return }
@@ -364,6 +360,73 @@ final class CenterModel {
             catalog = nil
             failure = client.message ?? L10n.error(error.localizedDescription)
             reconcile()
+        }
+    }
+
+    private func publish(_ index: ComponentJSON, host: ComponentUpdateHost, epoch: UUID, language: String,
+                         scale: Int, force: Bool, onCatalog: (() -> Void)?, current: @MainActor () -> Bool) async throws {
+        guard current(), epoch == client.epoch, language == locale else { return }
+        let workspaceID = index.text("workspaceID")
+        guard let revision = client.revision, index["revision"]?.intValue == revision,
+              index["workspaceID"] == client.catalog?["workspaceID"], UUID(uuidString: workspaceID) != nil,
+              index.text("deviceID") == host.device.uuidString, let number = index["catalogRevision"]?.intValue,
+              index["cached"]?.boolValue != nil, let entries = index["entries"]?.arrayValue,
+              Set(entries.map(\.fieldID)).count == entries.count else { throw ServerError.invalidResponse }
+        func checkFloor() throws {
+            if let floor = minimumCatalog, floor.host == host, floor.workspace == workspaceID,
+               number < floor.revision { throw ServerError.invalidResponse }
+        }
+        try checkFloor()
+        await media.bind(client: client, catalog: index, locale: language, scale: scale, force: force)
+        guard current(), epoch == client.epoch, language == locale else { return }
+        try checkFloor()
+        media.onCatalogAdvance = { [weak self] next in
+            self?.retireCatalog(host: host, workspaceID: workspaceID, epoch: epoch, revision: next)
+        }
+        // Publish authenticated content, the matching layout and local
+        // artwork together. Neither host media nor notices gate interaction.
+        catalog = index
+        loading = false
+        reconcile()
+        onCatalog?()
+        await media.refresh()
+    }
+
+    private func retireCatalog(host: ComponentUpdateHost, workspaceID: String, epoch: UUID, revision: Int) {
+        guard host == ComponentUpdateHost.current(workspace), epoch == client.epoch,
+              workspaceID == client.catalog?.text("workspaceID") else { return }
+        minimumCatalog = (host, workspaceID, revision)
+        catalog = nil
+        reconcile()
+        // A pending signed read already has to clear the new floor. Never
+        // follow a second advancing receipt recursively during recovery.
+        guard !loading else { return }
+        guard recovery == nil else {
+            failure = L10n.error(ServerError.invalidResponse.localizedDescription)
+            return
+        }
+        let token = loadID, language = locale
+        loading = true
+        recovery = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if token == loadID {
+                    loading = false
+                    recovery = nil
+                }
+            }
+            @MainActor func current() -> Bool {
+                !Task.isCancelled && token == loadID && epoch == client.epoch && connected &&
+                    host == ComponentUpdateHost.current(workspace) && language == locale
+            }
+            guard current() else { return }
+            do {
+                let index = try await client.request("index")
+                try await publish(index, host: host, epoch: epoch, language: language,
+                                  scale: artworkScale, force: true, onCatalog: nil, current: current)
+            } catch {
+                if current() { failure = client.message ?? L10n.error(error.localizedDescription) }
+            }
         }
     }
 }

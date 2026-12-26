@@ -4,7 +4,7 @@ import ImageIO
 import Testing
 @testable import AidesDesktop
 
-@MainActor private final class MediaFixture {
+@MainActor final class MediaFixture {
     typealias Payload = ComponentClient.Payload
     let media = CenterMedia(pipeline: ImagePipeline(store: ImageStore(directory: nil)), useSeed: false)
     let device = UUID().uuidString
@@ -401,7 +401,7 @@ import Testing
         let f = MediaFixture()
         await f.load()
         let file = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
-        f.receipt = 2
+        f.receipt = 0
         #expect(await f.image(file) == nil)
         f.receipt = 1
         #expect(await f.image(file) == nil)
@@ -439,7 +439,7 @@ import Testing
         #expect(!f.media.permits(old))
         #expect(f.media.layout?.strings("daily") == ["calendar"])
         #expect(f.requests.count == 1)
-        f.receipt = 2
+        f.receipt = 0
         await f.media.bind(client: f.client, catalog: f.catalog, locale: "en", force: true)
         await f.media.refresh()
         #expect(f.media.failed && f.media.checkedAt == f.stamp && f.media.index != nil)
