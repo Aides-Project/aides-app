@@ -34,7 +34,12 @@ package struct ComponentServiceSource: Equatable, Sendable {
         .init("tmdb", "movies", "api.themoviedb.org"),
         .init("toggl", "time-tracker", "api.track.toggl.com"),
         .init("googlebooks", "books", "books.googleapis.com"),
-        .init("youtubepublic", "youtube", "youtube.googleapis.com")
+        .init("youtubepublic", "youtube", "youtube.googleapis.com"),
+        .init("nextcloud", "webdav", method: "appPassword"),
+        .init("caldav", "calendar", method: "appPassword"),
+        .init("carddav", "contacts", method: "appPassword"),
+        .init("discord", "bot-channels", "discord.com"),
+        .init("telegram", "bot-channels", "api.telegram.org")
     ]
 
     package static func source(_ id: String) -> Self? {
@@ -54,9 +59,21 @@ package struct ComponentServiceSource: Equatable, Sendable {
         return isWordPressCom(host) || sources.contains { $0.origin == "https://" + host }
     }
 
+    package var requiresNextcloudLogin: Bool { ["nextcloud","caldav","carddav"].contains(id) }
+    package var isBot: Bool { id == "telegram" || id == "discord" }
+
     /// No account grouping based on this string. Most manual services do
     /// not expose stable identity evidence, so use a connection-local UUID.
     package func validSubject(_ subject: String) -> Bool {
+        if requiresNextcloudLogin {
+            // The verified OCS UID is an opaque path segment. Login name
+            // and application password stay together in the host vault.
+            return (1...255).contains(subject.utf8.count) && subject != "." && subject != ".." &&
+                subject.rangeOfCharacter(from:.controlCharacters) == nil &&
+                subject.trimmingCharacters(in:.whitespacesAndNewlines) == subject &&
+                !subject.contains("/") && !subject.contains("\\")
+        }
+        if isBot { return subject.wholeMatch(of:/[1-9][0-9]{0,19}/) != nil && UInt64(subject) != nil }
         switch id {
         case "zotero", "toggl":
             return subject.wholeMatch(of: /[1-9][0-9]{0,18}/) != nil && Int(subject) != nil
@@ -71,9 +88,14 @@ package struct ComponentServiceSource: Equatable, Sendable {
     }
 
     func permitsSecret(_ value: String, subject: String) -> Bool {
-        guard validSubject(subject), !value.isEmpty, value != subject else { return false }
+        // Login Flow v2 credentials are never supplied by a manual form.
+        guard !requiresNextcloudLogin, validSubject(subject), !value.isEmpty, value != subject else { return false }
         switch method {
         case "token":
+            if id == "telegram" {
+                guard value.hasPrefix(subject + ":"), value.utf8.count <= 1024,
+                      value.dropFirst(subject.count + 1).wholeMatch(of:/[A-Za-z0-9_-]+/) != nil else { return false }
+            }
             return value.utf8.count <= 8192 && value.utf8.allSatisfy { (33...126).contains($0) } &&
                 (id != "toggl" || !value.contains(":"))
         case "appPassword":
