@@ -333,7 +333,7 @@ private extension PickerAppearanceInteractionTests {
     }
 
     func regular(_ view: NSView, text: String, size: Int = 13, detail: String? = nil,
-                 sourceLocation: SourceLocation = #_sourceLocation) throws {
+                 sourceLocation: Testing.SourceLocation = #_sourceLocation) throws {
         let sample = FontSample(frame: CGRect(x: 0, y: 0, width: 600, height: 100))
         sample.lines = [(text, CGFloat(size))]
         if let detail { sample.lines.append((detail, DesktopTypography(ui: size).pointSize(for: .callout))) }
