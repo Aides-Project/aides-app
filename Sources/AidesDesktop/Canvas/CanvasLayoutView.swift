@@ -43,9 +43,10 @@ struct CanvasLayoutView: View {
     }
 
     static func outputs(work: CanvasWork, state: ComponentJSON) -> [String] {
-        let ids = Set(work.controls.map(\.id))
+        // Buttons emit events but display no state. A script can use the same key for its result.
+        let displayedIDs = Set(work.controls.lazy.filter { $0.kind != .button }.map(\.id))
         let keys = (state.objectValue ?? [:]).compactMap { key, value -> String? in
-            guard !ids.contains(key) else { return nil }
+            guard !displayedIDs.contains(key) else { return nil }
             switch value {
             case .number, .string, .bool, .null: return key
             default: return nil

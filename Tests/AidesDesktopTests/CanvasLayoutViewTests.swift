@@ -37,6 +37,19 @@ struct CanvasLayoutViewTests {
         #expect(CanvasLayoutView.outputs(work: work, state: work.initialState) == ["answer"])
     }
 
+    @MainActor @Test func buttonDoesNotHideAnOutputWithTheSameID() throws {
+        let work = CanvasWork(title: "Estimate", purpose: "Example", summary: "Estimate a cost", interaction: "Calculate",
+                              controls: [.init(id: "cost", kind: .button, label: "Calculate"),
+                                         .init(id: "quantity", kind: .number, label: "Quantity", min: 1, max: 10)],
+                              initialState: .object(["ready": .bool(true), "quantity": .number(2)]),
+                              script: "if(event) state.cost = 6 * state.quantity; return {state};")
+        try work.validate()
+        let result = ComponentJSON.object(["ready": .bool(true), "quantity": .number(2), "cost": .number(12)])
+        try work.validateState(result)
+        #expect(CanvasLayoutView.outputs(work: work, state: work.initialState) == ["ready"])
+        #expect(CanvasLayoutView.outputs(work: work, state: result) == ["cost", "ready"])
+    }
+
     @MainActor @Test func nativeSnapshotRespondsToTabChangeWithoutSendingAnyEvent() throws {
         let work = CanvasWork(title: "Example", purpose: "Preview", summary: "Tabs", interaction: "Switch tabs",
                               controls: [.init(id: "tab", kind: .tabs, label: "Tab", options: ["One", "Two"])],
