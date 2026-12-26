@@ -50,6 +50,10 @@ import Testing
     }
 
     @Test func projectsNestedRecordsBeforeCapturingAnExcerpt() throws {
+        #expect(AgentProjection.displayable("Review 病历"))
+        #expect(!AgentProjection.displayable("/private/example"))
+        #expect(!AgentProjection.displayable("token=fixture"))
+        #expect(try AgentProjection.publicResult(.string("Review 病历")) == .string("[withheld]"))
         let visible = CJ.object(["name": .string("Anna")])
         let restricted = CJ.object(["private": .bool(true), "value": .string("local")])
         let values = CJ.array([.object(["token": .string("synthetic"), "name": .string("Anna")]), restricted])

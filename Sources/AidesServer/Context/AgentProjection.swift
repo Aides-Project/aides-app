@@ -12,6 +12,13 @@ enum AgentProjection {
         try project(value, local: false, depth: depth)
     }
 
+    /// A host-visible title may be sensitive. Cloud eligibility is a separate
+    /// decision and must still be checked against the full, untrimmed source.
+    static func displayable(_ text: String) -> Bool {
+        !text.contains("/Users/") && !text.contains("/private/") &&
+            !text.lowercased().contains("bearer ") && CloudBoundary.classify(text) != .credential
+    }
+
     static func allowsCloud(_ row: CJ) -> Bool {
         row["private"] != .bool(true) && row["localOnly"] != .bool(true) &&
             row["eligible"] != .bool(false) && row["outbound"] != .bool(false)
