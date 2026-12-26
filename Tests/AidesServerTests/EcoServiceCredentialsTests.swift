@@ -38,6 +38,23 @@ struct EcoServiceCredentialsTests {
         }
     }
 
+    @Test func historyCanOnlyReadSensorStateOrHistory() throws {
+        let user = try account("homehistory")
+        let target = try ServiceEndpoint.selfHosted(user)
+        func check(_ path: [String], _ method: String) throws {
+            var url = try target.url(segments: path)
+            var fields = [String: String]()
+            try ServiceCredentials.apply("fixture", account: user, endpoint: target,
+                                         url: &url, headers: &fields, method: method)
+            #expect(fields["Authorization"] == "Bearer fixture")
+        }
+        try check(["api", "states", "sensor.study_1"], "GET")
+        try check(["api", "history", "period", "2026-01-01"], "GET")
+        #expect(throws: ComponentAdapterError.denied) { try check(["api", "states", "sensor.study_1"], "POST") }
+        #expect(throws: ComponentAdapterError.denied) { try check(["api", "states", "light.study"], "GET") }
+        #expect(throws: ComponentAdapterError.denied) { try check(["api", "states", "sensor.x", "extra"], "GET") }
+    }
+
     @Test func cannotRedirectSecretOrCrossTenant() throws {
         let user = try account("paperless")
         for root in ["https://fixture.test:8443/site2", "https://fixture.test/site", "https://other.test:8443/site"] {

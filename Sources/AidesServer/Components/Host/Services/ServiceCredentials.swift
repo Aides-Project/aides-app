@@ -24,7 +24,7 @@ enum ServiceCredentials {
     /// The caller supplies a verified account and a request built by a native
     /// route. Scope is checked separately when the host reads the secret.
     static func apply(_ secret: String, account: HostAccount, endpoint: ServiceEndpoint,
-                      url: inout URL, headers: inout [String: String]) throws {
+                      url: inout URL, headers: inout [String: String], method: String = "GET") throws {
         let denied = ComponentAdapterError.denied
         _ = try endpoint.validate(url.absoluteString)
         guard !secret.isEmpty, !account.expired, endpoint.scheme == "https",
@@ -64,7 +64,10 @@ enum ServiceCredentials {
         case "paperless": roots = ["/api/"]
         case "immich": roots = ["/api/"]
         case "wordpress": roots = ["/wp-json/wp/v2/"]
-        case "homehistory": roots = ["/api/history/period/"]
+        case "homehistory":
+            guard method == "GET" else { throw denied }
+            let sensor = path.wholeMatch(of: /\/api\/states\/sensor\.[a-z0-9_]+/) != nil
+            roots = sensor ? [path] : ["/api/history/period/"]
         case "readwise": roots = ["/api/v2/"]
         case "reader": roots = ["/api/v3/", "/api/v2/auth/"]
         case "zotero": roots = ["/users/", "/groups/", "/keys/current"]

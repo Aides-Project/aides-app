@@ -96,7 +96,7 @@ struct ServiceSession: Sendable {
         var fields = plan.headers
         let secret = try await request.accountSecret(account, requiring: route.scopes)
         var destination = url
-        try ServiceCredentials.apply(secret, account: account, endpoint: endpoint, url: &destination, headers: &fields)
+        try ServiceCredentials.apply(secret, account: account, endpoint: endpoint, url: &destination, headers: &fields, method: plan.method)
         let reviewed = HostCapability.isEcosystemProfile(route.profile)
         if reviewed {
             let authorization = fields["Authorization"]
