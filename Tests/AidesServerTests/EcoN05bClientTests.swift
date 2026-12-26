@@ -64,7 +64,7 @@ struct EcoN05bClientTests {
         let rows = (1...5).map { row($0) }.joined(separator:",")
             .replacingOccurrences(of: #""_id":2,"link":"https:"# ,with:#""_id":2,"link":"javascript:"#)
         let (client,record) = recorder([collection(),response(#"{"result":true,"items":[\#(rows)],"count":13}"#)])
-        let input = CJ.object(["page":.string("1"),"query":.string("x & y")])
+        let input = CJ.object(["page":.string("1"),"search":.string("x & y")])
         let results = try await client.browse(input,collection:42)
         #expect(results["next"] == .string("2"))
         #expect(results["skipped"] == .int(1))
@@ -182,5 +182,17 @@ extension EcoN05bClientTests {
             await #expect(throws: ComponentAdapterError.unknown) { try await api.change("save",input:saveInput,collection:42) }
             #expect(await record.mutations.count == 1)
         }
+    }
+}
+
+extension EcoN05bClientTests {
+    @Test func blankSearchUsesCollectionOnly() async throws {
+        let (api,record) = recorder([collection(),response(#"{"result":true,"items":[],"count":0}"#)])
+        let input: CJ = .object(["resource":.string("42"),"search":.string(""),"page":.string("")])
+        let result = try await api.browse(input,collection:42)
+        #expect(result["items"] == .array([]))
+        #expect(result["next"] == .string(""))
+        let query = await record.queries.last
+        #expect(query?.map(\.name) == ["page","perpage","nested"])
     }
 }

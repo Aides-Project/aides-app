@@ -47,7 +47,7 @@ struct RaindropClient: Sendable {
         var query = [URLQueryItem(name:"page",value:String(page)),
                      URLQueryItem(name:"perpage",value:String(Self.size)),
                      URLQueryItem(name:"nested",value:"false")]
-        if let term = input["query"]?.stringValue, !term.isEmpty {
+        if let term = input["search"]?.stringValue, !term.isEmpty {
             query.append(.init(name:"search",value:try RaindropValues.singleLine(term,limit:200)))
         }
         let name = try await collectionName(collection)
