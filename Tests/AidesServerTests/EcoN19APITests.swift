@@ -43,7 +43,8 @@ struct EcoN19APITests {
             "status":.string("waiting"),"start_time":.string(time ?? start)])
     }
     func draft() throws -> [String:CJ] {
-        var row = try #require(ZoomMeeting(body(start),owner:ZoomOwner("org:user")).row.objectValue)
+        let meeting = try ZoomMeeting(body(start),owner:ZoomOwner("org:user"))
+        var row = try #require(meeting.row.objectValue)
         row["scope"] = .string("single")
         row["occurrence"] = .string("1")
         return row
@@ -116,5 +117,32 @@ struct EcoN19APITests {
         #expect(result["items"]?.list.first?["start"] == .string(start))
         #expect(result["items"]?.list.count == 1)
         #expect(await wire.requests.last?.2["next_page_token"] == "page2")
+    }
+
+    @Test func previewResolvesElapsedTimeAndScope() throws {
+        var input = try draft()
+        input["move"] = .string("+30")
+        let owner = try ZoomOwner("org:user")
+        let preview = try EcoN19.preview(.object(input),owner:owner,op:"reschedule",now:.distantPast)
+        #expect(preview.contains("单场 1"))
+        #expect(preview.contains(start + " → " + moved))
+        input["scope"] = .string("series")
+        #expect(throws:ComponentAdapterError.denied) {
+            try EcoN19.preview(.object(input),owner:owner,op:"reschedule",now:.distantPast)
+        }
+    }
+
+    @Test func lostReadbackAndRateLimits() async throws {
+        let wire = try ZoomWire([(200,me),(200,body(start)),(204,.null),(200,body(start))])
+        let remote = try api(draft(),wire)
+        await #expect(throws:ComponentAdapterError.unknown) { try await remote.execute("cancel") }
+        #expect(await wire.requests.filter { $0.0 == "DELETE" }.count == 1)
+        for status in [401,403,429,500,503] {
+            let mock = try ZoomWire([(200,me),(status,.null)])
+            let client = try api(draft(),mock)
+            await #expect(throws:ComponentAdapterError.self) { try await client.execute("cancel") }
+            let sent = await mock.requests
+            #expect(sent.map { $0.0 } == ["GET","GET"])
+        }
     }
 }
