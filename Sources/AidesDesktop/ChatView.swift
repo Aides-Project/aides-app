@@ -155,7 +155,8 @@ struct ChatView: View {
     }
 
     private var chatHeader: some View {
-        HStack(spacing: 12) {
+        let target = ChatMenuTarget(chat, in: workspace)
+        return HStack(spacing: 12) {
             Text(chatTitle(chat))
                 .desktopUIFont(.title3)
                 .lineLimit(1)
@@ -163,9 +164,13 @@ struct ChatView: View {
             Spacer(minLength: 4)
             Menu {
                 if chat.archivedAt == nil {
-                    Button(L10n.text("Skills and references")) { reviewContext() }
+                    Button(L10n.text("Skills and references")) {
+                        guard target.current(in: workspace) else { return }
+                        reviewContext()
+                    }
                         .disabled(turnTarget == nil || workspace.isWorking)
                     Button(L10n.text("Archive chat")) {
+                        guard target.current(in: workspace) else { return }
                         edit(.archive(chat: chat.id, area: chat.areaID, project: chat.projectID))
                     }.disabled(ChatSession(workspace) == nil)
                 }
@@ -181,6 +186,7 @@ struct ChatView: View {
                 }
             }
             .menuIndicator(.hidden)
+            .accessibilityIdentifier("chat-options")
             .help(L10n.text("Chat options"))
             .accessibilityLabel(L10n.text("Chat options"))
         }
@@ -190,6 +196,7 @@ struct ChatView: View {
     }
 
     private var timeline: some View {
+        let menu = ChatMenuTarget(chat, in: workspace)
         let preview = workspace.replyPreview(for: chat.id)
         let messages = ChatReplyRows.inserting(preview, in: chat.messages)
         let hasPreview = messages.count != chat.messages.count
@@ -207,10 +214,16 @@ struct ChatView: View {
                                 ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming)
                                     .contextMenu {
                                         if !streaming && message.role != .system && message.privateReplyExpiry == nil && message.handoff == nil {
-                                            Button(L10n.text("Remember…")) { editor.save(); remember = message }
+                                            Button(L10n.text("Remember…")) {
+                                                guard menu.current(in: workspace, message: message) else { return }
+                                                editor.save()
+                                                remember = message
+                                            }.disabled(menu.session == nil)
                                             if selectedModel?.kind.isLocal == true && chat.archivedAt == nil {
-                                                Button(L10n.text("Reference one message")) { reviewContext(reference: message) }
-                                                    .disabled(turnTarget == nil || workspace.isWorking)
+                                                Button(L10n.text("Reference one message")) {
+                                                    guard menu.current(in: workspace, message: message) else { return }
+                                                    reviewContext(reference: message)
+                                                }.disabled(turnTarget == nil || workspace.isWorking)
                                             }
                                         }
                                     }
@@ -435,15 +448,18 @@ struct ChatView: View {
         .help(L10n.text("Add images or files"))
         .accessibilityLabel(L10n.text("Add images or files"))
         .disabled(workspace.isWorking || isPickingFiles)
-        .sheet(isPresented: $devicePanel) { DeviceFilePanel(workspace: workspace, chat: chat) }
-        .sheet(isPresented: $importingJUnit) { ChatJUnitImportSheet() }
-        .popover(isPresented: $showsFilesMenu, arrowEdge: .bottom) {
+        .accessibilityIdentifier("chat-attachments")
+        .onChange(of: workspace.connectionRevision) { showsFilesMenu = false }
+        .onChange(of: chat.archivedAt) { showsFilesMenu = false }
+        .sheet(isPresented: $devicePanel, onDismiss: editor.restore) { DeviceFilePanel(workspace: workspace, chat: chat) }
+        .sheet(isPresented: $importingJUnit, onDismiss: editor.restore) { ChatJUnitImportSheet() }
+        .desktopPopover(isPresented: $showsFilesMenu, width: 294) {
             VStack(alignment: .leading, spacing: 8) {
                 TargetPicker(workspace: workspace, chat: chat) { showsFilesMenu = false }
                 if ChatPresentationMode.enabled {
                     ChatComponentEntryButton { showsFilesMenu = false }
                 }
-                Button { showsFilesMenu = false; devicePanel = true } label: {
+                Button { editor.save(); showsFilesMenu = false; devicePanel = true } label: {
                     Label(L10n.text("Device files"), systemImage: "folder")
                 }.buttonStyle(.borderless)
                 if ChatPresentationMode.enabled {
@@ -452,7 +468,7 @@ struct ChatView: View {
                     }
                     Divider()
                     ChatLocalDocumentButton(close: { showsFilesMenu = false })
-                    ChatJUnitImportButton { showsFilesMenu = false; importingJUnit = true }
+                    ChatJUnitImportButton { editor.save(); showsFilesMenu = false; importingJUnit = true }
                 }
                 Divider()
                 Button {
@@ -466,8 +482,6 @@ struct ChatView: View {
                 .disabled(!canPickFiles)
                 .help(L10n.text("Choose local images or files"))
             }
-            .padding(12)
-            .frame(minWidth: 230, idealWidth: 252)
         }
     }
 
