@@ -97,11 +97,18 @@ extension BotLedger {
             if $0.received == $1.received { return $0.id.uuidString < $1.id.uuidString }
             return $0.received > $1.received
         }
-        let rows: [CJ] = items.prefix(50).compactMap { item in
-            guard let peer = linked[item.binding]?.peer else { return nil }
-            return .object(["id": .id(item.id), "binding": .id(item.binding), "sender": .string(peer.sender),
+        // Preserve complete messages, including escape-heavy text, below
+        // the paired decision reply limit. Dismissals reveal older entries.
+        var rows: [CJ] = []
+        var budget = 640 * 1024
+        for item in items.prefix(50) {
+            guard let peer = linked[item.binding]?.peer else { continue }
+            let row = CJ.object(["id": .id(item.id), "binding": .id(item.binding), "sender": .string(peer.sender),
                             "chat": .string(peer.chat), "guild": .string(peer.guild ?? ""), "text": .string(item.text),
                             "received": .int(Int(item.received.timeIntervalSince1970)), "status": .string("received")])
+            guard let bytes = try? JSONEncoder().encode(row).count, bytes <= budget else { break }
+            rows.append(row)
+            budget -= bytes
         }
         return .object(["platform": .string(scope.platform), "bot": .string(scope.bot), "area": .id(scope.area),
                         "status": .string(status), "gap": .bool(stream?.checkpoint.gap ?? false),

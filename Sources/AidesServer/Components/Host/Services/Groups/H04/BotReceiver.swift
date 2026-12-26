@@ -117,7 +117,7 @@ struct BotReceiver: Sendable {
         try await BotChannel.update(host: host, store: store) { ledger, _ in
             var row = try stream(ledger)
             let missed = gap || row.checkpoint.gap || Date.now.timeIntervalSince(row.updated) >= 86_400
-            row.checkpoint = .init(value: row.stopped ? nil : row.checkpoint.value, gap: missed)
+            row.checkpoint = .init(value: row.checkpoint.value, gap: missed)
             row.lease = lease
             row.status = status
             if row.stopped { row.checkpoint = .init(value: nil, gap: true) }

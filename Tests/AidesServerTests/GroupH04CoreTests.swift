@@ -113,3 +113,28 @@ struct GroupH04CoreTests {
         #expect(try ledger.accept(message, key: target.key, now: expiry).status == "rejected")
     }
 }
+
+extension GroupH04CoreTests {
+    @Test func unrelatedTrafficCannotConsumeReplayBudgetOrPreventUnsubscribe() throws {
+        let target = scope()
+        var ledger = BotLedger()
+        let binding = try bind(&ledger, to: target, at: now)
+        let later = now.addingTimeInterval(1)
+        let other = BotPeer(sender: "44", chat: "44", guild: nil)
+        for id in 100..<1100 {
+            let unknown = BotEvent(id: String(id), peer: other, sentAt: later, command: .deliver("unsolicited"))
+            #expect(try ledger.accept(unknown, key: target.key, now: later).status == "rejected")
+        }
+        #expect(ledger.seen.count == 1)
+        for _ in 0..<512 {
+            let id = UUID()
+            ledger.messages[id] = .init(id: id, binding: binding, event: "1", received: later,
+                                        expires: later.addingTimeInterval(300), text: "private")
+        }
+        let event = BotEvent(id: "3", peer: peer, sentAt: later, command: .deliver("over limit"))
+        #expect(try ledger.accept(event, key: target.key, now: later).status == "rejected")
+        let withdrawal = BotEvent(id: "4", peer: peer, sentAt: later, command: .unsubscribe)
+        #expect(try ledger.accept(withdrawal, key: target.key, now: later).status == "unsubscribed")
+        #expect(ledger.bindings[binding]?.consent == false)
+    }
+}
