@@ -108,7 +108,7 @@ struct ComponentRenderer: View {
             }
             if let cards, !cards.canBrowse && !cards.canCreate {
                 Label(L10n.text("Permission denied."), systemImage: "lock")
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if let editing, cards?.canCreate != false {
                 HStack {
@@ -128,7 +128,7 @@ struct ComponentRenderer: View {
             if page.rendersResult, result != nil || detachedReceipt != nil, let resultAction,
                page.resultNode(for:resultAction) == nil {
                 Label(L10n.text("Completed"),systemImage:"checkmark.circle")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
             }
         }
         .frame(maxWidth:.infinity,alignment:.leading)
@@ -336,7 +336,7 @@ struct ComponentRenderer: View {
                 controls(InboxAccount.filterControls(children,result:data["inbox"]),row:row)
                 Button(L10n.text("Apply filters"),action:refresh).buttonStyle(.desktopFlat)
             }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
-            .background(.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:10)))
+            .background(palette.shade.color,in:RoundedRectangle(cornerRadius:10)))
         }
         if inbox != nil && kind == "binding" && key.isEmpty {
             // The account header already shows the host alias. The connector
@@ -371,11 +371,11 @@ struct ComponentRenderer: View {
                 Label(title,systemImage:"map").desktopUIFont(.headline)
                 Text(L10n.text("Apple Maps requires a connected workspace."))
                 Text(verbatim:page.content.items("actions").map(\.fieldID).joined(separator:" · "))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             })
         case "badge","tag":
             return AnyView(Text(text).desktopUIFont(.callout,weight:.medium)
-                .padding(.horizontal,8).padding(.vertical,4).background(.quaternary,in:Capsule()))
+                .padding(.horizontal,8).padding(.vertical,4).background(palette.bubble.background,in:Capsule()))
         case "progress":
             let fraction = fields.first.flatMap { Double((response?[$0] ?? rows.first?[$0])?.printable ?? "") }
             return AnyView(ProgressView(title,value:fraction.map { min(1,max(0,$0)) }))
@@ -401,7 +401,7 @@ struct ComponentRenderer: View {
                     mailReplyMenu
                 }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(12)
-             .background(.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:10)))
+             .background(palette.shade.color,in:RoundedRectangle(cornerRadius:10)))
         case "sheet":
             return AnyView(HStack {
                 Spacer()
@@ -415,7 +415,7 @@ struct ComponentRenderer: View {
         case "binding":
             if key.isEmpty, let summary = AppleBindingSummary.label(connector, page: binding, deviceName: appleDevice) {
                 return AnyView(VStack(alignment: .leading, spacing: 4) {
-                    if !title.isEmpty { Text(title).desktopUIFont(.callout).foregroundStyle(.secondary) }
+                    if !title.isEmpty { Text(title).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()) }
                     Text(verbatim: summary).desktopUIFont(.body, weight: .medium)
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }.accessibilityElement(children: .combine))
@@ -423,9 +423,9 @@ struct ComponentRenderer: View {
             let context = key.isEmpty ? page.assets["$directoryName"]?.stringValue ?? connector?["name"]?.stringValue :
                 binding?["configuration"]?[key]?.stringValue
             return AnyView(HStack(alignment:.firstTextBaseline) {
-                Text(title).foregroundStyle(.secondary)
+                Text(title).foregroundStyle(DesktopSecondary())
                 if key.isEmpty, let host = page.assets["$workspaceHost"]?.stringValue, !host.isEmpty {
-                    Text(verbatim: host + " ·").foregroundStyle(.secondary)
+                    Text(verbatim: host + " ·").foregroundStyle(DesktopSecondary())
                 }
                 Text(context ?? (preview ? L10n.text("Configured on the host") : L10n.text("Check the binding"))).fontWeight(.medium).textSelection(.enabled)
             })
@@ -441,7 +441,7 @@ struct ComponentRenderer: View {
         case "icon": return AnyView(Image(systemName:text).accessibilityLabel(page.localize(node.text("accessibility"))))
         case "stat":
             return AnyView(VStack(alignment:.leading,spacing:5) {
-                Text(title).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(title).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 Text(text).desktopUIFont(.largeTitle,weight:.semibold).monospacedDigit()
                     .lineLimit(2).minimumScaleFactor(0.65).fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled).help(text)
@@ -488,16 +488,16 @@ struct ComponentRenderer: View {
         case "toggle":
             return AnyView(Toggle(title,isOn:Binding(get:{state.flag(key)},set:{state = state.updating(key,.bool($0)); userEdited?(node)})).toggleStyle(.switch))
         case "picker":
-            return AnyView(Picker(title,selection:value(node)) {
-                Text(verbatim: page.copy.emptySelectionLabel).tag("")
-                ForEach(Array(node.strings("options").enumerated()),id:\.offset) { index, value in
-                    let labels = node.strings("optionLabels")
-                    Text(page.localize(labels.indices.contains(index) ? labels[index] : value)).tag(value)
-                }
-            }.desktopSelectionControl().fixedSize())
+            let labels = node.strings("optionLabels")
+            let options = node.strings("options").enumerated().map { index, value in
+                DesktopOption(value, page.localize(labels.indices.contains(index) ? labels[index] : value))
+            }
+            return AnyView(DesktopPicker(title, selection: value(node),
+                                         options: [.init("", page.copy.emptySelectionLabel)] + options,
+                                         placeholder: page.copy.emptySelectionLabel))
         case "button":
             if buttonLocked(action, row: row) {
-                return AnyView(Label(title,systemImage:"lock").foregroundStyle(.secondary)
+                return AnyView(Label(title,systemImage:"lock").foregroundStyle(DesktopSecondary())
                     .accessibilityHint(L10n.text("Permission denied.")).help(L10n.text("Permission denied.")))
             }
             return AnyView(Button(title) { submit(action,row:row) }
@@ -607,7 +607,7 @@ struct ComponentRenderer: View {
                 return AnyView(Image(decorative: image, scale: 1).resizable().scaledToFit()
                     .frame(maxHeight: 220).accessibilityLabel(page.localize(node.text("accessibility"))))
             }
-            return AnyView(Text(L10n.text("Image unavailable")).foregroundStyle(.secondary))
+            return AnyView(Text(L10n.text("Image unavailable")).foregroundStyle(DesktopSecondary()))
         case "markdown":
             var rich = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
             rich.link = nil
@@ -620,8 +620,8 @@ struct ComponentRenderer: View {
             return AnyView(ScrollView(.horizontal) {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(lines.indices, id: \.self) { i in
-                        SelectionText(lines[i],style:.code,foreground:node.text("type") != "diff" ? Color.primary :
-                            lines[i].hasPrefix("-") ? palette.deletion : lines[i].hasPrefix("+") ? palette.addition : .primary)
+                        SelectionText(lines[i],style:.code,foreground:node.text("type") != "diff" ? palette.text.color :
+                            lines[i].hasPrefix("-") ? palette.deletion : lines[i].hasPrefix("+") ? palette.addition : palette.text.color)
                     }
                 }.desktopCodeFont().textSelection(.enabled)
             })
@@ -761,7 +761,7 @@ private struct PageSearch: View {
     var body: some View {
         HStack {
             HStack(spacing: 6) {
-                Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(systemName:"magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                 TextField(title,text:$text).textFieldStyle(.plain).focused($focused)
                     .accessibilityIdentifier("component-search-field")
                     .onSubmit { if !blank { search() } }.accessibilityLabel(title)
@@ -786,7 +786,7 @@ private struct PageMultilineField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).desktopUIFont(.callout, weight: .medium)
+            Text(title).desktopUIFont(.callout)
             TextEditor(text: $text)
                 .desktopCodeFont()
                 .scrollContentBackground(.hidden)

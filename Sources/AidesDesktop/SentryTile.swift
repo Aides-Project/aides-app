@@ -71,10 +71,10 @@ struct SentryTile: View {
             if !online {
                 Text(verbatim:chinese ? "工作区已离线，请重新连接。" : "Workspace offline. Reconnect to check the trend.")
             } else if let grant {
-                Text(verbatim:grant.access.label).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(verbatim:grant.access.label).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 Text(verbatim:chinese ? "按 UTC 比较最近及此前各 7 天。每段时间统计当时出现且至今仍未解决的不同问题。" :
                     "Last 7 days vs. prior 7 in UTC. Each counts distinct issues seen then that remain unresolved now.")
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 if !canOpen {
                     Text(verbatim:chinese ? "请在领域设置中为 Sentry 页面选择同一连接、项目和环境。" :
                         "In Area Settings, use the same connection, project and environment for the Sentry view.")
@@ -149,7 +149,7 @@ struct SentryTileSummary: View {
             }
             Text(verbatim:"\(stamp(trend.start)) – \(stamp(trend.end)) UTC").desktopUIFont(.caption)
             Text(verbatim:(chinese ? "更新于 " : "Updated ") + stamp(trend.fetched) + " UTC")
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
         .fixedSize(horizontal:false,vertical:true)
         .accessibilityElement(children:.combine)

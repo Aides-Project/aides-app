@@ -195,7 +195,6 @@ extension ComponentManagementTests {
         try await DesktopLocalization.$shared.withValue(local) {
             for language in [AppLanguage.english, .simplifiedChinese] {
                 local.language = language
-                local.componentLanguage = "follow"
                 let dark = language == .simplifiedChinese
                 let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 let scheme: ColorScheme = dark ? .dark : .light

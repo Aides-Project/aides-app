@@ -24,8 +24,8 @@ struct AreaComponentsSection: View {
                     Text(L10n.text("Manage components"))
                     Spacer()
                     Text(verbatim: client.revision == nil ? "—" : String(client.members.count))
-                        .foregroundStyle(.secondary).monospacedDigit()
-                    Image(systemName: "chevron.right").desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .foregroundStyle(DesktopSecondary()).monospacedDigit()
+                    Image(systemName: "chevron.right").desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }.frame(minHeight: 30).contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -65,7 +65,7 @@ struct AreaComponentSwitch: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(L10n.text("Enable components in this Area"))
                 Text(L10n.text("Turning this off pauses components and related automations in this Area. Settings and data are kept."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
                 if let failure {
                     Text(failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
@@ -145,7 +145,7 @@ struct AreaComponentsManager: View {
             }
             if !client.areaEnabled {
                 Text(L10n.text("Components are paused in this Area."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).padding(10)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).padding(10)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -169,7 +169,7 @@ struct AreaComponentsManager: View {
             Text(L10n.text("Added to this Area")).desktopUIFont(.headline)
             LazyVStack(alignment: .leading, spacing: 8) {
                 if client.members.isEmpty {
-                    Text(L10n.text("Choose from Workspace components.")).foregroundStyle(.secondary)
+                    Text(L10n.text("Choose from Workspace components.")).foregroundStyle(DesktopSecondary())
                 }
                 ForEach(client.members, id: \.fieldID) { item in
                     card(item, kind: .remove)

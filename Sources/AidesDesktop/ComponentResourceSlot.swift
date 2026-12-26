@@ -49,15 +49,12 @@ struct ComponentResourceSlot: View {
         })
     }
     var body: some View {
-        Picker(spec.fieldName + " · " + key, selection:Binding(get:{ grant.text("dataset") },set:{ id in
+        DesktopPicker(spec.fieldName + " · " + key, selection: Binding(get:{ grant.text("dataset") },set:{ id in
             guard let choice = choices.first(where:{ $0.fieldID == id }) else { set(nil); return }
             set(defaults(choice,manage:!documents && choice["manager"] == binding["installation"] && choice["definition"] == spec))
-        })) {
-            Text(L10n.text("None")).tag("")
-            ForEach(choices,id:\.fieldID) { item in
-                Text(verbatim:item.fieldName + " · " + String(item.fieldID.prefix(8))).tag(item.fieldID)
-            }
-        }.desktopSelectionControl()
+        }), options: [DesktopOption("", L10n.text("None"))] + choices.map { item in
+            DesktopOption(item.fieldID, item.fieldName + " · " + String(item.fieldID.prefix(8)))
+        }, placeholder: L10n.text("Unavailable"))
         if let selected {
             if documents {
                 ForEach(["list","search","read","reference","outbound","manage"],id:\.self) { name in
@@ -71,7 +68,7 @@ struct ComponentResourceSlot: View {
                         set:{ set(defaults(selected,manage:$0)) })).toggleStyle(.switch)
                 }
                 if !manager {
-                    Text(L10n.text("Read-only fields")).desktopUIFont(.caption).foregroundStyle(.secondary)
+                    Text(L10n.text("Read-only fields")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     ForEach(spec.items("collections"),id:\.fieldID) { collection in
                         projection(collection,selected)
                     }

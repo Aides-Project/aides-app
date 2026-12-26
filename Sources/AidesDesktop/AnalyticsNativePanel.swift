@@ -116,18 +116,18 @@ struct AnalyticsNativeControls: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Label { Text(verbatim:access.accountLabel) } icon: { Image(systemName:"person.crop.circle") }
-                .desktopUIFont(.caption).foregroundStyle(.secondary).help(access.accountID)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).help(access.accountID)
                 .accessibilityHint(access.accountID)
             if access.allowed.contains(access.source.directory) { button(access.source.directory) }
             if access.resources.isEmpty || (!report && !details) {
                 Text(page.localize("@l10n:page."+access.source.rawValue+".intro"))
                 Text(text("Allow the report or details and display access for the selected resource.",
-                          "请为选中的资源允许读取报表或明细，并授予展示权限。")).foregroundStyle(.secondary)
+                          "请为选中的资源允许读取报表或明细，并授予展示权限。")).foregroundStyle(DesktopSecondary())
             } else {
-                Picker(ga ? text("GA4 property","GA4 属性") : text("Site","站点"),selection:selection("resource")) {
-                    Text(text("Choose…","请选择…")).tag("")
-                    ForEach(access.resources,id:\.self) { id in Text(verbatim:id).tag(id) }
-                }.desktopSelectionControl()
+                DesktopPicker(ga ? text("GA4 property","GA4 属性") : text("Site","站点"),
+                              selection: selection("resource"), options: [
+                    DesktopOption("", text("Choose…","请选择…"))
+                ] + access.resources.map { DesktopOption($0, $0) })
                 .help(session.fields.text("resource"))
                 if access.resources.contains(session.fields.text("resource")) {
                     if session.fields.text("resource").count > 30 {
@@ -163,10 +163,9 @@ struct AnalyticsNativeControls: View {
     private var filters: some View {
         VStack(alignment:.leading,spacing:10) {
             Text(page.localize("@l10n:page."+access.source.rawValue+".scope"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
-            Picker(text("Days per period","每期天数"),selection:selection("days")) {
-                ForEach(["7","14","28"],id:\.self) { Text(verbatim:$0).tag($0) }
-            }.desktopSelectionControl()
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            DesktopPicker(text("Days per period","每期天数"), selection: selection("days"),
+                          options: ["7","14","28"].map { DesktopOption($0, $0) })
             Toggle(text("Choose an end date","指定截止日期"),isOn:Binding(
                 get:{ !session.fields.text("endDate").isEmpty },set:{ enabled in
                     let day = CivilDate.calendar.date(byAdding:.day,value:-3,to:.now) ?? .now
@@ -179,17 +178,17 @@ struct AnalyticsNativeControls: View {
                     .environment(\.locale,Locale(identifier:chinese ? "zh-Hans":"en"))
             }
             if ga {
-                Picker(text("Traffic","流量"),selection:selection("traffic")) {
-                    Text(verbatim:"google / organic").tag("organic")
-                    Text(text("All traffic","全部流量")).tag("all")
-                }.desktopSelectionControl()
+                DesktopPicker(text("Traffic","流量"), selection: selection("traffic"), options: [
+                    .init("organic", "google / organic"),
+                    .init("all", text("All traffic","全部流量"))
+                ])
             }
             if report && session.fields.text("keyword").isEmpty { button("report") }
             if details {
                 let label = text("Exact query for both periods (optional)","两期完全匹配的关键词（可选）")
-                Text(label).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(label).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 TextField(label,text:selection("keyword")).accessibilityLabel(label)
-                    .textFieldStyle(.roundedBorder)
+                    .desktopInput()
                 if !session.fields.text("keyword").isEmpty {
                     if session.prepare("details") == nil {
                         Text(text("Use up to 256 UTF-8 bytes without surrounding whitespace or control characters.",

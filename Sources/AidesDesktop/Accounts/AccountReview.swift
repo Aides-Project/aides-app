@@ -71,7 +71,7 @@ struct AccountReviewSheet: View {
                     Text(verbatim: request.account.managementLabel).desktopUIFont(.body)
                         .fixedSize(horizontal: false, vertical: true)
                     if let devices {
-                        Text(verbatim: devices).desktopUIFont(.callout).foregroundStyle(.secondary)
+                        Text(verbatim: devices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                     if case .installation = request.target, review == nil, !failed {
                         Text(L10n.text("Select connections to disconnect. Other installations and accounts stay connected."))

@@ -30,6 +30,7 @@ struct ChatDataTable: View {
     @ViewState private var selected: Set<Int> = []
     @ViewState private var query = Query()
     @ViewState private var filterOpen = false
+    @FocusState private var filtering: Int?
     @ViewState private var detailOpen = false
     @ViewState private var projection: Projection?
     @ViewState private var pending: Task<Void, Never>?
@@ -240,12 +241,18 @@ struct ChatDataTable: View {
             Text(label("Filter columns", "按列筛选")).desktopUIFont(.headline)
             ForEach(table.columns.indices, id: \.self) { column in
                 Text(verbatim: table.columns[column]).desktopUIFont(.callout)
-                TextField(label("Contains", "包含"), text: Binding(
+                let filter = Binding<String>(
                     get: { query.filters[column] ?? "" },
                     set: { query.filters[column] = $0.isEmpty ? nil : String($0.prefix(256)) }
-                ))
+                )
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                    TextField(label("Contains", "包含"), text: filter)
+                        .focused($filtering, equals: column)
+                        .accessibilityLabel(Text(verbatim: table.columns[column]))
+                    DesktopClearSearch(text: filter) { filtering = column }
+                }
                 .desktopInput(.search)
-                .accessibilityLabel(Text(verbatim: table.columns[column]))
             }
             Divider()
             HStack {

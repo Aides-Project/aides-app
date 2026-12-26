@@ -113,7 +113,7 @@ struct InboxReviewView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Button(L10n.text("Back to inbox"),action:close).buttonStyle(.desktopFlat)
-            Text(L10n.text("Each message requires separate approval.")).foregroundStyle(.secondary)
+            Text(L10n.text("Each message requires separate approval.")).foregroundStyle(DesktopSecondary())
             if let action = review.action {
                 Text(page.localize(action.fieldName)).desktopUIFont(.headline)
                 if action.fieldID == "move", let folder = choices.first(where:{ $0.fieldID == review.destination }) {
@@ -148,10 +148,8 @@ struct InboxReviewView: View {
                     })) { summary(row) }.toggleStyle(.checkbox)
                 }
                 if review.actions.contains(where: { $0.fieldID == "move" }), !choices.isEmpty {
-                    Picker(L10n.text("Move to"),selection:$review.destination) {
-                        Text(L10n.text("None")).tag("")
-                        ForEach(choices,id:\.fieldID) { folder in Text(folder.fieldName).tag(folder.fieldID) }
-                    }.desktopSelectionControl()
+                    DesktopPicker(L10n.text("Move to"), selection: $review.destination, options:
+                        [.init("", L10n.text("None"))] + choices.map { .init($0.fieldID, $0.fieldName) })
                 }
                 Menu {
                     ForEach(review.actions.indices,id:\.self) { index in
@@ -170,7 +168,7 @@ struct InboxReviewView: View {
         VStack(alignment:.leading,spacing:4) {
             Text(verbatim:row.text("subject")).desktopUIFont(.headline)
             Text(verbatim:["sender","date","folder"].map(row.text).joined(separator:" · "))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }.fixedSize(horizontal:false,vertical:true)
     }
 }

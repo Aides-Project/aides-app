@@ -32,32 +32,34 @@ struct ComponentDataSettings: View {
         ZStack {
             Form {
                 Section {
-                    if client.datasets.isEmpty {
-                        Text(L10n.text("Create a document collection or restore a dataset from a JSON backup."))
-                            .foregroundStyle(.secondary)
-                    }
-                    if client.catalog?["copies"] != nil {
-                        TextField("", text: $name).desktopInput(label: L10n.text("Collection name"))
-                            .accessibilityIdentifier("area-collection-name")
-                        if name.trimmed.count > 120 {
-                            Text(L10n.text("Use up to 120 characters.")).foregroundStyle(DesktopWarning())
+                    VStack(alignment: .leading, spacing: 6) {
+                        if client.datasets.isEmpty {
+                            Text(L10n.text("Create a document collection or restore a dataset from a JSON backup."))
+                                .foregroundStyle(DesktopSecondary())
                         }
-                    }
-                    SettingsActions {
                         if client.catalog?["copies"] != nil {
-                            Button(L10n.text("New collection"), action: create)
-                                .disabled(!(1...120).contains(name.trimmed.count))
-                                .accessibilityIdentifier("area-collection-create")
+                            DesktopEditableField(L10n.text("Collection name"), text: $name, kind: .name)
+                                .accessibilityIdentifier("area-collection-name")
+                            if name.trimmed.count > 120 {
+                                Text(L10n.text("Use up to 120 characters.")).foregroundStyle(DesktopWarning())
+                            }
                         }
-                        Button(L10n.text("Restore from JSON…"), action: restore)
-                            .accessibilityIdentifier("area-data-restore")
+                        SettingsActions {
+                            if client.catalog?["copies"] != nil {
+                                Button(L10n.text("New collection"), action: create)
+                                    .disabled(!(1...120).contains(name.trimmed.count))
+                                    .accessibilityIdentifier("area-collection-create")
+                            }
+                            Button(L10n.text("Restore from JSON…"), action: restore)
+                                .accessibilityIdentifier("area-data-restore")
+                        }
                     }
                 } header: { DesktopSectionHeader(areaName.isEmpty ? L10n.text("Area data") : areaName) }
                 ForEach(datasets, id: \.fieldID) { dataset in
                     collection(dataset)
                 }
             }
-            .formStyle(.grouped)
+            .formStyle(.desktopSettings)
             .disabled(loading || detail != nil)
             .opacity(detail == nil ? 1 : 0)
             .accessibilityHidden(detail != nil)
@@ -90,7 +92,7 @@ struct ComponentDataSettings: View {
                     if page.code {
                         Text(verbatim: page.text).desktopCodeFont()
                     } else {
-                        Text(verbatim: page.text).desktopUIFont(.body)
+                        Text(verbatim: page.text).desktopContentFont()
                     }
                 }
                 .textSelection(.enabled)
@@ -115,7 +117,7 @@ struct ComponentDataSettings: View {
                 if let manager = client.installations.first(where: { $0.fieldID == dataset.text("manager") }) {
                     ComponentLabel(item: manager)
                 } else {
-                    Text(L10n.text("No managing component")).foregroundStyle(.secondary)
+                    Text(L10n.text("No managing component")).foregroundStyle(DesktopSecondary())
                 }
                 if dataset.flag("quarantined") {
                     Text(L10n.text("Copy verification failed. Access is paused until the collection can be verified on restart."))
@@ -154,7 +156,7 @@ struct ComponentDataSettings: View {
             }
             if documents && !dataset.flag("quarantined") {
                 if rows.isEmpty {
-                    Text(L10n.text("No documents imported.")).foregroundStyle(.secondary)
+                    Text(L10n.text("No documents imported.")).foregroundStyle(DesktopSecondary())
                 }
                 ForEach(rows, id: \.fieldID) { row in
                     VStack(alignment: .leading, spacing: 6) {

@@ -62,6 +62,25 @@ extension ProjectRowSelection {
     }
 }
 
+/// Replacing a response dismisses its picker, including a keyboard
+/// highlight that might otherwise apply to a different row or version.
+struct ProjectPickerResponse: Hashable {
+    let action: String
+    let result: ComponentJSON
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(action)
+        hasher.combine(result.text("resource"))
+        hasher.combine(result.text("asOf"))
+        // ComponentJSON is Equatable, so equality also checks every other
+        // field, including assignees and sections without a version.
+        for row in result.items("items") {
+            hasher.combine(row.fieldID)
+            hasher.combine(row.text("version"))
+        }
+    }
+}
+
 /// No perform closure. Picking an option only updates the active local form.
 /// All reads, proposals and approvals still require their own explicit actions.
 struct ProjectSelectionPanel: View {
@@ -117,34 +136,27 @@ struct ProjectSelectionPanel: View {
 
     @ViewBuilder private func controls(_ action: ComponentJSON, resources: [String]) -> some View {
         let title = profile == "trello" ? label("Choose board","选择看板") : label("Choose project","选择项目")
-        Menu(title) {
-            ForEach(resources,id:\.self) { resource in
-                Button {
-                    if grants(action).contains(resource) { change("resource",to:resource) }
-                } label: {
-                    if form.fields.text("resource") == resource {
-                        Label(resource,systemImage:"checkmark")
-                    } else {
-                        Text(verbatim:resource)
-                    }
-                }
+        DesktopPicker(title, selection: Binding(
+            get: { form.fields.text("resource") },
+            set: { resource in
+                if grants(action).contains(resource) { change("resource", to: resource) }
             }
-        }
+        ), options: resources.map { DesktopOption($0, $0) }, showsLabel: false)
         .accessibilityIdentifier("project-select-resource")
         let zone = TimeZone.current.identifier
         if zone != form.fields.text("zone") {
             Button(label("Use my time zone","使用本机时区") + " · " + zone) {
                 if !grants(action).isEmpty { change("zone",to:zone) }
-            }.buttonStyle(.link)
+            }.desktopLink()
         }
         if profile == "asana", !form.fields.text("also").isEmpty {
             Text(label("Select a task to work in its project. Clear additional projects before listing sections or creating tasks.",
                        "选择任务后会进入它所属的项目。查看分区或新建任务前，请清空附加项目。"))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesktopSecondary())
         }
         if profile == "trello", form.fields.flag("composing"), !form.fields.text("targetSection").isEmpty {
             Text(label("After editing the title or list, load lists again before creating the card.",
-                       "修改标题或目标列表后，请重新读取列表，再创建卡片。")).foregroundStyle(.secondary)
+                       "修改标题或目标列表后，请重新读取列表，再创建卡片。")).foregroundStyle(DesktopSecondary())
         }
     }
 
@@ -153,10 +165,10 @@ struct ProjectSelectionPanel: View {
             Text(verbatim:label("Selected for editing","已选择编辑对象") + " · " + form.fields.text("previous"))
                 .desktopUIFont(.headline)
             Text(verbatim:form.fields.text("resource") + " · " + form.fields.fieldID)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesktopSecondary())
             if profile == "jira" {
                 Text(label("Read issue details to load workflow transitions.","请先查看问题详情，再读取工作流转换。"))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
             }
             Button(label("Clear selection and edits","清除选择与编辑内容")) {
                 ProjectRowSelection.reset(&form,binding:binding)
@@ -185,7 +197,7 @@ struct ProjectSelectionPanel: View {
         }
         let values = [result.text("site"),result.text("project"),result.text("resource"),visibility,result.text("asOf")]
         let info = values.filter { !$0.isEmpty }
-        Text(verbatim:info.joined(separator:" · ")).foregroundStyle(.secondary)
+        Text(verbatim:info.joined(separator:" · ")).foregroundStyle(DesktopSecondary())
         if profile == "asana", let completed = result["completed"]?.intValue, let total = result["total"]?.intValue {
             let partial = result.flag("progressPartial") ? label(" (partial count)","（部分统计）") : ""
             Text(verbatim:label("Completed","已完成") + " \(completed) / \(total)" + partial)
@@ -210,23 +222,25 @@ struct ProjectSelectionPanel: View {
                     label("Start a new card before choosing its list.","请先展开新建卡片，再选择目标列表。"))
         } else {
             let rows = result.items("items")
-            Menu(title) {
-                ForEach(rows.indices,id:\.self) { index in
-                    let row = rows[index]
-                    let caption = ["key","id","projectResource","title"].map { row.text($0) }.filter { !$0.isEmpty }
-                    Button {
-                        guard form.result == result else { return }
-                        let allowed = grants(action)
-                        _ = ProjectRowSelection.fill(&form,binding:binding,action:action,granted:allowed,index:index,row:row)
-                    } label: {
-                        Text(verbatim:caption.joined(separator:" · "))
-                    }
-                }
+            let response = ProjectPickerResponse(action: action.fieldID, result: result)
+            let options = rows.map { row in
+                let caption = ["key", "id", "projectResource", "title"].map { row.text($0) }.filter { !$0.isEmpty }
+                return DesktopOption<String?>(row.fieldID, caption.joined(separator: " · "))
             }
+            DesktopPicker(title, selection: Binding<String?>(
+                get: { nil },
+                set: { id in
+                    guard let id, form.actionID == response.action, form.result == response.result,
+                          let index = rows.firstIndex(where: { $0.fieldID == id }) else { return }
+                    _ = ProjectRowSelection.fill(&form, binding: binding, action: action, granted: grants(action),
+                                                 index: index, row: rows[index])
+                }
+            ), options: options, showsLabel: false)
             .accessibilityIdentifier("project-select-" + action.fieldID)
+            .id(response)
             if !members && !sections {
                 Text(label("Selecting a row replaces current edits. Use the form below to review changes.",
-                           "选择一行会清除原有编辑内容。请在下方表单中核对更改。")).foregroundStyle(.secondary)
+                           "选择一行会清除原有编辑内容。请在下方表单中核对更改。")).foregroundStyle(DesktopSecondary())
             }
         }
     }

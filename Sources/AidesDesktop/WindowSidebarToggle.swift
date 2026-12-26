@@ -2,9 +2,13 @@ import AppKit
 import SwiftUI
 
 struct WindowSidebarToggle: View {
+    @Environment(\.desktopPalette) private var palette
+    @Environment(\.desktopTypography) private var typography
     @Binding var isExpanded: Bool
     @ViewState private var center = CGPoint(x: 96, y: 19.5)
-    private let buttonSize = CGSize(width: 28, height: 26)
+    private var buttonSize: CGSize {
+        CGSize(width: typography.controlHeight(28), height: typography.controlHeight(26))
+    }
 
     var body: some View {
         PositionObserver(buttonWidth: buttonSize.width) { center = $0 }
@@ -14,6 +18,7 @@ struct WindowSidebarToggle: View {
                 Button { isExpanded.toggle() } label: {
                     Image(systemName: "sidebar.left")
                         .desktopUIFont(.callout, weight: .medium)
+                        .foregroundStyle(palette.glyph.color)
                         .frame(width: buttonSize.width, height: buttonSize.height)
                         .contentShape(.rect)
                 }
@@ -37,11 +42,14 @@ struct WindowSidebarToggle: View {
 
         func updateNSView(_ view: AnchorView, context: Context) {
             view.onPosition = onPosition
+            view.buttonWidth = buttonWidth
         }
     }
 
     private final class AnchorView: NSView {
-        private let buttonWidth: CGFloat
+        var buttonWidth: CGFloat {
+            didSet { if oldValue != buttonWidth { needsLayout = true } }
+        }
         private var lastCenter: CGPoint?
         var onPosition: (CGPoint) -> Void
 

@@ -25,7 +25,7 @@ struct ComponentMusicPanel: View {
                     .disabled(!connected || session?.busy == true || session?.waiting != nil)
             }
             if !connected {
-                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if let session, session.current {
                 ComponentMusicForm(workspace: workspace, session: session)
             } else if failed || session != nil {
@@ -152,11 +152,10 @@ struct ComponentMusicForm: View {
     private var browse: some View {
         VStack(alignment: .leading, spacing: 10) {
             columns {
-                Picker(label("kind"), selection: Binding(get: { session.kind }, set: { session.category($0) })) {
-                    ForEach([LibraryMusicKind.song, .album, .artist, .playlist], id: \.self) { kind in
-                        Text(label(kind.rawValue)).tag(kind)
-                    }
-                }.desktopSelectionControl().accessibilityLabel(label("kind"))
+                DesktopPicker(label("kind"), selection: Binding(get: { session.kind }, set: { session.category($0) }),
+                              options: [LibraryMusicKind.song, .album, .artist, .playlist].map {
+                                  DesktopOption($0, label($0.rawValue))
+                              })
                 if session.permits(.list) {
                     Button(label("list")) { session.browse(.list) }.buttonStyle(.desktopFlatProminent)
                 }
@@ -164,7 +163,7 @@ struct ComponentMusicForm: View {
             if session.permits(.search) {
                 HStack {
                     HStack {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                        Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                         TextField(label("query"), text: query)
                             .focused($focused).onSubmit { session.browse(.search) }
                             .accessibilityLabel(label("query"))

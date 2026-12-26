@@ -67,18 +67,18 @@ struct CenterAreas: View {
                     .accessibilityAddTraits(.isHeader)
                 Text(ccText("Review actions and sources for each Area. Adding a component never runs its actions.",
                             "分别核对每个领域的操作和来源。加入组件不会执行这些操作。"))
-                    .desktopUIFont(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .desktopUIFont(.body).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             }
             if !membershipKnown {
                 Text(L10n.text("Update the App Server to manage Area components."))
             } else {
                 if !manage && members.isEmpty {
                     Text(ccText("This component has not been added to an Area.", "此组件尚未加入领域。"))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesktopSecondary())
                 }
                 if rows.isEmpty && manage {
                     Text(ccText("Create an Area, then choose whether to add this component.", "请先新建领域，再选择是否加入此组件。"))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesktopSecondary())
                 }
                 if let failure {
                     Text(verbatim: failure).foregroundStyle(DesktopWarning())
@@ -167,7 +167,7 @@ struct CenterAreas: View {
                 if status == .paused {
                     Text(ccText("To resume all components, use the switch in Area Settings. Membership and configuration are kept.",
                                 "如需恢复此领域的全部组件，请使用领域设置中的总开关。暂停期间保留成员与配置。"))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 if !manage {
                     ForEach(current.bindings.filter { $0.text("installation") == package.fieldID }, id: \.fieldID) { grant in
@@ -198,7 +198,7 @@ struct CenterAreas: View {
                 Text(verbatim: area.name).desktopUIFont(.body, weight: .medium)
                 let label = joined ? status?.label ?? ccText("Added", "已加入") : CenterAreaStatus.notAdded.label
                 Text(verbatim: area.id == source ? ccText("Selected Area · ", "已选领域 · ") + label : label)
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         }.accessibilityElement(children: .combine)
     }

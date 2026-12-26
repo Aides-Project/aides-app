@@ -4,6 +4,7 @@ import SwiftUI
 private let newChatSymbol = "pencil.line"
 
 struct ChatSidebar: View {
+    @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var typography
 
     let chats: [Chat]
@@ -35,7 +36,7 @@ struct ChatSidebar: View {
                 }.scrollPosition($scroll)
             }
             if let area {
-                area.activityButton().padding(.horizontal, 8).padding(.vertical, 10)
+                area.activityButton(palette: palette).padding(.horizontal, 8).padding(.vertical, 10)
             }
         }
     }
@@ -86,8 +87,8 @@ struct ChatSidebar: View {
                 Button(action: area.openSettings) {
                     Image(systemName: "gearshape")
                         .desktopUIFont(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 25, height: 25)
+                        .foregroundStyle(palette.glyph.color)
+                        .frame(width: typography.controlHeight(25), height: typography.controlHeight(25))
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -104,6 +105,8 @@ struct ChatSidebar: View {
 }
 
 struct ChatSidebarSection<Content: View>: View {
+    @Environment(\.desktopPalette) private var palette
+    @Environment(\.desktopTypography) private var typography
     let title: String
     var add: (() -> Void)?
     var addTitle: String
@@ -116,10 +119,11 @@ struct ChatSidebarSection<Content: View>: View {
                 Spacer(minLength: 4)
                 Button { add?() } label: {
                     Image(systemName: "plus").desktopUIFont(.body, weight: .medium)
-                        .frame(width: 24, height: 24).contentShape(.rect)
+                        .frame(width: typography.controlHeight(24), height: typography.controlHeight(24))
+                        .contentShape(.rect)
                 }.buttonStyle(.plain).disabled(add == nil)
                     .help(addTitle).accessibilityLabel(addTitle)
-            }.foregroundStyle(.secondary).padding(.leading, 8).padding(.trailing, 2)
+            }.foregroundStyle(palette.secondary.color).padding(.leading, 8).padding(.trailing, 2)
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -172,6 +176,9 @@ enum SidebarRowActions {
 }
 
 struct SidebarListRow<Content: View>: View {
+    @Environment(\.desktopTypography) private var typography
+    @Environment(\.appearsActive) private var active
+    @Environment(\.isEnabled) private var isEnabled
     @Environment(\.desktopPalette) private var palette
     var selected = false
     let rowActions: SidebarRowActions?
@@ -184,12 +191,14 @@ struct SidebarListRow<Content: View>: View {
     private enum Control: Hashable { case row, settings, action }
     @FocusState private var focusedControl: Control?
 
+    private var hovered: Bool { isEnabled && active && isHovering }
+
     var body: some View {
         HStack(spacing: 0) {
             Button(action: action) {
                 content()
                     .desktopUIFont(.body, weight: selected ? .medium : .regular)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(selected ? palette.selection.foreground : palette.text.color)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 8)
@@ -216,12 +225,12 @@ struct SidebarListRow<Content: View>: View {
                     }
                 }
                 .padding(.trailing, 4)
-                .opacity(isHovering || focusedControl != nil ? 1 : 0.001)
-                .allowsHitTesting(isHovering || focusedControl != nil)
+                .opacity(hovered || focusedControl != nil ? 1 : 0.001)
+                .allowsHitTesting(hovered || focusedControl != nil)
             }
         }
         .background(
-            selected ? palette.selection.background : isHovering ? Color.primary.opacity(0.065) : .clear,
+            selected ? palette.selection.background : hovered ? palette.hover.background : .clear,
             in: .rect(cornerRadius: 8)
         )
         .contentShape(.rect)
@@ -235,11 +244,12 @@ struct SidebarListRow<Content: View>: View {
         _ icon: String, title: LocalizedText, enabled: Bool, action: @escaping () -> Void
     ) -> some View {
         let caption = L10n.text(title)
+        let highlighted = enabled && hovered && hoveredIcon == icon
         return Button(action: action) {
             Image(systemName: icon)
                 .desktopUIFont(.caption, weight: .medium)
-                .foregroundStyle(hoveredIcon == icon ? Color.primary : Color.secondary)
-                .frame(width: 21, height: 23)
+                .foregroundStyle(highlighted ? palette.link : palette.secondary.color)
+                .frame(width: typography.controlHeight(21), height: typography.controlHeight(23))
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -253,7 +263,7 @@ struct SidebarListRow<Content: View>: View {
             }
         }
         .anchorPreference(key: SidebarActionHint.self, value: .bounds) { bounds in
-            hoveredIcon == icon ? SidebarActionHint(caption: caption, bounds: bounds) : nil
+            highlighted ? SidebarActionHint(caption: caption, bounds: bounds) : nil
         }
     }
 
@@ -274,13 +284,7 @@ struct SidebarActionHint: PreferenceKey {
     func overlay(in geometry: GeometryProxy) -> some View {
         let point = geometry[bounds]
         let below = point.minY < 44
-        return Text(verbatim: caption)
-            .desktopUIFont(.callout, weight: .medium)
-            .foregroundStyle(.white)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(.black.opacity(0.92), in: .capsule)
-            .fixedSize()
+        return SidebarHint(caption: caption)
             .frame(width: 0, height: 0, alignment: below ? .top : .bottom)
             .offset(x: point.midX, y: below ? point.maxY + 5 : point.minY - 5)
     }

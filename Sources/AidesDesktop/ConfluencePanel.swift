@@ -21,7 +21,7 @@ struct ConfluencePanel: View {
         VStack(alignment:.leading,spacing:10) {
             Label("Confluence",systemImage:"doc.on.doc").desktopUIFont(.headline)
             Text(verbatim:access.label)
-            Text(verbatim:access.resource).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim:access.resource).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if let selection {
                 metadata(selection)
                 if let deadline = selection.deadline, let item = selection.rows.first {
@@ -74,7 +74,7 @@ struct ConfluencePanel: View {
         }
         let checked = Self.checkedAt(result.text("asOf"),chinese:chinese)
         Text(verbatim:[notice,checked].filter { !$0.isEmpty }.joined(separator:" · "))
-            .desktopUIFont(.callout).foregroundStyle(.secondary)
+            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         if ConfluenceAccess.writes.contains(response.operation) {
             if response.verified {
                 Label(response.operation == "save" ? l("Draft verified. Unpublished.","远端草稿已回读，尚未发布。") :
@@ -99,13 +99,9 @@ struct ConfluencePanel: View {
             }
         }
         if !response.rows.isEmpty {
-            Picker(l("Choose page","选择页面"),selection:$selected) {
-                Text(l("Choose…","请选择…")).tag("")
-                ForEach(response.rows.indices,id:\.self) { index in
-                    let row = response.rows[index]
-                    Text(verbatim:row.text("title") + " · " + row.fieldID).tag(row.fieldID)
-                }
-            }
+            DesktopPicker(l("Choose page","选择页面"), selection: $selected, options: [
+                DesktopOption("", l("Choose…","请选择…"))
+            ] + response.rows.map { DesktopOption($0.fieldID, $0.text("title") + " · " + $0.fieldID) })
             .accessibilityIdentifier("confluence-page")
             if let read = response.open(selected) {
                 if access.allowed.contains(read.operation) {
@@ -127,27 +123,27 @@ struct ConfluencePanel: View {
         VStack(alignment:.leading,spacing:8) {
             Text(l("Local text stays in this page session. Keep a separate copy before leaving or changing roots.",
                    "本地文字仅在本次页面会话中保留。离开或更换根页面前请另存自己的文字。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
-            Picker(l("Change","变更方式"),selection:$book.mode) {
-                Text(l("New child draft","新建子页面草稿")).tag("save")
-                Text(l("Publish a draft","发布远端草稿")).tag("publish")
-                Text(l("Append to a page","向页面追加段落")).tag("update")
-            }
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            DesktopPicker(l("Change","变更方式"), selection: $book.mode, options: [
+                .init("save", l("New child draft","新建子页面草稿")),
+                .init("publish", l("Publish a draft","发布远端草稿")),
+                .init("update", l("Append to a page","向页面追加段落"))
+            ])
             let target = mode == "save" ? l("Parent page ID","父页面 ID") :
                 mode == "publish" ? l("Remote draft ID","远端草稿 ID") : l("Page ID","页面 ID")
-            TextField(target,text:$book.target).textFieldStyle(.roundedBorder).accessibilityLabel(target)
+            TextField(target,text:$book.target).desktopInput().accessibilityLabel(target)
             if let review = ConfluenceRequest.preview(resource:access.resource,id:book.target,mode:mode) {
                 if mode != "publish" {
                     if mode == "save" {
-                        TextField(l("New title","新标题"),text:$book.draft.title).textFieldStyle(.roundedBorder)
+                        TextField(l("New title","新标题"),text:$book.draft.title).desktopInput()
                     }
                     let label = l("Your new paragraphs","你撰写的新段落")
                     Text(label)
                     TextEditor(text:$book.draft.body).frame(height:116)
-                        .overlay(RoundedRectangle(cornerRadius:6).stroke(.secondary.opacity(0.4)))
+                        .desktopInput(.multiline)
                         .accessibilityLabel(label)
                     Text(verbatim:String(draft.body.utf8.count) + l(" / 8192 bytes · 200 lines maximum"," / 8192 字节 · 最多 200 行"))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 } else {
                     Text(l("Only your own never-published draft can be published, exactly as reviewed.",
                            "仅能原样发布自己从未发布过的远端草稿。"))

@@ -85,7 +85,7 @@ struct ArtWidgetContent: View {
         VStack(alignment: .leading, spacing: 8) {
             if let notice = page.controls.first, let node = page.controls.last {
                 Text(verbatim: page.localize(notice.text("text"))).desktopUIFont(.callout)
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                 if count > 1 { toolbar(count) }
                 PresentationRows(table: false, title: "",
                     columns: node.strings("fields").map { PageColumn($0, in: node, page: page) },

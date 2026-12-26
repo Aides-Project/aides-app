@@ -201,21 +201,27 @@ struct ComponentStorageResources: View {
                 DropboxResourcePicker(client:client,revision:revision,account:account,draft:$draft,files:$files)
                     .id(account.fieldID + client.epoch.uuidString)
             } else if profile == .onedrive {
-                TextField("",text:Binding(get:{ draft.value.strings("resources").joined(separator:", ") },set:{
-                    draft.selectStorage(profile,account:account.fieldID,folder:$0,files:&files)
-                }),prompt:Text(verbatim:"drive-id/folder-item-id"))
-                    .desktopInput(label:L10n.text("Drive ID / folder item ID"))
-                Text(L10n.text("Use one case-sensitive ID pair. The drive root is excluded. Changing folders clears previous permissions."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
-                if !profile.acceptsResources(draft.value.strings("resources")) {
-                    Text(L10n.text("Enter the drive ID and folder item ID separated by a single slash."))
-                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
-                }
-                Text(L10n.text("For another folder, add a separate binding. Check the account and both IDs before granting access."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
-                if profile.fileRoles(account).contains("source") {
-                    Text(L10n.text("Uploads create new files only. A name conflict stops the upload."))
-                        .desktopUIFont(.callout)
+                VStack(alignment: .leading, spacing: 6) {
+                    let folder = Binding<String>(get: { draft.value.strings("resources").joined(separator: ", ") },
+                        set: { draft.selectStorage(profile, account: account.fieldID, folder: $0, files: &files) })
+                    DesktopEditableField(L10n.text("Drive ID / folder item ID"), text: folder, placeholder: "drive-id/folder-item-id",
+                                         onRevert: { [old = draft, previous = files] in
+                        // A changed folder may already have discarded a remote file ticket.
+                        // Never restore one after revocation.
+                        if draft.revertResourceEdit(to: old), previous.remote.isEmpty { files = previous }
+                    })
+                    Text(L10n.text("Use one case-sensitive ID pair. The drive root is excluded. Changing folders clears previous permissions."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    if !profile.acceptsResources(draft.value.strings("resources")) {
+                        Text(L10n.text("Enter the drive ID and folder item ID separated by a single slash."))
+                            .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                    }
+                    Text(L10n.text("For another folder, add a separate binding. Check the account and both IDs before granting access."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    if profile.fileRoles(account).contains("source") {
+                        Text(L10n.text("Uploads create new files only. A name conflict stops the upload."))
+                            .desktopUIFont(.callout)
+                    }
                 }
             } else {
                 Text(L10n.text("Only the WebDAV folder registered with this account is available. Replacement requires a matching version and approval."))
@@ -223,6 +229,6 @@ struct ComponentStorageResources: View {
             }
         }
         Text(L10n.text("Changing accounts clears operation, file and cloud approval choices for this binding."))
-            .desktopUIFont(.caption).foregroundStyle(.secondary)
+            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
     }
 }

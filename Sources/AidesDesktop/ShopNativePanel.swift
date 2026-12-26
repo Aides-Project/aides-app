@@ -24,7 +24,7 @@ struct ShopNativePanel: View {
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             Text(verbatim:access.shop).desktopUIFont(.headline)
-            Text(verbatim:access.accountLabel).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim:access.accountLabel).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 .help(access.accountID)
             ViewThatFits(in:.horizontal) {
                 HStack { catalog }.fixedSize()
@@ -34,7 +34,7 @@ struct ShopNativePanel: View {
                 DisclosureGroup(label("Recent orders","近期订单")) {
                     VStack(alignment:.leading) {
                         TextField(label("Days · 1–60 UTC","天数 · 1–60 天，UTC"),text:$days)
-                            .textFieldStyle(.roundedBorder).accessibilityIdentifier("shop-days")
+                            .desktopInput().accessibilityIdentifier("shop-days")
                         if let read = ShopNativeRead.first("orders",shop:access.shop,days:days) {
                             send(read,label("Read orders","读取订单"))
                         } else { Text(label("Enter 1 to 60 whole days.","请输入 1 到 60 的整数天数。")) }
@@ -43,7 +43,7 @@ struct ShopNativePanel: View {
             } else {
                 Text(label("Orders need separate access. Check approval and account permissions.",
                            "订单需单独授权。请核实审核状态和账号权限。"))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if widget && selection == nil && access.allowed.contains("low") {
                 Text(verbatim:label("Widget location · ","小组件地点 · ") + fields.text("location"))
@@ -95,7 +95,7 @@ struct ShopNativePanel: View {
     @ViewBuilder private func threshold(_ location: String) -> some View {
         Text(label("Available units below","可售件数低于"))
         TextField(label("Threshold","阈值"),text:Binding(get:{ limit },set:{ proposedLimit = $0 }))
-            .textFieldStyle(.roundedBorder).accessibilityIdentifier("shop-threshold")
+            .desktopInput().accessibilityIdentifier("shop-threshold")
         if let read = ShopNativeRead.low(shop:access.shop,location:location,threshold:limit) {
             send(read,label("Check low stock here","查询此处低库存"))
         } else {
@@ -130,7 +130,7 @@ struct ShopNativePanel: View {
                      label(" · Available < "," · 可售 < ") + (input["threshold"]?.printable ?? "—"))
             }
             Text(verbatim:label("Checked at ","查询时间 ") + utc(result.text("asOf")) + " UTC")
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         if selection.ready {
             if result.text("status") == "partial" || selection.read.page == 10 {
@@ -166,13 +166,9 @@ struct ShopNativePanel: View {
 
     @ViewBuilder private func navigate(_ selection: ShopNativeSelection) -> some View {
         let key = selection.read.name
-        Picker(title(key == "low" ? "variants" : key),selection:$selected) {
-            Text(label("Choose…","请选择…")).tag("")
-            ForEach(selection.rows.indices,id:\.self) { index in
-                let item = selection.rows[index]
-                Text(verbatim:item.text("title") + " · " + item.fieldID).tag(item.fieldID)
-            }
-        }
+        DesktopPicker(title(key == "low" ? "variants" : key), selection: $selected, options: [
+            DesktopOption("", label("Choose…","请选择…"))
+        ] + selection.rows.map { DesktopOption($0.fieldID, $0.text("title") + " · " + $0.fieldID) })
         .accessibilityIdentifier("shop-select-" + key)
         if let row = selection.rows.first(where:{ $0.fieldID == selected }) {
             if ["variants","inventory","low"].contains(key) {

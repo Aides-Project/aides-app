@@ -24,6 +24,12 @@ struct DesktopTypography: Equatable, Sendable {
         contentSize = CGFloat(min(max(content, Self.contentRange.lowerBound), Self.contentRange.upperBound))
     }
 
+    /// Preserve default hit targets at small text sizes and grow them with
+    /// the interface font, independently of reading and code preferences.
+    func controlHeight(_ baseline: CGFloat) -> CGFloat {
+        baseline + max(0, uiSize - CGFloat(Self.defaultUISize))
+    }
+
     enum UIStyle {
         case largeTitle, title2, title3, headline, body, callout, caption, caption2
         case sidebar, sidebarGroup

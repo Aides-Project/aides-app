@@ -7,6 +7,7 @@ struct RSSContent: View {
     let result: ComponentJSON?
     let perform: (String,ComponentJSON) -> Void
     @ViewState private var query = ""
+    @FocusState private var searching: Bool
     @ViewState private var unreadOnly = false
     @ViewState private var favoritesOnly = false
     @ViewState private var group = ""
@@ -26,12 +27,12 @@ struct RSSContent: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(verbatim:reader.source).desktopUIFont(.callout).textSelection(.enabled)
-                .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                .foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             if !reader.widget { controls }
             summary
             let rows = snapshot.filtered(query.trimmed,unread:unreadOnly,favorites:favoritesOnly)
             if rows.isEmpty && !snapshot.rows.isEmpty {
-                Text(text("label.noMatch")).foregroundStyle(.secondary)
+                Text(text("label.noMatch")).foregroundStyle(DesktopSecondary())
             }
             ForEach(rows,id:\.fieldID) { row in
                 if reader.widget {
@@ -53,20 +54,20 @@ struct RSSContent: View {
             Text(verbatim:text("label.unread") + " · " + String(count))
                 .desktopUIFont(reader.widget ? .title2 : .headline,weight:.semibold).monospacedDigit()
         } else if !snapshot.rows.isEmpty {
-            Text(text("label.unknownRead")).foregroundStyle(.secondary)
+            Text(text("label.unknownRead")).foregroundStyle(DesktopSecondary())
         }
         if reader.widget {
-            Text(text("help.widget")).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(text("help.widget")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
         if !snapshot.cache.text("asOf").isEmpty {
             Text(verbatim:text("label.asOf") + " · " + date(snapshot.cache.text("asOf")))
-                .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
         }
         if snapshot.cache.flag("stale") && !snapshot.rows.isEmpty {
             Label(text("status.stale"),systemImage:"clock").foregroundStyle(DesktopWarning())
         }
         if status != "ok" {
-            Text(text("status." + status)).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(text("status." + status)).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         if let result, result.text("source") == reader.source,
            ["rateLimited","unavailable"].contains(result.text("status")), result.text("status") != status {
@@ -87,19 +88,19 @@ struct RSSContent: View {
             }.buttonStyle(.desktopFlatProminent).accessibilityIdentifier("rss-refresh")
         }
         if !reader.allowed.isSuperset(of:["timeline","article","feeds","marks"]) {
-            Text(text("label.restricted")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(text("label.restricted")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         if snapshot.groupLoaded {
             let name = snapshot.feed?.text("group") ?? ""
             DisclosureGroup(name.isEmpty ? text("label.group") : text("label.group") + " · " + name,isExpanded:$editing) {
                 VStack(alignment:.leading,spacing:10) {
                     if reader.allowed.contains("save-feed") {
-                        TextField(text("label.group"),text:$group).desktopInput().help(text("label.groupHelp"))
+                        DesktopEditableField(text("label.group"), text: $group).help(text("label.groupHelp"))
                         Toggle(text("label.retained"),isOn:$retain).toggleStyle(.switch)
                         Button(text("action.saveFeed")) {
                             perform("save-feed",.object(["group":.string(group),"retain":.bool(retain)]))
                         }.disabled(group.count > 80 || !ComponentContentText.safe(group,multiline:false))
-                    } else { Text(text("label.restricted")).foregroundStyle(.secondary) }
+                    } else { Text(text("label.restricted")).foregroundStyle(DesktopSecondary()) }
                     if reader.allowed.contains("delete-feed"), snapshot.feed != nil {
                         Button(text("action.deleteFeed"),role:.destructive) { perform("delete-feed",.null) }
                     }
@@ -108,9 +109,9 @@ struct RSSContent: View {
         }
         if !snapshot.rows.isEmpty {
             HStack {
-                Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
-                TextField(text("label.query"),text:$query).textFieldStyle(.plain)
-                DesktopClearSearch(text:$query,restore:{})
+                Image(systemName:"magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
+                TextField(text("label.query"),text:$query).textFieldStyle(.plain).focused($searching)
+                DesktopClearSearch(text: $query) { searching = true }
             }.desktopInput(.search)
             if snapshot.marks != nil {
                 ViewThatFits(in:.horizontal) {
@@ -135,13 +136,13 @@ struct RSSContent: View {
             Text(verbatim:row.text("title")).desktopUIFont(.headline,weight:read ? .regular : .semibold)
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
             Text(verbatim:row.text("date").isEmpty ? text("label.noDate") : date(row.text("date")))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if !row.text("summary").isEmpty {
                 Text(verbatim:row.text("summary")).desktopContentFont()
                     .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
             }
             if !row.text("link").isEmpty {
-                Text(verbatim:row.text("link")).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(verbatim:row.text("link")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     .textSelection(.enabled).lineLimit(2).help(row.text("link"))
             }
             HStack(spacing:12) {

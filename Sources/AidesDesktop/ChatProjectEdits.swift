@@ -140,12 +140,10 @@ private struct ChatProjectEditSheet: View {
             Divider()
             if current && loaded {
                 if !plans.isEmpty {
-                    Picker(L10n.text("Review"), selection: Binding(get: { selected }, set: { leave(.select($0)) })) {
-                        Text(L10n.text("New proposal")).tag(nil as UUID?)
-                        ForEach(plans.reversed()) { plan in
-                            Text(plan.reviewTitle).tag(Optional(plan.id))
-                        }
-                    }.desktopSelectionControl().disabled(busy)
+                    let new = DesktopOption<UUID?>(nil, L10n.text("New proposal"))
+                    DesktopPicker(L10n.text("Review"), selection: Binding(get: { selected }, set: { leave(.select($0)) }),
+                                  options: [new] + plans.reversed().map { DesktopOption(Optional($0.id), $0.reviewTitle) })
+                        .disabled(busy)
                 }
                 if let plan = plans.first(where: { $0.id == selected }) {
                     ChatProjectEditReview(plan: plan, device: workspace.deviceLabel(plan.device),

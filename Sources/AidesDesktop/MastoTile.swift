@@ -25,10 +25,10 @@ struct MastoTile: View {
                 ComponentSourceButton(workspace: workspace, client: client, binding: binding)
             }
             if !online {
-                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if !active || phase != .active {
                 Label(ccText("Local status hidden", "本机状态已隐藏"), systemImage: "lock")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
             } else if let state = snapshot() {
                 bookmarks(state.bookmarks)
                     .accessibilityIdentifier("mastodon-widget-bookmarks")
@@ -40,7 +40,7 @@ struct MastoTile: View {
                     .accessibilityIdentifier("mastodon-widget-drafts")
                 } else {
                     Text(ccText("Draft count unavailable on this Mac.", "暂时无法获取本机草稿数。"))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesktopSecondary())
                 }
                 Button(L10n.text("Open view")) {
                     guard online, client.mastoTileAccess(binding) != nil else { return }
@@ -51,7 +51,7 @@ struct MastoTile: View {
             } else {
                 Text(ccText("Check the Mastodon connection and enable its matching view in Area Settings.",
                             "请在领域设置中检查 Mastodon 连接，启用与此小组件匹配的页面。"))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
             }
         }
         .privacySensitive()
@@ -83,7 +83,7 @@ struct MastoTile: View {
                         Label(event.refresh.label, systemImage: "bookmark")
                         Text(verbatim: event.completed.formatted(.dateTime.locale(L10n.locale)
                             .month().day().hour().minute()))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary)
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     }.accessibilityElement(children: .combine)
                 }
             }

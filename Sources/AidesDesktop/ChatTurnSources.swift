@@ -238,11 +238,11 @@ struct ChatTurnBar: View {
                         Button(L10n.text("Retry")) { sources.retry += 1 }
                     }
                     Button(L10n.text("Clear")) { sources.failure = nil; sources.mention = nil; document = nil }
-                }.foregroundStyle(.secondary).desktopUIFont(.callout)
+                }.foregroundStyle(DesktopSecondary()).desktopUIFont(.callout)
             } else if let incoming, scoped, let target, let options = sources.options,
                       let offer = incoming.currentOffer(for:target,options:options) {
                 VStack(alignment:.leading,spacing:6) {
-                    Text(offer.text("details")).desktopUIFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(offer.text("details")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).textSelection(.enabled)
                     Text(offer.text("label")).desktopUIFont(.callout,weight:.medium)
                     ScrollView {
                         Text(offer.text("preview")).desktopContentFont().textSelection(.enabled)
@@ -287,7 +287,7 @@ struct ChatTurnBar: View {
         let items = sources.candidates
         return Group {
             if items.isEmpty {
-                Text(L10n.text("No matching sources in this chat.")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(L10n.text("No matching sources in this chat.")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -296,12 +296,13 @@ struct ChatTurnBar: View {
                                 Button { choose(item) } label: {
                                     HStack(spacing: 8) {
                                         Image(systemName: item.kind == .skill ? "sparkles" : "doc.text")
-                                        Text(item.displayTitle).lineLimit(1)
+                                        Text(item.displayTitle).desktopUIFont(.body, weight: .regular).lineLimit(1)
                                         Spacer()
                                         if target?.route.kind.isLocal == false {
                                             Text(L10n.text("Review content")).desktopUIFont(.caption)
                                         }
                                     }
+                                    .fontWeight(.regular)
                                     .padding(.horizontal, 8).frame(height: 32)
                                     .background(sources.focusedID == item.id ? palette.selection.background : .clear,
                                                 in: .rect(cornerRadius: 7))
@@ -379,7 +380,7 @@ struct ChatTurnBar: View {
         }
         .buttonStyle(.plain)
         .padding(.vertical, 4).padding(.leading, 9).padding(.trailing, 5)
-        .background(.primary.opacity(0.065), in: .rect(cornerRadius: 8))
+        .background(palette.shade.color, in: .rect(cornerRadius: 8))
     }
 
     private func load(_ requested: Scope?) async {

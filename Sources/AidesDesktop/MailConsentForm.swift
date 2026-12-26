@@ -60,18 +60,18 @@ struct MailConsentForm: View {
         Text(verbatim:route.notice).desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
         if recovery {
             Text(L10n.text("Review each permission again. After reducing access, check the operations and schedules in each Area."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
         }
         if route == .gmailagent {
             GmailAgentAccountPermissions(scopes:scopes,draft:$draft)
         } else {
             if scopes.contains("mail.send") {
                 Text(L10n.text("Saving drafts and sending are separate permissions. Sending requires both and a review of each message."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             }
             if scopes.contains("mail.agent") {
                 Text(L10n.text("To use mail in Chat, allow headers or bodies and choose which models may receive approved excerpts."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             }
             MailAccountPermissions(profile:nil,scopes:scopes,draft:$draft,route:route)
         }
@@ -86,7 +86,7 @@ struct MailConsentForm: View {
                         .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                 }.desktopUIFont(.callout)
                 Text(L10n.text("The provider may grant broader access. Aides uses only the actions you enable."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             } else {
                 Text(route == .outlook && route.valid(draft.scopes)
                      ? L10n.text("This combination requires a Microsoft permission that the host cannot request. Review the selected actions.")

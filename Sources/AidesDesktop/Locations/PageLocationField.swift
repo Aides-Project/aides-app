@@ -81,7 +81,7 @@ struct PageLocationField: View {
                 if field.isEmpty { editor(row) }
             }
             Text(verbatim:[L10n.text("Workspace host"),context.workspace.deviceLabel(grant.host)].joined(separator:" · "))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if problem { Text(FileLocationStatus.denied.locationNotice).desktopUIFont(.caption).foregroundStyle(DesktopWarning()) }
         }
         .accessibilityElement(children:.contain)
@@ -187,18 +187,12 @@ struct PageLocationSheet: View {
     private var toolbar: some View {
         HStack {
             HStack {
-                Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(systemName:"magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                 TextField(L10n.text("Search this folder"),text:$model.search).focused($searching)
                     .onChange(of:model.search) { choice = nil }
                 DesktopClearSearch(text:$model.search) { searching = true }
             }.desktopInput(.search)
-            Menu {
-                Picker(L10n.text("Sort by"),selection:$model.sort) {
-                    Text(L10n.text("Name")).tag(LocationSort.name)
-                    Text(L10n.text("Size")).tag(LocationSort.size)
-                }
-            } label: { Label(L10n.text("Sort by"),systemImage:"arrow.up.arrow.down") }
-                .labelStyle(.iconOnly).desktopSelectionControl().help(L10n.text("Sort by"))
+            LocationSortPicker(sort: $model.sort, filesOnly: true)
         }.disabled(model.busy)
     }
 
@@ -211,7 +205,7 @@ struct PageLocationSheet: View {
                 if items.isEmpty {
                     Text(directory.next == nil ? L10n.text("No matching authorized files.") :
                             L10n.text("No matches on this page. Load more to continue."))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesktopSecondary())
                 }
                 ForEach(items) { item in
                     LocationButton(selected:item == choice,icon:"doc",name:item.name,caption:LocationText.metadata(item)) {

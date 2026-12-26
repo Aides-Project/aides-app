@@ -92,6 +92,7 @@ struct SourcePanelTests {
                 local.language = language
                 for compact in [false, true] {
                     let dark = compact == (language == .english)
+                    defaults.set((dark ? DesktopAppearance.dark : .light).rawValue, forKey: "aides.appearance")
                     let size = compact ? CGSize(width: 320, height: 300) : CGSize(width: 480, height: 320)
                     defaults.set(compact ? 20 : 13, forKey: DesktopTypography.uiKey)
                     let list = SourceList(title: L10n.lookup("Choose a calendar"),

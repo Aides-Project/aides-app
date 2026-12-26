@@ -294,7 +294,29 @@ struct ServiceResourceEditor: View {
         value = value.updating("resources",.array(ids.map(ComponentJSON.string))).updating("eligible",.bool(false))
     }
 
+    /// Restore the exact optional array without reviving any file access
+    /// or actions that the binding page cleared while the IDs were edited.
+    var revertResources: () -> Void {
+        let previous = value["resources"], owner = resourceOwner
+        return {
+            guard owner == resourceOwner, previous != value["resources"] else { return }
+            value = value.updating("resources", previous)
+        }
+    }
+
+    private var resourceOwner: [String] {
+        ["area", "installation", "entry", "connection", "id"].map { value.text($0) }
+    }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            control
+            validation
+        }
+        .id(resourceOwner)
+    }
+
+    @ViewBuilder private var control: some View {
         if let metrics = service.healthMetrics(Set(value.strings("operations"))) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(ccText("Allow these health metrics in this Area", "允许在此领域显示以下健康指标"))
@@ -325,45 +347,53 @@ struct ServiceResourceEditor: View {
                         .accessibilityHint(Text(verbatim:tenant))
                 }
             }
-            Text(verbatim:service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:service.help).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true)
         } else if service.profile == "immich" {
-            TextField("",text:Binding(get:{ selection.joined(separator:", ") },set:{ update([$0]) }),
-                      axis:.vertical).lineLimit(2...5)
-                .desktopInput(.multiline,label:L10n.text("Immich user and album IDs"))
-                .accessibilityIdentifier("immich-album")
-            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+            DesktopEditableField(L10n.text("Immich user and album IDs"), text: Binding(
+                get: { selection.joined(separator: ", ") }, set: { update([$0]) }
+            ), kind: .multiline, lines: 2...5, onRevert: revertResources)
+            .accessibilityIdentifier("immich-album")
+            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         } else if service.uploadSource {
-            TextField("",text:Binding(get:{ selection.joined(separator:", ") },set:{ update([$0]) }))
-                .desktopInput(label:service.profile == "paperless" ? L10n.text("Paperless category tag ID") : L10n.text("WordPress user ID"))
-                .accessibilityIdentifier(service.profile == "paperless" ? "paperless-tag" : "wordpress-user")
-            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+            let paperless = service.profile == "paperless"
+            let title = paperless ? L10n.text("Paperless category tag ID") : L10n.text("WordPress user ID")
+            DesktopEditableField(title, text: Binding(
+                get: { selection.joined(separator: ", ") }, set: { update([$0]) }
+            ), onRevert: revertResources)
+            .accessibilityIdentifier(paperless ? "paperless-tag" : "wordpress-user")
+            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         } else if let fixed = service.fixed {
             Toggle(isOn:Binding(get:{ selection == [fixed] },set:{ update($0 ? [fixed] : []) })) {
                 Text(fixed == "library" ? L10n.text("Use this account’s library") : L10n.text("Use this service with the selected account"))
-                Text(verbatim:fixed).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(verbatim:fixed).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }.toggleStyle(.switch)
         } else if service.singleResource && !service.isAirtable {
-            TextField("",text:Binding(get:{ selection.joined(separator:" ") },set:{ update($0.isEmpty ? [] : [$0]) }))
-                .desktopInput(label:ccText("Resource identifier", "资源标识"))
-                .accessibilityIdentifier("service-resource-" + service.entry)
-            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+            DesktopEditableField(ccText("Resource identifier", "资源标识"), text: Binding(
+                get: { selection.joined(separator: " ") }, set: { update($0.isEmpty ? [] : [$0]) }
+            ), onRevert: revertResources)
+            .accessibilityIdentifier("service-resource-" + service.entry)
+            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         } else if service.isAirtable {
-            TextField("",text:Binding(get:{ selection.joined(separator:" ") },set:{ update($0.isEmpty ? [] : [$0]) }),
-                      prompt:Text(verbatim:"app…/tbl…/viw…/fld…"))
-                .desktopInput(label:L10n.text("Airtable view and fields"))
-            Text(verbatim:service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+            DesktopEditableField(L10n.text("Airtable view and fields"), text: Binding(
+                get: { selection.joined(separator: " ") }, set: { update($0.isEmpty ? [] : [$0]) }
+            ), placeholder: "app…/tbl…/viw…/fld…", onRevert: revertResources)
+            Text(verbatim:service.help).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true)
         } else {
-            TextField("",text:Binding(get:{ selection.joined(separator:"\n") },set:{
-                update($0.isEmpty ? [] : $0.components(separatedBy:"\n"))
-            }),axis:.vertical).lineLimit(2...6).desktopInput(.multiline,label:L10n.text("Resource identifiers, one per line"))
-            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+            DesktopEditableField(L10n.text("Resource identifiers, one per line"), text: Binding(
+                get: { selection.joined(separator: "\n") },
+                set: { update($0.isEmpty ? [] : $0.components(separatedBy: "\n")) }
+            ), kind: .multiline, lines: 2...6, onRevert: revertResources)
+            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         }
+    }
+
+    @ViewBuilder private var validation: some View {
         if (service.uploadSource && selection.count != 1) || !selection.allSatisfy(service.validID) || Set(selection).count != selection.count ||
             (service.singleResource && selection.count > 1) {
             Text(L10n.text("Check for empty or repeated IDs, extra spaces and invalid formats."))

@@ -103,14 +103,14 @@ struct ComponentStorageToolbar: View {
             if let files = storage.nextcloud, !files.allowed.contains("save") {
                 Text(ccText("To save a copy, allow downloads and storage, then choose an output folder and enable file listing and saving.",
                             "如需另存副本，请允许下载和存储，选择输出文件夹，并启用文件列表与保存。"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             } else if let output = storage.binding["fileSelections"]?["output"]?["name"]?.stringValue {
                 Text(L10n.text("Download folder") + " · " + output).desktopUIFont(.callout).textSelection(.enabled)
             }
             if !Set(storage.binding.strings("operations")).isDisjoint(with:["upload","replace"]) {
                 Text(storage.profile != .webdav && storage.profile != .dropbox ? L10n.text("Uploads create new files only. A name conflict stops the upload.") :
                         L10n.text("New uploads stop on conflict. Replacing a file requires its current version and approval."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             if let folders {
                 HStack {

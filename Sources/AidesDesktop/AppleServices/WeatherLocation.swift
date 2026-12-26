@@ -127,15 +127,13 @@ final class AppleWeatherPicker: NSObject, NSWindowDelegate {
     }
 }
 
-private struct WeatherLocationForm: View {
+struct WeatherLocationForm: View {
     let finish: (AppleWeatherPlace?) -> Void
     @ViewState private var latitude = ""
     @ViewState private var longitude = ""
     @ViewState private var zone = ""
     @ViewState private var fahrenheit = false
-    private static let zones = Dictionary(grouping: TimeZone.knownTimeZoneIdentifiers) {
-        String($0.prefix(while: { $0 != "/" }))
-    }
+    private static let zones = TimeZone.knownTimeZoneIdentifiers.sorted().map { DesktopOption($0, $0) }
 
     private var coordinates: (Double, Double)? {
         guard let lat = Double(latitude.trimmingCharacters(in: .whitespaces)),
@@ -154,27 +152,16 @@ private struct WeatherLocationForm: View {
             Text(L10n.text("Forecasts send only this location to Apple Weather. Choose the time zone at this location."))
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 10) {
-                TextField("−90 … 90", text: $latitude)
-                    .desktopInput(label: L10n.text("Weather latitude"))
-                TextField("−180 … 180", text: $longitude)
-                    .desktopInput(label: L10n.text("Weather longitude"))
+                DesktopEditableField(L10n.text("Weather latitude"), text: $latitude, placeholder: "−90 … 90")
+                DesktopEditableField(L10n.text("Weather longitude"), text: $longitude, placeholder: "−180 … 180")
             }
             if !latitude.isEmpty && !longitude.isEmpty && coordinates == nil {
                 Text(L10n.text("Enter latitude from −90 to 90 and longitude from −180 to 180."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
-            SettingsField(L10n.text("Forecast time zone")) {
-                Menu(zone.isEmpty ? L10n.text("Choose a time zone") : zone) {
-                    ForEach(Self.zones.keys.sorted(), id: \.self) { region in
-                        Menu(region) {
-                            ForEach(Self.zones[region] ?? [], id: \.self) { identifier in
-                                Button(identifier) { zone = identifier }
-                            }
-                        }
-                    }
-                }
-                .desktopSelectionControl()
-            }
+            DesktopPicker(L10n.text("Forecast time zone"), selection: $zone,
+                          options: Self.zones, placeholder: L10n.text("Choose a time zone"))
+                .accessibilityIdentifier("weather-time-zone")
             if !zone.isEmpty {
                 Text(verbatim: zone).fixedSize(horizontal: false, vertical: true)
                     .desktopUIFont(.callout).textSelection(.enabled)
@@ -184,7 +171,6 @@ private struct WeatherLocationForm: View {
                 Text("°F").tag(true)
             }
             .pickerStyle(.segmented)
-            .desktopSelectionControl()
         } actions: {
             Button(L10n.text("Cancel")) { finish(nil) }.keyboardShortcut(.cancelAction)
             Button(L10n.text("Use this location")) { if let place { finish(place) } }

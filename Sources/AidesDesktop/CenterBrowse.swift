@@ -135,7 +135,7 @@ struct CenterBrowse: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text(countLabel(items.count))
                     .desktopUIFont(.body, monospacedDigit: true)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
                     .frame(minHeight: 22)
                 grid(items)
             }
@@ -175,7 +175,7 @@ struct CenterBrowse: View {
                 let date = try? Date(checked, strategy: .iso8601)
                 Text(date.map { ccText("Last verified ", "上次核验时间 ") + $0.formatted(date: .abbreviated, time: .shortened) }
                      ?? ccText("Last verification time unknown", "上次核验时间未知"))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesktopSecondary())
             }
             HStack {
                 retry
@@ -197,7 +197,7 @@ struct CenterBrowse: View {
     private func empty(catalog: Bool) -> some View {
         VStack(spacing: 11) {
             Image(systemName: catalog ? "shippingbox" : "magnifyingglass")
-                .desktopUIFont(.largeTitle).foregroundStyle(.secondary)
+                .desktopUIFont(.largeTitle).foregroundStyle(DesktopSecondary())
             heading(catalog ? ccText("No published components yet", "暂无已发布的组件")
                             : ccText("No matching components", "没有找到匹配的组件"))
             if catalog { retry }

@@ -16,6 +16,8 @@ struct CenterRow: View {
     @Environment(CenterModel.self) private var model
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var typography
+    @Environment(\.appearsActive) private var windowActive
+    @Environment(\.isEnabled) private var enabled
     @ViewState private var hovering = false
     @FocusState private var focus: Control?
     private enum Control { case details, expansion, action }
@@ -42,7 +44,7 @@ struct CenterRow: View {
         .padding(.vertical, compact ? 0 : 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background {
-            if hovering || focus != nil {
+            if enabled && windowActive && (hovering || focus != nil) {
                 RoundedRectangle(cornerRadius: 12)
                     .fill(palette.hover.background)
                     .padding(.horizontal, -8)
@@ -51,7 +53,7 @@ struct CenterRow: View {
         }
         .overlay(alignment: .top) {
             if !first {
-                Rectangle().fill(palette.surface.mix(palette.text, palette.increased ? 0.40 : 0.105).color)
+                Rectangle().fill(palette.edge.color)
                     .frame(height: 1).padding(.leading, iconSize + gap).allowsHitTesting(false)
             }
         }
@@ -68,12 +70,6 @@ struct CenterRow: View {
         model.open(item)
     }
 
-    private var subtitleInk: Color {
-        let surface = hovering || focus != nil ? palette.hover.fill : palette.surface
-        return palette.readable(surface.mix(palette.text, 0.65), on: surface,
-                                target: palette.increased ? 7 : 4.8, minimumMix: 0).color
-    }
-
     private var details: some View {
         Button(action: open) {
             HStack(spacing: gap) {
@@ -85,7 +81,7 @@ struct CenterRow: View {
                         Text(verbatim: detail)
                             .desktopUIFont(.callout)
                             .lineSpacing(2)
-                            .foregroundStyle(subtitleInk)
+                            .foregroundStyle(palette.secondary.color)
                             .lineLimit(subtitle == nil ? 2 : nil)
                     }
                 }
@@ -141,15 +137,17 @@ struct CenterRow: View {
 private struct CenterRowButton: ButtonStyle {
     @Environment(\.desktopPalette) private var palette
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.appearsActive) private var windowActive
     @ViewState private var hovering = false
     let small: Bool
     let emphasized: Bool
 
     func makeBody(configuration: Configuration) -> some View {
-        let active = enabled && (hovering || configuration.isPressed)
-        let pair = palette.action(hovered: hovering, pressed: configuration.isPressed, enabled: enabled, prominent: emphasized)
+        let highlighted = windowActive && hovering
+        let active = enabled && (highlighted || configuration.isPressed)
+        let pair = palette.action(hovered: highlighted, pressed: configuration.isPressed, enabled: enabled, prominent: emphasized)
         // Keep the resting pill a lighter tint than the primary detail action.
-        let resting = emphasized ? palette.hover.fill : palette.surface.mix(palette.text, 0.055)
+        let resting = emphasized ? palette.hover.fill : palette.shade
         let fill = active || !enabled ? pair.fill : resting
         let ink = active || !enabled ? pair.ink : palette.readable(
             emphasized ? palette.accent : fill.mix(palette.text, 0.69), on: fill,

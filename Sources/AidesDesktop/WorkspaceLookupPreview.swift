@@ -158,7 +158,7 @@ struct WorkspaceLookupActions: View {
                     Text(L10n.text("Clear this workspace reference and search again."))
                 } else {
                     Text(verbatim: chatTitle(draft) + " · " + model.name)
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     if requesting {
                         requestControls(target)
                     } else {
@@ -179,18 +179,18 @@ struct WorkspaceLookupActions: View {
 
     private func requestControls(_ target: ChatTurnTarget) -> some View {
         let chats = WorkspaceLookup.destinations(for: source, from: target.area, in: workspace.state)
+        let targets = chats.map { item in
+            let title = chatTitle(item)
+            let duplicate = chats.contains { $0.id != item.id && chatTitle($0) == title }
+            let label = duplicate ? title + " · " + item.id.uuidString.prefix(8) : title
+            return DesktopOption<UUID?>(item.id, label)
+        }
         return VStack(alignment: .leading, spacing: 8) {
-            Picker(L10n.text("Destination chat"), selection: $destination) {
-                Text(L10n.text("From other Areas")).tag(UUID?.none)
-                ForEach(chats) { item in
-                    let title = chatTitle(item)
-                    let duplicate = chats.contains { $0.id != item.id && chatTitle($0) == title }
-                    Text(verbatim: duplicate ? title + " · " + item.id.uuidString.prefix(8) : title)
-                        .tag(Optional(item.id))
-                }
-            }.desktopSelectionControl().accessibilityIdentifier("workspace-request-target")
+            DesktopPicker(L10n.text("Destination chat"), selection: $destination,
+                          options: [DesktopOption<UUID?>(nil, L10n.text("From other Areas"))] + targets)
+                .accessibilityIdentifier("workspace-request-target")
             Text(L10n.text("Describe the change in your message. The owning Area handles the request and any approvals."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             HStack {
                 Button(L10n.text("Cancel")) { destination = nil; requesting = false }
                 Button(L10n.text("Continue in chat")) { attach() }.buttonStyle(.desktopFlatProminent)

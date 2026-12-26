@@ -133,6 +133,7 @@ private struct CommandTranscript: View {
     let result: CommandDisplay
     let copy: (Bool) -> Void
     @ViewState private var query = ""
+    @FocusState private var filtering: Bool
 
     private var program: String {
         switch result.program {
@@ -174,8 +175,13 @@ private struct CommandTranscript: View {
             if result.outcome == .exited {
                 DisclosureGroup(commandText("Command output", "命令输出")) {
                     VStack(alignment: .leading, spacing: 6) {
-                        TextField(commandText("Filter lines", "筛选输出行"), text: $query)
-                            .textFieldStyle(.roundedBorder)
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                            TextField(commandText("Filter lines", "筛选输出行"), text: $query)
+                                .focused($filtering)
+                            DesktopClearSearch(text: $query) { filtering = true }
+                        }
+                        .desktopInput(.search)
                         if result.redacted {
                             Text(commandText("Sensitive or unsafe lines hidden.", "敏感或不安全的行已隐藏。"))
                         }
@@ -220,7 +226,7 @@ private struct CommandTranscript: View {
                     .foregroundStyle(.secondary)
             } else {
                 ScrollView([.horizontal, .vertical]) {
-                    Text(verbatim: filtered).desktopCodeFont().fixedSize().foregroundStyle(.primary)
+                    Text(verbatim: filtered).desktopCodeFont().fixedSize()
                 }
                 .frame(minHeight: 40, maxHeight: 180, alignment: .leading)
             }

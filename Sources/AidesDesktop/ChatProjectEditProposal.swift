@@ -90,11 +90,11 @@ struct ChatProjectEditProposal: View {
             } else {
                 Text(L10n.text("Choose existing files on the resource Mac. For new files, select the project folder once. Selections last up to two minutes and can be used in one preview."))
                 Text(L10n.text("Use up to 16 files directly in the project folder, 64 KiB each and 256 KiB in total."))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
             }
             if drafts.isEmpty {
                 Text(L10n.text("For model drafts, start a new message with “Suggest file changes: ” and describe the complete files in order. Omit attachments, references and skills. You can also enter text here."))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
             } else {
                 Text(L10n.text("Available drafts · \(drafts.count). Assign all in order or enter your own text."))
             }
@@ -107,7 +107,7 @@ struct ChatProjectEditProposal: View {
                 ResourceDevices(workspace: workspace, requester: device)
                 if let host, !workspace.files.board.profiles.contains(where: { $0.id == host && $0.online }) {
                     Text(L10n.text("Open Aides on the resource Mac for a new selection. Existing selections expire after two minutes."))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesktopSecondary())
                 }
                 if files.contains(where: { $0.kind == .create }) {
                     ResourceChoiceButton(workspace: workspace, title: L10n.text("Choose project folder…"),
@@ -183,11 +183,11 @@ struct ChatProjectEditProposal: View {
             } else {
                 Text(verbatim: ProjectLineDiff.visible(value.name)).desktopCodeFont()
                 Spacer()
-                Picker(L10n.text("File operation"), selection: file.kind) {
-                    ForEach(ProjectEditKind.allCases.filter { $0 != .create }, id: \.self) { kind in
-                        Text(kind.reviewTitle).tag(kind)
-                    }
-                }.labelsHidden().desktopSelectionControl().fixedSize()
+                let operations = ProjectEditKind.allCases.filter { $0 != .create }
+                DesktopPicker(L10n.text("File operation"), selection: file.kind, options: operations.map {
+                    DesktopOption($0, $0.reviewTitle)
+                }, showsLabel: false)
+                .layoutPriority(1)
             }
             Button {
                 workspace.discardResource(value.resource)
@@ -210,7 +210,7 @@ struct ChatProjectEditProposal: View {
                         .desktopCodeFont().lineLimit(3)
                 }
             } else {
-                Text(L10n.text("Complete contents · leaving this blank creates an empty file.")).foregroundStyle(.secondary)
+                Text(L10n.text("Complete contents · leaving this blank creates an empty file.")).foregroundStyle(DesktopSecondary())
                 TextEditor(text: file.text).desktopCodeFont().scrollContentBackground(.hidden)
                     .frame(height: 106).desktopInput(.multiline)
                     .accessibilityLabel(L10n.text("Complete proposed text"))

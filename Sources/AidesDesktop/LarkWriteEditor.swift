@@ -43,7 +43,7 @@ struct LarkWriteEditor: View {
                                "仅发送此字段。核验后到保存前仍可能发生并发编辑。"))
                 }
                 Text(label("If the receipt is missing, check the original before submitting again.",
-                           "若未收到回执，重新提交前请先核对原件。")).foregroundStyle(.secondary)
+                           "若未收到回执，重新提交前请先核对原件。")).foregroundStyle(DesktopSecondary())
                 Button(label("Submit for approval","提交审批")) {
                     guard self.preview == preview, change == preview else { return }
                     self.preview = nil
@@ -63,10 +63,9 @@ struct LarkWriteEditor: View {
     @ViewBuilder private var editor: some View {
         switch selection.column?.type {
         case "3":
-            Picker(label("Option","选项"),selection:$value) {
-                Text(label("Choose…","请选择…")).tag("")
-                ForEach(selection.column?.options ?? []) { option in Text(verbatim:option.name).tag(option.id) }
-            }
+            DesktopPicker(label("Option","选项"), selection: $value, options: [
+                DesktopOption("", label("Choose…","请选择…"))
+            ] + (selection.column?.options ?? []).map { DesktopOption($0.id, $0.name) })
         case "4":
             Text(label("Select all desired options. This replaces the previous selection.",
                        "请勾选所有需要的选项，本次会替换原有选择。"))
@@ -80,19 +79,19 @@ struct LarkWriteEditor: View {
         case "5":
             DatePicker(label("Date and time","日期与时间"),selection:$date)
         case "7":
-            Picker(label("Checkbox","复选框"),selection:$value) {
-                Text(label("Choose…","请选择…")).tag("")
-                Text(label("Checked","已勾选")).tag("true")
-                Text(label("Unchecked","未勾选")).tag("false")
-            }
+            DesktopPicker(label("Checkbox","复选框"), selection: $value, options: [
+                .init("", label("Choose…","请选择…")),
+                .init("true", label("Checked","已勾选")),
+                .init("false", label("Unchecked","未勾选"))
+            ])
         case "11":
             Toggle(label("Assign to this signed-in account","指定当前登录账号"),
                    isOn:Binding(get:{ value == "me" },set:{ value = $0 ? "me" : "" }))
         case "2":
-            TextField(label("Number (use a decimal point)","数字（小数点用 .）"),text:$value).textFieldStyle(.roundedBorder)
+            TextField(label("Number (use a decimal point)","数字（小数点用 .）"),text:$value).desktopInput()
         default:
             TextField(paragraph ? label("One paragraph","输入一个段落") : label("New value","新值"),
-                      text:$value,axis:.vertical).lineLimit(1...6).textFieldStyle(.roundedBorder)
+                      text:$value,axis:.vertical).lineLimit(1...6).desktopInput(.multiline)
         }
     }
 

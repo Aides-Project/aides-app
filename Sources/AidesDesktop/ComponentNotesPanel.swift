@@ -34,13 +34,13 @@ struct ComponentNotesPanel: View {
                 }
             }
             if !connected {
-                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if let target, !workspace.state.devices.contains(where: { $0.id == target }) {
                 Text(L10n.text("Device no longer paired")).foregroundStyle(DesktopWarning())
             } else if let session, session.current {
                 if copy == nil, let label = AppleBindingSummary.label(session.source, page: binding,
                     deviceName: { workspace.deviceLabel($0) }) {
-                    Text(verbatim: label).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    Text(verbatim: label).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 ComponentNoteForm(workspace: workspace, session: session)
                     .preference(key: SettingsDraftKey.self, value: copy != nil && session.dirty && !session.verified)
@@ -104,12 +104,12 @@ struct ComponentNoteForm: View {
                 if session.editing == .create {
                     Text(L10n.text("Only the selected text will be saved as a new note."))
                     Text(verbatim: session.draft).desktopContentFont().fixedSize(horizontal: false, vertical: true)
-                    Text(L10n.text("Changes to Apple Notes may sync to other devices.")).foregroundStyle(.secondary)
+                    Text(L10n.text("Changes to Apple Notes may sync to other devices.")).foregroundStyle(DesktopSecondary())
                     Button(L10n.text("Review new note")) { session.save() }
                         .buttonStyle(.desktopFlatProminent).disabled(session.change == nil)
                 }
             } else {
-                Text(label("notice")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(label("notice")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 if let editing = session.editing {
                     editor(editing)
                 } else if let row = session.selected {
@@ -162,7 +162,7 @@ struct ComponentNoteForm: View {
         if session.permits(.search) {
             HStack {
                 HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                     TextField(label("query"), text: query).focused($focused).accessibilityLabel(label("query"))
                         .onSubmit { session.browse(.search) }
                     DesktopClearSearch(text: query) { focused = true }
@@ -180,7 +180,7 @@ struct ComponentNoteForm: View {
             }
         }
         if let listing = session.listing {
-            if session.rows.isEmpty { Text(label("empty")).foregroundStyle(.secondary) }
+            if session.rows.isEmpty { Text(label("empty")).foregroundStyle(DesktopSecondary()) }
             ForEach(Array(session.rows.enumerated()), id: \.element.id) { index, row in
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
@@ -206,13 +206,13 @@ struct ComponentNoteForm: View {
         VStack(alignment: .leading, spacing: 3) {
             if text != row.title && text?.hasPrefix(row.title + "\n") != true {
                 HStack(alignment: .firstTextBaseline) {
-                    if let position { Text(verbatim: "#\(position)").desktopUIFont(.callout).foregroundStyle(.secondary) }
+                    if let position { Text(verbatim: "#\(position)").desktopUIFont(.callout).foregroundStyle(DesktopSecondary()) }
                     Text(verbatim: row.title).desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Text(verbatim: label("modified") + " · " + row.modified.formatted(
                 .dateTime.year().month().day().hour().minute().second().locale(L10n.locale)))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -233,8 +233,8 @@ struct ComponentNoteForm: View {
         }
         if let note = session.note {
             identity(note.summary, text: note.text)
-            if note.truncated { Text(label("truncated")).foregroundStyle(.secondary) }
-            if !note.writable { Label(label("readonly"), systemImage: "lock").foregroundStyle(.secondary) }
+            if note.truncated { Text(label("truncated")).foregroundStyle(DesktopSecondary()) }
+            if !note.writable { Label(label("readonly"), systemImage: "lock").foregroundStyle(DesktopSecondary()) }
             if note.writable, session.comparison == nil {
                 actions {
                     if session.permits(.update) { Button(label("edit")) { session.edit(.update) } }
@@ -252,7 +252,7 @@ struct ComponentNoteForm: View {
         if let note = session.note { identity(note.summary) }
         let heading = label(action == .append ? "extra" : "text")
         Text(heading).desktopUIFont(.headline)
-        if action != .append { Text(label("hint")).foregroundStyle(.secondary) }
+        if action != .append { Text(label("hint")).foregroundStyle(DesktopSecondary()) }
         TextEditor(text: Binding(get: { session.draft }, set: { session.type($0) }))
             .desktopContentFont().scrollContentBackground(.hidden).frame(height: max(160, typography.contentSize * 10))
             .desktopInput(.multiline).accessibilityLabel(heading)

@@ -69,10 +69,10 @@ struct AccountMetadataControls: View {
                             } else if day.reminderDue(now: tick.date, in: .current) {
                                 Text(L10n.text("The estimated expiry date is within a week.")).foregroundStyle(DesktopWarning())
                             } else {
-                                Text(L10n.text("Reminder set for 7 days before expiry.")).foregroundStyle(.secondary)
+                                Text(L10n.text("Reminder set for 7 days before expiry.")).foregroundStyle(DesktopSecondary())
                             }
                         } else if !account.reminderEnabled {
-                            Text(L10n.text("Expiry reminders are off.")).foregroundStyle(.secondary)
+                            Text(L10n.text("Expiry reminders are off.")).foregroundStyle(DesktopSecondary())
                         }
                     }.desktopUIFont(.callout)
                 }
@@ -87,7 +87,7 @@ struct AccountMetadataControls: View {
                         }
                     } else if permission == "denied" {
                         Text(L10n.text("To receive alerts on this Mac, allow Aides in System Settings → Notifications."))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                 }
             }
@@ -144,6 +144,11 @@ struct AccountMetadataEditor: View {
         _fields = ViewState(initialValue: AccountMetadataFields(initial))
     }
 
+    static var purposes: [DesktopOption<AccountCategory?>] {
+        [DesktopOption<AccountCategory?>(nil, L10n.text("Uncategorized"))] +
+            AccountCategory.allCases.map { DesktopOption<AccountCategory?>($0, $0.localizedTitle) }
+    }
+
     private var dirty: Bool { draft != fields.base }
     private var current: Bool {
         currentWorkspace() == fields.base.scope.workspace && client.revision == fields.base.scope.revision
@@ -152,48 +157,57 @@ struct AccountMetadataEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             DesktopSectionHeader(L10n.text("Edit account details"))
+            let day = draft.expectedExpiry.flatMap(AccountExpiryDay.init)
             Form {
-                TextField(L10n.text("Display name"), text: $fields.name.value)
-                    .desktopInput(.name, label: L10n.text("Display name"))
-                    .accessibilityIdentifier("account-display-name")
-                if AccountDisplayName.validated(draft.name) == nil {
-                    Text(L10n.text("Use a single line with 1 to 120 characters.")).desktopUIFont(.callout)
-                        .foregroundStyle(DesktopWarning())
+                VStack(alignment: .leading, spacing: 6) {
+                    DesktopEditableField(L10n.text("Display name"), text: $fields.name.value, kind: .name,
+                                         onRevert: { [previous = fields.name] in fields.revertName(to: previous) })
+                        .accessibilityIdentifier("account-display-name")
+                    if AccountDisplayName.validated(draft.name) == nil {
+                        Text(L10n.text("Use a single line with 1 to 120 characters.")).desktopUIFont(.callout)
+                            .foregroundStyle(DesktopWarning())
+                    }
+                    SettingsConflictNotice(field: $fields.name, label: L10n.text("Display name"),
+                                           summary: fields.name.latest)
                 }
-                Picker(L10n.text("Purpose"), selection: $fields.category.value) {
-                    Text(L10n.text("Uncategorized")).tag(AccountCategory?.none)
-                    ForEach(AccountCategory.allCases, id: \.self) { value in
-                        Text(verbatim: value.localizedTitle).tag(Optional(value))
+                VStack(alignment: .leading, spacing: 6) {
+                    DesktopPicker(L10n.text("Purpose"), selection: $fields.category.value, options: Self.purposes)
+                        .accessibilityIdentifier("account-purpose")
+                    SettingsConflictNotice(field: $fields.category, label: L10n.text("Purpose"),
+                                           summary: fields.category.latest?.localizedTitle ?? L10n.text("Uncategorized"))
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    if let day {
+                        SettingsField(L10n.text("Estimated expiry")) {
+                            DatePicker(L10n.text("Estimated expiry"), selection: Binding(
+                                get: { day.pickerDate }, set: { fields.expiry.value = AccountExpiryDay.day($0, in: .gmt) }),
+                                displayedComponents: [.date])
+                                .labelsHidden()
+                                .environment(\.timeZone, .gmt)
+                                .environment(\.calendar, Calendar(identifier: .gregorian))
+                                .desktopSelectionControl().accessibilityIdentifier("account-expiry")
+                        }
+                        Button(L10n.text("Clear estimated date")) { fields.expiry.value = nil }
+                    } else {
+                        Button(L10n.text("Set estimated expiry…")) {
+                            fields.expiry.value = AccountExpiryDay.day(.now, in: .current)
+                        }
                     }
-                }.desktopSelectionControl().accessibilityIdentifier("account-purpose")
-                if let day = draft.expectedExpiry.flatMap(AccountExpiryDay.init) {
-                    SettingsField(L10n.text("Estimated expiry")) {
-                        DatePicker(L10n.text("Estimated expiry"), selection: Binding(
-                            get: { day.pickerDate }, set: { fields.expiry.value = AccountExpiryDay.day($0, in: .gmt) }),
-                            displayedComponents: [.date])
-                            .labelsHidden()
-                            .environment(\.timeZone, .gmt)
-                            .environment(\.calendar, Calendar(identifier: .gregorian))
-                            .desktopSelectionControl().accessibilityIdentifier("account-expiry")
-                    }
-                    Button(L10n.text("Clear estimated date")) { fields.expiry.value = nil }
-                    Toggle(L10n.text("Remind me 7 days in advance"), isOn: $fields.reminder.value)
-                        .toggleStyle(.switch).accessibilityIdentifier("account-reminder")
-                } else {
-                    Button(L10n.text("Set estimated expiry…")) {
-                        fields.expiry.value = AccountExpiryDay.day(.now, in: .current)
+                    Text(L10n.text("The date is for reminders only. It won’t change your credentials or disconnect this account."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    SettingsConflictNotice(field: $fields.expiry, label: L10n.text("Estimated expiry"),
+                                           summary: fields.expiry.latest ?? L10n.text("None"))
+                }
+                if day != nil || fields.reminder.conflict {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if day != nil {
+                            Toggle(L10n.text("Remind me 7 days in advance"), isOn: $fields.reminder.value)
+                                .toggleStyle(.switch).accessibilityIdentifier("account-reminder")
+                        }
+                        SettingsConflictNotice(field: $fields.reminder, label: L10n.text("Remind me 7 days in advance"))
                     }
                 }
-                SettingsConflictNotice(field: $fields.name, label: L10n.text("Display name"),
-                                       summary: fields.name.latest)
-                SettingsConflictNotice(field: $fields.category, label: L10n.text("Purpose"),
-                                       summary: fields.category.latest?.localizedTitle ?? L10n.text("Uncategorized"))
-                SettingsConflictNotice(field: $fields.expiry, label: L10n.text("Estimated expiry"),
-                                       summary: fields.expiry.latest ?? L10n.text("None"))
-                SettingsConflictNotice(field: $fields.reminder, label: L10n.text("Remind me 7 days in advance"))
-                Text(L10n.text("The date is for reminders only. It won’t change your credentials or disconnect this account."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
-            }.formStyle(.grouped).disabled(saving)
+            }.formStyle(.desktopSettings).disabled(saving)
             if failed || (!current && !saving) {
                 Text(L10n.text("The change could not be confirmed. Reload and check the current status."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())

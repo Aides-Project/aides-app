@@ -6,11 +6,10 @@ struct MermaidGraphic: View {
     var scale: CGFloat = 1
     var viewport: CGSize?
     var translation: CGSize = .zero
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.desktopPalette) private var palette
 
-    private var paper: Color { scheme == .dark ? Color(white: 0.12) : .white }
-    private var stroke: Color { Color.primary.opacity(contrast == .increased ? 0.95 : 0.68) }
+    private var paper: Color { palette.surface.color }
+    private var stroke: Color { palette.secondary.color }
 
     var body: some View {
         Canvas { context, _ in
@@ -19,7 +18,7 @@ struct MermaidGraphic: View {
             context.translateBy(x: layout.origin.x, y: layout.origin.y)
             for group in layout.groups {
                 let path = Path(roundedRect: group.rect, cornerRadius: 14)
-                context.fill(path, with: .color(.accentColor.opacity(0.055)))
+                context.fill(path, with: .color(palette.shade.color))
                 context.stroke(path, with: .color(stroke.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
                 let point = CGPoint(x: group.rect.midX, y: group.rect.minY + 10 + group.title.size.height / 2)
                 title(group.title, at: point, in: &context)
@@ -58,9 +57,8 @@ struct MermaidGraphic: View {
                 case .rectangle, .rounded:
                     path = Path(roundedRect: rect, cornerRadius: model.shape == .rounded ? rect.height / 2 : 9)
                 }
-                context.fill(path, with: .color(paper))
-                context.fill(path, with: .color(.accentColor.opacity(0.1)))
-                context.stroke(path, with: .color(contrast == .increased ? .primary : .accentColor), lineWidth: 1.6)
+                context.fill(path, with: .color(palette.bubble.background))
+                context.stroke(path, with: .color(palette.focus), lineWidth: 1.6)
                 var point = CGPoint(x: rect.midX, y: rect.midY)
                 if let icon = model.icon {
                     let symbol = switch icon {
@@ -82,7 +80,7 @@ struct MermaidGraphic: View {
     }
 
     private func title(_ label: MermaidLayout.Label, at point: CGPoint, in context: inout GraphicsContext) {
-        let text = Text(verbatim: label.text).font(.system(size: label.font, weight: .medium)).foregroundColor(.primary)
+        let text = Text(verbatim: label.text).font(.system(size: label.font, weight: .medium)).foregroundColor(palette.text.color)
         context.draw(text, at: point)
     }
 
@@ -98,9 +96,12 @@ struct MermaidGraphic: View {
     }
 
     /// Always export the full diagram, independent of viewport and zoom.
-    static func png(_ layout: MermaidLayout, scheme: ColorScheme) -> Data? {
+    static func png(_ layout: MermaidLayout, scheme: ColorScheme,
+                    accent: DesktopAccent = DesktopAccent(theme: .sunlitIsle)) -> Data? {
         let scale = min(2, 4096 / max(layout.size.width, layout.size.height))
-        let graphic = MermaidGraphic(layout: layout, scale: scale).environment(\.colorScheme, scheme)
+        let graphic = MermaidGraphic(layout: layout, scale: scale)
+            .environment(\.colorScheme, scheme)
+            .environment(\.desktopAccent, accent)
         let renderer = ImageRenderer(content: graphic)
         guard let image = renderer.cgImage, image.width <= 4096, image.height <= 4096 else { return nil }
         return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])

@@ -3,19 +3,29 @@ import Testing
 @testable import AidesDesktop
 
 struct DesktopLocalizationTests {
-    @Test func languageAndThemeUseTheSameSystemOption() {
+    @Test func systemResolvesTheHostLanguageBeforeMatchingComponentTables() {
+        #expect(AppLanguage.systemLanguage(from: []) == .english)
+        #expect(AppLanguage.systemLanguage(from: ["fr-CA", "zh-Hans"]) == .english)
+        #expect(AppLanguage.systemLanguage(from: ["en", "zh-Hans"]) == .english)
+        #expect(AppLanguage.systemLanguage(from: ["zh-CN", "en"]) == .simplifiedChinese)
+        #expect(AppLanguage.systemLanguage(from: ["zh-Hans-SG"]) == .simplifiedChinese)
+        #expect(AppLanguage.systemLanguage(from: ["zh-Hant-HK", "zh-Hans"]) == .english)
+        #expect(AppLanguage.systemLanguage(from: ["zh-TW"]) == .english)
+    }
+
+    @MainActor @Test func languageAndColorModeUseTheSameSystemOption() {
         #expect(AppLanguage.system.label == DesktopAppearance.system.label)
         #expect(AppLanguage.system.label == L10n.text("System"))
         for (language, system, light, dark) in [
             (AppLanguage.english, "System", "Light", "Dark"),
             (AppLanguage.simplifiedChinese, "跟随系统", "浅色", "深色")
         ] {
-            let languageChoices = AppLanguage.allCases.map { $0.label(in: language) }
-            let themeChoices = DesktopAppearance.allCases.map { $0.label(in: language) }
+            let languageChoices = LanguagePicker.options(in: language).map(\.title)
+            let modeChoices = DesktopAppearance.allCases.map { $0.label(in: language) }
             #expect(languageChoices == [system, "English", "简体中文"])
-            #expect(themeChoices == [system, light, dark])
+            #expect(modeChoices == [system, light, dark])
             #expect(AppLanguage.system.label(in: language) == DesktopAppearance.system.label(in: language))
-            #expect(!(languageChoices + themeChoices).contains("System language"))
+            #expect(!(languageChoices + modeChoices).contains("System language"))
         }
     }
 
@@ -82,7 +92,9 @@ struct DesktopLocalizationTests {
                 #expect(L10n.error(key, language: .simplifiedChinese) == translation)
             }
         }
-        #expect(!seen.contains("System language"), "Language and Theme both use the System option")
+        #expect(!seen.contains("System language"), "Language and Color mode both use the System option")
+        #expect(!seen.contains("Component language"))
+        #expect(!seen.contains("Follow Aides"))
         #expect(!seen.contains("General & Appearance"))
     }
 

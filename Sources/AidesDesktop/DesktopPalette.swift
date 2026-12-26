@@ -38,16 +38,47 @@ struct DesktopPalette: Equatable, Sendable {
         var background: Color { fill.color }
     }
 
-    let surface, accent, text: RGB
+    let theme: DesktopTheme
+    let surface, accent, text, sidebar, shade, edge, glyph: RGB
+    private let secondarySeed, focusSeed, linkSeed, selectionFill: RGB
+    var chat: RGB { surface }
     let increased: Bool
     let dark: Bool
 
+    init(theme: DesktopTheme, dark: Bool, increased: Bool = false) {
+        let colors = theme.swatches(dark: dark)
+        self.theme = theme
+        self.dark = dark
+        self.increased = increased
+        surface = colors.surface
+        sidebar = colors.sidebar
+        text = colors.text
+        secondarySeed = colors.secondary
+        accent = colors.accent
+        selectionFill = colors.selection
+        shade = colors.shade
+        edge = increased ? colors.surface.mix(colors.text, 0.55) : colors.edge
+        glyph = colors.glyph
+        linkSeed = colors.link
+        focusSeed = colors.focus
+    }
+
+    // Explicit accent injection for stand-alone renderers and their tests.
     init(accent: RGB, dark: Bool, increased: Bool = false) {
+        theme = .sunlitIsle
         self.dark = dark
         self.increased = increased
         surface = dark ? RGB(0.10, 0.10, 0.11) : RGB(1, 1, 1)
         text = dark ? RGB(0.97, 0.97, 0.98) : RGB(0.10, 0.10, 0.11)
         self.accent = accent
+        sidebar = surface.mix(text, 0.05)
+        shade = sidebar
+        edge = surface.mix(text, increased ? 0.55 : 0.14)
+        secondarySeed = surface.mix(text, 0.65)
+        glyph = text
+        linkSeed = accent
+        focusSeed = accent
+        selectionFill = surface.mix(accent, increased ? 0.18 : 0.16)
     }
 
     func readable(_ hue: RGB, on fill: RGB, target: Double, minimumMix: Double) -> RGB {
@@ -65,9 +96,11 @@ struct DesktopPalette: Equatable, Sendable {
 
     var bubble: Pair { Pair(ink: text, fill: surface.mix(accent, dark ? 0.105 : 0.08)) }
     var hover: Pair { Pair(ink: text, fill: surface.mix(accent, 0.085)) }
-    var selection: Pair { Pair(ink: text, fill: surface.mix(accent, increased ? 0.18 : 0.16)) }
-    var focus: Color { readable(accent, on: selection.fill, target: increased ? 4.6 : 3.35, minimumMix: 0.08).color }
-    var link: Color { readable(accent, on: selection.fill, target: increased ? 7 : 4.8, minimumMix: 0.16).color }
+    var selection: Pair { Pair(ink: text, fill: selectionFill) }
+    // Selection is the lowest-contrast surface underneath these shared roles.
+    var secondary: RGB { increased ? text : readable(secondarySeed, on: selectionFill, target: 4.55, minimumMix: 0) }
+    var focus: Color { readable(focusSeed, on: selectionFill, target: increased ? 4.6 : 3.1, minimumMix: 0).color }
+    var link: Color { readable(linkSeed, on: selectionFill, target: increased ? 7 : 4.6, minimumMix: 0).color }
     private var red: RGB { RGB(0.98, 0.16, 0.18) }
     var warning: Color { readable(RGB(1, 0.46, 0), on: selection.fill, target: 4.8, minimumMix: 0.2).color }
     var deletion: Color { readable(red, on: selection.fill, target: 4.8, minimumMix: 0.18).color }
@@ -75,7 +108,7 @@ struct DesktopPalette: Equatable, Sendable {
 
     func action(hovered: Bool = false, pressed: Bool = false, enabled: Bool = true,
                 prominent: Bool = true, destructive: Bool = false, isDefault: Bool = false) -> Pair {
-        guard enabled else { return Pair(ink: surface.mix(text, increased ? 0.65 : 0.52), fill: surface.mix(text, 0.05)) }
+        guard enabled else { return Pair(ink: surface.mix(text, increased ? 0.68 : 0.55), fill: surface.mix(text, 0.05)) }
         let hue = destructive ? red : accent
         let strong = prominent || isDefault
         let amount = pressed ? 0.36 : hovered ? 0.30 : isDefault ? 0.26 : 0.23
@@ -88,10 +121,17 @@ struct DesktopPalette: Equatable, Sendable {
     }
 }
 
-/// Resolve both variants when system colors change. Sheets may use a
-/// different color scheme or contrast from their parent window.
+/// Resolve both variants for sheets and detached chart renderers which
+/// may have a different color scheme from their parent window.
 struct DesktopAccent: Equatable, Sendable {
     let light, dark: DesktopPalette.RGB
+    let theme: DesktopTheme?
+
+    init(theme: DesktopTheme) {
+        self.theme = theme
+        light = theme.swatches(dark: false).accent
+        dark = theme.swatches(dark: true).accent
+    }
 
     init(_ color: Color = Color(nsColor: .controlAccentColor)) {
         func variant(_ scheme: ColorScheme) -> DesktopPalette.RGB {
@@ -100,33 +140,45 @@ struct DesktopAccent: Equatable, Sendable {
             let resolved = color.resolve(in: values)
             return .init(Double(resolved.red), Double(resolved.green), Double(resolved.blue))
         }
+        theme = nil
         light = variant(.light)
         dark = variant(.dark)
     }
 }
 
 extension EnvironmentValues {
-    @Entry var desktopAccent = DesktopAccent()
+    @Entry var desktopAccent = DesktopAccent(theme: .sunlitIsle)
 
     // Activation changes during Space transitions. Leave focus indications to
     // individual controls so switching windows doesn't recolor the workspace.
     var desktopPalette: DesktopPalette {
         let dark = colorScheme == .dark
+        if let theme = desktopAccent.theme {
+            return theme.palette(dark: dark, increased: colorSchemeContrast == .increased)
+        }
         return DesktopPalette(accent: dark ? desktopAccent.dark : desktopAccent.light,
                               dark: dark, increased: colorSchemeContrast == .increased)
     }
 }
 
 private struct DesktopColors: ViewModifier {
-    @ViewState private var accent = DesktopAccent()
+    @AppStorage(DesktopTheme.preferenceKey) private var theme = DesktopTheme.sunlitIsle
 
     func body(content: Content) -> some View {
         content
-            .environment(\.desktopAccent, accent)
-            .onReceive(NotificationCenter.default.publisher(for: NSColor.systemColorsDidChangeNotification)) { _ in
-                accent = DesktopAccent()
-            }
+            // Automatic buttons and dividers use a second foreground style
+            // as their fill. Apply DesktopSecondary only to the labels needing it.
+            .foregroundStyle(DesktopInk())
+            .environment(\.desktopAccent, DesktopAccent(theme: theme))
     }
+}
+
+private struct DesktopInk: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> Color { environment.desktopPalette.text.color }
+}
+
+struct DesktopSecondary: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> Color { environment.desktopPalette.secondary.color }
 }
 
 struct DesktopWarning: ShapeStyle {

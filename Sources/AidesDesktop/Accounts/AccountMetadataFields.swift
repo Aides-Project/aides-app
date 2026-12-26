@@ -28,6 +28,14 @@ struct AccountMetadataFields {
         return result
     }
 
+    // Escape rolls back only this edit. Keep any newer peer value and
+    // reconcile it against the draft that existed when the pencil opened.
+    mutating func revertName(to previous: SettingsFieldDraft<String>) {
+        var restored = previous
+        restored.receive(name.latest)
+        name = restored
+    }
+
     mutating func receive(_ next: AccountMetadataDraft) {
         guard base.scope.workspace == next.scope.workspace, base.id == next.id,
               next.scope.revision > base.scope.revision else { return }

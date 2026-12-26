@@ -61,14 +61,14 @@ struct ComponentWeatherPanel: View {
                 Text(L10n.text("Apple Weather is unavailable in this build of Aides."))
                     .accessibilityIdentifier("weather-unavailable")
                 Text(verbatim: WeatherSetup.separateSource)
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             } else if !online {
                 Text(L10n.text("Offline"))
             } else if let active {
                 if let source = AppleBindingSummary.label(active.connector, page: binding,
                                                          deviceName: { workspace.deviceLabel($0) }) {
                     Text(verbatim: [client.entryTitle(active.connector), source].joined(separator:" · "))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 if loaded != active {
                     ProgressView().controlSize(.small)

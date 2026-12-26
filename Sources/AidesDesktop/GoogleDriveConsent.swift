@@ -126,7 +126,7 @@ struct GoogleDriveConsent: View {
              : L10n.text("Browse authorized files in the app. Agent access requires a separate connection."))
             .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
         Text(L10n.text("Google grants openid and drive.file for your identity and files shared with this app. Google may allow edits. Aides only enables the actions you approve."))
-            .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
         ForEach(purpose.options.filter(offered.contains),id:\.self) { scope in
             Toggle(purpose.permissionLabel(scope),isOn:Binding(get:{ draft.scopes.contains(scope) },set:{ enabled in
                 var selected = Set(draft.scopes)

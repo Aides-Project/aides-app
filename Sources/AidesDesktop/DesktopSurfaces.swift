@@ -6,21 +6,18 @@ enum DesktopSurface {
     static let rowRadius: CGFloat = 8
     static let formWidth: CGFloat = 720
 
+    // Defaults for standalone rendering without a SwiftUI environment.
+    // Live views use the corresponding desktopPalette role.
     static func sidebar(in scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(white: 0.145) : Color(white: 0.95)
+        DesktopTheme.sunlitIsle.palette(dark: scheme == .dark).sidebar.color
     }
 
     static func chat(in scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 17/255, green: 17/255, blue: 18/255)
-                        : Color(red: 250/255, green: 250/255, blue: 249/255)
+        DesktopTheme.sunlitIsle.palette(dark: scheme == .dark).chat.color
     }
 
     static func content(in scheme: ColorScheme) -> Color {
-        switch scheme {
-        case .light: .white
-        case .dark: Color(red: 0.10, green: 0.10, blue: 0.11)
-        @unknown default: Color(nsColor: .windowBackgroundColor)
-        }
+        DesktopTheme.sunlitIsle.palette(dark: scheme == .dark).surface.color
     }
 
     static func modalBackdrop(in scheme: ColorScheme) -> Color {
@@ -30,6 +27,8 @@ enum DesktopSurface {
 
 struct DesktopButtonStyle: ButtonStyle {
     @Environment(\.desktopPalette) private var palette
+    @Environment(\.appearsActive) private var active
+    @Environment(\.desktopTypography) private var typography
     @Environment(\.keyboardShortcut) private var shortcut
     @Environment(\.controlSize) private var controlSize
     @Environment(\.isEnabled) private var isEnabled
@@ -40,14 +39,14 @@ struct DesktopButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let compact = controlSize == .mini || controlSize == .small
-        let pair = palette.action(hovered: hovered, pressed: configuration.isPressed, enabled: isEnabled,
+        let pair = palette.action(hovered: active && hovered, pressed: configuration.isPressed, enabled: isEnabled,
                                   prominent: prominent, destructive: configuration.role == .destructive,
-                                  isDefault: shortcut == .defaultAction)
+                                  isDefault: active && shortcut == .defaultAction)
         let outline = RoundedRectangle(cornerRadius: compact ? 6 : 7, style: .continuous)
         configuration.label
             .foregroundStyle(pair.foreground)
             .padding(.horizontal, compact ? 8 : 11)
-            .frame(minHeight: compact ? 24 : 28)
+            .frame(minHeight: typography.controlHeight(compact ? 24 : 28))
             .background(pair.background, in: outline)
             .overlay {
                 outline.strokeBorder(pair.foreground.opacity(contrast == .increased ? 0.7 : 0))
@@ -68,6 +67,7 @@ extension ButtonStyle where Self == DesktopButtonStyle {
 private struct ModalSurface: ViewModifier {
     let scheme: ColorScheme
     let material: Material?
+    @Environment(\.desktopPalette) private var palette
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayScale) private var scale
@@ -76,15 +76,15 @@ private struct ModalSurface: ViewModifier {
         let outline = RoundedRectangle(cornerRadius: DesktopSurface.modalRadius, style: .continuous)
         content
             .background {
-                if let material, !reduceTransparency {
-                    Rectangle().fill(material)
+                if let material, !reduceTransparency, !palette.increased {
+                    Rectangle().fill(material).overlay(palette.surface.color.opacity(0.8))
                 } else {
-                    Rectangle().fill(DesktopSurface.content(in: scheme))
+                    Rectangle().fill(palette.surface.color)
                 }
             }
             .clipShape(outline)
             .overlay {
-                outline.strokeBorder(.primary.opacity(contrast == .increased ? 0.5 : 0.14),
+                outline.strokeBorder(palette.edge.color,
                                      lineWidth: contrast == .increased ? 1 : 1 / scale)
                     .allowsHitTesting(false)
             }
@@ -100,19 +100,26 @@ extension View {
 }
 
 struct DesktopIconButtonStyle: ButtonStyle {
+    @Environment(\.appearsActive) private var active
+    @Environment(\.desktopTypography) private var typography
     @Environment(\.desktopPalette) private var palette
     @ViewState private var hovered = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.colorSchemeContrast) private var contrast
 
     func makeBody(configuration: Configuration) -> some View {
+        let side = typography.controlHeight(32)
         let shape = RoundedRectangle(cornerRadius: DesktopSurface.rowRadius, style: .continuous)
         configuration.label
-            .foregroundStyle(enabled ? Color.primary : Color.secondary)
-            .frame(width: 32, height: 32)
+            .foregroundStyle(enabled ? palette.glyph.color : palette.action(enabled: false).foreground)
+            .frame(width: side, height: side)
             .background(enabled && configuration.isPressed ? palette.selection.background :
-                        enabled && hovered ? palette.hover.background : .clear, in: shape)
-            .overlay { shape.strokeBorder(.primary.opacity(contrast == .increased && enabled && hovered ? 0.6 : 0)).allowsHitTesting(false) }
+                        enabled && active && hovered ? palette.hover.background : .clear, in: shape)
+            .overlay {
+                if contrast == .increased, enabled, active, hovered {
+                    shape.strokeBorder(palette.focus).allowsHitTesting(false)
+                }
+            }
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
     }
@@ -126,7 +133,7 @@ private struct DesktopLinkStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(enabled ? palette.link : Color.secondary)
+            .foregroundStyle(enabled ? palette.link : palette.action(enabled: false).foreground)
             .underline(enabled && (hovered || configuration.isPressed))
             .contentShape(.rect)
             .onHover { hovered = $0 }

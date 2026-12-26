@@ -20,6 +20,7 @@ struct ChatSearchButton: View {
 }
 
 struct ChatSearchOverlay: View {
+    @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
     let chat: Chat?
     let area: UUID?
@@ -49,7 +50,11 @@ struct ChatSearchOverlay: View {
                 VStack(spacing: 0) {
                     HStack {
                         if compact {
-                            scopePicker.pickerStyle(.menu)
+                            DesktopPicker(L10n.text("Search scope"), selection: $entireWorkspace, options: [
+                                .init(false, L10n.text("Chats")), .init(true, L10n.text("Entire workspace"))
+                            ], showsLabel: false)
+                            .accessibilityIdentifier("chat-search-scope")
+                            Spacer(minLength: 0)
                         } else {
                             scopePicker.pickerStyle(.segmented)
                         }
@@ -104,7 +109,7 @@ struct ChatSearchOverlay: View {
         return VStack(spacing: 0) {
             arrangement {
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary())
                         .accessibilityHidden(true)
                     TextField(L10n.text("Search chats"), text: $query)
                         .textFieldStyle(.plain)
@@ -132,8 +137,8 @@ struct ChatSearchOverlay: View {
                 }.desktopInput(.search).layoutPriority(1)
                 Text(verbatim: scope).lineLimit(1).help(scope).desktopUIFont(.callout, weight: .medium)
                     .frame(minWidth: compact ? nil : 62, maxWidth: compact ? nil : 156, alignment: .leading)
-                    .foregroundStyle(.secondary).padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(.primary.opacity(0.06), in: .capsule)
+                    .foregroundStyle(DesktopSecondary()).padding(.horizontal, 9).padding(.vertical, 4)
+                    .background(palette.shade.color, in: .capsule)
             }
             .desktopUIFont(.title3)
             .padding(compact ? 10 : 16)
@@ -145,7 +150,7 @@ struct ChatSearchOverlay: View {
                         if results.isEmpty {
                             Text(L10n.text(query.trimmed.isEmpty ? "No chats yet." : "No matching chats"))
                                 .desktopUIFont(.callout)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DesktopSecondary())
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(10)
                         }

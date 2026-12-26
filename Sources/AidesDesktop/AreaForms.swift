@@ -7,7 +7,8 @@ struct AreaDetailsFields: View {
     @Binding var tint: AreaTint
     var submitting: Bool
     var submitName: () -> Void
-    var focusOnOpen = false
+    var showNameHint = false
+    var revertName: (() -> Void)?
 
     @Environment(\.desktopPalette) private var palette
     @ViewState private var search = ""
@@ -18,56 +19,37 @@ struct AreaDetailsFields: View {
     @ViewState private var fieldWidth: CGFloat = 371
     @Environment(\.desktopTypography) private var typography
     @AppStorage(AreaIconCatalog.recentKey) private var recent = ""
-    @FocusState private var focus: Field?
-    private enum Field { case name, search }
+    @FocusState private var searching: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: icon.displaySymbol)
-                    .foregroundStyle(palette.areaIcon(tint).color)
-                    .frame(width: 20)
-                    .accessibilityHidden(true)
-                TextField(L10n.text("Area name"), text: $name, prompt: Text(L10n.text("Area name")))
-                    .labelsHidden()
-                    .multilineTextAlignment(.leading)
-                    .accessibilityLabel(L10n.text("Area name"))
-                    .accessibilityIdentifier("area-name")
-                    .focused($focus, equals: .name)
-                    .onSubmit(submitName)
-            }
-            .desktopInput(.name)
-            if name.trimmed.count > 80 {
-                Text(L10n.text("Use up to 80 characters.")).desktopUIFont(.callout).foregroundStyle(palette.warning)
-            }
-            let stacked = fieldWidth < 332 + max(0, typography.uiSize - 13) * 18
-            let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-                                 : AnyLayout(HStackLayout(spacing: 8))
-            layout {
-                HStack(spacing: 8) {
-                    Text(L10n.text("Icon")).desktopUIFont(.body, weight: .medium)
-                    categoryMenu
-                    Spacer(minLength: 0)
+        DesktopSettingsGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Image(systemName: icon.displaySymbol)
+                        .foregroundStyle(palette.areaIcon(tint).color)
+                        .frame(width: max(20, typography.uiSize))
+                        .accessibilityHidden(true)
+                    DesktopEditableValue(L10n.text("Area name"), value: name,
+                                         onRevert: revertName ?? { [old = name] in name = old }) {
+                        TextField(L10n.text("Area name"), text: $name, prompt: Text(L10n.text("Area name")))
+                            .labelsHidden()
+                            .multilineTextAlignment(.leading)
+                            .accessibilityIdentifier("area-name")
+                            .onSubmit(submitName)
+                            .desktopInput(.name)
+                    }
                 }
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                    TextField(L10n.text("Search icons"), text: $search, prompt: Text(L10n.text("Search icons")))
-                        .labelsHidden()
-                        .multilineTextAlignment(.leading)
-                        .accessibilityLabel(L10n.text("Search icons"))
-                        .accessibilityIdentifier("area-icon-search")
-                        .focused($focus, equals: .search)
-                        .onSubmit { focus = .search }
-                    DesktopClearSearch(text: $search) { focus = .search }
+                if name.trimmed.count > 80 {
+                    Text(L10n.text("Use up to 80 characters.")).desktopUIFont(.callout).foregroundStyle(palette.warning)
+                } else if showNameHint {
+                    Text(L10n.text("Use 1 to 80 characters after trimming spaces."))
+                        .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 }
-                .desktopUIFont(.callout)
-                .desktopInput(.search)
-                .frame(maxWidth: stacked ? .infinity : 184)
             }
-            iconGrid
+            iconControls
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 4) { colors }.fixedSize()
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 27), spacing: 4)], spacing: 4) { colors }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: typography.controlHeight(27)), spacing: 4)], spacing: 4) { colors }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(L10n.text("Area color"))
@@ -75,22 +57,42 @@ struct AreaDetailsFields: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fieldWidth = $0 }
         .disabled(submitting)
-        .onAppear { if focusOnOpen { focus = .name } }
+    }
+
+    private var iconControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            let stacked = fieldWidth < 332 + max(0, typography.uiSize - 13) * 18
+            let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                                 : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                HStack(spacing: 8) {
+                    Text(L10n.text("Icon")).desktopUIFont(.body, weight: .regular)
+                    categoryMenu
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary.color).accessibilityHidden(true)
+                    TextField(L10n.text("Search icons"), text: $search, prompt: Text(L10n.text("Search icons")))
+                        .labelsHidden()
+                        .multilineTextAlignment(.leading)
+                        .accessibilityLabel(L10n.text("Search icons"))
+                        .accessibilityIdentifier("area-icon-search")
+                        .focused($searching)
+                        .onSubmit { searching = true }
+                    DesktopClearSearch(text: $search) { searching = true }
+                }
+                .desktopUIFont(.callout)
+                .desktopInput(.search)
+                .frame(maxWidth: stacked ? .infinity : 184)
+            }
+            iconGrid
+        }
     }
 
     private var categoryMenu: some View {
-        Menu {
-            Picker(L10n.text("Icon category"), selection: $category) {
-                ForEach(AreaIconCategory.allCases) { item in Text(item.label).tag(item) }
-            }.pickerStyle(.inline)
-        } label: {
-            Text(category.label).lineLimit(1).desktopUIFont(.callout)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .desktopSelectionControl()
-        .accessibilityLabel(L10n.text("Icon category"))
-        .accessibilityValue(category.label)
+        DesktopPicker(L10n.text("Icon category"), selection: $category,
+                      options: AreaIconCategory.allCases.map { DesktopOption($0, $0.label) },
+                      showsLabel: false)
         .accessibilityIdentifier("area-icon-category")
         .help(L10n.text("Icon category"))
         .onChange(of: category) { browsing = nil; filtered = nil }
@@ -100,15 +102,16 @@ struct AreaDetailsFields: View {
         let options = AreaIconCatalog.results(category: category, search: search, recent: recent)
         let searching = !search.trimmed.isEmpty
         let compact = options.count <= columns * 2
+        let pitch = typography.controlHeight(39)
         return ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 33), spacing: 6)], alignment: .leading, spacing: 6) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: typography.controlHeight(33)), spacing: 6)], alignment: .leading, spacing: 6) {
                 ForEach(options) { option in
                     let selected = icon == option.id
                     Button { icon = option.id } label: {
                         Image(systemName: option.id.rawValue)
                             .desktopUIFont(.body)
-                            .frame(width: 33, height: 32)
-                            .foregroundStyle(selected ? palette.selection.foreground : .primary)
+                            .frame(width: typography.controlHeight(33), height: typography.controlHeight(32))
+                            .foregroundStyle(selected ? palette.selection.foreground : palette.text.color)
                             .background(selected ? palette.selection.background : .clear, in: .rect(cornerRadius: 6))
                             .contentShape(.rect)
                     }
@@ -124,10 +127,11 @@ struct AreaDetailsFields: View {
         }
         .scrollPosition(id: searching ? $filtered : $browsing, anchor: .top)
         .onChange(of: search) { filtered = nil }
-        .onGeometryChange(for: Int.self) { max(1, Int(($0.size.width - 2) / 39)) } action: { columns = $0 }
-        .frame(height: compact ? 78 : 154)
+        .onGeometryChange(for: Int.self) { max(1, Int(($0.size.width - 2) / pitch)) }
+            action: { columns = $0 }
+        .frame(height: typography.controlHeight(38) * (compact ? 2 : 4) + 2)
         .overlay {
-            if options.isEmpty { Text(L10n.text("No matching icons")).foregroundStyle(.secondary) }
+            if options.isEmpty { Text(L10n.text("No matching icons")).foregroundStyle(palette.secondary.color) }
         }
     }
 
@@ -136,15 +140,15 @@ struct AreaDetailsFields: View {
             Button { tint = option } label: {
                 Circle()
                     .fill(option.color)
-                    .frame(width: 18, height: 18)
+                    .frame(width: typography.controlHeight(18), height: typography.controlHeight(18))
                     .overlay {
                         if tint == option {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 11, weight: .semibold))
+                                .desktopUIFont(.caption, weight: .semibold)
                                 .foregroundStyle(palette.areaCheckmark(option).color)
                         }
                     }
-                    .frame(width: 27, height: 27)
+                    .frame(width: typography.controlHeight(27), height: typography.controlHeight(27))
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -283,7 +287,7 @@ struct NewAreaSheet: View {
                        changed: !name.isEmpty || icon != .folder || tint != .monochrome,
                        submitting: submitting, valid: valid, create: create) {
             AreaDetailsFields(name: $name, icon: $icon, tint: $tint, submitting: submitting,
-                              submitName: create, focusOnOpen: true)
+                              submitName: create)
         }
         .accessibilityIdentifier("new-area-sheet")
     }
@@ -296,7 +300,7 @@ struct NewProjectSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var name = ""
     @ViewState private var submitting = false
-    @FocusState private var focused: Bool
+    @Environment(\.desktopPalette) private var palette
 
     private var area: Area? { workspace.state.areas.first { $0.id == areaID } }
     private var valid: Bool { area != nil && (1...120).contains(name.trimmed.count) }
@@ -316,12 +320,13 @@ struct NewProjectSheet: View {
         CreationEditor(title: L10n.text("New Project"), height: 220, workspace: workspace, changed: !name.isEmpty,
                        submitting: submitting, valid: valid, create: create) {
             if let area {
-                Label(area.name, systemImage: area.icon.displaySymbol).foregroundStyle(.secondary)
-                TextField(L10n.text("Name"), text: $name)
-                    .focused($focused).desktopInput(.name)
-                    .accessibilityIdentifier("project-name")
-                    .onSubmit(create)
-                    .onAppear { focused = true }
+                Label(area.name, systemImage: area.icon.displaySymbol).foregroundStyle(palette.secondary.color)
+                DesktopEditableValue(L10n.text("Name"), value: name, onRevert: { [old = name] in name = old }) {
+                    TextField(L10n.text("Name"), text: $name)
+                        .labelsHidden().desktopInput(.name)
+                        .accessibilityIdentifier("project-name")
+                        .onSubmit(create)
+                }
                 if name.trimmed.count > 120 {
                     Text(L10n.text("Use up to 120 characters.")).foregroundStyle(DesktopWarning())
                 }

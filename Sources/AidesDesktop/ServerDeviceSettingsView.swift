@@ -24,7 +24,7 @@ struct ServerDeviceSettingsView: View {
                 ServerSettings(workspace: workspace)
             }
         }
-        .formStyle(.grouped)
+        .formStyle(.desktopSettings)
         .desktopUIFont(.body)
         .accessibilityIdentifier(devicesOnly ? "settings-devices" : "settings-server")
     }
@@ -83,11 +83,13 @@ private struct ServerSettings: View {
 
     var body: some View {
         Section {
-            status
-            if let error = workspace.connectionError { warning(L10n.error(error)) }
-            if let error = workspace.connectionActionError, error != workspace.connectionError { warning(L10n.error(error)) }
-            if changed { warning(L10n.text("The local workspace changed. Check the current workspace and try again.")) }
-            serverActions
+            VStack(alignment: .leading, spacing: 6) {
+                status
+                if let error = workspace.connectionError { warning(L10n.error(error)) }
+                if let error = workspace.connectionActionError, error != workspace.connectionError { warning(L10n.error(error)) }
+                if changed { warning(L10n.text("The local workspace changed. Check the current workspace and try again.")) }
+                serverActions
+            }
         } header: { DesktopSectionHeader(L10n.text("Server")) }
         .preference(key: SettingsDraftKey.self, value: dirty)
         .preference(key: SettingsBusyKey.self, value: submitting || review != nil || deletion != nil)
@@ -130,7 +132,7 @@ private struct ServerSettings: View {
                 else { Image(systemName: workspace.isLocalMode ? "desktopcomputer" : "server.rack").accessibilityHidden(true) }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: serverTitle)
-                    Text(verbatim: workspace.address).desktopUIFont(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(verbatim: workspace.address).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).textSelection(.enabled)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -140,16 +142,16 @@ private struct ServerSettings: View {
                 Label(L10n.text("Connected"), systemImage: "checkmark.circle")
                 if workspace.files.board.host == nil {
                     Text(L10n.text("Workspace host pending verification"))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 } else if workspace.isLocalMode {
                     Text(verbatim: workspace.workspaceHostLabel)
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
             } else {
                 Label(L10n.text("Not connected"), systemImage: "wifi.slash")
             }
             Text(verbatim: L10n.lookup(workspace.localServerStatus))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityIdentifier("server-status")
@@ -182,32 +184,36 @@ private struct ServerSettings: View {
         }
         if !workspace.isLocalMode {
             Text(L10n.text("Switching changes this connection only. The other server keeps its data and tasks."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var pairing: some View {
         Section {
-            SettingsField(L10n.text("Server address")) {
-                TextField("https://server.example.net", text: $remoteAddress)
-                    .labelsHidden().desktopInput().accessibilityIdentifier("server-pair-address")
+            VStack(alignment: .leading, spacing: 6) {
+                DesktopEditableField(L10n.text("Server address"), text: $remoteAddress, placeholder: "https://server.example.net")
+                    .accessibilityIdentifier("server-pair-address")
+                if !remoteAddress.trimmed.isEmpty && ServerSettingsInput.destination(remoteAddress) == nil {
+                    warning(L10n.text("Enter the HTTPS address of another server without a path or credentials."))
+                }
             }
-            if !remoteAddress.trimmed.isEmpty && ServerSettingsInput.destination(remoteAddress) == nil {
-                warning(L10n.text("Enter the HTTPS address of another server without a path or credentials."))
+            VStack(alignment: .leading, spacing: 6) {
+                DesktopEditableField(L10n.text("Device name"), text: $deviceName, placeholder: "Mac")
+                    .accessibilityIdentifier("server-pair-name")
+                if !ServerSettingsInput.validName(deviceName) {
+                    warning(L10n.text("Enter a name of 1–80 characters on one line."))
+                }
             }
-            SettingsField(L10n.text("Device name")) {
-                TextField("Mac", text: $deviceName)
-                    .labelsHidden().desktopInput().accessibilityIdentifier("server-pair-name")
+            VStack(alignment: .leading, spacing: 6) {
+                DesktopEditableField(L10n.text("Pairing code"), text: $pairingCode, secure: true)
+                    .id(workspace.connectionRevision)
+                    .privacySensitive()
+                    .accessibilityIdentifier("server-pair-code")
+                Text(L10n.text("Create a pairing code in Devices on a Mac already connected to that server."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            if !ServerSettingsInput.validName(deviceName) { warning(L10n.text("Enter a name of 1–80 characters on one line.")) }
-            SettingsField(L10n.text("Pairing code")) {
-                SecureField(L10n.text("Pairing code"), text: $pairingCode)
-                    .labelsHidden().desktopInput().accessibilityIdentifier("server-pair-code")
-            }
-            Text(L10n.text("Create a pairing code in Devices on a Mac already connected to that server."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             SettingsActions {
                 Button(L10n.text("Cancel")) { closePairing() }
                 Button(L10n.text("Pair device")) {
@@ -261,8 +267,10 @@ private struct ServerSettings: View {
     private var retained: some View {
         Section {
             if let item = workspace.pendingRemoval {
-                warning(L10n.text("Deletion interrupted. Check the original folder before trying again."))
-                retainedRow(item, pending: true)
+                VStack(alignment: .leading, spacing: 6) {
+                    warning(L10n.text("Deletion interrupted. Check the original folder before trying again."))
+                    retainedRow(item, pending: true)
+                }
             }
             ForEach(workspace.retainedWorkspaces) { item in
                 retainedRow(item, pending: false)
@@ -286,14 +294,27 @@ private struct ServerSettings: View {
 
     private func retainedRow(_ item: SavedWorkspace, pending: Bool) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(verbatim: item.name).desktopUIFont(.body, weight: .medium)
-            Text(verbatim: item.owner + " · " + item.lastUsed.deviceTimestamp).desktopUIFont(.caption).foregroundStyle(.secondary)
+            if pending {
+                Text(verbatim: item.name).desktopUIFont(.body)
+            } else {
+                DesktopEditableField(L10n.text("Name"), text: Binding(
+                    get: { renameItem?.id == item.id ? newName : item.name },
+                    set: { if renameItem?.id == item.id { newName = $0 } }
+                ), onBegin: {
+                    guard renameItem == nil else { return }
+                    newName = item.name
+                    renameItem = item
+                }, onRevert: { [previousItem = renameItem, previousName = newName] in
+                    guard renameItem?.id == item.id else { return }
+                    renameItem = previousItem
+                    newName = previousName
+                })
+                .accessibilityIdentifier(renameItem?.id == item.id ? "server-rename-input" :
+                    "server-rename-" + item.id.uuidString)
+            }
+            Text(verbatim: item.owner + " · " + item.lastUsed.deviceTimestamp).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             Text(verbatim: item.identity.path).desktopUIFont(.caption).textSelection(.enabled)
             if let original = renameItem, original.id == item.id {
-                SettingsField(L10n.text("Name")) {
-                    TextField(L10n.text("Name"), text: $newName)
-                        .labelsHidden().desktopInput().accessibilityIdentifier("server-rename-input")
-                }
                 if original != item { warning(L10n.text("The local workspace changed. Check the current workspace and try again.")) }
                 else if !ServerSettingsInput.validName(newName) { warning(L10n.text("Enter a name of 1–80 characters on one line.")) }
                 SettingsActions {
@@ -312,10 +333,6 @@ private struct ServerSettings: View {
                                 await workspace.switchToLocal(item)
                             }
                         }
-                    }
-                    if !pending {
-                        Button(L10n.text("Rename")) { newName = item.name; renameItem = item }
-                            .accessibilityIdentifier("server-rename-" + item.id.uuidString)
                     }
                     Button(L10n.text("Permanently delete"), role: .destructive) { deletion = item }
                         .accessibilityIdentifier("server-delete-" + item.id.uuidString)
@@ -396,29 +413,31 @@ private struct PairedDeviceSettings: View {
             ForEach(workspace.state.devices) { device in
                 row(device)
             }
-            if changed {
-                Text(L10n.text("The paired device changed. Check the list before revoking access."))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-            }
-            SettingsActions {
-                Button(L10n.text("Create pairing code")) { createCode() }
-                    .accessibilityIdentifier("devices-create-code")
-                if invite != nil {
-                    Button(L10n.text("Hide pairing code")) { invite = nil }
-                        .accessibilityIdentifier("devices-hide-code")
+            VStack(alignment: .leading, spacing: 6) {
+                if changed {
+                    Text(L10n.text("The paired device changed. Check the list before revoking access."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 }
-            }
-            if let invite {
-                SettingsField(L10n.text("One-time code")) {
-                    Text(verbatim: invite.value)
-                        .desktopUIFont(.body, design: .monospaced)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                        .accessibilityValue(invite.value)
-                        .privacySensitive()
+                SettingsActions {
+                    Button(L10n.text("Create pairing code")) { createCode() }
+                        .accessibilityIdentifier("devices-create-code")
+                    if invite != nil {
+                        Button(L10n.text("Hide pairing code")) { invite = nil }
+                            .accessibilityIdentifier("devices-hide-code")
+                    }
                 }
-                Text(L10n.text("Enter this code only on your other device. It grants workspace access and expires in 10 minutes."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                if let invite {
+                    SettingsField(L10n.text("One-time code")) {
+                        Text(verbatim: invite.value)
+                            .desktopUIFont(.body, design: .monospaced)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .accessibilityValue(invite.value)
+                            .privacySensitive()
+                    }
+                    Text(L10n.text("Enter this code only on your other device. It grants workspace access and expires in 10 minutes."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                }
             }
         } header: { DesktopSectionHeader(L10n.text("Paired devices")) }
         .disabled(blocked)
@@ -453,7 +472,7 @@ private struct PairedDeviceSettings: View {
         let profile = workspace.files.board.profiles.first(where: { $0.id == device.id })
         return VStack(alignment: .leading, spacing: 6) {
             Label(name, systemImage: device.id == workspace.files.board.host ? "server.rack" : "desktopcomputer")
-                .desktopUIFont(.body, weight: .medium)
+                .desktopUIFont(.body)
             if let profile {
                 let issue = workspace.files.registration.issue
                 let status = (issue == .poll || issue == .incompatible) ? L10n.text("Unknown") :
@@ -461,14 +480,14 @@ private struct PairedDeviceSettings: View {
                 let details = [profile.description?.family?.rawValue, profile.description?.platform?.rawValue,
                                status, profile.verifiedHost == true ? L10n.text("Local proof verified") : nil]
                 Text(verbatim: details.compactMap { $0 }.joined(separator: " · "))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 Text(L10n.text("Last seen \(profile.lastSeen.deviceTimestamp)"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 if let grant = profile.grant {
                     Label(grant.label, systemImage: "folder").desktopUIFont(.callout)
                 }
             } else {
-                Text(L10n.text("Paired")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(L10n.text("Paired")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             Button(L10n.text("Revoke"), role: .destructive) {
                 changed = false

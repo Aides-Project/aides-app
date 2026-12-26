@@ -107,10 +107,9 @@ struct PresentationField: View {
     }
 
     private var menu: some View {
-        Picker(title,selection:selection) {
-            Text(verbatim: copy.emptySelectionLabel).tag("")
-            ForEach(choices,id: \.0) { item in Text(item.1).tag(item.0) }
-        }.desktopSelectionControl()
+        DesktopPicker(title, selection: selection,
+                      options: [.init("", copy.emptySelectionLabel)] + choices.map { .init($0.0, $0.1) },
+                      placeholder: copy.emptySelectionLabel)
     }
 
     var body: some View {
@@ -185,7 +184,7 @@ struct PresentationField: View {
                 .frame(minHeight:112).desktopInput(.multiline).accessibilityLabel(title)
         case "search":
             HStack {
-                Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(systemName:"magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                 TextField(title,text:selection).textFieldStyle(.plain).focused($focused)
                 DesktopClearSearch(text:selection) { focused = true }
             }.desktopInput(.search)

@@ -40,21 +40,26 @@ struct RSSBindingPicker: View {
     @Binding var draft: BindingDraft
 
     var body: some View {
-        TextField("",text:Binding(get: { draft.value.strings("resources").joined(separator:" ") },
-            set: { draft.selectRSS($0) }),prompt:Text(verbatim:"https://example.org/feed.xml"))
-            .desktopInput(label:L10n.text("Public RSS or Atom URL"))
-            .accessibilityIdentifier("rss-feed-url")
-        Text(draft.sourceDefaults == nil
-            ? L10n.text("Use one public HTTPS feed per connector. Changing the URL clears operation and cloud permissions.")
-            : ccText("Use one public HTTPS feed. Check the requested actions before saving. Changing the URL clears cloud access.",
-                     "填写一个公开的 HTTPS 订阅地址。保存前请核对所请求的操作。更改地址会清除云端访问权限。"))
-            .desktopUIFont(.callout).foregroundStyle(.secondary)
-        if !draft.value.items("resources").isEmpty && RSSBinding.source(draft.value) == nil {
-            Text(L10n.text("Enter a direct HTTPS URL without credentials, private addresses, tracking parameters or fragments."))
-                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+        VStack(alignment: .leading, spacing: 6) {
+            let url = Binding<String>(get: { draft.value.strings("resources").joined(separator: " ") },
+                                      set: { draft.selectRSS($0) })
+            DesktopEditableField(L10n.text("Public RSS or Atom URL"), text: url,
+                                 placeholder: "https://example.org/feed.xml", onRevert: { [old = draft] in
+                draft.revertResourceEdit(to: old)
+            })
+                .accessibilityIdentifier("rss-feed-url")
+            Text(draft.sourceDefaults == nil
+                ? L10n.text("Use one public HTTPS feed per connector. Changing the URL clears operation and cloud permissions.")
+                : ccText("Use one public HTTPS feed. Check the requested actions before saving. Changing the URL clears cloud access.",
+                         "填写一个公开的 HTTPS 订阅地址。保存前请核对所请求的操作。更改地址会清除云端访问权限。"))
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            if !draft.value.items("resources").isEmpty && RSSBinding.source(draft.value) == nil {
+                Text(L10n.text("Enter a direct HTTPS URL without credentials, private addresses, tracking parameters or fragments."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            }
+            Text(L10n.text("For reading history, choose a dataset and allow reading and saving marks. Enable background refresh separately in Automations."))
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
-        Text(L10n.text("For reading history, choose a dataset and allow reading and saving marks. Enable background refresh separately in Automations."))
-            .desktopUIFont(.callout).foregroundStyle(.secondary)
     }
 }
 

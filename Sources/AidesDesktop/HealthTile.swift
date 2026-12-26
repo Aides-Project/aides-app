@@ -56,9 +56,9 @@ struct HealthTile: View {
                 ComponentSourceButton(workspace:workspace,client:client,binding:binding)
             }
             if !online {
-                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if let first = available.first {
-                Text(verbatim:first.label).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(verbatim:first.label).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 if foreground, let metric = session.metric,
                    available.contains(where: { $0.metric == metric.rawValue }),
                    let result = session.result, let deadline = session.deadline, deadline > .now {
@@ -67,7 +67,7 @@ struct HealthTile: View {
                         .accessibilityIdentifier("health-tile-hide")
                 } else {
                     Label(ccText("Connected · Readings hidden", "已连接 · 读数已隐藏"), systemImage:"lock")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesktopSecondary())
                     Text(ccText("Choose a metric to show its 7-day average here for up to a minute.",
                                 "选择一项指标，临时显示近 7 天的均值，最多显示 1 分钟。"))
                         .desktopUIFont(.callout)
@@ -85,7 +85,7 @@ struct HealthTile: View {
             } else {
                 Text(ccText("Enable a matching health view and allow a metric in Area Settings.",
                             "请在领域设置中启用对应的健康页面并允许查看一项指标。"))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
             }
             if online && destination != nil {
                 Button(L10n.text("Open view")) {
@@ -134,7 +134,7 @@ struct HealthTile: View {
             Text(verbatim:formatted(value,metric:metric)).desktopUIFont(.title2,weight:.semibold).monospacedDigit()
             let time = fetched.formatted(.dateTime.locale(L10n.locale).hour().minute())
             Text(ccText("Measured days \(days)/7 · Updated \(time)", "有效天数 \(days)/7 · 更新于 \(time)"))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if partial { Text(ccText("Partial data", "部分数据")).foregroundStyle(DesktopWarning()) }
         }
     }

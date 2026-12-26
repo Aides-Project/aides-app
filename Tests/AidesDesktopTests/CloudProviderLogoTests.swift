@@ -30,27 +30,50 @@ struct CloudProviderLogoTests {
         let source = CloudProviderLogos.shared
         for provider in CloudProvider.allCases {
             let reference = try #require(source.reference(for: provider))
-            _ = try #require(await ImagePipeline.shared.load(reference, from: source))
-            for scheme in [ColorScheme.light, .dark] {
-                for size in [25, 29] {
-                    let view = CloudSeriesLogo(provider: provider, size: CGFloat(size))
-                        .environment(\.colorScheme, scheme)
-                    let image = try #require(ImageRenderer(content: view).cgImage)
-                    #expect(image.width == size && image.height == size)
-                    let bitmap = NSBitmapImageRep(cgImage: image)
-                    let ink = (0..<size * size).compactMap { index -> NSColor? in
-                        let color = bitmap.colorAt(x: index % size, y: index / size)?.usingColorSpace(.sRGB)
-                        return (color?.alphaComponent ?? 0) > 0.7 ? color : nil
-                    }
-                    try #require(!ink.isEmpty)
-                    if provider == .openAI || provider == .xAI {
-                        #expect(ink.allSatisfy { ($0.brightnessComponent > 0.5) == (scheme == .dark) })
-                    } else {
-                        #expect(ink.contains { $0.saturationComponent > 0.2 })
+            let mark = try #require(await ImagePipeline.shared.load(reference, from: source))
+            for size in [25, 29] {
+                let side = CGFloat(size) * 0.76
+                let template = provider == .openAI || provider == .xAI
+                let original = Image(decorative: mark, scale: CGFloat(reference.scale))
+                    .renderingMode(template ? .template : .original).resizable().scaledToFit()
+                    .frame(width: side, height: side).frame(width: CGFloat(size), height: CGFloat(size))
+                for theme in DesktopTheme.allCases {
+                    for scheme in [ColorScheme.light, .dark] {
+                        let palette = theme.palette(dark: scheme == .dark)
+                        let view = CloudSeriesLogo(provider: provider, size: CGFloat(size))
+                            .environment(\.desktopAccent, DesktopAccent(theme: theme))
+                            .environment(\.colorScheme, scheme)
+                        let image = try #require(ImageRenderer(content: view).cgImage)
+                        #expect(image.width == size && image.height == size)
+                        // The themed tile is opaque. Render the trusted PNG directly over the
+                        // expected shade in the same color space, including antialiased edges.
+                        let expected = original.foregroundStyle(palette.text.color)
+                            .background(palette.shade.color, in: .rect(cornerRadius: CGFloat(size) * 0.23))
+                            .environment(\.colorScheme, scheme)
+                        let referenceImage = try #require(ImageRenderer(content: expected).cgImage)
+                        let delta = maximumDifference(image, referenceImage)
+                        #expect(delta <= 2.0 / 255, "\(provider) \(size) \(theme) \(scheme)")
                     }
                 }
             }
         }
+    }
+
+    private func maximumDifference(_ actual: CGImage, _ expected: CGImage) -> CGFloat {
+        let bitmap = NSBitmapImageRep(cgImage: actual)
+        let control = NSBitmapImageRep(cgImage: expected)
+        guard actual.width == expected.width, actual.height == expected.height else { return 1 }
+        var delta = CGFloat.zero
+        for y in 0..<actual.height {
+            for x in 0..<actual.width {
+                guard let a = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                      let b = control.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return 1 }
+                delta = max(delta, abs(a.redComponent - b.redComponent),
+                            abs(a.greenComponent - b.greenComponent), abs(a.blueComponent - b.blueComponent),
+                            abs(a.alphaComponent - b.alphaComponent))
+            }
+        }
+        return delta
     }
 
     @Test func rejectRelabelledMarksEvenWhenPixelsAreCached() async throws {

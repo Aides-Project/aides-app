@@ -119,13 +119,13 @@ struct AppleSourcePickerTests {
                                 session: .interactive, services: [.init(profile: "apple.calendar",
                                     access: dark ? .denied : .authorized, operations: ["list"])]))]
                         })
-                }.formStyle(.grouped)
+                }.formStyle(.desktopSettings)
                 let size = CGSize(width: 400, height: 760)
-                let type = DesktopTypography(ui: 20)
+                prefs.set(20, forKey: DesktopTypography.uiKey)
+                prefs.set(DesktopTheme.study.rawValue, forKey: DesktopTheme.preferenceKey)
+                prefs.set((dark ? DesktopAppearance.dark : .light).rawValue, forKey: "aides.appearance")
                 let root = form.frame(width: size.width, height: size.height)
-                    .background(Color(nsColor: .windowBackgroundColor)).font(type.uiFont(.body))
-                    .environment(\.desktopTypography, type).environment(\.colorScheme, dark ? .dark : .light)
-                    .environment(\.locale, Locale(identifier: language.rawValue))
+                    .desktopWindowStyle().defaultAppStorage(prefs)
                 let view = NSHostingView(rootView: root)
                 let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                                       styleMask: .titled, backing: .buffered, defer: false)

@@ -1,6 +1,7 @@
 import AidesCore
 import AppKit
 import Foundation
+import SwiftUI
 import Vision
 
 @MainActor
@@ -21,23 +22,11 @@ enum ChatFilePicker {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         panel.resolvesAliases = false
-        let retention = NSPopUpButton(frame: .zero, pullsDown: false)
-        retention.addItem(withTitle: L10n.text("Keep names only after this turn"))
-        retention.addItem(withTitle: L10n.text("Keep file snapshots in this chat"))
-        if supportsImages {
-            retention.addItem(withTitle: L10n.text("Keep snapshots and show the image in the reply"))
-        }
-        retention.selectItem(at: 0)
-        retention.setAccessibilityLabel(L10n.text("Attachment history"))
-        let notice = NSTextField(wrappingLabelWithString: L10n.text("If kept, paired devices can reopen the images and text you send. Folders are excluded."))
-        notice.preferredMaxLayoutWidth = 350
-        notice.textColor = .secondaryLabelColor
-        let accessory = NSStackView(views: [retention, notice])
-        accessory.orientation = .vertical
-        accessory.alignment = .leading
-        accessory.spacing = 4
-        accessory.setFrameSize(accessory.fittingSize)
+        let history = ChatAttachmentHistory(supportsImages: supportsImages)
         if ChatPresentationMode.enabled {
+            let accessory = NSHostingView(rootView: AttachmentHistoryAccessory(history: history)
+                .desktopWindowStyle(accessory: true))
+            accessory.setFrameSize(accessory.fittingSize)
             panel.accessoryView = accessory
             panel.isAccessoryViewDisclosed = true
         }
@@ -90,15 +79,58 @@ enum ChatFilePicker {
             result[index] = ChatFileAttachment(name: result[index].name + ".ocr.txt",
                 text: "Local OCR · text only, may contain recognition errors\n" + text)
         }
-        if ChatPresentationMode.enabled, retention.indexOfSelectedItem > 0 {
-            for index in existing.count..<result.count where result[index].image != nil || result[index].text?.isEmpty == false {
-                result[index].keepSnapshot = true
-                if retention.indexOfSelectedItem == 2, result[index].image != nil {
-                    result[index].showImageInReply = true
-                }
-            }
+        if ChatPresentationMode.enabled {
+            history.apply(to: &result, after: existing.count)
         }
         try ChatFileAttachment.validate(result)
         return result
+    }
+}
+
+/// A new instance belongs to one panel. A previous turn or another window
+/// must never implicitly consent to keeping snapshots in this chat.
+@MainActor @Observable
+final class ChatAttachmentHistory {
+    enum Choice { case names, snapshots, snapshotsAndImage }
+
+    private let supportsImages: Bool
+    var choice = Choice.names
+
+    init(supportsImages: Bool) { self.supportsImages = supportsImages }
+
+    var options: [DesktopOption<Choice>] {
+        var values: [DesktopOption<Choice>] = [
+            .init(.names, L10n.text("Keep names only after this turn")),
+            .init(.snapshots, L10n.text("Keep file snapshots in this chat"))
+        ]
+        if supportsImages {
+            values.append(.init(.snapshotsAndImage, L10n.text("Keep snapshots and show the image in the reply")))
+        }
+        return values
+    }
+
+    func apply(to files: inout [ChatFileAttachment], after count: Int) {
+        guard choice != .names, supportsImages || choice != .snapshotsAndImage else { return }
+        for index in files.indices.dropFirst(count) where files[index].image != nil || files[index].text?.isEmpty == false {
+            files[index].keepSnapshot = true
+            if choice == .snapshotsAndImage, files[index].image != nil {
+                files[index].showImageInReply = true
+            }
+        }
+    }
+}
+
+private struct AttachmentHistoryAccessory: View {
+    @Bindable var history: ChatAttachmentHistory
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            DesktopPicker(L10n.text("Attachment history"), selection: $history.choice,
+                          options: history.options, showsLabel: false)
+            Text(L10n.text("If kept, paired devices can reopen the images and text you send. Folders are excluded."))
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(width: 350, alignment: .leading)
     }
 }

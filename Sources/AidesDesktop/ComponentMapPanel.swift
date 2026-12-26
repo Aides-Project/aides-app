@@ -21,12 +21,12 @@ struct ComponentMapPanel: View {
                     .disabled(session?.locked == true && session?.current == true)
             }
             if ChatSession(workspace) == nil {
-                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if let session, session.current {
                 let device = workspace.deviceLabel(session.target)
                 Text(L10n.text("Apple Maps · \(device)")).desktopUIFont(.headline)
                 Text(L10n.text("Requests use the selected Mac. This Mac displays the Apple map."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 ComponentMapForm(workspace:workspace,session:session)
                     .id(ObjectIdentifier(session))
             } else if session != nil || problem != nil {
@@ -71,6 +71,7 @@ struct ComponentMapPanel: View {
 struct ComponentMapForm: View {
     let workspace: Workspace
     @Bindable var session: ComponentMapSession
+    @FocusState private var searching: Bool
     @ViewState private var latitude = ""
     @ViewState private var longitude = ""
     private var draft: MapDraft { session.draft }
@@ -101,18 +102,23 @@ struct ComponentMapForm: View {
             if let message = session.message { Text(message).desktopUIFont(.callout) }
             if session.busy { ProgressView().controlSize(.small) }
             if !session.operations.isDisjoint(with:["search","geocode"]) {
-                TextField(label("query","Find a place or address"),text:$session.draft.query)
-                    .desktopInput(.search).accessibilityIdentifier("map-query")
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
+                    TextField(label("query", "Find a place or address"), text: $session.draft.query)
+                        .focused($searching).accessibilityIdentifier("map-query")
+                    DesktopClearSearch(text: $session.draft.query) { searching = true }
+                        .accessibilityIdentifier("map-query-clear")
+                }.desktopInput(.search)
                 ViewThatFits(in:.horizontal) {
                     HStack { searchActions }.fixedSize(horizontal:true,vertical:false)
                     VStack(alignment:.leading) { searchActions }
                 }
             }
             if routes {
-                Picker(L10n.text("Select a point for"),selection:$session.draft.endpoint) {
-                    Text(label("from","Route start")).tag(MapDraft.Endpoint.from)
-                    Text(label("to","Destination")).tag(MapDraft.Endpoint.to)
-                }.desktopSelectionControl()
+                DesktopPicker(L10n.text("Select a point for"), selection: $session.draft.endpoint, options: [
+                    .init(.from, label("from", "Route start")),
+                    .init(.to, label("to", "Destination"))
+                ])
             }
             if session.operations.contains("locate") {
                 action("locate",L10n.text("Use current location on \(workspace.deviceLabel(session.target))"))
@@ -124,10 +130,10 @@ struct ComponentMapForm: View {
             if let point = draft.from { Text(L10n.text("Start · \(point.label)")).monospacedDigit() }
             if let point = draft.to { Text(L10n.text("Destination · \(point.label)")).monospacedDigit() }
             if routes {
-                Picker(L10n.text("Travel mode"),selection:$session.draft.mode) {
-                    Text(label("walking","Walking")).tag("walking")
-                    Text(label("driving","Driving")).tag("driving")
-                }.desktopSelectionControl()
+                DesktopPicker(L10n.text("Travel mode"), selection: $session.draft.mode, options: [
+                    .init("walking", label("walking", "Walking")),
+                    .init("driving", label("driving", "Driving"))
+                ])
                 action("route",label("route","Preview route"))
             }
             if session.operations.contains("open") {

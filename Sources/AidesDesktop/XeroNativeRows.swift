@@ -35,7 +35,7 @@ struct XeroNativeRows: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            Text(verbatim:"Xero · " + result.value.text("fetched")).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:"Xero · " + result.value.text("fetched")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             Text(verbatim:status).desktopUIFont(.callout,weight:.medium)
             if ["ok","empty","partial"].contains(result.status) {
                 if !result.value.text("from").isEmpty {
@@ -85,7 +85,7 @@ struct XeroNativeRows: View {
             if allowed.contains("invoices") {
                 Button(text("Use these dates for payable invoices","将此区间用于应付发票")) { useWeek() }
                 Text(text("Invoice lists also include paid and voided bills.","发票列表也包含已付和已作废的账单。"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
         default: EmptyView()
         }
@@ -103,7 +103,7 @@ struct XeroNativeRows: View {
             Divider()
             Text(verbatim:[row.text("number"),side,state].filter { !$0.isEmpty }.joined(separator:" · "))
                 .desktopUIFont(.headline)
-            Text(verbatim:row.fieldID).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:row.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             LabeledContent(text("Due","到期日")) { Text(verbatim:row.text("due")) }
             amount(row,"balance",text("Balance","未清余额"))
             DisclosureGroup(text("Amounts in original currency","原币明细")) {

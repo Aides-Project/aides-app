@@ -1,20 +1,6 @@
 import AidesCore
 import SwiftUI
 
-extension DesktopLocalization {
-    var componentLanguage: String {
-        get {
-            access(keyPath: \.componentLanguage)
-            return preferences.string(forKey: "aides.componentLanguage") ?? "en"
-        }
-        set {
-            withMutation(keyPath: \.componentLanguage) {
-                preferences.set(newValue, forKey: "aides.componentLanguage")
-            }
-        }
-    }
-}
-
 struct ComponentCopy {
     let tables: [String:ComponentJSON]
     var preferences: [String]?
@@ -34,12 +20,9 @@ struct ComponentCopy {
         return result
     }
 
-    static var preferred: [String] { preferred(in: .shared, system: Locale.preferredLanguages) }
-
-    static func preferred(in settings: DesktopLocalization, system: [String]) -> [String] {
-        if settings.componentLanguage != "follow" { return [settings.componentLanguage] }
-        return settings.language == .system ? system : [settings.language.rawValue]
-    }
+    // Live components use the host's actual display language. Explicit tags
+    // on a copy are for previews and isolated rendering, never a saved setting.
+    static var preferred: [String] { [DesktopLocalization.shared.language.resolved.rawValue] }
 
     static var prefersLegacyChinese: Bool {
         order(preferred).first(where: { ["zh-Hans","en"].contains($0) }) == "zh-Hans"
@@ -73,7 +56,7 @@ struct ComponentCopy {
             if let count, entry.objectValue != nil {
                 text = (entry[ComponentLanguage.plural(count, tag: language)] ?? entry["other"])?.stringValue
             }
-            guard let text else { continue }
+            guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             if values.isEmpty { return text }
             return text.replacing(/\{([A-Za-z][A-Za-z0-9_]*)\}/) { values[String($0.1)] ?? "—" }
         }
@@ -90,43 +73,6 @@ extension ComponentJSON {
     var componentCopy: ComponentCopy { ComponentCopy(tables: self["locales"]?.objectValue ?? [:]) }
     func displayName(_ kind: String, _ entry: ComponentJSON) -> String {
         componentCopy.message(kind + "." + entry.fieldID + ".name") ?? entry.fieldName
-    }
-}
-
-struct ComponentLanguagePicker: View {
-    let workspace: Workspace
-    @ViewState private var client: ComponentClient
-
-    init(workspace: Workspace) {
-        self.workspace = workspace
-        _client = ViewState(initialValue: ComponentClient(workspace: workspace, area: nil))
-    }
-
-    private var languages: [String] {
-        ChatSession(workspace) == nil ? [] : Self.available(client.installations)
-    }
-
-    private var settings: DesktopLocalization { .shared }
-
-    static func available(_ items: [ComponentJSON]) -> [String] {
-        Set(items.filter { !$0.flag("invalid") }.flatMap { $0.strings("languages") }).subtracting(["en","follow"]).sorted()
-    }
-
-    var body: some View {
-        Picker(L10n.text("Component language"), selection: Binding(get: { settings.componentLanguage },
-                                                                   set: { settings.componentLanguage = $0 })) {
-            Text(verbatim: "English").tag("en")
-            Text(L10n.text("Follow Aides")).tag("follow")
-            ForEach(languages, id: \.self) { tag in
-                Text(verbatim: Locale(identifier: tag).localizedString(forIdentifier: tag) ?? tag).tag(tag)
-            }
-            if !["en","follow"].contains(settings.componentLanguage), !languages.contains(settings.componentLanguage) {
-                Text(verbatim: settings.componentLanguage + " → English").tag(settings.componentLanguage)
-            }
-        }
-        .desktopSelectionControl()
-        .componentRefresh(workspace, client: client, languagesOnly: true)
-        .onDisappear { client.invalidate() }
     }
 }
 

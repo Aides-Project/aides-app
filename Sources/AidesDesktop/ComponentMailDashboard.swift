@@ -99,7 +99,7 @@ struct MailWidgetContent: View {
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
             Label(account.fieldName + " · " + String(account.fieldID.prefix(8)),systemImage:"person.crop.circle")
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true)
             if let response {
                 let field = counter == .snapshot ? "unread" : "count"
@@ -112,7 +112,7 @@ struct MailWidgetContent: View {
                     let stamp = page.controls.flatMap { $0.items("children") }.first { $0.strings("fields") == ["updated"] }
                     let column = PageColumn("updated",in:stamp ?? .null,page:page)
                     Text(column.label + " · " + column.display(response["updated"]))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
                     if response.flag("stale") {
                         Label(L10n.text("Snapshot may be outdated"),systemImage:"clock.badge.exclamationmark")
                             .foregroundStyle(DesktopWarning())
@@ -123,10 +123,10 @@ struct MailWidgetContent: View {
                     let hints = page.controls.filter { $0.text("type") == "text" }
                     ForEach(hints.indices,id:\.self) { index in
                         Text(page.localize(hints[index].text("text"))).desktopUIFont(.caption)
-                            .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                            .foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
                     }
                 } else if response.text("status") == "empty" {
-                    Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
+                    Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(DesktopSecondary())
                         .fixedSize(horizontal:false,vertical:true)
                 } else {
                     Text(InboxAccount.notice(for:response) ?? page.errorMessage ?? L10n.text("Unavailable"))

@@ -67,6 +67,7 @@ struct ChatCodeBlock: View {
 /// Both structured examples and Markdown fences use the same passive reader.
 /// In particular no operation, approval, file path or executable is inferred.
 struct ChatCodeView: View {
+    @Environment(\.desktopPalette) private var palette
     let source: String
     let syntax: ChatCodeSyntax
     let streaming: Bool
@@ -151,7 +152,7 @@ struct ChatCodeView: View {
             }
         }
         .padding(.top, 4).padding(.bottom, 12)
-        .background(.primary.opacity(0.055))
+        .background(palette.shade.color)
         .clipShape(.rect(cornerRadius: 10))
         .task(id: request) {
             highlighted = nil

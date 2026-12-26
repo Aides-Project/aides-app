@@ -125,7 +125,7 @@ struct ProjectTrelloBoard: View {
     private var stale: some View {
         VStack(alignment:.leading) {
             Text(text("The board, card or list is no longer current. Read the board again.",
-                      "看板、卡片或列表已失效，请重新读取。")).foregroundStyle(.secondary)
+                      "看板、卡片或列表已失效，请重新读取。")).foregroundStyle(DesktopSecondary())
             reloadButton
         }
     }
@@ -149,11 +149,11 @@ struct ProjectTrelloBoard: View {
         return VStack(alignment:.leading,spacing:6) {
             Text(verbatim:"Trello · " + board.page.text("project") + " · " + visibility).desktopUIFont(.headline)
             if let account { Text(verbatim:client.accountLabel(account)) }
-            Text(verbatim:board.resource).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:board.resource).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             Text(verbatim:(old?.text("sectionName") ?? "") + " → " + input.text("sectionName") + " · " + input.text("section"))
-            Label(after,systemImage:"arrow.up").foregroundStyle(.secondary)
+            Label(after,systemImage:"arrow.up").foregroundStyle(DesktopSecondary())
             Text(verbatim:input.text("previous") + " · " + input.fieldID).desktopUIFont(.body,weight:.semibold)
-            Label(before,systemImage:"arrow.down").foregroundStyle(.secondary)
+            Label(before,systemImage:"arrow.down").foregroundStyle(DesktopSecondary())
         }.fixedSize(horizontal:false,vertical:true)
     }
 

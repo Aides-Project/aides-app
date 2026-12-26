@@ -7,6 +7,7 @@ struct LocalModelCatalogModal: View {
     var selection: Binding<LocalModelCatalogEntry?>? = nil
     let dismiss: () -> Void
 
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var query = ""
     @ViewState private var models: [LocalModelCatalogEntry] = []
     @ViewState private var nextPage: Int?
@@ -33,13 +34,13 @@ struct LocalModelCatalogModal: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
+            Divider().overlay(palette.edge.color)
             if let selectedModel {
                 variantDetail(selectedModel)
             } else {
                 catalog
             }
-            Divider()
+            Divider().overlay(palette.edge.color)
             footer
         }
         .accessibilityElement(children: .contain)
@@ -69,7 +70,7 @@ struct LocalModelCatalogModal: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary.color)
                 TextField(L10n.text("Search local models"), text: $query)
                     .textFieldStyle(.plain)
                     .focused($isSearchFocused)
@@ -83,7 +84,7 @@ struct LocalModelCatalogModal: View {
 
     private var destination: some View {
         Label(ModelHost.label(workspace), systemImage: workspace.isLocalMode ? "desktopcomputer" : "network")
-            .desktopUIFont(.callout).foregroundStyle(.secondary)
+            .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("local-model-host")
     }
@@ -106,14 +107,14 @@ struct LocalModelCatalogModal: View {
                     } label: {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(model.name).desktopUIFont(.body, weight: .medium)
+                                Text(model.name).desktopUIFont(.body)
                                 Text(model.variants.contains(where: \.acceptsImages)
                                      ? L10n.text("Text and images") : L10n.text("Text"))
                                     .desktopUIFont(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(palette.secondary.color)
                             }
                             Spacer()
-                            Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(palette.secondary.color)
                         }
                         .padding(9)
                         .contentShape(Rectangle())
@@ -121,7 +122,7 @@ struct LocalModelCatalogModal: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("local-catalog-model-\(model.id)")
                     .id(model.id)
-                    Divider()
+                    if model.id != models.last?.id { Divider().overlay(palette.edge.color) }
                 }
                 if let error = catalogError {
                     ModelSettingsError(message: error)
@@ -168,13 +169,10 @@ struct LocalModelCatalogModal: View {
                 .buttonStyle(.borderless)
                 DesktopSectionHeader(model.name)
                 destination
-                Picker(L10n.text("Quantization"), selection: $selectedVariantID) {
-                    Text(L10n.text("Choose a version")).tag(String?.none)
-                    ForEach(model.variants) { item in
-                        Text(item.name).tag(Optional(item.id))
-                    }
-                }.desktopSelectionControl()
-                .accessibilityIdentifier("local-model-quantization")
+                DesktopPicker(L10n.text("Quantization"), selection: $selectedVariantID,
+                              options: [DesktopOption<String?>(nil, L10n.text("Choose a version"))]
+                                  + model.variants.map { DesktopOption<String?>($0.id, $0.name) })
+                    .accessibilityIdentifier("local-model-quantization")
                 if let variant {
                     variantInfo(variant)
                 }
@@ -193,9 +191,10 @@ struct LocalModelCatalogModal: View {
     }
 
     private func variantInfo(_ item: LocalModelVariant) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
+        DesktopSettingsGroup {
             SettingsField(L10n.text("Source")) {
                 Link(item.repository, destination: URL(string: "https://huggingface.co")!.appending(path: item.repository)).desktopLink()
+                    .accessibilityValue(item.repository)
                     .fixedSize(horizontal: false, vertical: true)
                     .disabled(workspace.isPreview)
             }
@@ -205,25 +204,25 @@ struct LocalModelCatalogModal: View {
                 SettingsDetail(L10n.text("Estimated memory"), value: modelBytes(memory))
             }
             if let existing = library.installations.first(where: { $0.id == item.id }) {
-                if existing.status == .downloaded {
-                    Label(L10n.text("Downloaded"), systemImage: "checkmark.circle")
-                } else if existing.status == .downloading {
-                    Label(L10n.text("Download in progress"), systemImage: "arrow.down.circle")
-                    Button(L10n.text("Cancel download")) {
-                        guard let target = ModelHost(workspace) else { return }
-                        Task { await library.cancel(item.id, on: workspace, target: target) }
+                VStack(alignment: .leading, spacing: 6) {
+                    if existing.status == .downloaded {
+                        Label(L10n.text("Downloaded"), systemImage: "checkmark.circle")
+                    } else if existing.status == .downloading {
+                        Label(L10n.text("Download in progress"), systemImage: "arrow.down.circle")
+                        Button(L10n.text("Cancel download")) {
+                            guard let target = ModelHost(workspace) else { return }
+                            Task { await library.cancel(item.id, on: workspace, target: target) }
+                        }
+                        .disabled(library.isUpdating || workspace.isPreview)
+                        .accessibilityIdentifier("local-catalog-cancel-download")
+                    } else {
+                        Text(existing.status == .failed ? L10n.text("Download failed") : L10n.text("Download cancelled"))
+                        if let error = existing.error { ModelSettingsError(message: error) }
                     }
-                    .disabled(library.isUpdating || workspace.isPreview)
-                    .accessibilityIdentifier("local-catalog-cancel-download")
-                } else {
-                    Text(existing.status == .failed ? L10n.text("Download failed") : L10n.text("Download cancelled"))
-                    if let error = existing.error { ModelSettingsError(message: error) }
                 }
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.primary.opacity(0.04), in: .rect(cornerRadius: 8))
     }
 
     private var footer: some View {

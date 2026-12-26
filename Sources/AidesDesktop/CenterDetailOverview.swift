@@ -8,7 +8,7 @@ struct CenterDetailOverview: View {
     let reserve: Bool
     @Environment(CenterMedia.self) private var media
     @Environment(CenterModel.self) private var model
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.desktopPalette) private var palette
 
     private var entries: [String] {
         let kinds = item.entry?.items("entries").map { $0.text("kind") }
@@ -69,7 +69,7 @@ struct CenterDetailOverview: View {
                 Text(ccText("How to use it", "使用方式")).desktopUIFont(.title3, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
                 Text(verbatim: usage.isEmpty ? item.summary : usage)
-                    .desktopContentFont().foregroundStyle(CenterDetailSecondary())
+                    .desktopContentFont().foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 if !entries.isEmpty {
                     ViewThatFits(in: .horizontal) {
@@ -77,7 +77,7 @@ struct CenterDetailOverview: View {
                             ForEach(entries, id: \.self) { label in
                                 Text(verbatim: label).desktopUIFont(.callout).padding(.horizontal, 9)
                                     .frame(minHeight: 28)
-                                    .background(DesktopSurface.sidebar(in: scheme), in: RoundedRectangle(cornerRadius: 7))
+                                    .background(palette.sidebar.color, in: RoundedRectangle(cornerRadius: 7))
                             }
                         }.fixedSize()
                         Text(verbatim: entries.joined(separator: " · ")).desktopUIFont(.callout)
@@ -134,7 +134,7 @@ private struct CenterDetailExample: View {
     let bannerOnly: Bool
     @Environment(CenterModel.self) private var model
     @Environment(CenterMedia.self) private var media
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var type
 
     private var days: [CenterDetailSample] { detail.map(CenterDetailSample.days(in:)) ?? [] }
@@ -163,7 +163,7 @@ private struct CenterDetailExample: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesktopSurface.sidebar(in: scheme))
+        .background(palette.sidebar.color)
         .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
 
@@ -177,7 +177,7 @@ private struct CenterDetailExample: View {
             }.padding(12)
         } else if !result.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Text(ccText("Example result", "示例结果")).desktopUIFont(.callout, weight: .medium).foregroundStyle(CenterDetailSecondary())
+                Text(ccText("Example result", "示例结果")).desktopUIFont(.callout, weight: .medium).foregroundStyle(DesktopSecondary())
                 Text(verbatim: result).desktopContentFont().fixedSize(horizontal: false, vertical: true)
             }.padding(19)
         }
@@ -189,7 +189,7 @@ private struct CenterDetailExample: View {
                 Image(systemName: "sparkles").desktopUIFont(.title3).accessibilityHidden(true)
                 Text(days.isEmpty ? ccText("Try asking", "可以这样问")
                                   : ccText("Forecast preview · Sample data", "天气预览 · 示例数据"))
-            }.desktopUIFont(.callout, weight: .medium).foregroundStyle(CenterDetailSecondary())
+            }.desktopUIFont(.callout, weight: .medium).foregroundStyle(DesktopSecondary())
             Text(verbatim: "“\(question)”").desktopUIFont(.title3, weight: .semibold)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -200,12 +200,12 @@ private struct CenterDetailExample: View {
             Image(systemName: day.symbol).desktopUIFont(.title2)
                 .frame(width: type.pointSize(for: .title2) * 1.35)
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: day.label).desktopUIFont(.callout).foregroundStyle(CenterDetailSecondary())
+                Text(verbatim: day.label).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 Text(verbatim: day.value).desktopUIFont(.body, weight: .semibold, monospacedDigit: true)
             }
         }
         .padding(13).frame(maxWidth: .infinity, minHeight: 65, alignment: .leading)
-        .background(DesktopSurface.content(in: scheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(palette.surface.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }

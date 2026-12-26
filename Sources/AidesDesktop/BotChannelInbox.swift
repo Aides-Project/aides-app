@@ -35,12 +35,12 @@ extension BotChannelForm {
         } else {
             Text(label("Muting cancels subscriptions and blocks sending. Receiving continues. Unlinking also removes messages.",
                        "静音将取消订阅并阻止外发，仍可收件。解除绑定还会清退来信。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         ForEach(data.bindings, id: \.fieldID) { row in
             Divider()
             Text(verbatim: peer(row)).desktopUIFont(.headline)
-            Text(label("Linked", "绑定于") + " · " + date(row, "since")).foregroundStyle(.secondary)
+            Text(label("Linked", "绑定于") + " · " + date(row, "since")).foregroundStyle(DesktopSecondary())
             consent(row)
             if row.flag("muted") { Label(label("Muted", "已静音"), systemImage: "bell.slash") }
             if session.permits(.mute) {
@@ -61,7 +61,7 @@ extension BotChannelForm {
             Text(label("Private Discord chats can only deliver commands.", "Discord 私聊仅接收指令。"))
         } else if row.flag("consent") {
             Text(label("The recipient opted in to approved messages.", "接收方已同意接收经审批的消息。"))
-            Text(audience).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(audience).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         } else {
             Text(label("Receive only. The sender must opt in when linking to allow replies and notifications.",
                        "仅收件。发送者须在绑定时主动同意，才可接收回复和通知。"))
@@ -75,7 +75,7 @@ extension BotChannelForm {
         } else {
             Text(label("Latest 50 messages at most. External text cannot authorize an operation.",
                        "最多显示最新 50 条来信。外部文本无权批准操作。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         ForEach(data.messages, id: \.fieldID) { row in
             Divider()
@@ -83,7 +83,7 @@ extension BotChannelForm {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(verbatim: row.text("text")).desktopUIFont(.body)
                     Text(label("Delivery ID", "投递编号") + " · " + row.fieldID)
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     Text(label("Expires", "有效期至") + " · " + date(row, "expires"))
                     if let target = data.target(row), data.eligible(target), session.permits(.reply) {
                         if data.outbox == nil {
@@ -118,14 +118,14 @@ struct BotChannelInput: View {
         let reply = action == .reply
         let title = reply ? session.copy("Your reply", "手写回复") : session.copy("Business event ID", "业务事件 ID")
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).desktopUIFont(.callout, weight: .medium)
+            Text(title).desktopUIFont(.callout)
             TextField("", text: $draft).desktopInput().accessibilityLabel(title)
                 .accessibilityIdentifier("bot-" + action.rawValue + "-input")
             Text(reply ?
                 session.copy("One line, up to 1,000 UTF-8 bytes. No mentions or angle brackets.", "单行，最多 1,000 个 UTF-8 字节，禁止提及和尖括号。") :
                 session.copy("Enter the original ID using 1–96 letters (A–Z, a–z), digits, underscores or hyphens. The ID stays in the workspace. Keep it unchanged to prevent duplicates.",
                              "请使用原始 ID，限 1–96 个英文字母、数字、下划线或短横线。ID 仅在工作区内使用，请保持不变以免重复发送。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             Button(reply ? session.copy("Review reply", "预览回复") : session.copy("Review notification", "预览通知")) {
                 session.request(action, row: row, typed: draft)
             }

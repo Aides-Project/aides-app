@@ -102,7 +102,7 @@ struct ComponentLogPanel: View {
                         .accessibilityIdentifier("logs-paired-read")
                 } else {
                     Text(!connected ? L10n.text("Offline") : L10n.text("Check the binding"))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
             }
         }
@@ -141,7 +141,7 @@ private struct ComponentLogControls: View {
                         .foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
                 }
                 if reader.loaded && reader.rows.isEmpty {
-                    Text(label("none", "No matches on this page")).foregroundStyle(.secondary)
+                    Text(label("none", "No matches on this page")).foregroundStyle(DesktopSecondary())
                 } else if !reader.rows.isEmpty {
                     ComponentLogRows(reader: reader, messages: messages, current: current)
                 }
@@ -152,15 +152,11 @@ private struct ComponentLogControls: View {
     @ViewBuilder private var filePicker: some View {
         HStack {
             if reader.files.isEmpty {
-                Text(label("empty", "No files available")).foregroundStyle(.secondary)
+                Text(label("empty", "No files available")).foregroundStyle(DesktopSecondary())
             } else {
                 let title = label("choose", "Choose a log file")
-                Picker(title, selection: $reader.selected) {
-                    Text(title).tag(UUID?.none)
-                    ForEach(reader.files) { file in
-                        Text(verbatim: file.name).tag(Optional(file.id))
-                    }
-                }.labelsHidden().desktopSelectionControl().accessibilityLabel(title)
+                DesktopPicker(title, selection: $reader.selected, options:
+                    [.init(nil, title)] + reader.files.map { .init($0.id, $0.name) }, showsLabel: false)
                     .accessibilityIdentifier("log-file")
             }
             if reader.offset > 0 {
@@ -180,17 +176,17 @@ private struct ComponentLogControls: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                     TextField(label("keyword", "Keyword"), text: $reader.filter.keyword)
                         .focused($searching).accessibilityLabel(label("keyword", "Keyword"))
                         .accessibilityIdentifier("log-keyword")
                     DesktopClearSearch(text: $reader.filter.keyword) { searching = true }
                 }.desktopInput(.search)
-                Picker(label("level", "Level"), selection: $reader.filter.level) {
-                    ForEach(ComponentLogFilter.levels, id: \.self) { level in
-                        Text(label(level, level == "all" ? "All levels" : level.capitalized)).tag(level)
-                    }
-                }.labelsHidden().accessibilityLabel(label("level", "Level")).desktopSelectionControl().fixedSize()
+                DesktopPicker(label("level", "Level"), selection: $reader.filter.level,
+                              options: ComponentLogFilter.levels.map { level in
+                    .init(level, label(level, level == "all" ? "All levels" : level.capitalized))
+                }, showsLabel: false)
+                .layoutPriority(1)
             }
             DisclosureGroup(label("filters", "More filters")) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -201,7 +197,7 @@ private struct ComponentLogControls: View {
                     TextField(label("to", "Through"), text: $reader.filter.to)
                         .desktopInput().accessibilityLabel(label("to", "Through"))
                     Text(messages.message("help.time") ?? "ISO 8601 · 2026-01-01T08:00:00+08:00")
-                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     Stepper(value: $reader.filter.limit, in: 1...100) {
                         Text((messages.message("field.limit") ?? "Lines") + " · " + String(reader.filter.limit))
                     }

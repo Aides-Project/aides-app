@@ -6,6 +6,7 @@ struct CenterSidebar: View {
     let closeOverlay: () -> Void
     let escape: () -> Void
 
+    @Environment(\.dismiss) private var dismiss
     @Environment(CenterModel.self) private var model
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var typography
@@ -19,21 +20,10 @@ struct CenterSidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 9) {
-                    Image(systemName: "square.stack.3d.up").desktopUIFont(.title2).accessibilityHidden(true)
-                    Text(ccText("Components", "组件"))
-                        .font(.system(size: typography.uiSize + 5, weight: .semibold))
-                }
-                Text(ccText("Components", "组件")).desktopUIFont(.headline)
+            ManagementSidebarHeader(title: ccText("Components", "组件"), identifier: "component-center",
+                                    back: { dismiss() }) {
+                CenterSearch(width: width, focusToken: focusToken, submit: closeOverlay, escape: escape)
             }
-            .accessibilityAddTraits(.isHeader)
-            .padding(.horizontal, 10)
-            .frame(minHeight: 59)
-            CenterSearch(width: width, focusToken: focusToken, submit: closeOverlay, escape: escape)
-                .padding(.horizontal, 3)
-                .padding(.bottom, 14)
-
             ScrollViewReader { reader in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 1) {
@@ -55,11 +45,13 @@ struct CenterSidebar: View {
                 .onChange(of: selected, initial: true) { _, page in reader.scrollTo(page) }
                 .onChange(of: model.categories) { reader.scrollTo(selected) }
             }
-            Divider().padding(.horizontal, 8)
-            host.padding(.top, 8).padding(.bottom, 15)
+            .padding(.horizontal, inset)
+            Divider().overlay(palette.edge.color).padding(.horizontal, inset + 8)
+            host.padding(.horizontal, inset).padding(.top, 8).padding(.bottom, 15)
         }
-        .padding(.horizontal, width >= 212 ? 14 : 9)
     }
+
+    private var inset: CGFloat { width >= 212 ? 14 : 9 }
 
     private func categoryIcon(_ category: String) -> String {
         switch category {
@@ -74,7 +66,7 @@ struct CenterSidebar: View {
     private func heading(_ name: String) -> some View {
         Text(name)
             .desktopUIFont(.sidebarGroup, weight: .semibold)
-            .foregroundStyle(palette.increased ? .primary : .secondary)
+            .foregroundStyle(palette.secondary.color)
             .padding(.horizontal, 10)
             .padding(.top, 19)
             .padding(.bottom, 6)
@@ -94,7 +86,7 @@ struct CenterSidebar: View {
                 .foregroundStyle(active ? palette.link : palette.text.color)
                 .accessibilityHidden(true)
             Text(title)
-                .desktopUIFont(tight ? .sidebar : .body, weight: active ? .semibold : .regular)
+                .desktopUIFont(.sidebar, weight: active ? .medium : .regular)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if count > 0 {
@@ -130,14 +122,15 @@ struct CenterSidebar: View {
         } label: {
             Image(systemName: "desktopcomputer").desktopUIFont(.title3).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(model.hostName).desktopUIFont(tight ? .sidebar : .body, weight: .semibold).lineLimit(1)
+                Text(model.hostName).desktopUIFont(.sidebar, weight: .semibold).lineLimit(1)
                 HStack(spacing: 5) {
                     Circle().fill(model.connected ? palette.addition : palette.warning)
                         .frame(width: 6, height: 6).accessibilityHidden(true)
                     Text(model.connected ? ccText("Connected", "工作区已连接") : ccText("Disconnected", "工作区未连接"))
                         .desktopUIFont(.caption)
-                        .foregroundStyle(palette.increased ? .primary : .secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(palette.secondary.color)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -158,6 +151,8 @@ private struct CenterNavigationButton<Label: View>: View {
     @ViewBuilder let label: () -> Label
 
     @Environment(\.desktopPalette) private var palette
+    @Environment(\.appearsActive) private var windowActive
+    @Environment(\.isEnabled) private var enabled
     @ViewState private var hovered = false
 
     var body: some View {
@@ -167,8 +162,9 @@ private struct CenterNavigationButton<Label: View>: View {
                 .padding(.horizontal, tight ? 5 : 10)
                 .padding(.vertical, 7)
                 .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                .foregroundStyle(palette.text.color)
-                .background(active ? palette.selection.background : hovered ? palette.hover.background : .clear, in: shape)
+                .foregroundStyle(active ? palette.selection.foreground : palette.text.color)
+                .background(active ? palette.selection.background :
+                            enabled && windowActive && hovered ? palette.hover.background : .clear, in: shape)
                 .overlay {
                     if active && palette.increased { shape.strokeBorder(palette.focus) }
                 }

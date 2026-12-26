@@ -119,11 +119,17 @@ extension ComponentSystemAccessTests {
             for dark in [false, true] {
                 language.language = dark ? .simplifiedChinese : .english
                 let typography = DesktopTypography(ui: dark ? 18 : 14)
+                let theme: DesktopTheme = dark ? .blueprint : .study
+                let palette = theme.palette(dark: dark)
                 for revoked in [false, true] {
                     workspace.files.board.profiles = revoked ? [paired] : profiles
                     let content = Form {
                         Section { ComponentSystemPicker(workspace: workspace, draft: .constant(draft)) }
-                    }.formStyle(.grouped).environment(\.desktopTypography, typography)
+                    }.formStyle(.desktopSettings)
+                        .background(palette.surface.color)
+                        .foregroundStyle(palette.text.color)
+                        .environment(\.desktopAccent, DesktopAccent(theme: theme))
+                        .environment(\.desktopTypography, typography)
                         .font(typography.uiFont(.body)).environment(\.colorScheme, dark ? .dark : .light)
                         .frame(width: 480, height: 340)
                     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 340),
@@ -136,6 +142,18 @@ extension ComponentSystemAccessTests {
                     view.layoutSubtreeIfNeeded()
                     try await Task.sleep(for: .milliseconds(140))
                     view.layoutSubtreeIfNeeded()
+                    @MainActor func selector(in parent: NSView) -> DesktopPickerTrigger? {
+                        if let trigger = parent as? DesktopPickerTrigger { return trigger }
+                        for child in parent.subviews {
+                            if let result = selector(in: child) { return result }
+                        }
+                        return nil
+                    }
+                    let trigger = try #require(selector(in: view))
+                    #expect(trigger.accessibilityRole() == .popUpButton)
+                    let shown = try #require(trigger.accessibilityValue() as? String)
+                    #expect(shown.contains(L10n.text("Unavailable")) == revoked)
+                    #expect(!shown.contains(draft.systemSelection?.grant.uuidString ?? ""))
                     let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
                     view.cacheDisplay(in: view.bounds, to: image)
                     let bytes = try #require(image.representation(using: .png, properties: [:]))

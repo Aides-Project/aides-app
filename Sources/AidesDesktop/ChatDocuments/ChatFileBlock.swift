@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// The only address used for retrieval is the host reference on this block.
 /// In older chats a filename alone remains a label, never a locator.
 struct ChatFileBlock: View {
+    @Environment(\.desktopPalette) private var palette
     let context: ChatBlockContext
     @ViewState private var loaded: Loaded?
     @ViewState private var preview = false
@@ -68,7 +69,7 @@ struct ChatFileBlock: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .desktopUIFont(.body)
             .padding(10)
-            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(palette.shade.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .privacySensitive()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat-file-card")
@@ -186,14 +187,12 @@ private struct ChatFileReader: View {
 /// An explicit, independent path for inspecting original documents without
 /// widening the bytes attached to a conversation or retaining a local URL.
 struct ChatLocalDocumentButton: View {
-    @Environment(\.desktopTypography) private var typography
     var close: () -> Void = {}
 
     var body: some View {
         Button {
-            let font = typography
             close()
-            Task { await choose(typography: font) }
+            Task { await choose() }
         } label: {
             Label(fileLabel("Preview a local document…", "预览本机文档…"), systemImage: "doc.text.magnifyingglass")
         }
@@ -201,7 +200,7 @@ struct ChatLocalDocumentButton: View {
         .accessibilityIdentifier("chat-document-local")
     }
 
-    private func choose(typography: DesktopTypography) async {
+    private func choose() async {
         guard let parent = NSApp.keyWindow, parent.isVisible, parent.attachedSheet == nil else { return }
         let picker = NSOpenPanel()
         picker.allowsOtherFileTypes = false
@@ -236,14 +235,12 @@ struct ChatLocalDocumentButton: View {
                     }
                 let size = Int64(document.size).formatted(.byteCount(style: .file).locale(L10n.locale))
                 Text(verbatim: [document.type, size, fileLabel("Only on this Mac", "仅本机")].joined(separator: " · "))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 ChatDocumentPreview(document: document)
             }
             .padding(16)
             .desktopUIFont(.body)
-            .desktopColors()
-            .environment(\.desktopTypography, typography)
-            .environment(\.locale, L10n.locale)
+            .desktopWindowStyle()
             .accessibilityIdentifier("chat-document-reader")
             let host = NSHostingView(rootView: body)
             host.sizingOptions = []

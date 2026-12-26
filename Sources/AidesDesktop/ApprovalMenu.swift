@@ -51,6 +51,8 @@ struct ApprovalMenu: View {
     let workspace: Workspace
     let chat: Chat
     let model: ModelProfile?
+    @Environment(\.desktopPalette) private var palette
+    @ViewState private var hovered: ApprovalMode?
     @ViewState private var choosing = false
     @ViewState private var prompt: ApprovalModeTarget?
     @ViewState private var proposal: ProjectCheckReview?
@@ -67,8 +69,8 @@ struct ApprovalMenu: View {
         .desktopPopover(isPresented: $choosing, width: 350) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(L10n.text("This chat’s approval mode applies on every workspace device."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
-                Text(workspace.executionDevice).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                Text(workspace.executionDevice).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 ForEach(ApprovalMode.allCases, id: \.self) { option in
                     Button {
                         choosing = false
@@ -82,17 +84,24 @@ struct ApprovalMenu: View {
                         }
                     } label: {
                         HStack(alignment: .firstTextBaseline) {
-                            Image(systemName: "checkmark").opacity(mode == option ? 1 : 0).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(L10n.text(option.label))
-                                Text(L10n.text(option.explanation)).desktopUIFont(.caption).foregroundStyle(.secondary)
+                                Text(L10n.text(option.explanation)).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                             }
                             Spacer(minLength: 0)
+                            Image(systemName: "checkmark").foregroundStyle(palette.focus)
+                                .opacity(mode == option ? 1 : 0).accessibilityHidden(true)
                         }
                         .fixedSize(horizontal: false, vertical: true)
+                        .padding(6)
+                        .background(mode == option ? palette.selection.background :
+                                    hovered == option ? palette.hover.background : .clear, in: .rect(cornerRadius: 8))
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .onHover { inside in
+                        if inside { hovered = option } else if hovered == option { hovered = nil }
+                    }
                     .accessibilityAddTraits(mode == option ? .isSelected : [])
                 }
                 if chat.projectID != nil {
@@ -109,6 +118,9 @@ struct ApprovalMenu: View {
                     }
                 }
             }
+            .desktopUIFont(.body, weight: .regular)
+            .fontWeight(.regular)
+            .onDisappear { hovered = nil }
         }
         .onChange(of: chat.id) { choosing = false }
         .onChange(of: workspace.connectionRevision) { choosing = false }
@@ -154,7 +166,7 @@ struct ReviewerNotice: View {
             if state != nil && state != .ready {
                 Label(L10n.text("Reviewer not ready. Aides will ask you or pause."), systemImage: "exclamationmark.circle")
                     .desktopUIFont(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -234,7 +246,7 @@ private struct ProjectCheckForm: View {
             Text(verbatim: projectName).desktopUIFont(.body, weight: .semibold)
             Text(workspace.workspaceHostLabel).desktopUIFont(.callout)
             Text(L10n.text("Inspect check.sh in the selected project folder for this message only."))
-            Text(L10n.text(binding.platform.label)).foregroundStyle(.secondary)
+            Text(L10n.text(binding.platform.label)).foregroundStyle(DesktopSecondary())
             if binding.platform != .untrustedMac {
                 Toggle(L10n.text("Run check.sh"), isOn: $runCheck).toggleStyle(.switch)
                 if runCheck {
@@ -249,7 +261,7 @@ private struct ProjectCheckForm: View {
                             TextField("", text: $report).desktopInput(label: L10n.text("Filename"))
                                 .accessibilityIdentifier("project-check-report-name")
                             Text(L10n.text("Use 1–77 letters (A–Z, a–z), digits, underscores or hyphens, starting with a letter or digit. End with .md. Existing files stay unchanged."))
-                                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                         }
                     }
                 }

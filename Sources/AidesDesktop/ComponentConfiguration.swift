@@ -15,11 +15,13 @@ struct ComponentConfiguration: View {
             Section {
                 ForEach(fields.keys.sorted(), id: \.self) { key in
                     if let field = fields[key] {
-                        control(key, field)
-                            .accessibilityIdentifier("component-configuration-" + key)
-                        if let help = field["description"]?.stringValue {
-                            Text(copy.resolve(help)).desktopUIFont(.callout).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 5) {
+                            control(key, field)
+                                .accessibilityIdentifier("component-configuration-" + key)
+                            if let help = field["description"]?.stringValue {
+                                Text(copy.resolve(help)).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                 }
@@ -82,6 +84,15 @@ struct ComponentConfiguration: View {
         return row.fieldName + " · " + suffix
     }
 
+    static func referenceOptions(_ choices: [ComponentJSON], current: String) -> [DesktopOption<String>] {
+        var options = [DesktopOption("", L10n.text("None"))]
+        if !current.isEmpty && !choices.contains(where: { $0.fieldID == current }) {
+            options.append(.init(current, L10n.text("Unavailable"), disabled: true))
+        }
+        options += choices.map { .init($0.fieldID, choiceLabel($0, in: choices)) }
+        return options
+    }
+
     static func missingReference(format: String, choices: [ComponentJSON]) -> String? {
         guard choices.isEmpty else { return nil }
         switch format {
@@ -100,27 +111,22 @@ struct ComponentConfiguration: View {
             set: { value = value.updating(key, $0.isEmpty ? nil : .string($0)) })
         if Self.referenceFormats.contains(format) {
             let choices = Self.eligible(references[format] ?? [], for: field)
-            Picker(title, selection: Binding(get: { text.wrappedValue }, set: { id in
+            DesktopPicker(title, selection: Binding(get: { text.wrappedValue }, set: { id in
                 if id.isEmpty || choices.contains(where: { $0.fieldID == id }) { text.wrappedValue = id }
-            })) {
-                Text(L10n.text("None")).tag("")
-                if !text.wrappedValue.isEmpty && !choices.contains(where: { $0.fieldID == text.wrappedValue }) {
-                    Text(L10n.text("Unavailable")).tag(text.wrappedValue).disabled(true)
-                }
-                ForEach(choices, id: \.fieldID) { row in
-                    Text(verbatim: Self.choiceLabel(row, in: choices)).tag(row.fieldID)
-                }
-            }.desktopSelectionControl()
+            }), options: Self.referenceOptions(choices, current: text.wrappedValue))
             if let notice = Self.missingReference(format:format, choices:choices) {
                 Text(notice).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     .fixedSize(horizontal:false,vertical:true)
             }
         } else if !field.items("enum").isEmpty {
-            Picker(title, selection: Binding(get: { value[key]?.printable ?? "" },
-                set: { option in value = value.updating(key, field.items("enum").first { $0.printable == option }) })) {
-                Text(L10n.text("None")).tag("")
-                ForEach(field.items("enum"), id: \.printable) { Text($0.printable).tag($0.printable) }
-            }.desktopSelectionControl()
+            let items = field.items("enum")
+            let options = [DesktopOption(String?.none, L10n.text("None"))] + items.map {
+                DesktopOption(Optional($0.prettyJSON), $0.printable)
+            }
+            DesktopPicker(title, selection: Binding<String?>(
+                get: { value[key]?.prettyJSON },
+                set: { id in value = value.updating(key, items.first { $0.prettyJSON == id }) }
+            ), options: options, placeholder: L10n.text("Unavailable"))
         } else if format == "date" || format == "date-time" {
             let style = PageField.formatter()
             DatePicker(title, selection: Binding(get: {
@@ -159,9 +165,11 @@ struct ComponentConfiguration: View {
                         if choices.isEmpty { Text(Self.missingReference(format: spec.text("format"), choices: choices) ?? L10n.text("Unavailable")) }
                     }
                 } else if options.isEmpty {
-                    TextField("", text: Binding(get: { value.strings(key).joined(separator: "\n") },
-                        set: { value = value.updating(key, .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }),
-                        axis: .vertical).desktopInput(.multiline, label: title)
+                    let lines = Binding<String>(get: { value.strings(key).joined(separator: "\n") },
+                        set: { value = value.updating(key, .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) })
+                    DesktopEditableField(title, text: lines, kind: .multiline, onRevert: { [old = value[key]] in
+                        value = value.updating(key, old)
+                    })
                 } else {
                     DisclosureGroup(title) {
                         ForEach(options, id: \.printable) { option in
@@ -174,12 +182,20 @@ struct ComponentConfiguration: View {
                     }
                 }
             case "integer", "number":
-                TextField("", value: Binding<Double?>(get: {
+                let number = Binding<Double?>(get: {
                     if case let .number(n) = value[key] { return n }
                     return nil
-                }, set: { value = value.updating(key, $0.map(ComponentJSON.number)) }), format: .number).desktopInput(label: title)
-            case "string": TextField("", text: text).desktopInput(label: title)
-            default: Text(title + " · " + L10n.text("Unavailable")).foregroundStyle(.secondary)
+                }, set: { value = value.updating(key, $0.map(ComponentJSON.number)) })
+                DesktopEditableValue(title, value: number.wrappedValue?.formatted() ?? "", onRevert: { [old = value[key]] in
+                    value = value.updating(key, old)
+                }) {
+                    TextField("", value: number, format: .number).desktopInput()
+                }
+            case "string":
+                DesktopEditableField(title, text: text, onRevert: { [old = value[key]] in
+                    value = value.updating(key, old)
+                })
+            default: Text(title + " · " + L10n.text("Unavailable")).foregroundStyle(DesktopSecondary())
             }
         }
     }

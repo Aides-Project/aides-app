@@ -66,6 +66,7 @@ struct CenterUpdateRow: View {
     let item: CenterItem
     let width: CGFloat
     @Environment(CenterModel.self) private var model
+    @Environment(\.desktopPalette) private var palette
     @Environment(CenterMedia.self) private var media
     @ViewState private var release: (Key, CenterDetailRelease?)?
 
@@ -120,14 +121,14 @@ struct CenterUpdateRow: View {
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
                         }
                     }
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(palette.text.color)
                 } else if changes == nil || review {
                     Button(ccText("Review operations and destinations", "核对操作权限和目标")) {
                         model.open(item, tab: .permissions)
                     }.desktopLink()
                 }
             }
-            .desktopUIFont(.body).foregroundStyle(.secondary)
+            .desktopUIFont(.body).foregroundStyle(DesktopSecondary())
             .fixedSize(horizontal: false, vertical: true)
             .padding(.leading, width <= 600 ? 47 : 56).padding(.top, 5).padding(.bottom, 17)
             Divider()

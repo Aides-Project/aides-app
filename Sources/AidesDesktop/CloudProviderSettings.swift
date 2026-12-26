@@ -90,6 +90,7 @@ enum CloudConnectionNotice {
 
 struct CloudProviderSettings: View {
     let workspace: Workspace
+    @Environment(\.desktopPalette) private var palette
     @Binding var dialog: CloudProviderDialog?
     @ViewState private var removal: CloudConnection?
     @ViewState private var changing = false
@@ -101,17 +102,19 @@ struct CloudProviderSettings: View {
 
     var body: some View {
         Section {
-            if let error = workspace.cloudError, dialog == nil {
-                ModelSettingsError(message: error)
-            }
-            Text(workspace.cloudCredentialLocation)
-                .desktopUIFont(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if connections.isEmpty {
-                Text(L10n.text("Add a cloud provider to make its models available for chats."))
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                if let error = workspace.cloudError, dialog == nil {
+                    ModelSettingsError(message: error)
+                }
+                Text(workspace.cloudCredentialLocation)
+                    .desktopUIFont(.callout)
+                    .foregroundStyle(palette.secondary.color)
                     .fixedSize(horizontal: false, vertical: true)
+                if connections.isEmpty {
+                    Text(L10n.text("Add a cloud provider to make its models available for chats."))
+                        .foregroundStyle(palette.secondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             ForEach(CloudProvider.allCases, id: \.self) { provider in
                 let methods = CloudConnectionMethod.allCases.compactMap { method in
@@ -166,9 +169,10 @@ struct CloudProviderSettings: View {
                 CloudSeriesTitle(provider: provider, prominence: .body)
             }
             .accessibilityAddTraits(.isHeader)
-            ForEach(connections) { connection in
-                Divider()
-                connectionRow(connection)
+            DesktopSettingsGroup {
+                ForEach(connections) { connection in
+                    connectionRow(connection)
+                }
             }
         }
         .padding(.vertical, 6)
@@ -194,7 +198,7 @@ struct CloudProviderSettings: View {
 
     private func connectionDetail(_ connection: CloudConnection) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(connection.method.displayLabel).desktopUIFont(.callout, weight: .medium)
+            Text(connection.method.displayLabel).desktopUIFont(.callout)
             if let account = connection.account, !account.isEmpty {
                 Text(account).textSelection(.enabled)
             }
@@ -202,7 +206,7 @@ struct CloudProviderSettings: View {
             Text(count == 1 ? L10n.text("1 available model") : L10n.text("\(count) available models"))
         }
         .desktopUIFont(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(palette.secondary.color)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -211,8 +215,8 @@ struct CloudProviderSettings: View {
         return HStack(spacing: 10) {
             if connection.isEnabled {
                 Label(L10n.text("Enabled"), systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.primary)
-                    .desktopUIFont(.caption, weight: .medium)
+                    .foregroundStyle(palette.text.color)
+                    .desktopUIFont(.caption)
                     .accessibilityIdentifier("cloud-enabled-\(method.rawValue)")
             } else {
                 Button(L10n.text("Enable")) {
@@ -236,7 +240,7 @@ struct CloudProviderSettings: View {
                 Divider()
                 Button(L10n.text("Remove connection"), role: .destructive) { removal = connection }
             } label: {
-                Image(systemName: "ellipsis.circle").font(.system(size: 17))
+                Image(systemName: "ellipsis.circle").desktopUIFont(.title3)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -258,7 +262,7 @@ struct CloudProviderSettings: View {
         VStack(alignment: .leading, spacing: 7) {
             Text(L10n.text("Legacy CLI connections")).desktopUIFont(.body, weight: .semibold)
             Text(L10n.text("Existing history is still available. To run new requests, add and enable a direct model connection for OpenAI or Anthropic."))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondary.color)
             ForEach(legacyModels) { model in
                 Text("\(model.name) · \(model.kindLabel)")
             }
@@ -307,7 +311,7 @@ struct CloudProviderModal: View {
                         }
                     } else {
                         Text(L10n.text("Choose a provider and how you want to connect."))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                         providerPicker.disabled(busy)
                     }
                     if let provider, !dialog.replacing || method == .chatGPTSubscription {
@@ -324,7 +328,7 @@ struct CloudProviderModal: View {
                 .padding(16)
             }
             .scrollBounceBehavior(.basedOnSize)
-            Divider()
+            Divider().overlay(palette.edge.color)
             footer
         }
         .accessibilityElement(children: .contain)
@@ -366,7 +370,7 @@ struct CloudProviderModal: View {
                         HStack(spacing: 8) {
                             CloudSeriesLogo(provider: item, size: 25)
                             CloudSeriesTitle(provider: item, prominence: .sidebar,
-                                             weight: provider == item ? .medium : .regular)
+                                             weight: .regular)
                             Spacer(minLength: 0)
                             Image(systemName: "checkmark").imageScale(.small)
                                 .foregroundStyle(palette.focus)
@@ -376,11 +380,12 @@ struct CloudProviderModal: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(provider == item ? palette.selection.background : .primary.opacity(0.04),
+                        .foregroundStyle(provider == item ? palette.selection.foreground : palette.text.color)
+                        .background(provider == item ? palette.selection.background : palette.shade.color,
                                     in: .rect(cornerRadius: 8))
                         .overlay {
                             RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(provider == item ? palette.focus : .primary.opacity(0.08))
+                                .strokeBorder(provider == item ? palette.focus : palette.edge.color)
                         }
                         .contentShape(Rectangle())
                     }
@@ -393,30 +398,27 @@ struct CloudProviderModal: View {
         }
     }
 
+    @ViewBuilder
     private func methodPicker(for provider: CloudProvider) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(L10n.text("Connection method")).desktopUIFont(.headline)
-            if dialog.replacing, let method {
-                Text(method.displayLabel).foregroundStyle(.secondary)
-            } else {
-                Menu {
-                    ForEach(CloudConnectionMethod.allCases.filter { $0.provider == provider }, id: \.self) { option in
-                        let added = isAdded(option)
-                        Button(added ? L10n.text("\(option.displayLabel) · Added") : option.displayLabel) {
-                            selectMethod(option)
-                        }
-                        .disabled(added)
-                        .accessibilityIdentifier("cloud-method-\(option.rawValue)")
-                    }
-                } label: {
-                    Text(method?.displayLabel ?? L10n.text("Choose a connection method"))
-                }
-                .accessibilityIdentifier("cloud-connection-method")
-                .disabled(workspace.isWorking)
-                if !CloudConnectionMethod.allCases.contains(where: { $0.provider == provider && !isAdded($0) }) {
+        if dialog.replacing, let method {
+            SettingsDetail(L10n.text("Connection method"), value: method.displayLabel)
+        } else {
+            let options = CloudConnectionMethod.allCases.filter { $0.provider == provider }.map { option in
+                let added = isAdded(option)
+                return DesktopOption<CloudConnectionMethod?>(
+                    option, added ? L10n.text("\(option.displayLabel) · Added") : option.displayLabel,
+                    disabled: added, accessibilityIdentifier: "cloud-method-\(option.rawValue)")
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                DesktopPicker(L10n.text("Connection method"),
+                              selection: Binding(get: { method }, set: selectMethod),
+                              options: options, placeholder: L10n.text("Choose a connection method"))
+                    .accessibilityIdentifier("cloud-connection-method")
+                    .disabled(workspace.isWorking)
+                if options.allSatisfy(\.disabled) {
                     Text(L10n.text("All connection methods for this provider are already added."))
                         .desktopUIFont(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondary.color)
                 }
             }
         }
@@ -425,29 +427,28 @@ struct CloudProviderModal: View {
     private func connectionForm(for method: CloudConnectionMethod) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if method != .chatGPTSubscription {
-                Text(method.keyLabel).desktopUIFont(.headline)
-                SecureField(method.keyLabel, text: $key)
-                    .desktopInput()
+                DesktopEditableField(method.keyLabel, text: $key, secure: true)
+                    .id(method)
                     .accessibilityIdentifier("cloud-api-key")
                     .disabled(busy)
             }
             Text(workspace.cloudCredentialLocation)
                 .desktopUIFont(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
             Text(method.connectionNote)
                 .desktopUIFont(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
             if method == .chatGPTSubscription {
                 if signInStarted {
                     Text(L10n.text("Finish signing in in your browser. Aides will return to the provider list when sign-in succeeds."))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondary.color)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text(dialog.replacing ? L10n.text("Sign in using the browser on this Mac.") :
                             L10n.text("Sign in using the browser on this Mac. Enable the connection separately to use its models."))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondary.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -583,7 +584,7 @@ private struct CloudSeriesTitle: View {
 struct CloudSeriesLogo: View {
     let provider: CloudProvider
     var size: CGFloat = 29
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.desktopPalette) private var palette
 
     var body: some View {
         let source = CloudProviderLogos.shared
@@ -594,12 +595,12 @@ struct CloudSeriesLogo: View {
             template: provider == .openAI || provider == .xAI, interpolation: nil
         ) {
             Image(systemName: "cpu")
-                .font(.system(size: 15))
-                .foregroundStyle(.gray)
+                .desktopUIFont(.title3)
+                .foregroundStyle(palette.secondary.color)
         }
-        .foregroundStyle(.primary)
+        .foregroundStyle(palette.text.color)
         .frame(width: size, height: size)
-        .background(.primary.opacity(scheme == .dark ? 0.08 : 0.035), in: .rect(cornerRadius: size * 0.23))
+        .background(palette.shade.color, in: .rect(cornerRadius: size * 0.23))
         .accessibilityHidden(true)
     }
 }

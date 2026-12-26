@@ -115,7 +115,7 @@ struct MailAccountPermissions: View {
             let ready = MailWidgetCounter.prerequisites.isSubset(of:draft.scopes)
             Text(L10n.text("Optional inbox counts")).desktopUIFont(.headline)
             Text(L10n.text("Allow headers and background refresh first. Each count covers up to 50 recent messages. Enable a refresh schedule separately in Automations."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             ForEach(options,id:\.self) { item in
                 if let scope = item.scope { permission(scope,title:item.label).disabled(!ready) }
             }

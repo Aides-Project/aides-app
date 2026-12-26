@@ -28,6 +28,7 @@ struct AppleMapSurface: View {
     var choose: ((MapPoint) -> Void)?
     var centerLabel: String?
     var chooseLabel: String?
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var camera = MapCameraPosition.rect(.world)
     @ViewState private var center: MapPoint?
 
@@ -68,8 +69,8 @@ struct AppleMapSurface: View {
             .frame(maxWidth:.infinity).frame(height:300)
             .overlay {
                 if choose != nil {
-                    Image(systemName:"plus").foregroundStyle(.primary)
-                        .padding(3).background(.regularMaterial,in:Circle())
+                    Image(systemName:"plus").foregroundStyle(palette.text.color)
+                        .padding(3).background(palette.surface.color, in: Circle())
                         .accessibilityHidden(true).allowsHitTesting(false)
                 }
             }
@@ -94,7 +95,7 @@ struct AppleMapSurface: View {
                 VStack(alignment:.leading,spacing:4) {
                     Text(verbatim:place.name).desktopUIFont(.body,weight:.medium)
                     if !place.address.isEmpty {
-                        Text(verbatim:place.address).desktopUIFont(.callout).foregroundStyle(.secondary)
+                        Text(verbatim:place.address).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                     Text(verbatim:place.point.label).desktopUIFont(.caption).monospacedDigit()
                     if let choose {
@@ -145,7 +146,6 @@ struct ChatMapSurface: View {
             default: EmptyView()
             }
         }
-        .foregroundStyle(.primary)
         .accessibilityElement(children:.contain)
         .accessibilityIdentifier("chat-apple-map")
     }

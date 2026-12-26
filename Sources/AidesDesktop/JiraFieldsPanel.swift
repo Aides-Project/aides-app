@@ -33,14 +33,14 @@ struct JiraFieldsPanel: View {
                         .accessibilityIdentifier("jira-new-issue")
                 } else {
                     Text(label("Creating issues requires issue types, fields and create access.",
-                               "新建问题需要读取问题类型、字段及创建问题的权限。")).foregroundStyle(.secondary)
+                               "新建问题需要读取问题类型、字段及创建问题的权限。")).foregroundStyle(DesktopSecondary())
                 }
                 if let result = form.result, let action = form.actionID, grant.operations.contains(action) {
                     content(result, action: action, grant: grant)
                 }
             } else {
                 Text(label("Choose an authorized Jira project to use issue forms.",
-                           "请选择已授权的 Jira 项目以使用问题表单。")).foregroundStyle(.secondary)
+                           "请选择已授权的 Jira 项目以使用问题表单。")).foregroundStyle(DesktopSecondary())
             }
         }
         .desktopUIFont(.body)
@@ -71,7 +71,7 @@ struct JiraFieldsPanel: View {
                     }.id(target.resource + result.text("asOf") + action)
                 } else {
                     Text(label("Workflow changes require access to transitions, their forms and updates.",
-                               "变更工作流需要读取可用转换、表单及更新问题的权限。")).foregroundStyle(.secondary)
+                               "变更工作流需要读取可用转换、表单及更新问题的权限。")).foregroundStyle(DesktopSecondary())
                 }
             }
         } else if ["create","transition"].contains(action), let submitted = form.submittedRow {
@@ -94,7 +94,7 @@ struct JiraFieldsPanel: View {
                 }
                 .id(screen.version + pending.id.uuidString)
             } else if result.text("status") == "empty" {
-                Text(label("Jira returned no available choices.", "Jira 未返回可用选项。")).foregroundStyle(.secondary)
+                Text(label("Jira returned no available choices.", "Jira 未返回可用选项。")).foregroundStyle(DesktopSecondary())
             } else {
                 let choices = pending.request.choices(result)
                 if !choices.isEmpty {
@@ -144,13 +144,10 @@ private struct JiraReadPicker: View {
         let selected = requests.first(where: { id($0) == selection })
         VStack(alignment: .leading, spacing: 8) {
             if case .form(_, let issue, _, _) = first { Text(verbatim: issue.label) }
-            Text(title).desktopUIFont(.callout, weight: .medium)
-            Picker(title, selection: $selection) {
-                Text(label("Choose…", "请选择…")).tag("")
-                ForEach(requests.indices, id: \.self) { index in
-                    Text(verbatim: name(requests[index])).tag(id(requests[index]))
-                }
-            }.labelsHidden().accessibilityLabel(title)
+            Text(title).desktopUIFont(.callout)
+            DesktopPicker(title, selection: $selection, options: [
+                DesktopOption("", label("Choose…", "请选择…"))
+            ] + requests.map { DesktopOption(id($0), name($0)) }, showsLabel: false)
             if let selected { Text(verbatim: name(selected)).fixedSize(horizontal: false, vertical: true) }
             let workflow = first?.action == "transitions"
             Button(workflow ? label("Load transitions", "读取可用转换") : label("Load form", "读取表单")) {

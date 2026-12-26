@@ -26,15 +26,15 @@ private extension ChatInlineFormula {
 private struct ChatDisplayFormula: View {
     let raw: String
     let formula: ChatInlineFormula?
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.desktopPalette) private var palette
 
     var body: some View {
         HStack(alignment: .top, spacing: 4) {
             if let formula {
                 ScrollView(.horizontal) {
-                    Image(nsImage: formula.layout.image(color: scheme == .dark ? .white : .black))
+                    Image(nsImage: formula.layout.image(color: NSColor(palette.text.color)))
                         .renderingMode(.template)
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(palette.text.color)
                         .accessibilityLabel(Text(verbatim: formula.alternative))
                         .padding(.vertical, 5)
                 }

@@ -438,16 +438,18 @@ struct ComponentAccountEditor: View {
         VStack(alignment:.leading,spacing:12) {
             Form {
                 Section {
-                    ComponentLabel(item: item)
-                    if reviewedService {
-                        Text(verbatim:item.sourceTitle(entry)).desktopUIFont(.headline)
+                    VStack(alignment: .leading, spacing: 6) {
+                        ComponentLabel(item: item)
+                        if reviewedService {
+                            Text(verbatim:item.sourceTitle(entry)).desktopUIFont(.headline)
+                        }
+                        if entry.fieldID == "trakt", item["manifest"]?.fieldID == "movies" {
+                            Text(L10n.text("Aides uses Trakt but is not endorsed or certified by Trakt."))
+                                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
+                        }
+                        Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    if entry.fieldID == "trakt", item["manifest"]?.fieldID == "movies" {
-                        Text(L10n.text("Aides uses Trakt but is not endorsed or certified by Trakt."))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                    }
-                    Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 } header: {
                     DesktopSectionHeader(reauthorizeConnection != nil ? L10n.text("Sign in again") :
                         replacing == nil ? L10n.text("Connect account") : L10n.text("Replace credential"))
@@ -507,7 +509,7 @@ struct ComponentAccountEditor: View {
                     genericAccount
                 }
                 if let error { Text(error).desktopUIFont(.callout).foregroundStyle(DesktopWarning()) }
-            }.formStyle(.grouped).disabled(busy || stale)
+            }.formStyle(.desktopSettings).disabled(busy || stale)
             if signIn != nil {
                 ProgressView(verifying ? L10n.text("Verifying sign-in on the workspace host…") :
                     L10n.text("Waiting for browser sign-in…")).controlSize(.small).desktopUIFont(.callout)
@@ -694,10 +696,12 @@ struct ComponentAccountEditor: View {
 
     @ViewBuilder private var genericAccount: some View {
         if let replacing {
-            Text(verbatim: replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
-            Text(verbatim: replacing.accountDetail).desktopUIFont(.callout)
-            Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
-                .desktopUIFont(.callout)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
+                Text(verbatim: replacing.accountDetail).desktopUIFont(.callout)
+                Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))
+                    .desktopUIFont(.callout)
+            }
         } else {
             if verifiesIdentity, let profile {
                 if standard {
@@ -717,15 +721,12 @@ struct ComponentAccountEditor: View {
                 Text(L10n.text("Sign in at \(issuer). Aides uses the account name only as a label."))
                     .desktopUIFont(.callout)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                TextField("",text:$draft.name).desktopInput(label:L10n.text("Account name"))
-                if !choices.isEmpty && !verifiesIdentity {
-                    TextField("",text:$draft.subject).desktopInput(label:L10n.text("Account ID or username"))
-                }
+            DesktopEditableField(L10n.text("Account name"), text: $draft.name, kind: .name)
+            if !choices.isEmpty && !verifiesIdentity {
+                DesktopEditableField(L10n.text("Account ID or username"), text: $draft.subject)
             }
             if choices.isEmpty {
-                TextField("", text:$draft.origin, prompt:Text(verbatim:"https://api.example.com"))
-                    .desktopInput(label:L10n.text("Service origin"))
+                DesktopEditableField(L10n.text("Service origin"), text: $draft.origin, placeholder: "https://api.example.com")
                     .onChange(of:draft.origin) { _,_ in secret = "" }
             } else if browserRequired, choices.count == 1 {
                 if !verifiesIdentity || choices[0]["origin"] != profile?["issuer"] {
@@ -755,64 +756,66 @@ struct ComponentAccountEditor: View {
                 }
             }
         } else if !choices.isEmpty || replacing != nil {
-            TextField("",text:$draft.scopeText).desktopInput(label:L10n.text("Scopes, separated by commas"))
+            DesktopEditableField(L10n.text("Scopes, separated by commas"), text: $draft.scopeText)
             expiration
         }
         if blockedEndpoint {
             signInUnavailable
         } else if !browserRequired, draft.method != "oauth",
                   replacing != nil || choices.isEmpty || !draft.declaration.isEmpty {
-            SecureField("",text:$secret).desktopInput(label:draft.method == "token" ?
-                L10n.text("Access token") : L10n.text("App-specific password"))
+            DesktopEditableField(draft.method == "token" ? L10n.text("Access token") : L10n.text("App-specific password"),
+                                 text: $secret, secure: true)
         }
     }
 
     @ViewBuilder private var service: some View {
-        Picker(L10n.text("Service origin"),selection:$draft.declaration) {
-            Text(L10n.text("None")).tag("")
-            ForEach(choices,id:\.fieldID) { choice in
-                Text(verbatim:choice.fieldID + " · " + choice.text("origin")).tag(choice.fieldID)
-            }
-        }.desktopSelectionControl().onChange(of:draft.declaration) { _,_ in
-            secret = ""
-            draft.method = browserRequired ? "oauth" : "token"
-            draft.limited = false
-            draft.scopeText = ""
-            draft.endpoint = ""
-            draft.privateNetwork = false
+        let services = [DesktopOption("", L10n.text("None"))] + choices.map {
+            DesktopOption($0.fieldID, $0.fieldID + " · " + $0.text("origin"))
         }
+        DesktopPicker(L10n.text("Service origin"), selection: $draft.declaration, options: services)
+            .onChange(of:draft.declaration) { _,_ in
+                secret = ""
+                draft.method = browserRequired ? "oauth" : "token"
+                draft.limited = false
+                draft.scopeText = ""
+                draft.endpoint = ""
+                draft.privateNetwork = false
+            }
         if !browserRequired, !draft.declaration.isEmpty {
             connectionMethod
         }
     }
 
     @ViewBuilder private var connectionMethod: some View {
-        Picker(L10n.text("Connection method"),selection:$draft.method) {
-            Text(L10n.text("Access token")).tag("token")
-            Text(L10n.text("App-specific password")).tag("appPassword")
-            if !oauthScopes.isEmpty { Text(verbatim:"OAuth").tag("oauth") }
-        }.desktopSelectionControl().onChange(of:draft.method) { old,new in
-            secret = ""
-            if old == "oauth" || new == "oauth" {
-                draft.endpoint = ""
-                draft.privateNetwork = false
-                draft.scopeText = ""
-                draft.limited = false
+        let methods = [
+            DesktopOption("token", L10n.text("Access token")),
+            DesktopOption("appPassword", L10n.text("App-specific password"))
+        ] + (oauthScopes.isEmpty ? [] : [DesktopOption("oauth", "OAuth")])
+        DesktopPicker(L10n.text("Connection method"), selection: $draft.method, options: methods)
+            .onChange(of:draft.method) { old,new in
+                secret = ""
+                if old == "oauth" || new == "oauth" {
+                    draft.endpoint = ""
+                    draft.privateNetwork = false
+                    draft.scopeText = ""
+                    draft.limited = false
+                }
             }
-        }
         if draft.method != "oauth" { customEndpoint }
     }
 
     @ViewBuilder private var customEndpoint: some View {
-        DisclosureGroup(L10n.text("Custom endpoint (optional)")) {
-            TextField("",text:$draft.endpoint).desktopInput(label:L10n.text("Service origin"))
-                .onChange(of:draft.endpoint) { _,_ in draft.privateNetwork = false; secret = "" }
-            if !draft.endpoint.trimmed.isEmpty {
-                Toggle(L10n.text("Allow this private network endpoint"),isOn:$draft.privateNetwork).toggleStyle(.switch)
+        VStack(alignment: .leading, spacing: 6) {
+            DisclosureGroup(L10n.text("Custom endpoint (optional)")) {
+                DesktopEditableField(L10n.text("Service origin"), text: $draft.endpoint)
+                    .onChange(of:draft.endpoint) { _,_ in draft.privateNetwork = false; secret = "" }
+                if !draft.endpoint.trimmed.isEmpty {
+                    Toggle(L10n.text("Allow this private network endpoint"),isOn:$draft.privateNetwork).toggleStyle(.switch)
+                }
             }
-        }
-        if !draft.endpoint.trimmed.isEmpty {
-            Text(verbatim:draft.endpoint.trimmed).desktopUIFont(.callout).textSelection(.enabled)
+            if !draft.endpoint.trimmed.isEmpty {
+                Text(verbatim:draft.endpoint.trimmed).desktopUIFont(.callout).textSelection(.enabled)
+            }
         }
     }
 

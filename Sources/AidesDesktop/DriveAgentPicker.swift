@@ -121,14 +121,14 @@ struct DriveAgentPicker: View {
                         .accessibilityIdentifier("googleDriveAgentPicker")
                 }
                 Text(L10n.text("If you chose the wrong account, revoke the Agent app in your Google Account. Other Agent connections for that account may need to sign in again."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             } else if action == .discover {
                 ProgressView().controlSize(.small)
             } else {
                 Button(L10n.text("Retry")) { action = .discover }
             }
             if let message {
-                Text(message).desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text(message).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             }
         }
         .preference(key: SettingsBusyKey.self, value: action == .submit)

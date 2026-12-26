@@ -54,13 +54,13 @@ struct ComponentSourceButton: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(L10n.text("Source details")).desktopUIFont(.headline)
                 if !connected {
-                    Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                    Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
                 } else if let opened, let source = details(epoch: opened) {
                     Text(verbatim: source.label)
                     if let apple = source.apple { Text(verbatim: apple) }
                     if source.explainAlbums {
                         Text(L10n.text("The source album comes first. The arrow points to the receiving album."))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                     if let deviceLabel { field(L10n.text("Resource device"), deviceLabel) }
                     Divider()
@@ -86,7 +86,7 @@ struct ComponentSourceButton: View {
 
     private func field(_ name: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: name).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim: name).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             Text(verbatim: value).fixedSize(horizontal: false, vertical: true)
         }
     }

@@ -29,7 +29,6 @@ extension EcoUIQATests {
         try await DesktopLocalization.$shared.withValue(localization) {
             for language in [AppLanguage.english, .simplifiedChinese] {
                 localization.language = language
-                localization.componentLanguage = language.rawValue
                 var edits = 0
                 for path in paths {
                     let fixture = try ComponentPreview.Fixture(arguments: ["--component-preview",
@@ -82,7 +81,6 @@ extension EcoUIQATests {
         try await DesktopLocalization.$shared.withValue(localization) {
             for language in [AppLanguage.english, .simplifiedChinese] {
                 localization.language = language == .english ? .simplifiedChinese : .english
-                localization.componentLanguage = language.rawValue
                 for path in forms.keys.sorted() {
                     let fixture = try ComponentPreview.Fixture(arguments: ["--component-preview",
                         root.appending(path: path + ".json").path, "--component-language", language.rawValue])

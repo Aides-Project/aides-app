@@ -27,7 +27,7 @@ struct XeroNativePanel: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(verbatim:access.accountLabel).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim:access.accountLabel).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if access.allowed.contains("organisations") {
                 Button(text("Organisations","组织列表")) { perform(.read("organisations")) }
                     .accessibilityIdentifier("xero-organisations")
@@ -36,13 +36,12 @@ struct XeroNativePanel: View {
                 Text(text("Load connected organisations. Review access for a demo company, choose the actions you want and save.",
                           "载入已连接的组织。为演示公司复核访问权限，选择所需操作并保存。"))
             } else {
-                Picker(text("Organisation","组织"),selection:selection("resource")) {
-                    Text(text("Choose an organisation","选择组织")).tag("")
-                    ForEach(access.tenants,id:\.self) { id in
-                        let name = selectedOrganisation?.fieldID == id ? selectedOrganisation?.fieldName : nil
-                        Text(verbatim:name.map { $0 + " · " + id } ?? id).tag(id)
-                    }
-                }.desktopSelectionControl()
+                DesktopPicker(text("Organisation","组织"), selection: selection("resource"), options: [
+                    DesktopOption("", text("Choose an organisation","选择组织"))
+                ] + access.tenants.map { id in
+                    let name = selectedOrganisation?.fieldID == id ? selectedOrganisation?.fieldName : nil
+                    return DesktopOption(id, name.map { $0 + " · " + id } ?? id)
+                })
                 if access.tenants.contains(tenant) {
                     controls
                 }
@@ -127,21 +126,21 @@ struct XeroNativePanel: View {
                     perform(.read("payables"))
                 }.disabled(!periodValid)
                 Text(text("Move the start date back to include earlier overdue bills.",
-                          "如需纳入更早逾期的账单，请提前开始日期。")).desktopUIFont(.caption).foregroundStyle(.secondary)
+                          "如需纳入更早逾期的账单，请提前开始日期。")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             if access.allowed.contains("week") {
                 Button(text("Bills due this week · Mon–Sun UTC","本周到期未清应付 · UTC 周一至周日")) { perform(.read("week")) }
             }
             if access.allowed.contains("profit") {
-                Picker(text("Accounting basis","会计口径"),selection:selection("basis")) {
-                    Text(text("Accrual","权责发生制")).tag("accrual")
-                    Text(text("Cash","收付实现制")).tag("cash")
-                }.desktopSelectionControl()
+                DesktopPicker(text("Accounting basis","会计口径"), selection: selection("basis"), options: [
+                    .init("accrual", text("Accrual","权责发生制")),
+                    .init("cash", text("Cash","收付实现制"))
+                ])
                 Button(text("Profit and loss","损益表")) { perform(.read("profit")) }.disabled(!periodValid)
             } else {
                 Text(text("Profit and loss requires separate report access in Xero and Area settings.",
                           "损益表需在 Xero 和领域设置中单独允许读取报表。"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
         }
     }
@@ -157,7 +156,7 @@ struct XeroNativePanel: View {
         ForEach(result.rows,id:\.fieldID) { row in
             VStack(alignment:.leading,spacing:5) {
                 Text(verbatim:row.fieldName).desktopUIFont(.headline)
-                Text(verbatim:row.fieldID).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(verbatim:row.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 if access.tenants.contains(row.fieldID) {
                     Button(text("Choose organisation","选择此组织")) {
                         guard current, result.value == form.result else { return }

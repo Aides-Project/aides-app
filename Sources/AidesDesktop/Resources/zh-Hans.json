@@ -140,8 +140,6 @@
   "Rename": "重命名",
   "The old database is missing. Check your backups before reconnecting.": "未找到原数据库。重新连接前请检查备份。",
   "Some workspace files remain. Check the folder and backups before reconnecting.": "原工作区仍有部分文件。重新连接前请检查目录和备份。",
-  "Component language": "组件界面语言",
-  "Follow Aides": "跟随 Aides",
   "Review required": "需要复核",
   "Page": "页面",
   "Off": "关闭",

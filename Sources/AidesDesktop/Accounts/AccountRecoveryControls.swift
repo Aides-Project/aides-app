@@ -100,11 +100,11 @@ struct AccountRecoveryControls: View {
                 .accessibilityIdentifier("nextcloud-reconnect-" + connection.id.uuidString)
                 Text(ccText("Sign in with the same account and choose resources again. Previous bindings stay off.",
                             "请使用同一账户登录并重新选择资源。原绑定保持关闭。"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             } else if connection.isNextcloud {
                 Text(ccText("Disconnect this connection before signing in again or changing its permissions.",
                             "如需重新登录或更改权限，请先断开此连接。"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             } else if connection.status == .reauthorizationRequired && connection.credentialIssue == .notConfigured {
                 Text(ExternalServiceState.notConfigured.message)
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
@@ -119,15 +119,15 @@ struct AccountRecoveryControls: View {
                     .accessibilityValue(Text(verbatim: connection.reviewLabel))
                     .accessibilityIdentifier("account-reauthorize-" + connection.id.uuidString)
                 Text(L10n.text("Sign in with the same account. Choose which access to restore after signing in."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             } else if current != nil {
                 Button(L10n.text("Replace credential…")) { checkImpact() }
                 Text(L10n.text("After replacing this credential, set up access again for each area."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             } else if connection.status == .disconnected || connection.status == .reauthorizationRequired {
                 Button(L10n.text("Create separate connection…")) { openEditor(replacingCredential: false) }
                 Text(L10n.text("The provider cannot verify the original identity. Set up access again for each area."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             if checking { ProgressView().controlSize(.small) }
             if let warning { Text(warning).desktopUIFont(.caption).foregroundStyle(DesktopWarning()) }
@@ -205,7 +205,7 @@ private struct AccountRecoveryReview: View {
                     Text(verbatim: [account.name,connection.component,connection.name].joined(separator:" · "))
                         .desktopUIFont(.callout)
                     Text(L10n.text("Only selected bindings will resume. Rules and pending actions stay off."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     if failed {
                         Text(L10n.text("Access changed or the host is unavailable. Close and review again."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
@@ -271,9 +271,9 @@ private struct AccountRecoveryReview: View {
                 .accessibilityIdentifier("account-restore-" + id.uuidString)
             } else {
                 Text(verbatim:label)
-                Text(reason(row.text("reason"))).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(reason(row.text("reason"))).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
-        } else { Text(L10n.text("Binding removed or changed.")).foregroundStyle(.secondary) }
+        } else { Text(L10n.text("Binding removed or changed.")).foregroundStyle(DesktopSecondary()) }
     }
 
     private func reason(_ value: String) -> String {

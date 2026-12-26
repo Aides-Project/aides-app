@@ -38,6 +38,7 @@ private struct OnePhotoPicker: View {
         Button { choice = nil; presented = true } label: {
             Label(L10n.lookup("Select one photo"), systemImage: "photo")
         }
+        .buttonStyle(.desktopFlat)
         .photosPicker(isPresented: $presented, selection: $choice, matching: .images,
                       preferredItemEncoding: .compatible)
         .onChange(of: presented) { _, visible in
@@ -154,7 +155,7 @@ final class SystemPhotosChooser: PhotosChooser {
             guard let window = alert?.window, window.sheetParent != nil else { return }
             choice = item
             window.sheetParent?.endSheet(window, returnCode: item == nil ? .cancel : .OK)
-        })
+        }.desktopWindowStyle(accessory: true))
         container.setFrameSize(container.fittingSize)
         alert.accessoryView = container
         guard try await present(alert, expires: request.expires) == .OK, let choice else { throw AppleFailure.cancelled }

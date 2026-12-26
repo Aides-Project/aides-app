@@ -1,5 +1,6 @@
 import AidesCore
 import AppKit
+import SwiftUI
 
 /// A short-lived URL, available only while the matching lease is running.
 struct AppleFileRoot: Sendable {
@@ -237,6 +238,24 @@ final class AppleFileRoots {
     }
 }
 
+@MainActor @Observable
+final class AppleFileLocationSelection {
+    var syncFolder = false
+}
+
+struct AppleFileLocationAccessory: View {
+    @Bindable var selection: AppleFileLocationSelection
+
+    var body: some View {
+        DesktopPicker(L10n.lookup("File location on this Mac"), selection: $selection.syncFolder, options: [
+            .init(false, L10n.lookup("This Mac, mounted volume or iCloud Drive")),
+            .init(true, L10n.lookup("OneDrive, Google Drive or another synced folder on this Mac"))
+        ], showsLabel: false)
+        .accessibilityIdentifier("apple-file-location")
+        .desktopWindowStyle(accessory: true)
+    }
+}
+
 @MainActor
 enum AppleFilePicker {
     static func choose(_ request: AppleSourceRequest) async throws -> AppleFileChoice {
@@ -259,12 +278,10 @@ enum AppleFilePicker {
         panel.title = L10n.lookup("Choose a file location on this Mac")
         panel.message = L10n.lookup("Choose one file or folder. A folder includes its subfolders.") +
             "\n" + request.invocation.component + " · " + labels.joined(separator: ", ")
-        let kind = NSPopUpButton(frame: .zero)
-        kind.addItems(withTitles: [L10n.lookup("This Mac, mounted volume or iCloud Drive"),
-                                   L10n.lookup("OneDrive, Google Drive or another synced folder on this Mac")])
-        kind.setAccessibilityLabel(L10n.lookup("File location on this Mac"))
-        kind.sizeToFit()
-        panel.accessoryView = kind
+        let location = AppleFileLocationSelection()
+        let accessory = NSHostingView(rootView: AppleFileLocationAccessory(selection: location))
+        accessory.setFrameSize(accessory.fittingSize)
+        panel.accessoryView = accessory
         panel.isAccessoryViewDisclosed = true
         let answer = await withTaskCancellationHandler {
             await panel.begin()
@@ -277,6 +294,6 @@ enum AppleFilePicker {
             throw error
         }
         guard answer == .OK, panel.urls.count == 1, let url = panel.url, url.isFileURL else { throw AppleFailure.cancelled }
-        return AppleFileChoice(url: url, syncFolder: kind.indexOfSelectedItem == 1)
+        return AppleFileChoice(url: url, syncFolder: location.syncFolder)
     }
 }

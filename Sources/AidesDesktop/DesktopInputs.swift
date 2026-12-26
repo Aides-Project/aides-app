@@ -13,34 +13,46 @@ enum DesktopInputKind {
     }
 }
 
+private extension EnvironmentValues {
+    @Entry var hasDesktopInputSurface = false
+}
+
 private struct DesktopInputSurface: ViewModifier {
     let kind: DesktopInputKind
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var typography
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.hasDesktopInputSurface) private var nested
     @FocusState private var focused: Bool
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: kind == .name ? 10 : 8, style: .continuous)
-        let active = enabled && focused
-        let fill = palette.surface.mix(palette.text, active ? 0 : kind == .search ? 0.065 : 0.038)
-        let edge = palette.text.color.opacity(palette.increased ? 0.58 : kind == .search ? 0 : 0.14)
-        content
-            .textFieldStyle(.plain)
-            .focused($focused)
-            .padding(.horizontal, kind == .name ? 12 : 8)
-            .padding(.vertical, kind == .search ? 3 : 5)
-            .frame(minHeight: kind.height + max(0, typography.uiSize - 15), alignment: .leading)
-            .background(fill.color, in: shape)
-            .background {
-                if active {
-                    InputClickBoundary().allowsHitTesting(false)
+        if nested {
+            // In a composite input, the outer row owns the outline, inset and click boundary.
+            content
+        } else {
+            let shape = RoundedRectangle(cornerRadius: kind == .name ? 10 : 8, style: .continuous)
+            let active = enabled && focused
+            content
+                .environment(\.hasDesktopInputSurface, true)
+                .textFieldStyle(.plain)
+                .textEditorStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .foregroundStyle(enabled ? palette.text.color : palette.secondary.color)
+                .focused($focused)
+                .padding(.horizontal, kind == .name ? 12 : 8)
+                .padding(.vertical, kind == .search ? 3 : 5)
+                .frame(minHeight: typography.controlHeight(kind.height), alignment: .leading)
+                .background(palette.shade.color, in: shape)
+                .background {
+                    if active {
+                        InputClickBoundary().allowsHitTesting(false)
+                    }
                 }
-            }
-            .overlay {
-                shape.strokeBorder(active ? palette.focus : edge, lineWidth: active || palette.increased ? 1.5 : 1)
-                    .allowsHitTesting(false)
-            }
+                .overlay {
+                    shape.strokeBorder(active ? palette.focus : palette.edge.color, lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+        }
     }
 }
 
@@ -57,7 +69,10 @@ private struct InputClickBoundary: NSViewRepresentable {
         let view = NSView()
         context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak view] event in
             guard let view, let window = view.window, event.window === window,
-                  window.firstResponder is NSTextView,
+                  let editor = window.firstResponder as? NSTextView, editor.window === window,
+                  // FocusState can lag an AppKit responder change by one layout pass.
+                  // A retired boundary must not dismiss a newly focused field.
+                  view.bounds.intersects(view.convert(editor.bounds, from: editor)),
                   window.contentLayoutRect.contains(event.locationInWindow),
                   // SwiftUI hosts may leave subviews unclipped. In that case visibleRect
                   // reaches the entire form row or window, well beyond this input.
@@ -91,8 +106,8 @@ extension View {
         }
     }
 
-    /// Keep native indicators, keyboard handling and focus rings for pickers,
-    /// date fields and menus. Match regular form density without a second bezel.
+    /// Keep native keyboard handling and focus rings for date fields and action
+    /// menus. Match regular form density without a second bezel.
     func desktopSelectionControl() -> some View {
         frame(minHeight: DesktopInputKind.regular.height)
     }
@@ -101,11 +116,12 @@ extension View {
 struct DesktopClearSearch: View {
     @Binding var text: String
     var restore: () -> Void
+    @Environment(\.desktopPalette) private var palette
 
     var body: some View {
         if !text.isEmpty {
             Button { text = ""; restore() } label: {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                Image(systemName: "xmark.circle.fill").foregroundStyle(palette.secondary.color)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(L10n.text("Clear search"))

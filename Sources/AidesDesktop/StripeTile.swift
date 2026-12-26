@@ -86,11 +86,11 @@ struct StripeTile: View {
                 Text(verbatim:safeTitle).desktopUIFont(.title3,weight:.semibold)
             }
             if !online {
-                Text(ExternalServiceState.offline.message).foregroundStyle(.secondary)
+                Text(ExternalServiceState.offline.message).foregroundStyle(DesktopSecondary())
             } else if let grant {
                 Text(verbatim:label("Sandbox · Created in the last 30 UTC days, including today",
                                     "沙箱 · 最近 30 天内创建，按 UTC 计算，含今天"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 if let report {
                     StripeTileSummary(report:report,chinese:copy.controlLanguage == .simplifiedChinese)
                     if missingView || !linked {
@@ -122,7 +122,7 @@ struct StripeTile: View {
                 }.buttonStyle(.desktopFlat)
             } else if visible && active && phase == .active {
                 Text(verbatim:label("Check the sandbox account and overdue invoice access in Area Settings.",
-                                    "请在领域设置中检查沙箱账号及逾期发票读取权限。")).foregroundStyle(.secondary)
+                                    "请在领域设置中检查沙箱账号及逾期发票读取权限。")).foregroundStyle(DesktopSecondary())
             }
         }
         .privacySensitive()
@@ -160,7 +160,7 @@ struct StripeTileSummary: View {
                     .foregroundStyle(DesktopWarning())
             } else if report.balances.isEmpty {
                 Text(verbatim:chinese ? "此期间创建的发票中没有逾期项。" :
-                    "No overdue invoices created in this period.").foregroundStyle(.secondary)
+                    "No overdue invoices created in this period.").foregroundStyle(DesktopSecondary())
             }
             ForEach(report.balances) { row in
                 let count = row.count.formatted(.number.locale(locale))
@@ -174,7 +174,7 @@ struct StripeTileSummary: View {
             }
             let stamp = report.fetched.formatted(.dateTime.year().month().day().hour().minute().second()
                 .timeZone().locale(locale))
-            Text(verbatim:(chinese ? "更新于 " : "Updated ") + stamp).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:(chinese ? "更新于 " : "Updated ") + stamp).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }.fixedSize(horizontal:false,vertical:true)
     }
 }

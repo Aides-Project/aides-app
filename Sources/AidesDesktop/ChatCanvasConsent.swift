@@ -60,7 +60,7 @@ struct ChatCanvasConsent: View {
                  ? "请先查看内容。仅选这一份 CSV，使用“分类,合计”两列，最多 99 行数据。在下一条消息中要求创建交互看板。模型只会收到表格结构，配对设备可在来源有效时使用汇总值。"
                  : "Review the contents first. Select just this CSV with two columns (category,total) and up to 99 data rows. Ask for an interactive dashboard next. Only the table structure goes to the model. Paired devices can use the totals while the source remains available.")
                 .desktopUIFont(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal: false, vertical: true)
         }
         .toggleStyle(.switch)

@@ -107,7 +107,7 @@ struct ChatHandoffRow: View {
         VStack(alignment: .leading, spacing: 7) {
             Label(heading, systemImage: "arrowshape.turn.up.right")
                 .desktopUIFont(.body, weight: .medium)
-            Text(notice.progressLabel).foregroundStyle(.secondary)
+            Text(notice.progressLabel).foregroundStyle(DesktopSecondary())
             if current, let session = ChatSession(workspace) {
                 if let link = notice.destination, owner != nil, let navigation {
                     Button(L10n.text(notice.incoming ? "View original message" : "View request")) {
@@ -152,7 +152,7 @@ struct ChatHandoffRow: View {
 
     @ViewBuilder private var authorization: some View {
         if let candidate = start {
-            Text(verbatim: candidate.label).foregroundStyle(.secondary)
+            Text(verbatim: candidate.label).foregroundStyle(DesktopSecondary())
             Button(L10n.text("Continue request…")) { confirmation = candidate }
                 .buttonStyle(.desktopFlat)
                 .accessibilityIdentifier("handoff-continue")

@@ -183,7 +183,7 @@ struct ComponentFilePreviewSheet: View {
                               cancelling:receiving) { dismiss() }
                 let metadata = [host,item.source,Int64(item.size).formatted(.byteCount(style:.file).locale(L10n.locale))]
                     .joined(separator:" · ")
-                Text(verbatim:metadata).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(verbatim:metadata).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     .lineLimit(2).truncationMode(.middle).help(metadata)
                 content.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
             }
@@ -213,7 +213,7 @@ struct ComponentFilePreviewSheet: View {
                 Grid(alignment:.topLeading,horizontalSpacing:1,verticalSpacing:1) {
                     ForEach(rows.indices,id:\.self) { row in
                         GridRow {
-                            Text(String(row+1)).monospacedDigit().foregroundStyle(.secondary).padding(6)
+                            Text(String(row+1)).monospacedDigit().foregroundStyle(DesktopSecondary()).padding(6)
                             ForEach(rows[row].indices,id:\.self) { column in
                                 SelectionText(rows[row][column],style:.content)
                                     .frame(minWidth:60,maxWidth:225,alignment:.leading).padding(6)

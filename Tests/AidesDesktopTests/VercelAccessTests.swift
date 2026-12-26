@@ -244,7 +244,7 @@ extension VercelAccessTests {
                 let root = Form {
                     Section { VercelConsent(scopes:scopes,draft:.constant(draft)) }
                     Section { VercelResourcePicker(draft:.constant(BindingDraft(existing:binding)),account:account) }
-                }.formStyle(.grouped).frame(width:500,height:600)
+                }.formStyle(.desktopSettings).frame(width:500,height:600)
                     .environment(\.desktopTypography,typography).environment(\.colorScheme,dark ? .dark : .light)
                     .font(typography.uiFont(.body))
                 let host = NSHostingView(rootView:root)

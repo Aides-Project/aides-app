@@ -40,7 +40,7 @@ struct StripeNativeSummary: View {
     @ViewBuilder private func amount(_ title: String, _ key: String) -> some View {
         if let minor = value[key]?.intValue {
             HStack(alignment:.firstTextBaseline) {
-                Text(verbatim:title).foregroundStyle(.secondary)
+                Text(verbatim:title).foregroundStyle(DesktopSecondary())
                 Spacer(minLength:8)
                 Text(verbatim:String(minor)).monospacedDigit().textSelection(.enabled)
             }
@@ -64,7 +64,7 @@ struct StripeNativeSummary: View {
                 }
             } else {
                 Text(verbatim:copy("Allocation total and match are unknown.","分摊合计与核对结果未知。"))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
             }
         }
     }
@@ -88,11 +88,9 @@ struct StripeNativeSummary: View {
             let invoice = result.operation == "invoices"
             let label = invoice ? copy("Fill invoice ID for allocations","为分摊核对填入发票 ID")
                                 : copy("Fill payment ID for charge attempts","为扣款尝试填入支付 ID")
-            Menu(label) {
-                ForEach(result.rows,id:\.fieldID) { row in
-                    Button(row.fieldID) { select(.prefill(row.fieldID)) }
-                }
-            }
+            DesktopPicker(label, selection: Binding(
+                get: { "" }, set: { select(.prefill($0)) }),
+                options: result.rows.map { DesktopOption($0.fieldID, $0.fieldID) }, showsLabel: false)
             .accessibilityIdentifier("stripe-prefill")
         }
     }
@@ -111,7 +109,7 @@ struct StripeNativeSummary: View {
                 Text(verbatim:copy("Created · UTC ", "创建时间 · UTC ") + start + " – " + end)
             }
             Text(verbatim:copy("Stripe sandbox · Checked ", "Stripe 沙箱 · 查询于 ") + value.text("fetched"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             reconciliation
             controls
         }

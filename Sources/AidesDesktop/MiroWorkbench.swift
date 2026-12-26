@@ -39,14 +39,12 @@ struct MiroWorkbench: View {
 
     @ViewBuilder private var header: some View {
         Text(verbatim:board.name).desktopUIFont(.headline)
-        Text(verbatim:board.asOf).foregroundStyle(.secondary).desktopUIFont(.caption)
-        Picker(words("Frame","画框"),selection:Binding(get:{ session.frame },set:{ session.choose(frame:$0) })) {
-            Text(words("All frames","全部画框")).tag("")
-            Text(words("Top level","顶层画布")).tag("canvas")
-            ForEach(board.items.filter(\.isFrame)) { item in
-                Text(verbatim:item.title+"  #"+item.id).tag(item.id)
-            }
-        }.desktopSelectionControl()
+        Text(verbatim:board.asOf).foregroundStyle(DesktopSecondary()).desktopUIFont(.caption)
+        DesktopPicker(words("Frame","画框"), selection: Binding(
+            get: { session.frame }, set: { session.choose(frame: $0) }), options: [
+                DesktopOption("", words("All frames","全部画框")),
+                DesktopOption("canvas", words("Top level","顶层画布"))
+            ] + board.items.filter(\.isFrame).map { DesktopOption($0.id, $0.title + "  #" + $0.id) })
         if board.partial {
             Text(words("Incomplete board. Refresh before editing.","白板内容不完整，请刷新后再编辑。"))
                 .foregroundStyle(DesktopWarning())
@@ -69,16 +67,16 @@ struct MiroWorkbench: View {
             }
         }
         if visible.isEmpty {
-            Text(words("No sticky notes or shapes here.","此处没有便签或图形。")).foregroundStyle(.secondary)
+            Text(words("No sticky notes or shapes here.","此处没有便签或图形。")).foregroundStyle(DesktopSecondary())
         } else {
             Text(words("Click to toggle items or drag to select. Choose up to eight unlocked, unrotated objects per edit.",
                        "点按切换选择，或拖动框选。一次最多编辑八个未锁定且未旋转的对象。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             objects
         }
         if selected.count == 1, let item = selected.first {
             Text(verbatim:item.title).fixedSize(horizontal:false,vertical:true)
-            Text(verbatim:details(item)).foregroundStyle(.secondary).desktopUIFont(.caption)
+            Text(verbatim:details(item)).foregroundStyle(DesktopSecondary()).desktopUIFont(.caption)
             if let context = session.links, let target = context.destination(item.row.text("link")) {
                 ServiceLinkButton(context:context,target:target)
             }
@@ -176,22 +174,22 @@ struct MiroWorkbench: View {
     private var fields: some View {
         VStack(alignment:.leading,spacing:8) {
             if editor == "create" {
-                Picker(words("Object","对象"),selection:$shape) {
-                    Text(words("Sticky note","便签")).tag("square")
-                    Text(words("Rectangle","矩形")).tag("rectangle")
-                    Text(words("Circle","圆形")).tag("circle")
-                    Text(words("Triangle","三角形")).tag("triangle")
-                    Text(words("Diamond","菱形")).tag("rhombus")
-                }.desktopSelectionControl()
+                DesktopPicker(words("Object","对象"), selection: $shape, options: [
+                    .init("square", words("Sticky note","便签")),
+                    .init("rectangle", words("Rectangle","矩形")),
+                    .init("circle", words("Circle","圆形")),
+                    .init("triangle", words("Triangle","三角形")),
+                    .init("rhombus", words("Diamond","菱形"))
+                ])
             }
             if editor != "edit" {
                 Text(editor == "move" ? words("Offset from current positions","相对当前位置的偏移量") :
                         words("Center on the board · frame \(frame)","白板中心坐标 · 画框 \(frame)"))
                 HStack {
                     Text("X")
-                    TextField("X",text:$x)
+                    TextField("X",text:$x).desktopInput()
                     Text("Y")
-                    TextField("Y",text:$y)
+                    TextField("Y",text:$y).desktopInput()
                 }
                 if editor == "create" {
                     Button(words("Use center of visible area","使用当前视野中心")) { setCenter(viewport.center) }
@@ -230,7 +228,7 @@ struct MiroWorkbench: View {
             } else {
                 if preview.operation == "edit" {
                     Text(words("Replace text and remove rich formatting","替换文本并移除富文本格式"))
-                    Text(verbatim:board.byID[preview.input.fieldID]?.title ?? "").foregroundStyle(.secondary)
+                    Text(verbatim:board.byID[preview.input.fieldID]?.title ?? "").foregroundStyle(DesktopSecondary())
                 } else {
                     Text(verbatim:frame+" · "+coordinates(preview.input,"x","y"))
                 }

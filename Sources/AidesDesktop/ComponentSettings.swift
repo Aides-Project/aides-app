@@ -14,6 +14,7 @@ struct ComponentSettings: View {
     @ViewState private var editing: ComponentBindingSession?
     @ViewState private var performing = false
     @ViewState private var previous: Detail?
+    @Environment(\.desktopPalette) private var palette
     @Environment(\.componentSetupFooter) private var parentFooter
     @ViewState private var primary: ActivationFooterAction?
 
@@ -68,7 +69,7 @@ struct ComponentSettings: View {
                     Task { await client.refresh(force: true); client.activityChanged() }
                 }
             }
-            .formStyle(.grouped)
+            .formStyle(.desktopSettings)
             .environment(\.componentSetupFooter, true)
             .transformPreference(ActivationFooterKey.self) { action in
                 if covered { action = nil }
@@ -99,7 +100,7 @@ struct ComponentSettings: View {
                     primary.button.disabled(client.busy || performing || confirmation != nil)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .padding(16)
-                }.background(.bar)
+                }.background(palette.surface.color)
             }
         }
         .componentArtwork(client: client, workspace: workspace)
@@ -157,7 +158,7 @@ struct ComponentSettings: View {
         } else if client.area == nil {
             ComponentSources(workspace: workspace, client: client, revision: revision, confirmation: $confirmation, error: $error)
         } else if client.project != nil {
-            Text(L10n.text("Change project access in Area Settings.")).foregroundStyle(.secondary)
+            Text(L10n.text("Change project access in Area Settings.")).foregroundStyle(DesktopSecondary())
         } else if selection == nil && setup == nil {
             Text(L10n.text("Select a component in Area Settings to see its sources and actions."))
         } else {
@@ -170,10 +171,12 @@ struct ComponentSettings: View {
         Section {
             let name = workspace.state.areas.first { $0.id == client.area }?.name
             let status = CenterAreaStatus.resolve(item, client: client)
-            Text(verbatim: [name, status.label].compactMap { $0 }.joined(separator: " · "))
-                .desktopUIFont(.body, weight: .medium).fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: item.componentSummary).desktopUIFont(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(verbatim: [name, status.label].compactMap { $0 }.joined(separator: " · "))
+                    .desktopUIFont(.body, weight: .medium).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: item.componentSummary).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         } header: {
             ComponentSectionHeader(item: item, title: item.settingsLabel)
         }
@@ -185,7 +188,7 @@ struct ComponentSettings: View {
                 .id(target.generation)
         } else if !detail.activation {
             if client.supportsActivation {
-                Text(L10n.text("Set up this existing package manually.")).foregroundStyle(.secondary)
+                Text(L10n.text("Set up this existing package manually.")).foregroundStyle(DesktopSecondary())
             } else { LegacyActivationNotice() }
             if detail.joined {
                 if let target = detail.target, let open { ComponentNextStep(client: client, target: target, open: open) }
@@ -257,6 +260,34 @@ extension Workspace {
     }
 }
 
+/// Both entry points present the same choices. Keep the existing order and
+/// leave revision checks and writes with the owner of each installation.
+struct ComponentUpdatePolicyField: View {
+    enum Location { case center, sources }
+    let item: ComponentJSON
+    let location: Location
+    let change: (String) -> Void
+
+    var options: [DesktopOption<String>] {
+        let automatic = DesktopOption("auto", L10n.text("Automatic"))
+        let notify = DesktopOption("notify", L10n.text("Notify"))
+        let manual = DesktopOption("manual", L10n.text("Manual"))
+        return location == .center ? [automatic, notify, manual] : [manual, notify, automatic]
+    }
+
+    var body: some View {
+        let label = location == .center ? ccText("Update policy", "更新策略") : L10n.text("Updates")
+        VStack(alignment: .leading, spacing: 6) {
+            DesktopPicker(label, selection: Binding(get: { item.componentUpdatePolicy }, set: { change($0) }),
+                          options: options)
+                .accessibilityIdentifier("component-update-policy-" + item.fieldID)
+            Text(verbatim: item.componentUpdatePolicyDescription)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct ComponentSources: View {
     let workspace: Workspace
     let client: ComponentClient
@@ -287,7 +318,7 @@ struct ComponentSources: View {
     var body: some View {
         Section {
             Text(L10n.text("Choose an Area, then add the component or edit its permissions."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         .sheet(item: $setup) { target in
             ComponentSetupFlow(workspace: workspace, target: target, close: { setup = nil }) { area, page in
@@ -317,20 +348,12 @@ struct ComponentSources: View {
                     if let notice = notices.first(where: { $0.text("installation") == item.fieldID }) {
                         ComponentUpdateLabel(notice: notice)
                     }
-                    Picker(L10n.text("Updates"), selection: Binding(get: { item.componentUpdatePolicy },
-                        set: { policy in
-                            Task {
-                                do { try await client.change("policy", ["installation": .string(item.fieldID), "updatePolicy": .string(policy)], at: revision) }
-                                catch { self.error = L10n.error(error.localizedDescription) }
-                            }
-                        })) {
-                        Text(L10n.text("Manual")).tag("manual")
-                        Text(L10n.text("Notify")).tag("notify")
-                        Text(L10n.text("Automatic")).tag("auto")
-                    }.desktopSelectionControl()
-                    .accessibilityIdentifier("component-update-policy-" + item.fieldID)
-                    Text(item.componentUpdatePolicyDescription)
-                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    ComponentUpdatePolicyField(item: item, location: .sources) { policy in
+                        Task {
+                            do { try await client.change("policy", ["installation": .string(item.fieldID), "updatePolicy": .string(policy)], at: revision) }
+                            catch { self.error = L10n.error(error.localizedDescription) }
+                        }
+                    }
                 }
                 DisclosureGroup(L10n.text("Package details")) {
                     Text(item.fieldID).textSelection(.enabled)
@@ -345,7 +368,7 @@ struct ComponentSources: View {
                         Text(L10n.lookup(entry.kind == "view" ? "Page" : entry.kind.capitalized) + " · " + item.displayName(entry.kind,entry.definition))
                         if entry.kind == "connector" {
                             ForEach(item["connectors"]?[entry.definition.fieldID]?.items("operations") ?? [], id: \.fieldID) { op in
-                                Text(op.permissionLabel).desktopUIFont(.caption).foregroundStyle(.secondary)
+                                Text(op.permissionLabel).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                             }
                         }
                     }
@@ -361,7 +384,7 @@ struct ComponentSources: View {
                         }
                     } else {
                         Text(L10n.text("Existing package · Updates unavailable"))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary)
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     }
                     Spacer()
                     Button(L10n.text("Uninstall…"), role: .destructive) {
@@ -402,8 +425,10 @@ struct ComponentAccountSections: View {
         if let receipt = disconnectedMail {
             Section {
                 Text(verbatim:receipt.label)
-                Label(L10n.text("Disconnected on the workspace host."),systemImage:"checkmark.circle")
-                Text(receipt.message).desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Label(L10n.text("Disconnected on the workspace host."),systemImage:"checkmark.circle")
+                    Text(receipt.message).desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
+                }
                 ForEach(receipt.links.indices,id:\.self) { index in
                     let link = receipt.links[index]
                     Link(link.name,destination:link.url).desktopLink()

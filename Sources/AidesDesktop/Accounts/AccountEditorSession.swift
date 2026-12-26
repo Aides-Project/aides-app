@@ -31,6 +31,7 @@ extension View {
 }
 
 private struct AccountPanelSize: ViewModifier {
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var preferred: CGSize
 
     init(width: CGFloat, height: CGFloat) {
@@ -40,5 +41,8 @@ private struct AccountPanelSize: ViewModifier {
 
     func body(content: Content) -> some View {
         content.managementSheetSize(preferred)
+            .buttonStyle(.desktopFlat)
+            .foregroundStyle(palette.text.color)
+            .background(palette.surface.color)
     }
 }

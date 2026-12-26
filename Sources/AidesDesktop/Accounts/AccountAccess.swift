@@ -82,7 +82,7 @@ struct AccountAccessNotice: View {
         VStack(alignment:.leading,spacing:6) {
             Label(issue.reason,systemImage:issue.status == .paused ? "pause.circle" : "exclamationmark.triangle")
                 .desktopUIFont(.callout,weight:.medium)
-            Text(verbatim:issue.label).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:issue.label).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal:false,vertical:true)
             if let navigation, workspace.currentWorkspaceID == issue.workspace {
                 Button(L10n.text("Manage connection…")) {

@@ -291,7 +291,7 @@ struct HostResourceRequests: View {
         if let session, let host = session.device {
             Section {
                 if prompts.isEmpty && failure == nil {
-                    Text(L10n.text("No pending resource requests.")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    Text(L10n.text("No pending resource requests.")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 if let failure {
                     Text(failure).foregroundStyle(DesktopWarning())
@@ -302,7 +302,7 @@ struct HostResourceRequests: View {
                         ResourceDevices(workspace:workspace,requester:prompt.requester)
                         ResourceSummary(workspace:workspace,row:prompt.row)
                         Text(L10n.text("Select the requested item on this Mac. The requesting device will review and save the selection."))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary)
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                         SettingsActions {
                             Button(prompt.folder ? L10n.text("Choose folder…") : L10n.text("Choose file")) {
                                 handle(prompt,session:session,select:true)

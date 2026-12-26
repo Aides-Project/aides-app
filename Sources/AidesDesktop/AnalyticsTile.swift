@@ -70,7 +70,7 @@ struct AnalyticsTile: View {
         VStack(alignment: .leading, spacing: 9) {
             Text(verbatim: title).desktopUIFont(.title3, weight: .semibold).accessibilityAddTraits(.isHeader)
             if !online {
-                Text(ExternalServiceState.offline.message).foregroundStyle(.secondary)
+                Text(ExternalServiceState.offline.message).foregroundStyle(DesktopSecondary())
             } else if let grant {
                 let ga = grant.source == "ga4"
                 Text(verbatim: ga ? label("GA4 · google / organic sessions", "GA4 · google / organic 会话数")
@@ -94,7 +94,7 @@ struct AnalyticsTile: View {
                     let days = label("Two \(grant.days)-day periods", "连续两期，每期 \(grant.days) 天")
                     let end = ga ? label("Through yesterday in property time", "按属性时区截至昨天")
                                  : label("Through three days ago in Pacific time", "按太平洋时间截至三天前")
-                    Text(verbatim: days + " · " + end).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    Text(verbatim: days + " · " + end).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 HStack {
                     if !session.busy {
@@ -118,7 +118,7 @@ struct AnalyticsTile: View {
                     }
                 } else {
                     Text(label("In Area Settings, check the selected property, report permission and display access.",
-                               "请在领域设置中核对所选属性、报表权限和展示授权。")).foregroundStyle(.secondary)
+                               "请在领域设置中核对所选属性、报表权限和展示授权。")).foregroundStyle(DesktopSecondary())
                 }
             }
         }
@@ -149,13 +149,13 @@ struct AnalyticsTileSummary: View {
         let count = value.count?.formatted(.number.locale(locale)) ?? (chinese ? "无数据" : "No data")
         return VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: label + "  " + count).desktopUIFont(.headline).monospacedDigit()
-            Text(verbatim: value.start + " – " + value.end).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim: value.start + " – " + value.end).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }.accessibilityElement(children: .combine)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(verbatim: report.zone).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim: report.zone).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             period(report.current, label: chinese ? "本期" : "Current")
             period(report.previous, label: chinese ? "前期" : "Previous")
             if let delta = report.delta {
@@ -173,10 +173,10 @@ struct AnalyticsTileSummary: View {
                 if report.thresholded { Text(chinese ? "部分值受阈值限制。" : "Thresholds may hide values.") }
                 if report.otherRow { Text(chinese ? "其他行合并可能导致数据损失。" : "Grouped rows may hide values.") }
             } else {
-                Text(chinese ? "两个周期均无实测值。" : "No measurements in either period.").foregroundStyle(.secondary)
+                Text(chinese ? "两个周期均无实测值。" : "No measurements in either period.").foregroundStyle(DesktopSecondary())
             }
             let stamp = report.fetched.formatted(.dateTime.year().month().day().hour().minute().timeZone().locale(locale))
-            Text(verbatim: (chinese ? "更新于 " : "Updated ") + stamp).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim: (chinese ? "更新于 " : "Updated ") + stamp).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)

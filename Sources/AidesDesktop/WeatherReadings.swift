@@ -46,7 +46,7 @@ struct WeatherReadings: View {
                   alignment: .leading, spacing: 10) {
             ForEach(keys, id: \.self) { key in
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: label(key)).desktopUIFont(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: label(key)).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     Text(verbatim: ["sunrise","sunset"].contains(key) ? timestamp(row,key) : measure(row,key))
                         .desktopUIFont(.body, weight: .medium).monospacedDigit()
                 }
@@ -68,7 +68,7 @@ struct WeatherReadings: View {
                         Text(verbatim: alert.source).desktopUIFont(.body, weight: .semibold)
                         Text(verbatim: alert.summary).desktopUIFont(.body)
                         Text(verbatim: [alert.region,alert.severity].compactMap { $0 }.joined(separator: " · "))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         WeatherReference(title: label("details"), url: alert.details, report: report)
                             .accessibilityHint(Text(verbatim: alert.source))
                     }
@@ -80,7 +80,7 @@ struct WeatherReadings: View {
             if status != "available" || report.alerts.isEmpty {
                 let key = status == "available" ? "noAlerts" :
                     (status == "unsupported" ? "alertsUnsupported" : "alertsUnavailable")
-                Text(verbatim: label(key)).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(verbatim: label(key)).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         }
         .lineLimit(nil)
@@ -92,7 +92,7 @@ struct WeatherReadings: View {
         return VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: label(key)).desktopUIFont(.title3, weight: .semibold)
             if rows.isEmpty {
-                Text(verbatim: label("noForecast")).foregroundStyle(.secondary)
+                Text(verbatim: label("noForecast")).foregroundStyle(DesktopSecondary())
             } else {
                 ForEach(rows.indices, id: \.self) { index in
                     let row = rows[index]
@@ -103,7 +103,7 @@ struct WeatherReadings: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: timestamp(row,daily ? "day" : "time"))
-                                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                             Text(verbatim: summary(row)).desktopUIFont(.body, weight: .medium)
                             Text(verbatim: label("chance") + " · " + measure(row,"chance")).desktopUIFont(.callout)
                         }
@@ -127,7 +127,7 @@ struct WeatherReadings: View {
             Divider()
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: label("now") + " · " + timestamp(data,"time"))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 Text(verbatim: summary(data)).desktopUIFont(widget ? .title3 : .title2, weight: .semibold)
             }
             if !widget {
@@ -142,7 +142,7 @@ struct WeatherReadings: View {
                     Text(verbatim: label("missing"))
                 }
             }
-            .desktopUIFont(.caption).foregroundStyle(.secondary)
+            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if !widget {
                 Divider()
                 forecast("hourly")

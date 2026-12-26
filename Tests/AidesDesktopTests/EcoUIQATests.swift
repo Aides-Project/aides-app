@@ -65,7 +65,6 @@ struct EcoUIQATests {
                     let key = [id, group, row.fieldID].joined(separator: "/")
                     for variant in variants where group != "skills" || variant.mode == "normal" {
                         localization.language = variant.language
-                        localization.componentLanguage = variant.language.rawValue
                         let width: CGFloat = group == "widgets" ? (variant.large ? 300 : 390) : (variant.large ? 420 : 820)
                         let image = save.contains(key) ? output.appending(path: key.replacingOccurrences(of: "/", with: "-")
                             + "-" + variant.name + ".png") : nil

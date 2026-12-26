@@ -2,6 +2,7 @@ import AidesCore
 import SwiftUI
 
 struct AnalyticsNativeResult: View {
+    @Environment(\.desktopPalette) private var palette
     let page: ComponentPage
     let receipt: AnalyticsNativeReceipt
     let turn: (Int) -> Void
@@ -17,10 +18,10 @@ struct AnalyticsNativeResult: View {
         VStack(alignment:.leading,spacing:10) {
             Divider()
             Text(verbatim:text("Fetched","获取时间") + " · " + value.text("fetched"))
-                .foregroundStyle(.secondary).desktopUIFont(.caption)
+                .foregroundStyle(DesktopSecondary()).desktopUIFont(.caption)
             if receipt.hasPeriods {
                 Text(verbatim:value.text("resource")).textSelection(.enabled)
-                Text(verbatim:scope + " · " + value.text("timeZone")).foregroundStyle(.secondary)
+                Text(verbatim:scope + " · " + value.text("timeZone")).foregroundStyle(DesktopSecondary())
                 if let query = value["keyword"]?.stringValue {
                     Text(verbatim:text("Exact query","完全匹配的关键词") + " · " + query)
                 }
@@ -39,7 +40,7 @@ struct AnalyticsNativeResult: View {
             if value.flag("otherRow") { Text(text("Some values are grouped as (other).","部分数值合并在（其他）行。")) }
             if value.flag("topRowsOnly") {
                 Text(text("Only top rows are shown. Both totals are queried separately.",
-                          "下方仅显示主要行，两期总量分别查询。")).foregroundStyle(.secondary)
+                          "下方仅显示主要行，两期总量分别查询。")).foregroundStyle(DesktopSecondary())
             }
             if let index = receipt.page {
                 HStack {
@@ -48,7 +49,7 @@ struct AnalyticsNativeResult: View {
                     if let next = receipt.next { Button(text("Next page","下一页")) { turn(next) } }
                 }
                 if receipt.rows.isEmpty && receipt.status != "empty" {
-                    Text(text("No detail rows on this page.","本页没有明细行。")).foregroundStyle(.secondary)
+                    Text(text("No detail rows on this page.","本页没有明细行。")).foregroundStyle(DesktopSecondary())
                 }
             }
             if let node = page.resultNode(for:receipt.request.name) {
@@ -101,7 +102,7 @@ struct AnalyticsNativeResult: View {
                 metric(text("CTR","点击率"),format(value[key+"CTR"],percent:true))
                 metric(text("Avg. position","平均排名"),format(value[key+"Position"]))
             }
-        }.padding(12).background(.primary.opacity(0.04),in:.rect(cornerRadius:10))
+        }.padding(12).background(palette.shade.color,in:.rect(cornerRadius:10))
     }
 
     @ViewBuilder private var change: some View {
@@ -110,7 +111,7 @@ struct AnalyticsNativeResult: View {
             let signed = delta.formatted(.number.sign(strategy:.always()).locale(L10n.locale))
             metric(ga ? text("Session change","会话变化") : text("Click change","点击变化"),signed)
             if previous == 0 {
-                Text(text("Zero baseline. No percentage.","基期为零，无法计算变化率。")).foregroundStyle(.secondary)
+                Text(text("Zero baseline. No percentage.","基期为零，无法计算变化率。")).foregroundStyle(DesktopSecondary())
             } else if case let .number(percent) = value["changePercent"] {
                 metric(text("Relative change","变化率"),format(.number(percent / 100),percent:true))
             }
@@ -134,6 +135,6 @@ struct AnalyticsNativeResult: View {
             }
         }
         .padding(12).frame(maxWidth:.infinity,alignment:.leading)
-        .background(.primary.opacity(0.035),in:.rect(cornerRadius:10))
+        .background(palette.shade.color,in:.rect(cornerRadius:10))
     }
 }

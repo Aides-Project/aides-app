@@ -42,12 +42,14 @@ enum WeatherSetup {
 struct OpenMeteoTerms: View {
     var body: some View {
         Section {
-            Text(verbatim: WeatherSetup.openMeteo)
-                .fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(.secondary)
-            HStack {
-                Link(L10n.text("Open-Meteo terms"), destination: URL(string: "https://open-meteo.com/en/terms")!)
-                Link("CC BY 4.0", destination: OpenMeteoAttribution.license)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: WeatherSetup.openMeteo)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(DesktopSecondary())
+                SettingsActions {
+                    Link(L10n.text("Open-Meteo terms"), destination: URL(string: "https://open-meteo.com/en/terms")!)
+                    Link("CC BY 4.0", destination: OpenMeteoAttribution.license)
+                }
             }
         }
         .desktopUIFont(.callout)

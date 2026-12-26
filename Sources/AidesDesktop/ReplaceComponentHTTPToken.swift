@@ -24,22 +24,26 @@ struct ReplaceComponentHTTPToken: View {
         VStack(alignment: .leading, spacing: 14) {
             Form {
                 Section {
-                    Text(verbatim: review.account.fieldName + " · " + String(review.account.fieldID.prefix(8)))
-                    Text(verbatim: review.account.accountDetail)
-                    Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(verbatim: review.account.fieldName + " · " + String(review.account.fieldID.prefix(8)))
+                        Text(verbatim: review.account.accountDetail)
+                        Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    }
                 } header: { DesktopSectionHeader(L10n.text("Replace credential")) }
                 Section {
-                    Text(L10n.text("Replacing this token stops the old connection and its automations in every Area. Bind the new connection and review permissions before resuming."))
-                        .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
-                    if failed {
-                        Text(L10n.text("Replacement was not confirmed. Reload to check the account before trying again."))
-                            .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                    } else {
-                        SecureField("", text: $token).desktopInput(label: L10n.text("Access token"))
-                            .accessibilityIdentifier("replace-http-token")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(L10n.text("Replacing this token stops the old connection and its automations in every Area. Bind the new connection and review permissions before resuming."))
+                            .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+                        if failed {
+                            Text(L10n.text("Replacement was not confirmed. Reload to check the account before trying again."))
+                                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                        } else {
+                            DesktopEditableField(L10n.text("Access token"), text: $token, secure: true)
+                                .accessibilityIdentifier("replace-http-token")
+                        }
                     }
                 }
-            }.formStyle(.grouped).disabled(submitting)
+            }.formStyle(.desktopSettings).disabled(submitting)
             SettingsActions(alignment: .trailing) {
                 Button(failed ? L10n.text("Done") : L10n.text("Cancel")) {
                     if token.isEmpty { dismiss() } else { discard = true }

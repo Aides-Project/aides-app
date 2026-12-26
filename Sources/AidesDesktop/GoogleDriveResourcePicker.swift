@@ -77,14 +77,14 @@ struct GoogleDriveResourcePicker: View {
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
             Text(L10n.text("Only items authorized for Aides appear here. Choosing a folder does not grant access to all its contents."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if let selection, selection.matches(scope,binding:draft.value) {
                 itemLabel(selection.item)
                 if let problem = selection.problem(draft.value,files:files) {
                     Text(problem).desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 } else if !Set(draft.value.strings("operations")).isDisjoint(with:["download","upload"]) {
                     Text(L10n.text("Files can copy between authorized locations. Copies to or from the workspace host require separate output or source access."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
             }
             if let candidate, candidate.scope == scope, scope.current(client), request == nil {
@@ -123,7 +123,7 @@ struct GoogleDriveResourcePicker: View {
                     .disabled(availability == .authorizedOnly)
                 if availability == .authorizedOnly {
                     Text(L10n.text("Google Picker is unavailable on this host. You can still select previously authorized items."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
                 if let page { list(page) }
             }
@@ -133,11 +133,11 @@ struct GoogleDriveResourcePicker: View {
             } else if availability != nil && availability != .unavailable, let failure {
                 Text(failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             } else if let status, let message = status.message {
-                Text(message).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(message).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if candidate == nil {
                 Text(L10n.text("Changing the item clears previous operation and file permissions. Uploads and downloads create new files only."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
         }
         .privacySensitive()
@@ -155,18 +155,17 @@ struct GoogleDriveResourcePicker: View {
 
     @ViewBuilder private func list(_ page: GoogleDriveChoicePage) -> some View {
         if !page.items.isEmpty {
-            Menu {
-                ForEach(page.items) { item in
-                    Button {
-                        guard scope.current(client), draft.value.text("connection") == scope.connection else { return }
-                        candidate = GoogleDriveSelection(scope: scope, item: item)
-                    } label: {
-                        Label(item.title + " · " + identity(item),systemImage:item.folder ? "folder" : "doc")
-                    }
+            DesktopPicker(L10n.text("Authorized files and folders"), selection: Binding<String?>(
+                get: { candidate?.item.id },
+                set: { id in
+                    guard scope.current(client), draft.value.text("connection") == scope.connection,
+                          request == nil, let item = page.items.first(where: { $0.id == id }),
+                          self.page?.items.contains(item) == true else { return }
+                    candidate = GoogleDriveSelection(scope: scope, item: item)
                 }
-            } label: {
-                Text(L10n.text("Authorized files and folders"))
-            }.desktopSelectionControl()
+            ), options: page.items.map {
+                DesktopOption<String?>($0.id, $0.title, systemImage: $0.folder ? "folder" : "doc", detail: identity($0))
+            }, showsLabel: false)
         }
         SettingsActions {
             if offsets.count > 1 {
@@ -187,7 +186,7 @@ struct GoogleDriveResourcePicker: View {
         VStack(alignment:.leading,spacing:3) {
             Label(item.title,systemImage:item.folder ? "folder" : "doc").desktopUIFont(.headline)
             DisclosureGroup(L10n.text("Technical details")) {
-                Text(verbatim:identity(item)).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(verbatim:identity(item)).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }.desktopUIFont(.caption)
         }.accessibilityElement(children:.contain)

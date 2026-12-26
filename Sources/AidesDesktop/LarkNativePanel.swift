@@ -33,7 +33,7 @@ struct LarkNativePanel: View {
         VStack(alignment:.leading,spacing:10) {
             Text(verbatim:region).desktopUIFont(.headline)
             Text(verbatim:access.accountLabel).desktopUIFont(.callout)
-            Text(verbatim:access.resource).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim:access.resource).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             metadata
             if selection.ready {
                 if composing {
@@ -42,7 +42,7 @@ struct LarkNativePanel: View {
                 } else {
                     if filterChanged {
                         Text(label("Apply your filter or restore the original value before editing.",
-                                   "请先应用筛选条件或恢复原值，再进行编辑。")).foregroundStyle(.secondary)
+                                   "请先应用筛选条件或恢复原值，再进行编辑。")).foregroundStyle(DesktopSecondary())
                     } else {
                         pagination
                     }
@@ -84,7 +84,7 @@ struct LarkNativePanel: View {
             label("Rate limited. Retry in seconds","已限流。请在以下秒数后重试") + " · " + (result["retryAfter"]?.printable ?? "—")
         default: label("As of","更新时间")
         }
-        Text(verbatim:state + " · " + result.text("asOf")).desktopUIFont(.callout).foregroundStyle(.secondary)
+        Text(verbatim:state + " · " + result.text("asOf")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
     }
 
     @ViewBuilder private var pagination: some View {
@@ -120,13 +120,9 @@ struct LarkNativePanel: View {
     }
 
     private func picker(_ title: String, _ rows: [ComponentJSON]) -> some View {
-        Picker(title,selection:$selected) {
-            Text(label("Choose…","请选择…")).tag("")
-            ForEach(rows.indices,id:\.self) { index in
-                let item = rows[index]
-                Text(verbatim:item.text("title") + " · " + item.fieldID).tag(item.fieldID)
-            }
-        }
+        DesktopPicker(title, selection: $selected, options: [
+            DesktopOption("", label("Choose…","请选择…"))
+        ] + rows.map { DesktopOption($0.fieldID, $0.text("title") + " · " + $0.fieldID) })
         .accessibilityIdentifier("lark-select-" + selection.operation)
     }
 
@@ -135,13 +131,13 @@ struct LarkNativePanel: View {
             Button(title) { perform(route) }.accessibilityIdentifier("lark-" + route.operation)
         } else {
             Text(label("Enable this action for the selected account and area to continue.",
-                       "请在当前账号和领域中启用此操作后继续。")).foregroundStyle(.secondary)
+                       "请在当前账号和领域中启用此操作后继续。")).foregroundStyle(DesktopSecondary())
         }
     }
 
     @ViewBuilder private var document: some View {
         if !selection.input.text("block").isEmpty { Text(verbatim:selection.input.text("block")) }
-        TextField(label("Block ID","文档块 ID"),text:filterBinding).textFieldStyle(.roundedBorder)
+        TextField(label("Block ID","文档块 ID"),text:filterBinding).desktopInput()
         if let focus = selection.filter(filter) {
             send(focus,filter.isEmpty ? label("Read from the start","从头阅读") : label("Locate block","定位文档块"))
         }
@@ -149,7 +145,7 @@ struct LarkNativePanel: View {
             Button(label("Append a paragraph…","追加段落…")) { composing = true }
                 .disabled(filterChanged)
         } else {
-            Text(label("Read-only document","文档只读")).foregroundStyle(.secondary)
+            Text(label("Read-only document","文档只读")).foregroundStyle(DesktopSecondary())
         }
     }
 
@@ -159,7 +155,7 @@ struct LarkNativePanel: View {
             if !selection.input.text("query").isEmpty {
                 Text(verbatim:label("Filter · ","筛选 · ") + selection.input.text("query"))
             }
-            TextField(label("Filter by title or cell","按标题或单元格筛选"),text:filterBinding).textFieldStyle(.roundedBorder)
+            TextField(label("Filter by title or cell","按标题或单元格筛选"),text:filterBinding).desktopInput()
             if let search = selection.filter(filter) {
                 send(search,filter.isEmpty ? label("Clear filter and reload","清除筛选并刷新") : label("Apply filter","应用筛选"))
             }
@@ -175,10 +171,10 @@ struct LarkNativePanel: View {
                         Button(label("Edit this cell…","修改此单元格…")) { creating = false; composing = true }
                     }
                 } else {
-                    Text(label("No editable records on this page.","本页无可修改记录。")).foregroundStyle(.secondary)
+                    Text(label("No editable records on this page.","本页无可修改记录。")).foregroundStyle(DesktopSecondary())
                 }
             } else if !column.editable {
-                Text(label("Read-only field","字段只读")).foregroundStyle(.secondary)
+                Text(label("Read-only field","字段只读")).foregroundStyle(DesktopSecondary())
             }
         } else {
             Text(label("The field or view changed. Reload the fields and select again.",

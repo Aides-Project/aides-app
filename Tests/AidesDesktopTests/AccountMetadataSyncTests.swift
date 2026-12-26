@@ -30,6 +30,29 @@ import Testing
         #expect(fields.draft.scope.revision == 9)
     }
 
+    @Test func escapePreservesSyncedNameOrRestoresThePreviousUnresolvedDraft() {
+        var fields = AccountMetadataFields(snapshot(1))
+        let clean = fields.name
+        fields.name.value = "Temporary"
+        fields.receive(snapshot(2, name: "Peer", category: .work))
+        fields.revertName(to: clean)
+        #expect(!fields.name.dirty && !fields.conflict && fields.name.value == "Peer")
+        #expect(fields.draft.category == .work)
+
+        fields.name.value = "Unsaved"
+        let draft = fields.name
+        fields.name.value = "Replacement"
+        fields.receive(snapshot(3, name: "Another", category: .personal))
+        fields.revertName(to: draft)
+        #expect(fields.name.conflict && fields.name.value == "Unsaved" && fields.name.latest == "Another")
+        #expect(fields.draft.category == .personal && fields.draft.scope.revision == 3)
+        let unresolved = fields.name
+        fields.name.value = "Another"
+        #expect(!fields.conflict)
+        fields.revertName(to: unresolved)
+        #expect(fields.conflict && fields.name.value == "Unsaved")
+    }
+
     @Test func explicitReviewDoesNotRebaseOtherConflictingFields() {
         var fields = AccountMetadataFields(snapshot(1))
         fields.name.value = "Local"

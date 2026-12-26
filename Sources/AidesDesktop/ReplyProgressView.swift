@@ -98,7 +98,7 @@ struct ReplyProgressView: View {
             }
         }
         .desktopUIFont(.callout)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(DesktopSecondary())
         .padding(.top, streaming && current?.hasStep != true ? 0 : 12)
         .onChange(of: task.status) { _, _ in disclosureOverride = nil }
         .onChange(of: session) { _, _ in
@@ -271,14 +271,14 @@ struct ReplyRecovery: View {
     @ViewBuilder private var retry: some View {
         if workspace.state.models.contains(where: { $0.id == task.modelID && $0.needsMLXReplacement }) {
             let models = workspace.state.models.filter(\.supportsLocalFiles)
-            Menu(L10n.text("Choose MLX model")) {
-                if models.isEmpty { Text(L10n.text("Download a local model in Settings first.")) }
-                ForEach(models) { model in
-                    Button(model.name) {
-                        Task { await workspace.rebindReplyModel(task.id, to: model.id) }
-                    }
-                }
-            }.desktopSelectionControl()
+            if models.isEmpty {
+                Text(L10n.text("Download a local model in Settings first."))
+            } else {
+                DesktopPicker(L10n.text("Choose MLX model"), selection: Binding<UUID?>(get: { nil }, set: { id in
+                    guard let id else { return }
+                    Task { await workspace.rebindReplyModel(task.id, to: id) }
+                }), options: models.map { DesktopOption(Optional($0.id), $0.name) }, showsLabel: false)
+            }
         } else if workspace.replyOrigins == nil || event?.status == .waiting {
             Button(L10n.text("Continue reply")) {
                 Task { await workspace.resume(task.id, after: event?.sequence) }

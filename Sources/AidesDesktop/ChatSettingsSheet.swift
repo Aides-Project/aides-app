@@ -165,10 +165,13 @@ struct ChatSettingsSheet: View {
                 case .preference:
                     Text(L10n.text("This preference applies to future replies in every chat on all workspace devices."))
                 }
-                TextField("", text: $draft.value, axis: .vertical)
-                    .lineLimit(3...8)
-                    .desktopInput(.multiline, label: edit.field)
-                    .accessibilityIdentifier(edit == .preference ? "chat-reply-preference" : "chat-archive-report")
+                DesktopEditableField(edit.field, text: $draft.value, kind: .multiline, onRevert: { [original = draft] in
+                    // A peer may have saved a newer value while this field was unlocked.
+                    var restored = original
+                    restored.receive(draft.latest)
+                    draft = restored
+                })
+                .accessibilityIdentifier(edit == .preference ? "chat-reply-preference" : "chat-archive-report")
                 if !edit.withinLimit(draft.value.trimmed) {
                     Text(L10n.text("Shorten this text to at most \(edit.limit) characters."))
                         .foregroundStyle(DesktopWarning())

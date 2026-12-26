@@ -63,7 +63,7 @@ struct ComponentDataPurposeSection: View {
                         if labels.isEmpty {
                             note("No approved uses are available. Check the service setup and update the App Server.")
                         } else {
-                            Text(verbatim: labels.joined(separator: " · ")).desktopUIFont(.caption).foregroundStyle(.secondary)
+                            Text(verbatim: labels.joined(separator: " · ")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -144,7 +144,7 @@ struct ComponentDataPurposeSection: View {
     }
 
     private func note(_ text: LocalizedText) -> some View {
-        Text(L10n.text(text)).desktopUIFont(.caption).foregroundStyle(.secondary)
+        Text(L10n.text(text)).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             .fixedSize(horizontal: false, vertical: true)
     }
 }

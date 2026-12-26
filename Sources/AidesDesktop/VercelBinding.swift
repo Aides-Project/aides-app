@@ -120,23 +120,25 @@ struct VercelResourcePicker: View {
     let account: ComponentJSON
     private var target: VercelTarget { draft.vercelTarget ?? VercelTarget(draft.value) }
 
-    private func field(_ key: WritableKeyPath<VercelTarget,String>) -> Binding<String> {
-        Binding(get:{ target[keyPath:key] },set:{ draft.updateVercelTarget(key,to:$0) })
+    private func field(_ key: WritableKeyPath<VercelTarget, String>, _ label: String, _ prompt: String) -> some View {
+        let input = Binding<String>(get: { target[keyPath: key] }, set: { draft.updateVercelTarget(key, to: $0) })
+        return DesktopEditableField(label, text: input, placeholder: prompt, onRevert: { [old = draft] in
+            draft.revertResourceEdit(to: old)
+        })
     }
 
     var body: some View {
-        TextField("",text:field(\.team),prompt:Text(verbatim:"team_…"))
-            .desktopInput(label:L10n.text("Vercel team ID"))
-        TextField("",text:field(\.project),prompt:Text(verbatim:"prj_…"))
-            .desktopInput(label:L10n.text("Vercel project ID"))
+        field(\.team, L10n.text("Vercel team ID"), "team_…")
+        field(\.project, L10n.text("Vercel project ID"), "prj_…")
         if account.strings("scopes").contains("domains.read") {
-            TextField("",text:field(\.domain),prompt:Text(verbatim:"app.example.com"))
-                .desktopInput(label:L10n.text("Exact domain (optional)"))
-            Text(L10n.text("To check a domain, enter its lowercase name without a URL or wildcard, then allow the domain check below."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            VStack(alignment: .leading, spacing: 6) {
+                field(\.domain, L10n.text("Exact domain (optional)"), "app.example.com")
+                Text(L10n.text("To check a domain, enter its lowercase name without a URL or wildcard, then allow the domain check below."))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
+            }
         }
         Text(L10n.text("Changing the account or target clears your operation choices. The host checks access on every read."))
-            .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
         if let resource = target.resource {
             Text(verbatim:resource).desktopUIFont(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
         } else {

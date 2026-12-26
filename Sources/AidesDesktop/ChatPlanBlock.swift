@@ -85,6 +85,7 @@ enum PlanStage: Equatable {
 }
 
 struct TaskOperationPlan: View {
+    @Environment(\.desktopPalette) private var palette
     let plan: OperationPlan
 
     var body: some View {
@@ -97,7 +98,7 @@ struct TaskOperationPlan: View {
                     Image(systemName: stage.symbol)
                         .frame(width: 16).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.text(step.action.label)).foregroundStyle(.primary)
+                        Text(L10n.text(step.action.label)).foregroundStyle(palette.text.color)
                         Text(L10n.text(stage.title)).desktopUIFont(.caption)
                     }
                 }

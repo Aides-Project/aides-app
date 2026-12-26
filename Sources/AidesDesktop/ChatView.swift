@@ -2,6 +2,7 @@ import AidesCore
 import SwiftUI
 
 struct ChatView: View {
+    @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
     let chat: Chat
     @Binding var draft: String
@@ -102,7 +103,7 @@ struct ChatView: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L10n.text("Archived \(archivedAt.formatted(.dateTime.year().month(.abbreviated).day().locale(L10n.locale)))"))
-                        .desktopUIFont(.caption, weight: .semibold).foregroundStyle(.secondary)
+                        .desktopUIFont(.caption, weight: .semibold).foregroundStyle(DesktopSecondary())
                     if let report = chat.report, !report.isEmpty {
                         ScrollView {
                             SelectionText(report,style:.content)
@@ -251,7 +252,7 @@ struct ChatView: View {
                         }
                         ForEach(replies.legacyErrors) { task in
                             if let error = task.error {
-                                Text(L10n.error(error)).foregroundStyle(.secondary)
+                                Text(L10n.error(error)).foregroundStyle(DesktopSecondary())
                                 ReplyRecovery(workspace: workspace, task: task, event: nil,
                                               archived: chat.archivedAt != nil, canReview: false, review: {})
                             }
@@ -298,14 +299,14 @@ struct ChatView: View {
             }
             if changedRoute {
                 Label(L10n.error(ChatModelProblem.changed.localizedDescription), systemImage: "exclamationmark.circle")
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).padding(.horizontal)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).padding(.horizontal)
             } else if chat.modelID != nil && selectedModel == nil {
                 let legacy = workspace.state.models.contains { $0.id == chat.modelID && $0.needsMLXReplacement }
                 Label(legacy ? L10n.text("Choose an MLX model to replace the previous local model.") :
                     L10n.text("The selected model is unavailable. Choose another model before sending."),
                       systemImage: "exclamationmark.circle")
                     .desktopUIFont(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: chatWidth, alignment: .leading)
                     .padding(.horizontal, DesktopSurface.pageInset)
@@ -363,7 +364,7 @@ struct ChatView: View {
             if let attachmentWarning {
                 Text(attachmentWarning)
                     .desktopUIFont(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             ChatComposerInput(
@@ -417,7 +418,7 @@ struct ChatView: View {
             }
         } label: {
             Image(systemName: pendingReply == nil ? "paperplane.fill" : "stop.fill")
-                .font(.system(size: 14, weight: .semibold))
+                .desktopUIFont(.title3, weight: .semibold)
         }
         .buttonStyle(ChatSendButtonStyle())
         .accessibilityLabel(title)
@@ -523,7 +524,7 @@ struct ChatView: View {
                     .desktopUIFont(.caption)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
-                    .background(.quaternary, in: .rect(cornerRadius: 6))
+                    .background(palette.shade.color, in: .rect(cornerRadius: 6))
                 }
             }
         }
@@ -588,8 +589,7 @@ struct ChatComposerCard<Content: View>: View {
             .padding(12)
             .background(palette.surface.color, in: card)
             .overlay {
-                let edge = palette.text.color.opacity(palette.increased ? 0.58 : 0.14)
-                card.strokeBorder(focused ? palette.focus : edge, lineWidth: focused || palette.increased ? 1.5 : 1)
+                card.strokeBorder(focused ? palette.focus : palette.edge.color, lineWidth: 1)
                     .allowsHitTesting(false)
             }
             .frame(maxWidth: 736)
@@ -602,22 +602,22 @@ struct ChatComposerCard<Content: View>: View {
 
 struct ThinkingIndicator: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.desktopPalette) private var palette
 
     var body: some View {
         Group {
             if reduceMotion {
-                Text(L10n.text("Thinking")).foregroundStyle(.secondary)
+                Text(L10n.text("Thinking")).foregroundStyle(DesktopSecondary())
             } else {
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                     let sweep = timeline.date.timeIntervalSinceReferenceDate
                         .truncatingRemainder(dividingBy: 1.8) / 1.8
                     let center = sweep * 1.7 - 0.35
-                    let gray = Color(white: colorScheme == .dark ? 0.62 : 0.47)
+                    let secondary = palette.secondary.color
                     Text(L10n.text("Thinking"))
                         .foregroundStyle(
                             LinearGradient(
-                                colors: [gray, Color(white: 0.95), gray],
+                                colors: [secondary, palette.text.color, secondary],
                                 startPoint: UnitPoint(x: center - 0.32, y: 0.5),
                                 endPoint: UnitPoint(x: center + 0.32, y: 0.5)
                             )

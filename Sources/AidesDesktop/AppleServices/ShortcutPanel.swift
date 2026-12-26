@@ -163,40 +163,35 @@ struct ShortcutSelection: View {
 
     var body: some View {
         SourceForm(height: 520) {
-            Picker(L10n.lookup("Shortcuts") + " " + catalog.version, selection: $selection) {
-                Text(verbatim: L10n.lookup("Choose a shortcut…")).tag(-1)
-                ForEach(catalog.items.indices, id: \.self) { index in
-                    Text(verbatim: catalog.items[index].name).tag(index)
-                }
-            }
-            .desktopSelectionControl()
+            DesktopPicker(L10n.lookup("Shortcuts") + " " + catalog.version, selection: $selection,
+                          options: [.init(-1, L10n.lookup("Choose a shortcut…"))] + catalog.items.indices.map {
+                              DesktopOption($0, catalog.items[$0].name)
+                          })
+            .accessibilityIdentifier("shortcut-selection")
             .onChange(of: selection) {
                 input = .none
                 output = .none
                 purpose = ""
             }
             if let item {
-                Text(verbatim: item.name).desktopUIFont(.body, weight: .medium)
+                Text(verbatim: item.name).desktopUIFont(.body)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button(L10n.lookup("View in Shortcuts")) {
                 if let item { inspect(item) }
             }.disabled(item == nil)
-            TextField(L10n.lookup("For example, format meeting notes"), text: $purpose)
-                .desktopInput(label: L10n.lookup("Purpose"))
+            DesktopEditableField(L10n.lookup("Purpose"), text: $purpose,
+                                 placeholder: L10n.lookup("For example, format meeting notes"))
+                .id(selection)
             if !purpose.isEmpty && !ShortcutIdentity.safeLabel(purpose, limit: 64) {
                 Text(verbatim: L10n.lookup("Enter a short purpose without links or extra spaces (up to 64 UTF-8 bytes)."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
             if actions.contains("run") {
-                Picker(L10n.lookup("Shortcut input"), selection: $input) {
-                    ForEach(ShortcutInput.allCases, id: \.self) { Text(verbatim: $0.label).tag($0) }
-                }
-                .desktopSelectionControl()
-                Picker(L10n.lookup("Output"), selection: $output) {
-                    ForEach(ShortcutOutput.allCases, id: \.self) { Text(verbatim: $0.label).tag($0) }
-                }
-                .desktopSelectionControl()
+                DesktopPicker(L10n.lookup("Shortcut input"), selection: $input,
+                              options: ShortcutInput.allCases.map { DesktopOption($0, $0.label) })
+                DesktopPicker(L10n.lookup("Output"), selection: $output,
+                              options: ShortcutOutput.allCases.map { DesktopOption($0, $0.label) })
                 Text(verbatim: L10n.lookup("Connecting does not run the shortcut. Its steps can change and may send data externally or modify files. Review the steps before each run."))
                     .fixedSize(horizontal: false, vertical: true)
             }

@@ -34,7 +34,51 @@ struct ComponentPickerLocaleTests {
     }
 
     #if DEBUG
-    @Test func switchingAppAndComponentPreferencesIndependently() throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_PICKER_LOCALE"] == "1"))
+    func openLanguagePickersTrackTheSameInterfacePreference() async throws {
+        _ = NSApplication.shared
+        let suite = "aides-language-picker-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = DesktopLocalization(preferences: defaults)
+        settings.language = .english
+        func picker(in root: NSView) -> DesktopPickerTrigger? {
+            if let picker = root as? DesktopPickerTrigger, picker.accessibilityIdentifier() == "settings-language" {
+                return picker
+            }
+            for child in root.subviews {
+                if let picker = picker(in: child) { return picker }
+            }
+            return nil
+        }
+        let windows = [240, 440].map { width in
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 100),
+                                  styleMask: .titled, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let root = DesktopLocalization.$shared.withValue(settings) {
+                LanguagePicker().frame(width: CGFloat(width), height: 100)
+            }
+            window.contentView = NSHostingView(rootView: root)
+            return window
+        }
+        defer { for window in windows { window.close() } }
+        for language in [AppLanguage.english, .simplifiedChinese, .system, .english] {
+            settings.language = language
+            for _ in 0..<4 {
+                for window in windows { window.contentView?.layoutSubtreeIfNeeded() }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            for window in windows {
+                let content = try #require(window.contentView)
+                let trigger = try #require(picker(in: content))
+                #expect(trigger.accessibilityLabel() == L10n.lookup("Language", language: language))
+                #expect(trigger.accessibilityValue() as? String == language.label(in: language))
+                #expect(!window.isVisible)
+            }
+        }
+    }
+
+    @Test func switchingLanguageRefreshesExistingPagesAndEmptyOptions() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -42,12 +86,11 @@ struct ComponentPickerLocaleTests {
         try DesktopLocalization.$shared.withValue(settings) {
             let pages = try (2...4).map { try page($0) }
             settings.language = .simplifiedChinese
-            #expect(pages.allSatisfy { $0.copy.emptySelectionLabel == "None" && $0.title == "Filter" })
-            settings.componentLanguage = "follow"
+            defaults.set("en", forKey: "aides.componentLanguage")
             #expect(pages.allSatisfy { $0.copy.emptySelectionLabel == "无" && $0.title == "筛选" })
             settings.language = .english
             #expect(pages.allSatisfy { $0.copy.emptySelectionLabel == "None" && $0.title == "Filter" })
-            settings.componentLanguage = "zh-Hans"
+            settings.language = .simplifiedChinese
             #expect(pages.allSatisfy { $0.copy.emptySelectionLabel == "无" && $0.title == "筛选" })
         }
     }

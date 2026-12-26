@@ -99,7 +99,7 @@ struct ChatComponentHost: ViewModifier {
     @ViewState private var visit = UUID()
     @ViewState private var destination: ChatCardOpen?
     @ViewState private var receipt: ChatCardReceipt?
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.desktopPalette) private var palette
     private var owner: ChatCardOwner? { ChatCardOwner(workspace, chat: chat) }
 
     private var open: (@MainActor (ChatCardOpen) -> Void)? {
@@ -145,9 +145,9 @@ struct ChatComponentHost: ViewModifier {
                             .accessibilityIdentifier("chat-component-receipt-close")
                     }
                     .padding(12)
-                    .background(DesktopSurface.content(in:scheme),in:.rect(cornerRadius:12))
+                    .background(palette.surface.color,in:.rect(cornerRadius:12))
                     .overlay {
-                        RoundedRectangle(cornerRadius:12).strokeBorder(.primary.opacity(0.18))
+                        RoundedRectangle(cornerRadius:12).strokeBorder(palette.edge.color)
                             .allowsHitTesting(false)
                     }
                     .padding(.horizontal).padding(.top,52)

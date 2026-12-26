@@ -15,7 +15,7 @@ struct CenterDetailPermissions: View {
                     .accessibilityAddTraits(.isHeader)
                 if let entry = item.entry, let operations = entry["capabilities"]?.arrayValue {
                     Text(verbatim: ccText("Signed catalog · Version ", "官方签名目录 · 版本 ") + entry.text("version"))
-                        .desktopUIFont(.body).foregroundStyle(CenterDetailSecondary())
+                        .desktopUIFont(.body).foregroundStyle(DesktopSecondary())
                     if operations.isEmpty {
                         Text(ccText("No connector operations declared.", "未声明连接器操作。"))
                     } else {

@@ -98,6 +98,7 @@ struct WorkspaceUsage: Equatable {
 
 struct UsageSettingsView: View {
     let workspace: Workspace
+    @Environment(\.desktopPalette) private var palette
     let canManageModels: Bool
     let manageModels: () -> Void
 
@@ -115,7 +116,7 @@ struct UsageSettingsView: View {
                 recordedUsage(usage.totals)
                 connections(usage)
             }
-            .formStyle(.grouped)
+            .formStyle(.desktopSettings)
         }
     }
 
@@ -126,13 +127,13 @@ struct UsageSettingsView: View {
                 usageRow(L10n.text("Input tokens"), totals.inputTokens)
                 usageRow(L10n.text("Output tokens"), totals.outputTokens)
             } else {
-                Text(L10n.text("No usage recorded yet.")).foregroundStyle(.secondary)
+                Text(L10n.text("No usage recorded yet.")).foregroundStyle(palette.secondary.color)
             }
         } header: {
             DesktopSectionHeader(L10n.text("Recorded workspace usage"))
         } footer: {
             Text(L10n.text("Aides records cumulative usage across the workspace, including local models and automations. Some models may not report token counts."))
-                .desktopUIFont(.callout)
+                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -160,7 +161,7 @@ struct UsageSettingsView: View {
     private func connections(_ usage: WorkspaceUsage) -> some View {
         Section {
             if usage.connections.isEmpty && !usage.hasLegacyCloudModels {
-                Text(L10n.text("No cloud connections or local models.")).foregroundStyle(.secondary)
+                Text(L10n.text("No cloud connections or local models.")).foregroundStyle(palette.secondary.color)
             }
             ForEach(usage.connections.indices, id: \.self) { index in
                 let connection = usage.connections[index]
@@ -176,7 +177,7 @@ struct UsageSettingsView: View {
                             Text(connection.status).desktopUIFont(.callout)
                         }
                     }
-                    Text(connection.billing).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    Text(connection.billing).desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                     if let url = usage.usageLink(for: connection) {
                         Link(L10n.text("Manage ChatGPT plan usage"), destination: url).desktopLink()
                             .desktopUIFont(.callout)
@@ -187,7 +188,7 @@ struct UsageSettingsView: View {
             }
             if usage.hasLegacyCloudModels {
                 Text(L10n.text("Older model records have no cloud connection details."))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondary.color)
             }
             if canManageModels {
                 Button(L10n.text("Manage models…"), action: manageModels)
@@ -197,7 +198,7 @@ struct UsageSettingsView: View {
             DesktopSectionHeader(L10n.text("Current connections and billing methods"))
         } footer: {
             Text(L10n.text("Workspace totals are not split by connection. Check with each provider for your bill."))
-                .desktopUIFont(.callout)
+                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)

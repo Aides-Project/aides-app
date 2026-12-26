@@ -8,7 +8,7 @@ struct CenterWorkspacePages: View {
     @Environment(CenterModel.self) private var model
     @Environment(CenterMedia.self) private var media
     @Environment(\.desktopTypography) private var type
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.desktopPalette) private var palette
 
     var body: some View {
         Group {
@@ -32,7 +32,7 @@ struct CenterWorkspacePages: View {
     private func empty(_ message: String, browse: Bool = false) -> some View {
         VStack(spacing: 14) {
             Image(systemName: browse ? "shippingbox" : "wifi.exclamationmark")
-                .desktopUIFont(.largeTitle).foregroundStyle(.secondary).accessibilityHidden(true)
+                .desktopUIFont(.largeTitle).foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
             Text(verbatim: message).desktopUIFont(.title3, weight: .semibold).multilineTextAlignment(.center)
             if browse {
                 Button(ccText("Browse all components", "浏览全部组件")) { model.navigate(.all) }.desktopLink()
@@ -55,7 +55,7 @@ struct CenterWorkspacePages: View {
                 let count = items.count
                 let total = ccText(count == 1 ? "1 component installed" : "\(count) components installed", "已安装 \(count) 个组件")
                 Text(verbatim: model.hostName + " · " + total)
-                    .desktopUIFont(.body, monospacedDigit: true).foregroundStyle(.secondary)
+                    .desktopUIFont(.body, monospacedDigit: true).foregroundStyle(DesktopSecondary())
                     .padding(.top, 3).padding(.bottom, 17)
                 ForEach(items) { item in
                     CenterInstalledRow(item: item, width: width, first: item.id == items.first?.id)
@@ -114,7 +114,7 @@ struct CenterWorkspacePages: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: status.title).desktopUIFont(.body, weight: .medium, monospacedDigit: true)
                         .accessibilityAddTraits(.isHeader)
-                    Text(verbatim: status.detail).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    Text(verbatim: status.detail).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -131,7 +131,7 @@ struct CenterWorkspacePages: View {
             }
         }
         .padding(19).frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesktopSurface.sidebar(in: scheme), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .background(palette.sidebar.color, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
 
     private func heading(_ title: String) -> some View {

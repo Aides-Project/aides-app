@@ -111,9 +111,11 @@ struct ChatContextPicker: View {
                     }
                     if !model.kind.isLocal {
                         Section {
-                            Text(L10n.text("Only selected sources may be sent with this message. Expand a source to review it."))
-                            Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
-                                .disabled(selection.canvasSummary != nil)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(L10n.text("Only selected sources may be sent with this message. Expand a source to review it."))
+                                Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
+                                    .disabled(selection.canvasSummary != nil)
+                            }
                             if !preference.isEmpty {
                                 Toggle(preference, isOn: Binding(get: { selection.approvePreference == true },
                                                                  set: { selection.approvePreference = $0 }))
@@ -142,52 +144,56 @@ struct ChatContextPicker: View {
                     }
                     if options.supportsDocumentAnalysis == true && selection.documents.count == 2 {
                         Section {
-                            Toggle(L10n.text("Analyze with two agents"), isOn: Binding(
-                                get: { selection.analysisDocuments != nil },
-                                set: { selection.analysisDocuments = $0 ? selection.documents : nil }
-                            ))
-                            .toggleStyle(.switch)
-                            .disabled(!selection.permitsAnalysis(local: model.kind.isLocal))
-                            .accessibilityIdentifier("analyze-with-agents")
-                            Text(L10n.text("Choose only two full documents. Each agent sends your question and one document to this model, in turn. The final reply uses both documents and their analyses."))
-                                .desktopUIFont(.caption).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if !model.kind.isLocal && !selection.lookup {
-                                Text(L10n.text("Allow lookup requests above to use two additional model requests."))
-                                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Toggle(L10n.text("Analyze with two agents"), isOn: Binding(
+                                    get: { selection.analysisDocuments != nil },
+                                    set: { selection.analysisDocuments = $0 ? selection.documents : nil }
+                                ))
+                                .toggleStyle(.switch)
+                                .disabled(!selection.permitsAnalysis(local: model.kind.isLocal))
+                                .accessibilityIdentifier("analyze-with-agents")
+                                Text(L10n.text("Choose only two full documents. Each agent sends your question and one document to this model, in turn. The final reply uses both documents and their analyses."))
+                                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if !model.kind.isLocal && !selection.lookup {
+                                    Text(L10n.text("Allow lookup requests above to use two additional model requests."))
+                                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                                }
                             }
                         }
                     }
                     if model.kind.isLocal && selection.canvasSummary == nil {
                         Section {
-                            Picker(L10n.text("Chat"), selection: $fromChat) {
-                                Text(L10n.text("None")).tag(UUID?.none)
-                                ForEach(workspace.state.chats.filter { $0.archivedAt == nil }) { Text(chatTitle($0)).tag(Optional($0.id)) }
-                            }.onChange(of: fromChat) { old, _ in if old != nil { selection.reference = nil } }.desktopSelectionControl()
+                            let none = DesktopOption<UUID?>(nil, L10n.text("None"))
+                            let chats = workspace.state.chats.filter { $0.archivedAt == nil }
+                            DesktopPicker(L10n.text("Chat"), selection: $fromChat, options: [none] + chats.map {
+                                DesktopOption(Optional($0.id), chatTitle($0))
+                            })
+                            .onChange(of: fromChat) { old, _ in if old != nil { selection.reference = nil } }
                             if let source = workspace.state.chats.first(where: { $0.id == fromChat && $0.archivedAt == nil }) {
-                                Picker(L10n.text("Message"), selection: $selection.reference) {
-                                    Text(L10n.text("None")).tag(UUID?.none)
-                                    ForEach(source.messages.filter { ChatTurnSources.mayReference($0) }) {
-                                        Text(String($0.text.prefix(60))).tag(Optional($0.id))
+                                let messages = source.messages.filter { ChatTurnSources.mayReference($0) }
+                                VStack(alignment: .leading, spacing: 6) {
+                                    DesktopPicker(L10n.text("Message"), selection: $selection.reference, options: [none] + messages.map {
+                                        DesktopOption(Optional($0.id), String($0.text.prefix(60)))
+                                    })
+                                    if let message = messages.first(where: { $0.id == selection.reference }) {
+                                        Text(message.text).desktopContentFont().textSelection(.enabled)
+                                        Text(L10n.text("The reply will be saved in the current chat. Access is limited to this turn."))
+                                            .foregroundStyle(DesktopSecondary())
                                     }
-                                }.desktopSelectionControl()
-                                if let message = source.messages.first(where: { $0.id == selection.reference && ChatTurnSources.mayReference($0) }) {
-                                    Text(message.text).desktopContentFont().textSelection(.enabled)
-                                    Text(L10n.text("The reply will be saved in the current chat. Access is limited to this turn."))
-                                        .foregroundStyle(.secondary)
                                 }
                             }
                         } header: {
                             DesktopSectionHeader(L10n.text("Reference one message"))
                         }
                     }
-                }.formStyle(.grouped)
+                }.formStyle(.desktopSettings)
                 .toggleStyle(.switch)
                 .onChange(of: selection.acceptsAnalysis(local: model.kind.isLocal)) { _, valid in
                     if !valid { selection.analysisDocuments = nil }
                 }
             } else if opened != nil && !live {
-                Text(L10n.text("Review sources after a model or permission change.")).foregroundStyle(.secondary)
+                Text(L10n.text("Review sources after a model or permission change.")).foregroundStyle(DesktopSecondary())
                 Spacer()
             } else if let error {
                 ScrollView { Text(verbatim: error).foregroundStyle(DesktopWarning()) }
@@ -297,10 +303,10 @@ struct ChatContextPicker: View {
                 Text(model.kind.isLocal
                      ? L10n.text("Select the component for this turn. Changes require approval.")
                      : L10n.text("Allow lookup to share operation descriptions and results with this model once. Changes require approval."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             if !item.eligible && !model.kind.isLocal { Text(L10n.text("Local only")).desktopUIFont(.caption) }
-            if !item.preview.isEmpty { Text(item.preview).desktopUIFont(.caption).foregroundStyle(.secondary) }
+            if !item.preview.isEmpty { Text(item.preview).desktopUIFont(.caption).foregroundStyle(DesktopSecondary()) }
             Button {
                 togglePreview(item)
             } label: {
@@ -420,7 +426,7 @@ struct UsedContext: View {
                             ForEach(Array(trace.omissions.enumerated()), id: \.offset) { Text(L10n.lookup($0.element)) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
-                }.desktopUIFont(.callout).foregroundStyle(.secondary)
+                }.desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             } else { Color.clear.frame(height: 0) }
         }
         .task(id: request) {

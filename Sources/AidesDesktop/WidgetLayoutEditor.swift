@@ -250,26 +250,26 @@ struct WidgetLayoutEditor: View {
     private var editor: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(L10n.text("Removing a widget hides it here. Bindings, permissions and data stay unchanged."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if !draft.placed.isEmpty {
-                DesktopSectionHeader(L10n.text("On the dashboard"))
-                ForEach($draft.rows) { $row in
-                    if !row.hidden {
-                        controls($row)
-                        Divider()
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
+            DesktopSettingsGroups {
+                if !draft.placed.isEmpty {
+                    DesktopSettingsGroup(L10n.text("On the dashboard")) {
+                        ForEach($draft.rows) { $row in
+                            if !row.hidden { controls($row) }
+                        }
                     }
                 }
-            }
-            if !draft.available.isEmpty {
-                DesktopSectionHeader(L10n.text("Available widgets"))
-                ForEach(draft.available) { item in
-                    SettingsActions {
-                        widgetLabel(item)
-                        Button(L10n.text("Add to Dashboard")) { draft.place(item.id) }
-                            .accessibilityIdentifier("add-widget-" + item.id)
-                            .accessibilityHint(item.title)
+                if !draft.available.isEmpty {
+                    DesktopSettingsGroup(L10n.text("Available widgets")) {
+                        ForEach(draft.available) { item in
+                            SettingsActions {
+                                widgetLabel(item)
+                                Button(L10n.text("Add to Dashboard")) { draft.place(item.id) }
+                                    .accessibilityIdentifier("add-widget-" + item.id)
+                                    .accessibilityHint(item.title)
+                            }
+                        }
                     }
-                    Divider()
                 }
             }
             Button(L10n.text("Configure widgets…")) { leave(.configure(nil)) }
@@ -307,7 +307,7 @@ struct WidgetLayoutEditor: View {
     private func widgetLabel(_ item: WidgetLayoutDraft.Row) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: item.title).desktopUIFont(.body, weight: .semibold)
-            Text(verbatim: item.source).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim: item.source).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -320,7 +320,7 @@ struct WidgetLayoutEditor: View {
             widgetLabel(item)
             HStack {
                 Image(systemName: "line.3.horizontal")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
                     .frame(width: 26, height: 26)
                     .contentShape(.rect)
                     .gesture(reorder(item.id))
@@ -337,22 +337,26 @@ struct WidgetLayoutEditor: View {
                 Button(L10n.text("Remove")) { row.hidden.wrappedValue = true }
                     .accessibilityIdentifier("hide-widget-" + item.id)
             }
-            TextField(L10n.text("Display name"), text: row.name, prompt: Text(item.title))
-                .desktopInput()
-                .focused($selectedRow, equals: item.id)
-                .onKeyPress(keys: [.upArrow, .downArrow]) { key in
-                    guard key.modifiers.isSuperset(of: [.command, .option]),
-                          (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
-                    else { return .ignored }
-                    moveSelected(by: key.key == .upArrow ? -1 : 1)
-                    return .handled
+            DesktopEditableValue(L10n.text("Display name"), value: item.name, onRevert: {
+                // The widget may have moved while its name was being edited.
+                if let index = draft.rows.firstIndex(where: { $0.id == item.id }) {
+                    draft.rows[index].name = item.name
                 }
-            SettingsActions {
-                Picker(L10n.text("Size"), selection: row.size) {
-                    ForEach(["small", "medium", "large"], id: \.self) { key in
-                        Text(L10n.lookup(key.capitalized)).tag(key)
+            }) {
+                TextField(L10n.text("Display name"), text: row.name, prompt: Text(item.title))
+                    .desktopInput()
+                    .focused($selectedRow, equals: item.id)
+                    .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+                        guard key.modifiers.isSuperset(of: [.command, .option]),
+                              (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
+                        else { return .ignored }
+                        moveSelected(by: key.key == .upArrow ? -1 : 1)
+                        return .handled
                     }
-                }.pickerStyle(.menu).desktopSelectionControl()
+            }
+            SettingsActions {
+                DesktopPicker(L10n.text("Size"), selection: row.size,
+                              options: ["small", "medium", "large"].map { DesktopOption($0, L10n.lookup($0.capitalized)) })
                 Button(L10n.text("Change data source…")) { leave(.configure(item.installation)) }
                     .help(L10n.text("Review the binding and permissions in Area Settings."))
             }

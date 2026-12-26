@@ -17,7 +17,7 @@ struct BloggerPanel: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
-            Text(verbatim:access.account).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim:access.account).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if let queue = editor.queue, queue["resource"] == form.fields["resource"],
                access.allowed.contains("queue") {
                 let lower = queue.text("status") == "partial" ? " ≥ " : " "
@@ -48,18 +48,18 @@ struct BloggerPanel: View {
                         Button(text("Edit a local copy","编辑本地副本")) { editor.start(target,row:row) }
                     } else {
                         Text(text("Read only. Only your plain-text drafts can be edited here.",
-                                  "只读。这里只能编辑本人的纯文本草稿。")).foregroundStyle(.secondary)
+                                  "只读。这里只能编辑本人的纯文本草稿。")).foregroundStyle(DesktopSecondary())
                     }
                 } else {
                     Text(text("Open post details below to edit your saved draft.",
-                              "打开下方的文章详情，编辑已保存的草稿。")).foregroundStyle(.secondary)
+                              "打开下方的文章详情，编辑已保存的草稿。")).foregroundStyle(DesktopSecondary())
                 }
                 if editor.target == nil && !target.post.isEmpty {
                     Button(newDraft) { select(target.fields.updating("id",.string(""))) }
                 }
             } else {
                 Text(text("Choose a permitted blog ID below. To edit, enable Compare and the write operations you need.",
-                          "请在下方选择已授权的博客 ID。编辑需开启比较及所需的写入操作。")).foregroundStyle(.secondary)
+                          "请在下方选择已授权的博客 ID。编辑需开启比较及所需的写入操作。")).foregroundStyle(DesktopSecondary())
             }
             if editor.target != nil {
                 Button(discard,role:.destructive) { deleting = true }
@@ -85,16 +85,13 @@ struct BloggerPanel: View {
             if action == "blogs" {
                 let rows = output.items("items").filter { access.blogs.contains($0.text("resource")) }
                 if !rows.isEmpty {
-                    Menu(text("Choose an authorized blog","选择已授权的博客")) {
-                        ForEach(rows.indices,id:\.self) { index in
-                            let row = rows[index]
-                            Button {
-                                select(.object(["resource":.string(row.text("resource")),"id":.string("")]))
-                            } label: {
-                                Text(verbatim:[row.text("title"),row.text("domain"),row.text("resource")].joined(separator:" · "))
-                            }
-                        }
-                    }
+                    DesktopPicker(text("Choose an authorized blog","选择已授权的博客"), selection: Binding(
+                        get: { form.fields.text("resource") },
+                        set: { select(.object(["resource": .string($0), "id": .string("")])) }),
+                        options: rows.map { row in
+                            let id = row.text("resource")
+                            return DesktopOption(id, [row.text("title"), row.text("domain"), id].joined(separator: " · "))
+                        }, showsLabel: false)
                 }
             } else if action == "posts", output["resource"] == form.fields["resource"] {
                 if output.text("status") == "partial" {
@@ -105,16 +102,13 @@ struct BloggerPanel: View {
                 }
                 let rows = output.items("items").filter { BloggerAccess.valid($0.fieldID) }
                 if !rows.isEmpty {
-                    Menu(text("Choose a post for details","选择文章以查看详情")) {
-                        ForEach(rows.indices,id:\.self) { index in
-                            let row = rows[index]
-                            Button {
-                                select(form.fields.updating("id",row["id"]))
-                            } label: {
-                                Text(verbatim:[row.text("title"),row.text("state"),row.fieldID].joined(separator:" · "))
-                            }
-                        }
-                    }
+                    DesktopPicker(text("Choose a post for details","选择文章以查看详情"), selection: Binding(
+                        get: { form.fields.fieldID },
+                        set: { select(form.fields.updating("id", .string($0))) }),
+                        options: rows.map { row in
+                            let title = [row.text("title"), row.text("state"), row.fieldID].joined(separator: " · ")
+                            return DesktopOption(row.fieldID, title)
+                        }, showsLabel: false)
                 }
             }
         }
@@ -124,23 +118,23 @@ struct BloggerPanel: View {
         Text(text("Local draft","本地草稿") + " · " + target.blog + (target.post.isEmpty ? "" : " / " + target.post))
             .desktopUIFont(.headline)
         Text(text("In memory only. Leaving this page or losing access clears this copy.",
-                  "本地副本仅在内存中保留，离开页面或失去授权时清除。")).foregroundStyle(.secondary)
+                  "本地副本仅在内存中保留，离开页面或失去授权时清除。")).foregroundStyle(DesktopSecondary())
         if let receipt = editor.receipt {
             Label(text("Verified in Blogger","已在 Blogger 回读核实") + " · " + receipt.text("state"),
                   systemImage:"checkmark.circle")
             Text(verbatim: [receipt.fieldID,receipt.text("updated"),receipt.text("published"),receipt.text("link")]
                 .filter { !$0.isEmpty }.joined(separator:" · "))
         }
-        TextField(text("Title","标题"),text:$editor.draft.title)
+        TextField(text("Title","标题"),text:$editor.draft.title).desktopInput()
         Text(text("Plain text","纯文本")).desktopUIFont(.callout)
         TextEditor(text:$editor.draft.body)
             .frame(minHeight:100,idealHeight:140,maxHeight:220)
-            .overlay(RoundedRectangle(cornerRadius:5).stroke(.secondary.opacity(0.4)))
+            .desktopInput(.multiline)
             .accessibilityLabel(text("Post body","文章正文"))
-        TextField(text("Labels, separated by commas","标签，用英文逗号分隔"),text:$editor.draft.labels)
+        TextField(text("Labels, separated by commas","标签，用英文逗号分隔"),text:$editor.draft.labels).desktopInput()
         let sizes = "\(editor.draft.title.utf8.count)/150 · \(editor.draft.body.utf8.count)/8192 · \(editor.draft.labels.utf8.count)/200"
         Text(text("Title, text, labels in bytes","标题、正文、标签字节数") + " · " + sizes)
-            .desktopUIFont(.callout).foregroundStyle(.secondary)
+            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         if !editor.draft.empty && !editor.draft.valid {
             Text(text("Check byte limits, nonempty text, title spacing and up to 20 distinct labels. Avoid angle brackets in titles and labels.",
                       "请核对字节上限，标题和正文不能为空，标题两端不能有空格，标签不重复且最多 20 个。标题和标签不能含尖括号。"))
@@ -159,7 +153,7 @@ struct BloggerPanel: View {
     @ViewBuilder private var timing: some View {
         DisclosureGroup(text("Publishing time for a matching saved draft","已保存且一致的草稿发布时间")) {
             VStack(alignment:.leading,spacing:8) {
-                TextField(text("Time zone, e.g. Asia/Shanghai","时区，例如 Asia/Shanghai"),text:$editor.zone)
+                TextField(text("Time zone, e.g. Asia/Shanghai","时区，例如 Asia/Shanghai"),text:$editor.zone).desktopInput()
                 Toggle(text("Schedule instead of publishing immediately","定时发布"),isOn:$editor.scheduled)
                 if editor.scheduled, let zone = TimeZone(identifier:editor.zone) {
                     DatePicker(text("Publish at","发布于"),selection:$editor.date)
@@ -168,7 +162,7 @@ struct BloggerPanel: View {
                 }
                 Text(text("Changing time or zone requires another preview. Allow at least two minutes after approval.",
                           "更改时间或时区后需重新预览。请为审批后预留至少两分钟。"))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
             }
         }
     }
@@ -217,10 +211,10 @@ struct BloggerPanel: View {
                 .disabled(!editor.confirmed || (review.save == nil &&
                     (editor.timestamp == nil || (editor.scheduled && editor.date.timeIntervalSinceNow < 121))))
             Text(text("One use within five minutes. If delivery is unclear, check Blogger before any new request.",
-                      "五分钟内仅可使用一次。结果不明时，请先在 Blogger 核实再发起新请求。")).foregroundStyle(.secondary)
+                      "五分钟内仅可使用一次。结果不明时，请先在 Blogger 核实再发起新请求。")).foregroundStyle(DesktopSecondary())
         } else {
             Text(text("Enable this write in the Blogger connection and area settings.",
-                      "请在 Blogger 连接与领域设置中启用此写入操作。")).foregroundStyle(.secondary)
+                      "请在 Blogger 连接与领域设置中启用此写入操作。")).foregroundStyle(DesktopSecondary())
         }
     }
 }

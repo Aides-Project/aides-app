@@ -32,14 +32,14 @@ struct ComponentContactsPanel: View {
                     .disabled(!connected || session?.busy == true || session?.waiting != nil)
             }.buttonStyle(.plain)
             if !connected {
-                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if let target, !workspace.state.devices.contains(where: { $0.id == target }) {
                 Text(L10n.text("Device no longer paired")).foregroundStyle(DesktopWarning())
             } else if let session, session.current {
                 let source = AppleBindingSummary.label(session.source, page: binding) { id in
                     workspace.state.devices.contains(where: { $0.id == id }) ? workspace.deviceLabel(id) : nil
                 }
-                if let source { Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(.secondary) }
+                if let source { Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()) }
                 ComponentContactsForm(workspace: workspace, session: session)
             } else if failed || session != nil {
                 Text(L10n.text("Review required")).foregroundStyle(DesktopWarning())
@@ -162,7 +162,7 @@ struct ComponentContactsForm: View {
     private var search: some View {
         HStack {
             HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                 TextField(label("query"), text: text("query"))
                     .focused($focused).onSubmit { session.readPage() }
                     .accessibilityLabel(label("query"))
@@ -176,7 +176,7 @@ struct ComponentContactsForm: View {
 
     private func input(_ key: String, storage: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(label(key)).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(label(key)).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             TextField("", text: text(storage ?? key)).desktopInput().accessibilityLabel(label(key))
         }
     }
@@ -190,7 +190,7 @@ struct ComponentContactsForm: View {
 
     @ViewBuilder private var creation: some View {
         if let hint = session.page.copy.message("contacts.createHint") {
-            Text(verbatim: hint).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim: hint).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         names
         columns { input("email"); input("phone") }
@@ -200,11 +200,11 @@ struct ComponentContactsForm: View {
     private func identity(_ row: ComponentJSON, position: Int?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline) {
-                if let position { Text(verbatim: "#\(position)").desktopUIFont(.callout).foregroundStyle(.secondary) }
+                if let position { Text(verbatim: "#\(position)").desktopUIFont(.callout).foregroundStyle(DesktopSecondary()) }
                 Text(verbatim: row.text("name")).desktopUIFont(.headline)
             }
             if !row.text("organization").isEmpty, row["name"] != row["organization"] {
-                Text(verbatim: row.text("organization")).foregroundStyle(.secondary)
+                Text(verbatim: row.text("organization")).foregroundStyle(DesktopSecondary())
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -284,7 +284,7 @@ struct ComponentContactsForm: View {
     }
 
     @ViewBuilder private var values: some View {
-        if session.rows.isEmpty { Text(label("noValues")).foregroundStyle(.secondary) }
+        if session.rows.isEmpty { Text(label("noValues")).foregroundStyle(DesktopSecondary()) }
         ForEach(session.rows, id: \.fieldID) { entry in
             let selected = session.selected == entry
             Button { session.choose(entry) } label: {
@@ -292,7 +292,7 @@ struct ComponentContactsForm: View {
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle").accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
                         if !entry.text("label").isEmpty {
-                            Text(verbatim: entry.text("label")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                            Text(verbatim: entry.text("label")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         }
                         Text(verbatim: entry.text("value")).fixedSize(horizontal: false, vertical: true)
                     }

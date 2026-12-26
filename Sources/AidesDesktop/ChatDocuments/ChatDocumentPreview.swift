@@ -14,6 +14,7 @@ final class DocumentBookmark {
 /// Read-only projections. No automatic links, selection menu, execution,
 /// web view or system document opener (including for linked Office objects).
 struct ChatDocumentPreview: View {
+    @Environment(\.desktopPalette) private var palette
     let document: ChatDocument
 
     let bookmark: DocumentBookmark
@@ -111,12 +112,9 @@ struct ChatDocumentPreview: View {
         case .xlsx:
             if let names = data["sheets"]?.arrayValue?.compactMap(\.stringValue),
                let selected = data["sheet"]?.stringValue, let fields = data["cells"]?.arrayValue {
-                Picker(fileLabel("Worksheet", "工作表"), selection: Binding(
+                DesktopPicker(fileLabel("Worksheet", "工作表"), selection: Binding(
                     get: { selected }, set: { sheet = $0 }
-                )) {
-                    ForEach(names, id: \.self) { Text(verbatim: $0).tag($0) }
-                }
-                .desktopSelectionControl()
+                ), options: names.map { DesktopOption($0, $0) })
                 Text(fileLabel("A1–H20 · Uncalculated formulas show …", "A1–H20 · 未计算公式显示为 …"))
                     .desktopUIFont(.caption)
                 table(Self.sheetRows(fields))
@@ -155,7 +153,7 @@ struct ChatDocumentPreview: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(width: 140, alignment: .leading)
                                 .padding(6)
-                                .background(.primary.opacity(row == 0 ? 0.09 : 0.04))
+                                .background(row == 0 ? palette.hover.background : palette.shade.color)
                         }
                     }
                 }

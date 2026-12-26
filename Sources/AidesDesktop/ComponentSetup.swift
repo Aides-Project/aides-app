@@ -17,11 +17,38 @@ struct ComponentSetupTarget: Identifiable, Equatable {
     let generation: UUID
     let device: UUID
     let reset: Int
-    let name: String
+    private let title: Title
+    private let alternatives: [Title]
     private let origin: String
-    let disambiguation: String?
     let icon: String
     let official: Bool
+
+    // Keep just the names, not a frozen translation or the whole catalog.
+    // The installation and generation above remain the authority for setup.
+    private struct Title: Equatable, Sendable {
+        let id: String
+        let fallback: String
+        let tables: [String: ComponentJSON]
+
+        init(_ item: ComponentJSON) {
+            id = item.fieldID
+            fallback = item["manifest"]?.fieldName ?? item.fieldID
+            tables = item.componentCopy.tables.compactMapValues { table -> ComponentJSON? in
+                guard let name = table["component.name"] else { return nil }
+                return .object(["component.name": name])
+            }
+        }
+        var localized: String { ComponentCopy(tables: tables).message("component.name") ?? fallback }
+    }
+
+    var name: String { title.localized }
+    var disambiguation: String? {
+        let current = name
+        let conflicts = alternatives.filter { $0.localized == current }
+        guard !conflicts.isEmpty else { return nil }
+        let short = String(title.id.prefix(8))
+        return conflicts.contains { $0.id.hasPrefix(short) } ? title.id : short
+    }
 
     var source: String {
         switch origin {
@@ -38,21 +65,16 @@ struct ComponentSetupTarget: Identifiable, Equatable {
     }
 
     init?(_ item: ComponentJSON, device: UUID?, reset: Int, alternatives: [ComponentJSON] = []) {
-        guard let device, item.canJoinArea, let manifest = item["manifest"],
+        guard let device, item.canJoinArea, item["manifest"] != nil,
               let id = UUID(uuidString: item.fieldID),
               let generation = UUID(uuidString: item.text("generation")) else { return nil }
         self.id = id
         self.generation = generation
         self.device = device
         self.reset = reset
-        name = item.componentCopy.message("component.name") ?? manifest.fieldName
+        title = Title(item)
+        self.alternatives = alternatives.filter { $0.fieldID != item.fieldID && $0.canJoinArea }.map(Title.init)
         origin = item.isOfficial ? "official" : item.text("source") == "local" ? "local" : "community"
-        let conflicts = alternatives.filter {
-            $0.fieldID != item.fieldID && $0.canJoinArea && $0.componentName == item.componentName
-        }
-        let short = String(item.fieldID.prefix(8))
-        disambiguation = conflicts.isEmpty ? nil :
-            (conflicts.contains { $0.fieldID.hasPrefix(short) } ? item.fieldID : short)
         icon = item.componentSymbol
         official = OfficialInstallRequest.installed(item) != nil
     }
@@ -176,7 +198,7 @@ struct ComponentSetupFlow: View {
                         Text(L10n.text("Choose an Area")).desktopUIFont(.title3, weight: .semibold)
                         Text(ccText("Choose where to use this component. Review actions and data before enabling it.",
                                     "选择使用此组件的领域，启用前可核对操作和数据。"))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         ForEach(workspace.state.areas.sorted { $0.sortOrder < $1.sortOrder }) { item in
                             Button { areaID = item.id } label: {
                                 HStack(spacing: 10) {

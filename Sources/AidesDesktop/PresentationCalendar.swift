@@ -102,7 +102,7 @@ struct PresentationCalendar: View {
         return HStack(alignment:.top,spacing:10) {
             let date = Text(day,format:.dateTime.weekday().month().day())
                 .fontWeight(today ? .semibold : .regular)
-                .foregroundStyle(today ? palette.link : .secondary)
+                .foregroundStyle(today ? palette.link : palette.secondary.color)
                 .frame(width:115,alignment:.leading)
             if canCreate {
                 Button { edit(day) } label: { date }.buttonStyle(.plain)
@@ -127,7 +127,7 @@ struct PresentationCalendar: View {
             Spacer(minLength:0)
             if canCreate {
                 Button { edit(day) } label: { Label(add, systemImage: "plus") }
-                    .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(.secondary)
+                    .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(DesktopSecondary())
                     .accessibilityLabel(Text(verbatim: Self.newEventLabel(add, day: day, locale: locale)))
             }
         }
@@ -193,6 +193,6 @@ struct PresentationCalendar: View {
             }
         }
         .padding(14).frame(maxWidth:.infinity,alignment:.leading)
-        .background(.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:10))
+        .background(palette.shade.color,in:RoundedRectangle(cornerRadius:10))
     }
 }

@@ -23,6 +23,38 @@ struct MemorySettingsView: View {
     }
 }
 
+struct MemorySettingsSearch: View {
+    @Binding var search: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
+            TextField(L10n.text("Search memory"), text: $search)
+                .focused($focused)
+                .accessibilityIdentifier("memory-search")
+            DesktopClearSearch(text: $search) { focused = true }
+        }
+        .desktopInput(.search)
+    }
+}
+
+extension Binding where Value == MemorySettingsEditor {
+    // A pending text edit or Escape belongs to the note version that opened
+    // the field. Do not replay it into a different note or a resolved conflict.
+    @MainActor func noteField<Field>(_ key: WritableKeyPath<ContextNote, Field>, for draft: ContextNote) -> Binding<Field> {
+        Binding<Field>(get: {
+            guard let current = wrappedValue.draft, current.id == draft.id, current.version == draft.version else {
+                return draft[keyPath: key]
+            }
+            return current[keyPath: key]
+        }, set: { value in
+            guard wrappedValue.draft?.id == draft.id, wrappedValue.draft?.version == draft.version else { return }
+            wrappedValue.draft?[keyPath: key] = value
+        })
+    }
+}
+
 private struct MemorySettingsPage: View {
     let workspace: Workspace
     let initial: ContextScope
@@ -30,6 +62,7 @@ private struct MemorySettingsPage: View {
     let session: ChatSession
     @Environment(\.dismiss) private var dismiss
     @Environment(\.desktopTypography) private var typography
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var editor: MemorySettingsEditor
     @ViewState private var search = ""
     @ViewState private var failure: String?
@@ -109,9 +142,9 @@ private struct MemorySettingsPage: View {
             if available {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
+                        DesktopSettingsGroups {
                             scopeControl.id("scope")
-                            if let draft = editor.draft { fields(draft) }
+                            if let draft = editor.draft { fields(draft).id(draft.version).id(draft.id) }
                             if let settings = editor.settings, message == nil { overview(settings) }
                             if editor.settings == nil && readFailure == nil { ProgressView().controlSize(.small) }
                         }
@@ -125,7 +158,7 @@ private struct MemorySettingsPage: View {
             } else {
                 ContentUnavailableView(L10n.text("This memory scope is no longer available."), systemImage: "exclamationmark.triangle")
             }
-            Divider()
+            Divider().overlay(palette.edge.color)
             if let problem = failure ?? readFailure {
                 ScrollView {
                     Text(verbatim: problem).foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
@@ -196,13 +229,10 @@ private struct MemorySettingsPage: View {
     @ViewBuilder
     private var scopeControl: some View {
         if scopes.count > 1 {
-            SettingsField(L10n.text("Scope")) {
-                Picker("", selection: Binding(get: { editor.scope }, set: { navigate(.scope($0)) })) {
-                    ForEach(scopes, id: \.self) { scope in
-                        Text(verbatim: scopeTitle(scope)).tag(scope)
-                    }
-                }.labelsHidden().desktopSelectionControl().accessibilityIdentifier("memory-scope")
-            }
+            DesktopPicker(L10n.text("Scope"),
+                          selection: Binding(get: { editor.scope }, set: { navigate(.scope($0)) }),
+                          options: scopes.map { DesktopOption($0, scopeTitle($0)) })
+                .accessibilityIdentifier("memory-scope")
         } else {
             SettingsDetail(L10n.text("Scope"), value: scopeTitle(editor.scope))
         }
@@ -211,46 +241,51 @@ private struct MemorySettingsPage: View {
     @ViewBuilder
     private func overview(_ settings: MemorySettings) -> some View {
         let groups = MemorySections(settings, scope: editor.scope, search: search)
-        Divider()
-        Toggle(L10n.text("Automatic chat memory"), isOn: Binding(
-            get: { !settings.disabled.contains(editor.scope) }, set: { submit(.automatic(editor.scope, $0)) }
-        )).toggleStyle(.switch).accessibilityIdentifier("memory-automatic")
-        if initial == .global && editor.scope == .global {
-            Picker(L10n.text("Local refinement"), selection: Binding(
-                get: { settings.refinementModelID }, set: { submit(.refinement($0)) }
-            )) {
-                Text(L10n.text("Off")).tag(UUID?.none)
-                ForEach(workspace.state.models.filter { $0.supportsLocalReview }) { model in
-                    Text(verbatim: model.name).tag(Optional(model.id))
+        DesktopSettingsGroup {
+            Toggle(L10n.text("Automatic chat memory"), isOn: Binding(
+                get: { !settings.disabled.contains(editor.scope) }, set: { submit(.automatic(editor.scope, $0)) }
+            )).toggleStyle(.switch).accessibilityIdentifier("memory-automatic")
+            if initial == .global && editor.scope == .global {
+                VStack(alignment: .leading, spacing: 6) {
+                    DesktopPicker(L10n.text("Local refinement"), selection: Binding(
+                        get: { settings.refinementModelID }, set: { submit(.refinement($0)) }
+                    ), options: LocalModelChoices.refinement.options(for: settings.refinementModelID, in: workspace.state.models))
+                    Text(L10n.text("When idle, use the local model to suggest quotes for review."))
+                        .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
                 }
-            }.desktopSelectionControl()
-            Text(L10n.text("When idle, use the local model to suggest quotes for review."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
-        }
-        Divider()
-        TextField(L10n.text("Search memory"), text: $search)
-            .desktopInput(.search).accessibilityIdentifier("memory-search")
-        if !groups.candidates.isEmpty {
-            DesktopSectionHeader(L10n.text("Suggested memories"))
-            ForEach(groups.candidates) { note in row(note) }
-        }
-        SettingsActions {
-            DesktopSectionHeader(L10n.text("Saved memory"))
-            Button(L10n.text("Add memory")) { navigate(.add(.fact)) }.accessibilityIdentifier("memory-add")
-        }
-        if groups.saved.isEmpty {
-            Text(search.isEmpty ? L10n.text("No saved memory.") : L10n.text("No matching memories."))
-                .foregroundStyle(.secondary)
-        }
-        ForEach(groups.saved) { note in row(note) }
-        Text(L10n.text("Forgetting a memory keeps the original chat.")).desktopUIFont(.caption).foregroundStyle(.secondary)
-        if editor.supportsInstructions {
-            Divider()
-            DesktopSectionHeader(L10n.text("Standing instructions"))
-            if groups.instructions.isEmpty {
-                Button(L10n.text("Add instructions")) { navigate(.add(.instruction)) }
             }
-            ForEach(groups.instructions) { note in row(note) }
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            MemorySettingsSearch(search: $search)
+            if !groups.candidates.isEmpty {
+                DesktopSettingsGroup(L10n.text("Suggested memories")) {
+                    ForEach(groups.candidates) { note in row(note) }
+                }
+            }
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            SettingsActions {
+                DesktopSectionHeader(L10n.text("Saved memory"))
+                Button(L10n.text("Add memory")) { navigate(.add(.fact)) }.accessibilityIdentifier("memory-add")
+            }
+            if groups.saved.isEmpty {
+                Text(search.isEmpty ? L10n.text("No saved memory.") : L10n.text("No matching memories."))
+                    .foregroundStyle(palette.secondary.color)
+            } else {
+                DesktopSettingsGroup {
+                    ForEach(groups.saved) { note in row(note) }
+                }
+            }
+            Text(L10n.text("Forgetting a memory keeps the original chat."))
+                .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
+        }
+        if editor.supportsInstructions {
+            DesktopSettingsGroup(L10n.text("Standing instructions")) {
+                if groups.instructions.isEmpty {
+                    Button(L10n.text("Add instructions")) { navigate(.add(.instruction)) }
+                }
+                ForEach(groups.instructions) { note in row(note) }
+            }
         }
     }
 
@@ -258,7 +293,7 @@ private struct MemorySettingsPage: View {
         VStack(alignment: .leading, spacing: 6) {
             if note.type != .instruction && !note.topic.isEmpty {
                 Text(verbatim: note.automatic && note.topic == "latest" ? L10n.text("Latest chat goal") : note.topic)
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
             }
             Text(verbatim: note.value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             SettingsActions {
@@ -273,37 +308,38 @@ private struct MemorySettingsPage: View {
         }.accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder
     private func fields(_ draft: ContextNote) -> some View {
-        DesktopSectionHeader(draft.type == .instruction ? L10n.text("Standing instructions") : L10n.text("Review before saving"))
-        if draft.type != .instruction {
-            TextField("", text: Binding(get: { editor.draft?.topic ?? "" }, set: { editor.draft?.topic = $0 }))
-                .desktopInput(label: L10n.text("Topic")).accessibilityIdentifier("memory-topic")
-        }
-        TextField("", text: Binding(get: { editor.draft?.value ?? "" }, set: { editor.draft?.value = $0 }), axis: .vertical)
-            .lineLimit(3...10).desktopInput(.multiline, label: L10n.text("Content"))
-            .accessibilityIdentifier("memory-content")
-        if !editor.valid && !editor.conflict && !draft.value.isEmpty {
-            Text(L10n.text("Enter up to 2,000 characters for the memory and 100 for its topic."))
-                .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
-        }
-        if draft.source == nil {
-            Toggle(L10n.text("Eligible for cloud approval"), isOn: Binding(
-                get: { editor.draft?.eligible == true }, set: { editor.draft?.eligible = $0 }
-            )).toggleStyle(.switch)
-        }
-        if editor.conflict {
-            Text(L10n.text("This memory changed or was removed. Review your draft before saving."))
-                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-            if let current = editor.current {
-                if !current.topic.isEmpty && current.type != .instruction {
-                    SettingsDetail(L10n.text("Topic"), value: current.topic)
+        DesktopSettingsGroup(draft.type == .instruction ? L10n.text("Standing instructions") : L10n.text("Review before saving")) {
+            if draft.type != .instruction {
+                DesktopEditableField(L10n.text("Topic"), text: $editor.noteField(\.topic, for: draft))
+                    .accessibilityIdentifier("memory-topic")
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                DesktopEditableField(L10n.text("Content"), text: $editor.noteField(\.value, for: draft),
+                                     kind: .multiline, lines: 3...10)
+                    .accessibilityIdentifier("memory-content")
+                if !editor.valid && !editor.conflict && !draft.value.isEmpty {
+                    Text(L10n.text("Enter up to 2,000 characters for the memory and 100 for its topic."))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 }
-                SettingsDetail(L10n.text("Content"), value: current.value)
-                SettingsActions {
-                    Button(L10n.text("Keep my draft")) { editor.resolveConflict(keepDraft: true) }
-                    Button(L10n.text("Use synced value")) { editor.resolveConflict(keepDraft: false) }
+                if editor.conflict {
+                    Text(L10n.text("This memory changed or was removed. Review your draft before saving."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    if let current = editor.current {
+                        if !current.topic.isEmpty && current.type != .instruction {
+                            SettingsDetail(L10n.text("Topic"), value: current.topic)
+                        }
+                        SettingsDetail(L10n.text("Content"), value: current.value)
+                        SettingsActions {
+                            Button(L10n.text("Keep my draft")) { editor.resolveConflict(keepDraft: true) }
+                            Button(L10n.text("Use synced value")) { editor.resolveConflict(keepDraft: false) }
+                        }
+                    }
                 }
+            }
+            if draft.source == nil {
+                Toggle(L10n.text("Eligible for cloud approval"), isOn: $editor.noteField(\.eligible, for: draft))
+                    .toggleStyle(.switch)
             }
         }
     }

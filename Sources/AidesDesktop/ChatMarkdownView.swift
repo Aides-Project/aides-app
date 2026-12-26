@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 
 struct ChatMarkdownView: View {
+    @Environment(\.desktopPalette) private var palette
     let source: String
     var streaming = false
 
@@ -82,14 +83,14 @@ struct ChatMarkdownView: View {
                                                alignment: columnAlignment(table.columns[column]))
                                 }
                             }
-                            .background(index.isMultiple(of: 2) ? Color.primary.opacity(0.045) : Color.clear)
+                            .background(index.isMultiple(of: 2) ? palette.shade.color : Color.clear)
                         }
                     }
                 }
                 // Keep the outer edge stationary while the columns scroll beneath it.
                 .frame(maxWidth: widths.reduce(0, +), alignment: .leading)
                 .clipShape(.rect(cornerRadius: 9))
-                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.quaternary).allowsHitTesting(false) }
+                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(palette.edge.color).allowsHitTesting(false) }
             }
         }
     }
@@ -105,7 +106,7 @@ struct ChatMarkdownView: View {
         case .codeBlock(let language):
             ChatCodeView(source: String(block.text.characters), syntax: ChatCodeSyntax(language), streaming: streaming)
         case .thematicBreak:
-            Rectangle().fill(.quaternary).frame(height: 1).accessibilityHidden(true)
+            Rectangle().fill(palette.edge.color).frame(height: 1).accessibilityHidden(true)
         default:
             inlineText(block.text)
         }
@@ -130,9 +131,10 @@ struct ChatMarkdownView: View {
                 Text(source)
             } else {
                 textWithMarkedCode(source, codeRuns: codeRuns)
-                    .textRenderer(InlineCodeBackground(horizontalInset: inlineCodeInset))
+                    .textRenderer(InlineCodeBackground(horizontalInset: inlineCodeInset, fill: palette.shade.color))
             }
         }
+        .tint(palette.link)
         .lineSpacing(bodySize * 0.30)
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -303,6 +305,7 @@ private struct InlineCode: TextAttribute {}
 
 private struct InlineCodeBackground: TextRenderer {
     let horizontalInset: CGFloat
+    let fill: Color
     private let verticalInset: CGFloat = 2
 
     var displayPadding: EdgeInsets {
@@ -314,7 +317,7 @@ private struct InlineCodeBackground: TextRenderer {
             for run in line where run[InlineCode.self] != nil {
                 let bounds = run.typographicBounds.rect.insetBy(dx: -horizontalInset, dy: -verticalInset)
                 let pill = Path(roundedRect: bounds, cornerRadius: 5)
-                context.fill(pill, with: .color(.primary.opacity(0.1)))
+                context.fill(pill, with: .color(fill))
             }
             context.draw(line)
         }
@@ -351,6 +354,7 @@ private struct MarkdownIndent: Layout {
 }
 
 private struct QuoteStyle: ViewModifier {
+    @Environment(\.desktopPalette) private var palette
     let depth: Int
 
     @ViewBuilder
@@ -358,7 +362,7 @@ private struct QuoteStyle: ViewModifier {
         if depth > 0 {
             content
                 .overlay(alignment: .leading) {
-                    Rectangle().fill(.quaternary).frame(width: 3)
+                    Rectangle().fill(palette.edge.color).frame(width: 3)
                 }
         } else {
             content

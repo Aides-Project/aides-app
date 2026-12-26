@@ -52,7 +52,7 @@ struct SelectionText: View {
             .systemFont(ofSize:headingSize ?? size,weight:bold ? .semibold : .regular)
         let baseline = ceil(font.ascender)
         SelectionTextField(text:text,rich:rich,codeSize:typography.codeSize,font:font,spacing:style == .message ? size * 0.30 : 0,
-            color:foreground.map { NSColor($0) } ?? .labelColor, emphasis:emphasis, codeColors:style == .code,
+            color:NSColor(foreground ?? palette.text.color), emphasis:emphasis, codeColors:style == .code,
             highlight:NSColor(palette.selection.background), formulas:formulas,
             actions:SelectionMenu(context:context,source:source,present:{ request = $0 }))
             .alignmentGuide(.firstTextBaseline) { _ in baseline }
@@ -118,6 +118,9 @@ private struct SelectionTextField: NSViewRepresentable {
 
     func updateNSView(_ view: SelectionTextView, context: Context) {
         view.actions = actions
+        let palette = context.environment.desktopPalette
+        view.linkTextAttributes = [.foregroundColor: NSColor(palette.link),
+                                   .underlineStyle: NSUnderlineStyle.single.rawValue]
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = spacing
         let value = NSMutableAttributedString(string:text,attributes:[
@@ -145,7 +148,7 @@ private struct SelectionTextField: NSViewRepresentable {
                 var face = font
                 if inline.contains(.code) {
                     face = .monospacedSystemFont(ofSize:codeSize,weight:.regular)
-                    value.addAttribute(.backgroundColor,value:NSColor.quaternaryLabelColor,range:range)
+                    value.addAttribute(.backgroundColor,value:NSColor(palette.shade.color),range:range)
                 }
                 if inline.contains(.stronglyEmphasized) { face = NSFontManager.shared.convert(face,toHaveTrait:.boldFontMask) }
                 if inline.contains(.emphasized) { face = NSFontManager.shared.convert(face,toHaveTrait:.italicFontMask) }

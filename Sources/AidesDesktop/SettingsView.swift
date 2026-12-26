@@ -124,7 +124,7 @@ struct SettingsOverlay: View {
                                       canBack: target(.back) != nil || (inVariantDetail && !history.blocked),
                                       canForward: target(.forward) != nil,
                                       identifier: "settings")
-                    Divider()
+                    Divider().overlay(palette.edge.color)
                 } content: { layout in
                     content
                         .id(pane)
@@ -166,46 +166,31 @@ struct SettingsOverlay: View {
 
     private var navigation: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Button { leave(.close) } label: {
-                    Image(systemName: "chevron.left").desktopUIFont(.title3, weight: .medium)
+            ManagementSidebarHeader(title: L10n.text("Settings"), identifier: "settings", back: { leave(.close) }) {
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(palette.secondary.color).accessibilityHidden(true)
+                    TextField(L10n.text("Find settings"), text: $query)
+                        .focused($searching)
+                        .accessibilityIdentifier("settings-search")
+                        .onSubmit {
+                            guard !query.trimmed.isEmpty,
+                                  let page = SettingsPane.allCases.first(where: { $0.matches(query) && isAvailable($0) })
+                            else { return }
+                            select(page)
+                        }
+                    DesktopClearSearch(text: $query) { searching = true }
                 }
-                .buttonStyle(DesktopIconButtonStyle())
-                .focusable(true, interactions: .activate)
-                .help(L10n.text("Back to app"))
-                .accessibilityLabel(L10n.text("Back to app"))
-                .accessibilityIdentifier("settings-back-to-app")
-                Text(L10n.text("Settings"))
-                    .desktopUIFont(.body, weight: .semibold)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            .padding(.leading, 9)
-            .frame(minHeight: 58)
-            HStack(spacing: 5) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                TextField(L10n.text("Find settings"), text: $query)
-                    .focused($searching)
-                    .accessibilityIdentifier("settings-search")
-                    .onSubmit {
-                        guard !query.trimmed.isEmpty,
-                              let page = SettingsPane.allCases.first(where: { $0.matches(query) && isAvailable($0) })
-                        else { return }
-                        select(page)
-                    }
-                DesktopClearSearch(text: $query) { searching = true }
-            }
-            .desktopUIFont(.sidebar)
-            .desktopInput(.search)
-            .padding(.horizontal, 9)
-            .padding(.bottom, 5)
-            .onChange(of: focusSearch, initial: true) {
-                if focusSearch { searching = true; focusSearch = false }
+                .desktopUIFont(.sidebar)
+                .desktopInput(.search)
+                .onChange(of: focusSearch, initial: true) {
+                    if focusSearch { searching = true; focusSearch = false }
+                }
             }
             ScrollViewReader { reader in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if !SettingsPane.allCases.contains(where: { $0.matches(query) }) {
-                            Text(L10n.text("No results")).desktopUIFont(.sidebar).foregroundStyle(.secondary)
+                            Text(L10n.text("No results")).desktopUIFont(.sidebar).foregroundStyle(palette.secondary.color)
                                 .padding(.horizontal, 10)
                         }
                         ForEach(SettingsGroup.allCases, id: \.self) { group in
@@ -215,12 +200,12 @@ struct SettingsOverlay: View {
                                     if let title = group.title {
                                         Text(title)
                                             .desktopUIFont(.sidebarGroup, weight: .semibold)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(palette.secondary.color)
                                             .accessibilityAddTraits(.isHeader)
                                             .padding(.horizontal, 10)
                                             .padding(.bottom, 2)
                                     } else if query.trimmed.isEmpty {
-                                        Divider().padding(.horizontal, 10).padding(.bottom, 6)
+                                        Divider().overlay(palette.edge.color).padding(.horizontal, 10).padding(.bottom, 6)
                                     }
                                     ForEach(matches, id: \.self) { category in
                                         sidebarButton(category)
@@ -262,7 +247,7 @@ struct SettingsOverlay: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, minHeight: 31, alignment: .leading)
-            .foregroundStyle(selected ? palette.selection.foreground : Color.primary)
+            .foregroundStyle(selected ? palette.selection.foreground : palette.text.color)
             .background(selected ? palette.selection.background : .clear, in: .rect(cornerRadius: DesktopSurface.rowRadius))
             .contentShape(.rect)
         }
@@ -308,7 +293,7 @@ struct SettingsOverlay: View {
     @ViewBuilder
     private var selectedContent: some View {
         switch pane {
-        case .general: GeneralSettingsView(workspace: workspace)
+        case .general: GeneralSettingsView()
         case .usage:
             UsageSettingsView(workspace: workspace, canManageModels: isAvailable(.models)) {
                 leave(.pane(.models))
@@ -400,8 +385,24 @@ enum SettingsPane: String, CaseIterable {
 
     func matches(_ search: String) -> Bool {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty || titleKey.localizedCaseInsensitiveContains(query) ||
-            L10n.lookup(titleKey, language: .simplifiedChinese).localizedCaseInsensitiveContains(query)
+        func matchesKey(_ key: String) -> Bool {
+            key.localizedCaseInsensitiveContains(query) ||
+                L10n.lookup(key, language: .simplifiedChinese).localizedCaseInsensitiveContains(query)
+        }
+        if query.isEmpty || matchesKey(titleKey) { return true }
+        switch self {
+        case .general:
+            return matchesKey("Language") || AppLanguage.allCases.contains { matchesKey($0.label(in: .english)) }
+        case .appearance:
+            return ["Color mode", "Theme", "Font sizes", "Interface", "Code", "Content", "Reset font sizes"]
+                .contains(where: matchesKey) ||
+                DesktopAppearance.allCases.contains { matchesKey($0.label(in: .english)) } ||
+                DesktopTheme.allCases.contains {
+                    $0.title(in: .english).localizedCaseInsensitiveContains(query) ||
+                        $0.title(in: .simplifiedChinese).localizedCaseInsensitiveContains(query)
+                }
+        default: return false
+        }
     }
 
     func entry(connected: Bool, preview: Bool, previewHost: Bool) -> SettingsPane {
@@ -460,6 +461,7 @@ enum SettingsPane: String, CaseIterable {
 }
 
 private struct ArchivedChatSettings: View {
+    @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
 
     let selectedID: UUID?
@@ -481,7 +483,7 @@ private struct ArchivedChatSettings: View {
                 .accessibilityIdentifier("archived-chats-back")
                 .padding(.horizontal, DesktopSurface.pageInset)
                 .padding(.vertical, 12)
-                Divider()
+                Divider().overlay(palette.edge.color)
                 ChatView(workspace: workspace, chat: record.chat, draft: .constant(""),
                          draftAttachments: .constant([]), composition: nil)
                     .id(record.chat.id)
@@ -501,10 +503,10 @@ private struct ArchivedChatSettings: View {
                                 Text(record.date.formatted(.dateTime.year().month(.abbreviated).day().locale(L10n.locale))
                                      + " · " + L10n.text("Read only"))
                                     .desktopUIFont(.callout)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(palette.secondary.color)
                             }.fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 6)
-                            Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                            Image(systemName: "chevron.right").foregroundStyle(palette.secondary.color).accessibilityHidden(true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 5)
@@ -523,48 +525,39 @@ private struct ArchivedChatSettings: View {
     }
 }
 
-private struct GeneralSettingsView: View {
-    let workspace: Workspace
+struct GeneralSettingsView: View {
     var body: some View {
         Form {
             Section {
-                LanguagePicker().accessibilityIdentifier("settings-language")
+                LanguagePicker()
             } footer: {
-                hint(L10n.text("Changes the Aides interface on this Mac."))
-            }
-            Section {
-                ComponentLanguagePicker(workspace: workspace)
-                    .accessibilityIdentifier("settings-component-language")
-            } footer: {
-                hint(L10n.text("Choose a separate language for components on this Mac or follow Aides. Missing translations use English."))
+                Text(L10n.text("Applies to Aides and its components on this Mac."))
+                    .desktopUIFont(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .formStyle(.grouped)
-    }
-
-    private func hint(_ text: String) -> some View {
-        Text(text)
-            .desktopUIFont(.callout)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        .formStyle(.desktopSettings)
     }
 }
 
-private struct AppearanceSettingsView: View {
+struct AppearanceSettingsView: View {
+    @Environment(\.desktopPalette) private var palette
     @AppStorage("aides.appearance") private var appearance = DesktopAppearance.system
+    @AppStorage(DesktopTheme.preferenceKey) private var theme = DesktopTheme.sunlitIsle
     @AppStorage(DesktopTypography.uiKey) private var uiSize = DesktopTypography.defaultUISize
     @AppStorage(DesktopTypography.codeKey) private var codeSize = DesktopTypography.defaultCodeSize
     @AppStorage(DesktopTypography.contentKey) private var contentSize = DesktopTypography.defaultContentSize
 
     var body: some View {
         Form {
-            Picker(L10n.text("Theme"), selection: $appearance) {
-                ForEach(DesktopAppearance.allCases) { appearance in
-                    Text(appearance.label).tag(appearance)
-                }
-            }.desktopSelectionControl()
-            .accessibilityValue(appearance.label)
-            .accessibilityIdentifier("settings-theme")
+            Section {
+                DesktopColorMode(selection: $appearance)
+                DesktopPicker(L10n.text("Theme"), selection: $theme, options: DesktopTheme.allCases.map {
+                    DesktopOption($0, $0.title, swatch: $0.palette(dark: palette.dark).accent.color)
+                })
+                .accessibilityIdentifier("settings-theme")
+            }
 
             Section {
                 fontSize(L10n.text("Interface"), value: $uiSize, in: DesktopTypography.uiRange)
@@ -586,6 +579,7 @@ private struct AppearanceSettingsView: View {
                     codeSize = DesktopTypography.defaultCodeSize
                     contentSize = DesktopTypography.defaultContentSize
                 }
+                .buttonStyle(.desktopFlat)
                 .accessibilityIdentifier("settings-font-reset")
                 .disabled(
                     uiSize == DesktopTypography.defaultUISize &&
@@ -596,7 +590,7 @@ private struct AppearanceSettingsView: View {
                 DesktopSectionHeader(L10n.text("Font sizes"))
             }
         }
-        .formStyle(.grouped)
+        .formStyle(.desktopSettings)
     }
 
     private func fontSize(_ title: String, value: Binding<Int>, in range: ClosedRange<Int>) -> some View {
@@ -642,7 +636,7 @@ private struct ApplicationSettingsView: View {
                 DesktopSectionHeader(L10n.text("Links"))
             }
         }
-        .formStyle(.grouped)
+        .formStyle(.desktopSettings)
     }
 }
 

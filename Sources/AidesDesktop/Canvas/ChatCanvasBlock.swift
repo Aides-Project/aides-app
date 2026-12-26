@@ -5,6 +5,7 @@ import SwiftUI
 /// A display read creates an inert preview only. Execution, versions and
 /// exports each have their own host authorization path.
 struct ChatCanvasBlock: View {
+    @Environment(\.desktopPalette) private var palette
     let context: ChatBlockContext
     @ViewState private var content: CanvasContent?
     @ViewState private var failed = false
@@ -22,9 +23,9 @@ struct ChatCanvasBlock: View {
                 } else {
                     ChatCanvasSurface(context: context, content: content, expanded: $expanded)
                         .padding(12)
-                        .background(.primary.opacity(0.035), in: .rect(cornerRadius: 14))
+                        .background(palette.shade.color, in: .rect(cornerRadius: 14))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 14).strokeBorder(.separator).allowsHitTesting(false)
+                            RoundedRectangle(cornerRadius: 14).strokeBorder(palette.edge.color).allowsHitTesting(false)
                         }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                             if height.isFinite, height > 0 { inlineHeight = height }
@@ -122,11 +123,13 @@ private struct CanvasFailureNotice: View {
 }
 
 private struct ChatCanvasSurface: View {
+    @Environment(\.desktopPalette) private var palette
     let context: ChatBlockContext
     let content: CanvasContent
     @Binding var expanded: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.desktopAccent) private var accent
     @Environment(\.desktopTypography) private var typography
     @ViewState private var drawingVisible = false
     @ViewState private var sceneVisible = false
@@ -331,7 +334,9 @@ private struct ChatCanvasSurface: View {
                 CanvasLayoutView(work: work, state: player.frame.state, send: { _, _ in })
             }
             .padding(24).frame(width: 960, alignment: .leading)
-            .background(.background)
+            .foregroundStyle(palette.text.color)
+            .background(palette.surface.color)
+            .environment(\.desktopAccent, accent)
             .environment(\.locale, L10n.locale)
             .environment(\.canvasLayoutSnapshot, true)
             .environment(\.desktopTypography, typography)
