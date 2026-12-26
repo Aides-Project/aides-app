@@ -62,6 +62,7 @@ import Testing
         guard case .thumbnail(let bitmap,1,1) = item.content else { Issue.record(); return }
         #expect(bitmap.width == 1 && bitmap.height == 1)
         #expect(output == .null)
+        #expect(client.permitsOpenBitmap(item,page:page))
         for bad in [image.updating("mediaType",.string("image/jpeg")), image.updating("name",.string("other.png")),
                     image.updating("handle",.string("hidden")), image.updating("contentUrl",.string("hidden")),
                     image.updating("preview",image["preview"]?.updating("text",.string("private")))] {
@@ -71,6 +72,7 @@ import Testing
             }
         }
         client.invalidate()
+        #expect(!client.permitsOpenBitmap(item,page:page))
         var late = image
         #expect(throws:CancellationError.self) {
             try client.consumeFilePreview(&late,action:action,page:page,submittedEpoch:epoch)

@@ -667,6 +667,7 @@ struct ComponentPanel: View {
             ComponentFilePreviewSheet(item:item, host:workspace.deviceLabel(workspace.files.board.host),
                 active:item.epoch == client.epoch && filePreview?.id == item.id &&
                     client.bindings.contains(binding) && !client.pagePresentation(binding).needsReview && online &&
+                    client.permitsOpenBitmap(item,page:binding) &&
                     client.serviceDocuments(binding)?.allowed.contains("preview") != false,
                 server:try? workspace.authenticated())
                 .managementSheetSize()

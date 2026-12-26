@@ -71,6 +71,15 @@ extension ComponentClient {
         nativeHostOperation(action,page:page).flatMap { ServiceBitmapPreview($0) }
     }
 
+    /// The sheet may still be open when a catalog update removes a
+    /// resource purpose. Do not retain the action payload or account.
+    func permitsOpenBitmap(_ item: ComponentFilePreview, page: ComponentJSON) -> Bool {
+        guard let route = item.serviceBitmap else { return true }
+        let name = ComponentJSON.string(route.operation)
+        let action = ComponentJSON.object(["id":name,"operation":name])
+        return item.epoch == epoch && privateBitmap(action,page:page) == route && storageRead(action,page:page)
+    }
+
     func storageRead(_ action: ComponentJSON, page: ComponentJSON) -> Bool {
         guard let op = nativeHostOperation(action,page:page), op["execution"]?.text("capability") == "service",
               op["execution"]?.text("action") == "read" else { return false }
@@ -108,7 +117,7 @@ extension ComponentClient {
             else { throw ServerError.invalidResponse }
             if let route = ServiceBitmapPreview(op) {
                 guard route.accepts(output) else { throw ServerError.invalidResponse }
-                let preview = try ComponentFilePreview(output,action:"preview",epoch:epoch)
+                let preview = try ComponentFilePreview(output,action:"preview",epoch:epoch,serviceBitmap:route)
                 output = .null
                 return preview
             }
