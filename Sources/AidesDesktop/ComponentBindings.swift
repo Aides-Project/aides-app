@@ -320,6 +320,9 @@ struct ComponentBindingEditor: View {
             return draft.ecosystemFile?.operations.contains("export") == true ? ["output"] : []
         }
         if let serviceResources, serviceResources.uploadSource {
+            if serviceResources.profile == "immich" {
+                return ImmichSelection.fileRoles(draft.value,allowed:serviceResources.permitted(selectedAccount))
+            }
             return ServiceUploadSelection.resource(draft.value) != nil &&
                 ServiceUploadSelection.transfer.isSubset(of:serviceResources.permitted(selectedAccount)) ? ["source"] : []
         }
@@ -450,6 +453,9 @@ struct ComponentBindingEditor: View {
         if let standard { return selectedAccount == nil ? [] : [standard.operation] }
         if let serviceResources {
             let all = serviceResources.permitted(selectedAccount)
+            if serviceResources.profile == "immich" {
+                return ImmichSelection.available(draft.value,allowed:all,files:fileChoices)
+            }
             if serviceResources.uploadSource {
                 return ServiceUploadSelection.chosen(draft.value,files:fileChoices) ? all : all.subtracting(ServiceUploadSelection.transfer)
             }
@@ -667,11 +673,11 @@ struct ComponentBindingEditor: View {
                 let retained = current.filter { !["list","export"].contains($0.stringValue ?? "") }
                 if current != retained { put("operations",.array(retained)) }
             }
-            if serviceResources?.uploadSource == true, let allowed, activation == nil {
+            if let serviceResources, serviceResources.uploadSource, let allowed, activation == nil {
                 let selected = draft.value.items("operations")
                 let retained = selected.filter {
                     let id = $0.stringValue ?? ""
-                    return !ServiceUploadSelection.transfer.contains(id) || allowed.contains(id)
+                    return !(serviceResources.fileOperations.contains(id) || (serviceResources.profile == "immich" && id == "add")) || allowed.contains(id)
                 }
                 if selected != retained { put("operations",.array(retained)) }
             }
@@ -869,7 +875,10 @@ struct ComponentBindingEditor: View {
                                 "如需导出副本，请选择输出文件夹并启用导出。设置完成后，在来源数据用途里允许保存副本。"))
                         .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
-                if storageRoles == ["source"], serviceResources?.uploadSource == true {
+                if serviceResources?.profile == "immich", storageRoles?.isEmpty == false {
+                    Text(L10n.text("For uploads, allow reading the source and listing its folder. For downloads, choose an output folder and allow listing. Each download creates a new JPEG."))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                } else if storageRoles == ["source"], serviceResources?.uploadSource == true {
                     Text(L10n.text("Allow reading for a selected file. For a folder, also allow listing. Review each upload separately."))
                         .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
@@ -907,7 +916,7 @@ struct ComponentBindingEditor: View {
                             if serviceResources.uploadSource, next["resources"] != draft.value["resources"] {
                                 ServiceUploadSelection.clearFiles(draft.value,files:&fileChoices)
                                 draft.value = next.updating("operations",.array(draft.value.items("operations").filter {
-                                    !ServiceUploadSelection.transfer.contains($0.stringValue ?? "")
+                                    !serviceResources.fileOperations.contains($0.stringValue ?? "")
                                 }))
                             } else { draft.value = next }
                         }))
