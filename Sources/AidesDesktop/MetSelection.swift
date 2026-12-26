@@ -135,12 +135,13 @@ final class MetSelection {
     }
 
     func active(binding: ComponentJSON?, page: ComponentJSON) -> Bool {
-        !ended && self.binding == binding && self.page == page && valid
+        self.binding == binding && self.page == page && valid
     }
 
     private var valid: Bool { !ended && .now < deadline && current() }
 
     func end() {
+        guard !ended else { return }
         ended = true
         choices = MetChoices()
     }
@@ -219,12 +220,14 @@ final class MetSelection {
         } else {
             previous?.end()
             let epoch = client.epoch, chat = client.chatProject, revision = workspace.connectionRevision
+            let purposeUses = package["connectors"]?["met"]?["purposeUses"]
+            let wallDeadline = expires
             selection = MetSelection(binding: binding, page: page.content, deadline: deadline) {
-                session == ChatSession(workspace) && workspace.currentWorkspaceID == workspaceID &&
+                wallDeadline > .now && session == ChatSession(workspace) && workspace.currentWorkspaceID == workspaceID &&
                 workspace.connectionRevision == revision && client.epoch == epoch && client.chatProject == chat &&
                 client.areaEnabled && client.bindings.contains(source) && client.bindings.contains(binding) &&
                 client.installations.contains { $0["id"] == binding["installation"] && $0.text("generation") == generation &&
-                    $0.canJoinArea && client.isMember($0) }
+                    $0["connectors"]?["met"]?["purposeUses"] == purposeUses && $0.canJoinArea && client.isMember($0) }
             }
         }
         guard selection.choices.receive(action: name, result: result, fields: form.fields) else {

@@ -441,6 +441,7 @@ struct ComponentPanel: View {
     }
 
     @ViewState private var serviceLinks: ComponentServiceLinks?
+    @ViewState private var metSelection: MetSelection?
     @ViewState private var drivePaging = ComponentDrivePaging()
     @ViewState private var data = [String: ComponentJSON]()
     @ViewState private var offers = [String: [ComponentJSON]]()
@@ -658,7 +659,7 @@ struct ComponentPanel: View {
                                   vercelOperations:client.vercelOperations(binding),
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
                                     ? form.stagedMailRow(page) : nil, locationContext:locationContext, openMeteo:credit,
-                                  comparison: comparison, serviceLinks: serviceLinks,
+                                  comparison: comparison, serviceLinks: serviceLinks, metSelection: metSelection,
                                   userEdited: serviceDraft == nil ? nil : { form.userEdited($0) })
                     .disabled(busy || waiting != nil || uncertain)
                 if let credit { credit }
@@ -1157,6 +1158,7 @@ struct ComponentPanel: View {
                 fields = folders.resetSelection(in:fields)
             }
         }
+        metSelection?.edited(from: previous, to: fields)
         if fields != previous, appleWrite?.blockedAction != nil { appleWrite = nil }
         form.fields = fields
         guard mailSources == nil, let page, let fileSources else { return }
@@ -1761,6 +1763,12 @@ struct ComponentPanel: View {
                         form.fields = git.clearSelections(after:action,output:output,page:page,fields:form.fields)
                     }
                     form.result = visible
+                    if binding.text("entry") == "met", let page, let action,
+                       ["departments", "search", "next", "object"].contains(action.fieldID) {
+                        metSelection = MetSelection.approved(previous: metSelection, workspace: workspace, client: client,
+                            binding: binding, page: page, form: form, approval: approval)
+                        if metSelection != nil { return }
+                    }
                     comparisonApproval = form.actionID == "compare" ? approval : nil
                     // A new list request can replace the selected row and its
                     // one-shot button. Keep it after a read, refresh after a write.

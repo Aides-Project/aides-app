@@ -66,6 +66,7 @@ struct ComponentRenderer: View {
     var openMeteo: OpenMeteoAttribution?
     var comparison: ComponentComparison?
     var serviceLinks: ComponentServiceLinks?
+    var metSelection: MetSelection?
     var userEdited: ((ComponentJSON) -> Void)?
     struct Replacement {
         let action: String?
@@ -133,6 +134,19 @@ struct ComponentRenderer: View {
             Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: { _ in
             Text(verbatim: page.title + "\n" + L10n.text("Only the unsaved changes in this form will be discarded."))
+        }
+        .background {
+            if let metSelection, !metSelection.ended {
+                Color.clear
+                    .onDisappear { metSelection.end() }
+                    .onChange(of: metSelection.active(binding: binding, page: page.content), initial: true) {
+                        if !metSelection.active(binding: binding, page: page.content) { metSelection.end() }
+                    }
+                    .task(id: metSelection.deadline) {
+                        do { try await Task.sleep(until: metSelection.deadline, clock: .continuous) } catch { return }
+                        if !Task.isCancelled { metSelection.end() }
+                    }
+            }
         }
         .onChange(of: binding) { replacement = nil }
         .onChange(of: page.content) { replacement = nil }
@@ -497,6 +511,33 @@ struct ComponentRenderer: View {
         case "chart":
             return AnyView(PresentationBars(title:title,rows:rows,columns:columns))
         case "result":
+            if !preview, row == .null, node.text("itemsKey") == "items", let metSelection,
+               metSelection.active(binding: binding, page: page.content) {
+                let choices = metSelection.choices
+                let chinese = page.copy.languages.first == "zh-Hans"
+                let department = action == "departments" && fields == ["displayName", "departmentId"]
+                if department && !choices.departments.isEmpty ||
+                    action == choices.searchAction && fields == ["objectID"] && !choices.hits.isEmpty {
+                    return AnyView(MetOptions(selection: metSelection, title: title, department: department,
+                                              chinese: chinese, state: $state))
+                }
+                if action == "object", fields.contains("objectID"), fields.contains("citation") {
+                    let detail = resultAction == action ? result : nil
+                    let candidate = choices.candidate.flatMap { work in
+                        work.id == state.text("objectID") && detail?.text("fetched") == work.fetched &&
+                        detail?.items("items").first?.text("objectID") == work.id ? work : nil
+                    }
+                    if candidate != nil || !choices.works.isEmpty {
+                        return AnyView(VStack(alignment: .leading, spacing: 12) {
+                            MetComparisonPanel(selection: metSelection, candidate: candidate, chinese: chinese)
+                            if let detail {
+                                PresentationResult(node: node, title: title, result: detail, columns: columns,
+                                    query: "", reference: nil, serviceLinks: serviceLinks)
+                            }
+                        })
+                    }
+                }
+            }
             guard let result, resultAction == action, row == .null || row == submittedRow else { return AnyView(EmptyView()) }
             if let comparison, action == "compare" {
                 let source = comparison.report.source
