@@ -229,7 +229,7 @@ extension ServerState {
         let scopedAccounts = Set(rows.compactMap { $0["connection"]?.uuid })
         let connections = components.connections.compactMap { id,row -> CJ? in
             guard project == nil || scopedAccounts.contains(id) else { return nil }
-            if row["generation"] != nil { return try? HostAccount.decode(row).projection }
+            if row["generation"] != nil { return try? HostAccount.decode(row).catalogProjection(in:self) }
             return .object((row.objectValue ?? [:]).filter { ["id","name","entry","origin","installation"].contains($0.key) })
         }
         var catalog: [String:CJ] = ["hostCapabilities":HostCapability.advertisement, "activationVersion":.int(1),

@@ -98,9 +98,17 @@ extension ServerState {
             grouped[link.account,default:[]].append(summary)
         }
         let summaries = accounts.identities.values.sorted { $0.id.uuidString < $1.id.uuidString }.map { identity in
-            WorkspaceAccountSummary(id:identity.id,provider:identity.provider,name:identity.name,paused:identity.paused,
+            let connections = (grouped[identity.id] ?? []).sorted { $0.id.uuidString < $1.id.uuidString }
+            // A .invalid placeholder is a routing marker. Do not expose the
+            // actual tenant host or path in the directory to replace it.
+            var provider = identity.provider
+            if let first = connections.first, let source = ComponentServiceSource.source(first.entry),
+               source.bound, source.origin == "https://" + provider {
+                provider = first.component
+            }
+            return WorkspaceAccountSummary(id:identity.id,provider:provider,name:identity.name,paused:identity.paused,
                 category:identity.category,expectedExpiry:identity.expectedExpiry,reminderEnabled:identity.reminderEnabled,
-                connections:(grouped[identity.id] ?? []).sorted { $0.id.uuidString < $1.id.uuidString })
+                connections:connections)
         }
         let response = WorkspaceAccountDirectory(workspaceID:scope.workspace,revision:contextRevision ?? 0,accounts:summaries)
         var fields = try CJ.encoding(response).objectValue ?? [:]
