@@ -49,6 +49,11 @@ struct ServerCustody: Codable, Equatable, Sendable {
         }
     }
 
+    static func isLegacyKey(_ row: CJ) -> Bool {
+        row["owner"] == nil && row["workspace"] == nil && row["method"] == nil &&
+        row["httpGeneration"] == nil && row["generation"] == nil
+    }
+
     var available: Bool {
         guard let directory, let info = Self.identity(directory) else { return false }
         return device == info.st_dev && inode == info.st_ino
@@ -86,10 +91,7 @@ extension ServerState {
     func trustsCredential(_ row: CJ) -> Bool {
         guard accounts.custody != nil else { return true } // Legacy in-memory migration before server attachment.
         guard let owner = try? HostAccount.custodian(in:self) else { return false }
-        if row["owner"] == nil {
-            return row["workspace"] == nil && row["method"] == nil &&
-                   row["httpGeneration"] == nil && row["generation"] == nil
-        }
+        if row["owner"] == nil { return ServerCustody.isLegacyKey(row) }
         return row["workspace"]?.uuid == workspaceID && row["owner"]?.uuid == owner
     }
 }

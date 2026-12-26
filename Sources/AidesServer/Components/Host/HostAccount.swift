@@ -189,8 +189,9 @@ struct HostAccount: Codable, Equatable, Sendable {
             // server-owned connection. Never infer an old owner's identity.
             if pin.principal == nil, state.devices?.host == nil {
                 guard pin.allowsFirstRegistration,
-                      state.components.connections.values.allSatisfy({ $0["owner"]?.uuid == pin.workspace }) &&
-                      state.accounts.links.values.allSatisfy({ $0.recovery == nil })
+                      state.components.connections.values.allSatisfy({ row in
+                          row["owner"]?.uuid == pin.workspace || ServerCustody.isLegacyKey(row)
+                      }), state.accounts.links.values.allSatisfy({ $0.recovery == nil })
                 else { throw ComponentAdapterError.denied }
                 return pin.workspace
             }
