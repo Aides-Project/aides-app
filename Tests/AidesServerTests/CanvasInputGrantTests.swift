@@ -96,6 +96,14 @@ struct CanvasInputGrantTests {
             #expect(throws: (any Error).self) { try state.requireArtifact(access(purpose), deviceID: peer.id) }
         }
         #expect(throws: (any Error).self) { try state.requireArtifact(access(.run), deviceID: UUID()) }
+        var expired = state
+        expired.components.settings[f.first.binding] = .object(["expires": .number(1)])
+        #expect(throws: (any Error).self) { try expired.requireArtifact(access(.run), deviceID: peer.id) }
+        expired.pruneUnownedArtifacts()
+        #expect(expired.artifacts.isEmpty)
+        var withdrawn = state
+        withdrawn.app.devices.removeAll { $0.id == f.pin.deviceID }
+        #expect(throws: (any Error).self) { try withdrawn.requireArtifact(access(.display), deviceID: peer.id) }
         var archived = state
         archived.app.chats[0].archivedAt = .now
         archived.pruneUnownedArtifacts()
