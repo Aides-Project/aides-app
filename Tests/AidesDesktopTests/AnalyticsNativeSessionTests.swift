@@ -47,7 +47,7 @@ struct AnalyticsNativeSessionTests {
             let display = J.array([.string("display")])
             let purposes = Dictionary(uniqueKeysWithValues:source.operations.map { ($0,display) })
             let operations = J.array(grants.map(J.string))
-            let row = J.object(["id":.string(account),"installation":.string("app"),"entry":.string(name),
+            let row = J.object(["id":.string(account),"installation":.string("app"),"entry":.string(name),"name":.string("Example"),
                 "declaration":.string(name),"origin":.string(source.origin),"method":.string("oauth"),"serviceOperations":operations])
             let entry = J.object(["id":.string(name),"requires":.array([.string("connector:"+name)])])
             let item = J.object(["id":.string("app"),"generation":.string("g"),
@@ -94,6 +94,8 @@ struct AnalyticsNativeSessionTests {
         let fields = AnalyticsNativeTests().fields(source)
         let session = try await host.start(fields)
         #expect(session.access.resources == [host.id] && session.fields == fields)
+        #expect(session.access.accountID == host.account)
+        #expect(!session.access.accountLabel.contains(host.account))
         #expect(host.requests.isEmpty)
         session.read("report")
         session.read("report")
@@ -135,6 +137,7 @@ struct AnalyticsNativeSessionTests {
         let host = try Host(.ga4)
         let session = try await host.start()
         host.review = true
+        host.answer = host.answer.updating("fetched",.string("2026-03-12T18:00:00Z"))
         session.set("resource",to:host.id)
         session.read("report")
         try await settle(session)

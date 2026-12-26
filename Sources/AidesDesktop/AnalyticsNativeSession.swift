@@ -6,7 +6,7 @@ import Observation
 /// discovery-only grant is useful even when there are no approved resources.
 struct AnalyticsNativeAccess: Equatable {
     let source: AnalyticsNativeSource
-    let accountLabel: String
+    let accountLabel, accountID: String
     let allowed: Set<String>
     let resources: [String]
     let lease: ComponentServiceDraft
@@ -14,7 +14,7 @@ struct AnalyticsNativeAccess: Equatable {
     @MainActor init?(_ client: ComponentClient, binding: ComponentJSON, page: ComponentPage, started: Date) {
         let name = binding.text("entry")
         guard let source = AnalyticsNativeSource(rawValue:name),
-              client.areaEnabled, client.pages("view").contains(binding),
+              client.areaEnabled, binding.text("area") == client.area?.uuidString, client.pages("view").contains(binding),
               let lease = ComponentServiceDraft(client,binding:binding,page:page,started:started),
               started <= Date.now, Date.now < lease.deadline(in:client),
               let item = client.installations.first(where:{ $0["id"] == binding["installation"] }),
@@ -32,7 +32,10 @@ struct AnalyticsNativeAccess: Equatable {
               policy.selected.contains(.display) else { return nil }
         self.lease = lease
         self.source = source
-        accountLabel = client.accountLabel(account) + " · " + account.fieldID
+        accountID = account.fieldID
+        let nameOrID = client.accountLabel(account)
+        let shortID = String(account.fieldID.prefix(8))
+        accountLabel = nameOrID == account.fieldID ? shortID : nameOrID + " · " + shortID
         resources = policy.resources.filter { id in
             guard selection.validID(id), policy.choices(for:id).contains(.display),
                   connector.strings("resources").contains(where:{ $0.utf8.elementsEqual(id.utf8) }) else { return false }

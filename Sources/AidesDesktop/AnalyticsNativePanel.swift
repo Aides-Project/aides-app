@@ -115,7 +115,9 @@ struct AnalyticsNativeControls: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(verbatim:access.accountLabel).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Label { Text(verbatim:access.accountLabel) } icon: { Image(systemName:"person.crop.circle") }
+                .desktopUIFont(.caption).foregroundStyle(.secondary).help(access.accountID)
+                .accessibilityHint(access.accountID)
             if access.allowed.contains(access.source.directory) { button(access.source.directory) }
             if access.resources.isEmpty || (!report && !details) {
                 Text(page.localize("@l10n:page."+access.source.rawValue+".intro"))
@@ -126,7 +128,13 @@ struct AnalyticsNativeControls: View {
                     Text(text("Choose…","请选择…")).tag("")
                     ForEach(access.resources,id:\.self) { id in Text(verbatim:id).tag(id) }
                 }.desktopSelectionControl()
-                if access.resources.contains(session.fields.text("resource")) { filters }
+                .help(session.fields.text("resource"))
+                if access.resources.contains(session.fields.text("resource")) {
+                    if session.fields.text("resource").count > 30 {
+                        Text(verbatim:session.fields.text("resource")).desktopUIFont(.caption)
+                    }
+                    filters
+                }
             }
             if session.busy { ProgressView().controlSize(.small) }
             if let problem = session.problem {
@@ -176,10 +184,12 @@ struct AnalyticsNativeControls: View {
                     Text(text("All traffic","全部流量")).tag("all")
                 }.desktopSelectionControl()
             }
-            if report { button("report") }
+            if report && session.fields.text("keyword").isEmpty { button("report") }
             if details {
                 let label = text("Exact query for both periods (optional)","两期完全匹配的关键词（可选）")
+                Text(label).desktopUIFont(.callout).foregroundStyle(.secondary)
                 TextField(label,text:selection("keyword")).accessibilityLabel(label)
+                    .textFieldStyle(.roundedBorder)
                 if !session.fields.text("keyword").isEmpty {
                     if session.prepare("details") == nil {
                         Text(text("Use up to 256 UTF-8 bytes without surrounding whitespace or control characters.",
