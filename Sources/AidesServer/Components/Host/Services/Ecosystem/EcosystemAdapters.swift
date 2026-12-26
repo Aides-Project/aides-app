@@ -2,6 +2,13 @@
 /// Packages can select a registered profile but cannot add adapters.
 enum EcosystemAdapters {
     static let all: [any ServiceAdapter.Type] = [
+        EcoE01a.self,
+        EcoE01b.self,
+        EcoE02a.self,
+        EcoE03.self,
+        EcoE04.self,
+        EcoE05.self,
+        EcoE06.self,
         EcoN01.self,
         EcoN02.self,
         EcoN03.self,
@@ -18,6 +25,7 @@ enum EcosystemAdapters {
         EcoN11.self,
         EcoN12.self,
         EcoN12b.self,
+        EcoN13.self,
         EcoN13b.self,
         EcoN14b.self,
         EcoN15b.self,
@@ -26,5 +34,7 @@ enum EcosystemAdapters {
         EcoN17.self,
         EcoN18.self,
         EcoN19.self,
+        EcoN20b.self,
+        EcoN20c.self,
     ]
 }

@@ -292,6 +292,23 @@ extension ComponentInvocation {
             return try await EcoN19.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
         if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("googlebookslibrary") {
+            return try await EcoN20b.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("outlookcalendar") {
+            return try await EcoE01b.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           ["googledocs","googlesheets","googleslides"].contains(op["execution"]?["profile"]?["id"]?.stringValue ?? ""),
+           op["id"] == .string("export") {
+            return try await WorkspaceOffice.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           ["googlecalendar","googlecalendaragent"].contains(op["execution"]?["profile"]?["id"]?.stringValue ?? "") {
+            return try await EcoE01a.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
            op["execution"]?["profile"]?["id"] == .string("dropbox") {
             return try await EcoN09.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
