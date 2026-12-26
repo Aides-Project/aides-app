@@ -7,8 +7,10 @@ struct AreaHandoffDeliveryTests {
     @Test func duplicateSubmissionsSurviveRestartAndRefuseChangedContent() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let service = try await AidesService(host: Host(environment: ["AIDES_DATA_DIR": root.path,
-                                                                 "AIDES_MODEL_CACHE_DIR": root.appending(path: "models").path]))
+        let directory = root.appending(path: "workspace")
+        let service = try await AidesService(host: Host(environment: [
+            "AIDES_DATA_DIR": directory.path, "AIDES_MODEL_CACHE_DIR": root.appending(path: "models").path
+        ]))
         let first = PairedDevice(name: "First")
         let second = PairedDevice(name: "Second")
         let model = ModelProfile(name: "Test", kind: .mock, endpoint: "", model: "fixture")
@@ -36,7 +38,7 @@ struct AreaHandoffDeliveryTests {
             return ids
         }
         #expect(ids == [ChatSubmission.messageID(device: first.id, chat: chat.id, request: key)])
-        let saved = try #require(try StateStore<ServerState>.readExisting(directory: root))
+        let saved = try #require(try StateStore<ServerState>.readExisting(directory: directory))
         #expect(saved.runs.count == 1)
         #expect(saved.app.chats.first?.messages.count == 1)
         #expect(try saved.acceptedSubmission(key, digest: TaskBasis.fingerprint(original), chatID: chat.id, deviceID: first.id))
@@ -148,8 +150,17 @@ struct AreaHandoffDeliveryTests {
         #expect(delivered.handoffs?.records.count == 1)
         #expect(delivered.components.rules == before.components.rules)
         #expect(delivered.context.calls.isEmpty)
-        #expect(try await f.service.changes(after: cursor, deviceID: f.creator.id, timeout: .zero).reset)
+        // A new conversation invalidates the projection, not the still valid
+        // journal cursor. The paired client must bootstrap the whole new chat.
+        let delta = try await f.service.changes(after: cursor, deviceID: f.creator.id, timeout: .zero)
+        #expect(!delta.reset && delta.commits.count == 1)
+        let commit = try #require(delta.commits.first)
+        #expect(commit.invalidate && commit.revision == delivered.app.revision)
         let record = try #require(delivered.handoffs?.records[id])
+        let peer = try await f.service.bootstrap(deviceID: f.creator.id)
+        #expect(peer.cursor == delta.cursor && peer.state.revision == delivered.app.revision)
+        let received = try #require(peer.state.chats.first(where: { $0.id == record.targetChatID }))
+        #expect(received.messages.map(\.id) == [record.targetMessageID])
         let original = try #require(delivered.app.chats.first(where: { $0.id == chat.id }))
         let target = try #require(delivered.app.chats.first(where: { $0.id == record.targetChatID }))
         #expect(original.messages.map(\.role) == [.user, .assistant])
