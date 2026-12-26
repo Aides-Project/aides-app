@@ -96,3 +96,15 @@ enum EcoE07: ServiceAdapter {
         return photo + "Remove membership only / 仅移出相册，保留原件" + warning
     }
 }
+
+extension EcoE07 {
+    static func localGrant(_ selector: String, action: String, account: HostAccount) throws {
+        _ = try ImmichAPI.identifiers(selector)
+        guard account.entry == "immich", account.declaration == "immich", account.method == "token",
+              account.origin == "https://immich.invalid", !account.expired,
+              account.scopes.contains("albums.read"), ["list","read"].contains(action),
+              account.scopes.contains("assets.upload") || action == "list" && account.scopes.contains("assets.download"),
+              try ServiceEndpoint.selfHosted(account).scheme == "https"
+        else { throw ComponentAdapterError.denied }
+    }
+}

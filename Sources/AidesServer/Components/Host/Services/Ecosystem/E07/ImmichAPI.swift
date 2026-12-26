@@ -19,10 +19,16 @@ struct ImmichAPI: Sendable {
         return raw
     }
 
-    init(resource: String, authority: String, exchange: @escaping Exchange) throws {
+    static func identifiers(_ resource: String) throws -> [String] {
         let parts = try resource.components(separatedBy:"/").map(Self.uuid)
-        guard (2...3).contains(parts.count), Set(parts).count == parts.count, !authority.isEmpty
+        guard (2...3).contains(parts.count), Set(parts).count == parts.count
         else { throw ComponentAdapterError.denied }
+        return parts
+    }
+
+    init(resource: String, authority: String, exchange: @escaping Exchange) throws {
+        let parts = try Self.identifiers(resource)
+        guard !authority.isEmpty else { throw ComponentAdapterError.denied }
         self.resource = resource
         self.user = parts[0]
         self.albumID = parts[1]
