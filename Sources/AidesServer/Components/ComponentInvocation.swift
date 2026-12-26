@@ -177,7 +177,7 @@ struct ComponentInvocation: Sendable {
                 let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0] }
                 guard !ContentUse.isolated(execution,account:account),
                       package.definition(binding)?["operations"]?.list.contains(where: {
-                          $0["execution"].map { ContentUse.isolated($0) } == true
+                          $0["execution"].map { ContentUse.isolated($0) || DataPurposePolicy.managed($0) } == true
                       }) != true else { throw invalid }
             }
             // OCR is an explicit page action, never an automatic data source.
@@ -497,7 +497,8 @@ struct ComponentInvocation: Sendable {
 
     static func needsApproval(_ op:CJ, payload:CJ) -> Bool {
         let effects = Set(op["effects"]?.strings ?? [])
-        if let execution = op["execution"], LogHost.extract(execution) { return true }
+        if let execution = op["execution"], LogHost.extract(execution) ||
+            (DataPurposePolicy.managed(execution) && payload["requestDigest"] != nil) { return true }
         return !effects.isSubset(of:["read","outbound"]) || op["execution"]?["adapter"]?.text == "mcp" ||
             (effects.contains("outbound") && payload["readOnly"] != .bool(true))
     }
@@ -672,7 +673,11 @@ struct ComponentInvocation: Sendable {
                     let owner = AttemptToken(workspaceID: request.scope.workspaceID, taskID: request.taskID, attemptID: attempt)
                     let claim = ClaimedReply(owner: owner, run: run, reviewModelID: request.reviewModelID)
                     if let execution = op["execution"], ContentUse.privateTurn(execution) {
-                        try state.retainMailReview(&pending,id:id,binding:binding,request:request,log:LogHost.extract(execution))
+                        let use = try DataPurposePolicy.managed(execution)
+                            ? ServiceModelUse(receipt: id, operation: op, input: input, request: request,
+                                              binding: binding, state: state) : nil
+                        try state.retainMailReview(&pending, id: id, binding: binding, request: request,
+                                                   log: LogHost.extract(execution), serviceUse: use)
                     }
                     pending["attempt"] = .id(attempt)
                     pending["operationID"] = .id(id)
@@ -736,6 +741,7 @@ struct ComponentInvocation: Sendable {
                         if case .agent(let request) = source, let execution = op["execution"], ContentUse.privateTurn(execution) {
                             var fields = confirmation.objectValue ?? [:]
                             fields["evidence"] = nil
+                            if DataPurposePolicy.managed(execution) { fields["resultDigest"] = nil }
                             fields["mail"] = .bool(true)
                             confirmation = .object(fields)
                             if state.context.mail[request.taskID]?.active(request.taskID,in:state) == true {

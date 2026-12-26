@@ -63,6 +63,19 @@ extension Policy {
             try AreaHandoffIntent.checkLocalAction(request, in: state)
         }
         let execution = item.descriptor["execution"]
+        // resolve() calls this at request, approval, the host transport's
+        // final check, and delivery. A private tool must never relay its
+        // result through a different action, even on the same binding.
+        let turn = state.context.mail[request.taskID]
+        if let use = turn?.serviceUse {
+            guard turn?.binding == binding.id, use.receipt == id, use.operation == item.descriptor,
+                  turn?.active(request.taskID, in: state) == true else { throw denied }
+        } else if execution.map(DataPurposePolicy.managed) == true {
+            guard turn == nil, state.components.receipts[id] == nil, payload["readOnly"] == .bool(false),
+                  let input = payload["input"] else { throw denied }
+            _ = try ServiceModelUse(receipt: id, operation: item.descriptor, input: input,
+                                    request: request, binding: binding, state: state)
+        }
         if AppleHost.matches(execution) {
             guard let settings = state.components.settings[binding.id] else { throw denied }
             _ = try AppleHost.selection(item.descriptor, caller:"agent", binding:binding, settings:settings,
@@ -124,6 +137,12 @@ extension ComponentInvocation {
                 return execution["reads"]?.strings.contains(name) == true && available?.contains(name) != false
             }
                 .compactMap { $0["execution"]?["url"]?.stringValue }.joined(separator: "\n")
+        }
+        if DataPurposePolicy.managed(execution), let basis = request.basis {
+            let local = basis.target.provider.isLocal
+            let destination = local ? "Local" : basis.target.provider.rawValue
+            target += "\nOne-turn service result → " + destination + " · " + basis.target.identifier
+            if let reviewer = basis.reviewer, !local { target += " · Local review " + reviewer.identifier }
         }
         if DriveUse.matches(execution), let basis = request.basis {
             target += "\nOne-turn Google Drive access → Local · " + basis.target.identifier

@@ -16,6 +16,7 @@ extension TurnSession {
             taskID: request.taskID, attemptID: request.attemptID, explicitReference: request.selection?.reference,
             inherited: history.restrictedIDs, lookup: consulted)
         dependencies.mail = !mailSources.isEmpty
+        dependencies.serviceReceipt = serviceReceipt
         // A selected file may contain more sections than the six short planning previews.
         // Essential source checks must not depend on whether they fit in that preview.
         for item in items where item.required && (item.kind == .reference || item.kind == .skill) {

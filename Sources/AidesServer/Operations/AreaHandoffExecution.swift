@@ -71,7 +71,8 @@ struct AreaHandoffExecution: Sendable {
     }
 
     static func checkSource(_ record: AreaHandoffRecord, in state: ServerState) throws {
-        guard let pin = state.context.requests[record.sourceTaskID],
+        guard state.context.mail[record.sourceTaskID] == nil,
+              let pin = state.context.requests[record.sourceTaskID],
               pin.handoffDigest == nil, pin.needsNewApproval != true,
               let work = state.runs.first(where: { $0.id == record.sourceTaskID }),
               let model = state.app.models.first(where: { $0.id == pin.modelID }),
