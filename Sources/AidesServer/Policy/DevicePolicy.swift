@@ -54,8 +54,9 @@ extension Policy {
         var matches = Set<UUID>()
         if let selected { matches.insert(selected) }
         let initiator = board.profiles.first { $0.id == request.deviceID }
-        let local = board.host == request.deviceID || initiator?.verifiedHost == true
-        let hostID = local ? request.deviceID : board.host
+        // A previous proof does not appoint the sender as the current host.
+        let hostID = board.host
+        let local = hostID == request.deviceID
         // A mention of the host in ordinary conversation is not a file request.
         let q = action != nil || selected != nil || request.projectWork != nil ? text.lowercased() : ""
         let here = ["这台电脑","我现在的电脑","本机","这台 mac","this mac","this computer","my current computer"].contains(where:q.contains)

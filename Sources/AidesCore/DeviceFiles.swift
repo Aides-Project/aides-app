@@ -218,6 +218,8 @@ package struct DeviceCall: Codable, Sendable {
     package var profile: DeviceProfile?
     package var systemDelivery: SystemDelivery?
     package var localProof: String?
+    /// A periodic registration may repair a vacant host, never replace a different one.
+    package var conditionalHostProof: Bool?
     package var run: UUID?
     package var target: UUID?
     package var grant: UUID?

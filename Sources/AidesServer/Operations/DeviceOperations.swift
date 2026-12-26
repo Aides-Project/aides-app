@@ -125,8 +125,17 @@ extension OperationGateway {
                 try policy.validateInventory(grant, workspace:input.workspace, device:device, in:state)
             }
             guard p.enabled || p.grant == nil else { throw Abort(.forbidden) }
-            p.verifiedHost = local || previous?.verifiedHost == true || board.host == device
+            // A second desktop may have registered between the poll and the
+            // proof. Never let an automatic repair transfer an existing role.
+            if local, input.conditionalHostProof == true, let host = board.host, host != device {
+                throw Abort(.conflict)
+            }
+            p.verifiedHost = local || previous?.verifiedHost == true
             p.description = p.description ?? previous?.description
+            if (local && board.host != device) || previous?.verifiedHost != p.verifiedHost ||
+                previous?.alias != p.alias || previous?.description != p.description {
+                board.advanceAccess()
+            }
             if local { board.host = device }
             if let old = board.profiles.first(where:{ $0.id == device }), old.grant != p.grant {
                 guard p.grant == nil || old.grant?.version != p.grant?.version else { throw Abort(.conflict) }
