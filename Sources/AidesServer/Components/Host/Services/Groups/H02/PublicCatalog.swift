@@ -91,7 +91,8 @@ enum PublicCatalog {
     private static func validCollection(_ path: String, _ q: [String: String]) -> Bool {
         if path == "/public/collection/v1/departments" ||
             path.wholeMatch(of: /\/public\/collection\/v1\/objects\/[1-9][0-9]{0,9}/) != nil { return q.isEmpty }
-        guard path == "/public/collection/v1.1/search", q["q"] != nil,
+        guard path == "/public/collection/v1.1/search",
+              !Set(q.keys).isDisjoint(with: ["q", "departmentId", "medium", "dateBegin", "hasImages"]),
               number(q["offset"], 0...9999), number(q["limit"], 1...500),
               (Int(q["offset"] ?? "") ?? 0) + (Int(q["limit"] ?? "") ?? 0) <= 10_000 else { return false }
         for (name, value) in q {

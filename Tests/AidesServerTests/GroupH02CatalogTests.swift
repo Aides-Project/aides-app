@@ -45,6 +45,10 @@ struct GroupH02CatalogTests {
         let path = ["v1.1", "search"]
         try read(endpoint, path: path, parameters: ["q": "Print", "offset": "0", "limit": "100"])
         try read(endpoint, path: ["v1", "objects", "1"], parameters: [:])
+        try read(endpoint, path: path, parameters: ["departmentId": "3", "offset": "0", "limit": "100"])
+        #expect(throws: ComponentAdapterError.denied) {
+            try read(endpoint, path: path, parameters: ["offset": "0", "limit": "100"])
+        }
         for (offset, count) in [("-1", "100"), ("9990", "11"), ("0", "501"), ("0", "0")] {
             #expect(throws: ComponentAdapterError.denied) {
                 try read(endpoint, path: path, parameters: ["q": "Print", "offset": offset, "limit": count])
