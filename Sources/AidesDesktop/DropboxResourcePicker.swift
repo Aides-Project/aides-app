@@ -87,11 +87,17 @@ struct DropboxResourcePicker: View {
                         if folders.items.isEmpty {
                             Text(L10n.text("No private folder found. Create a folder in Dropbox and reload."))
                         } else {
-                            Menu(L10n.text("Choose a Dropbox folder…")) {
-                                ForEach(folders.items) { item in
-                                    Button { candidate = item } label: { Text(verbatim:item.name) }
+                            DesktopPicker(L10n.text("Choose a Dropbox folder…"), selection: Binding<String?>(
+                                get: { candidate?.id },
+                                set: { id in
+                                    guard current, request == nil,
+                                          let item = folders.items.first(where: { $0.id == id }),
+                                          self.folders?.items.contains(item) == true else { return }
+                                    candidate = item
                                 }
-                            }.desktopSelectionControl()
+                            ), options: folders.items.map {
+                                DesktopOption<String?>($0.id, $0.name, systemImage: "folder")
+                            }, showsLabel: false)
                         }
                         if folders.partial {
                             Text(L10n.text("Only part of the Dropbox folder list is available."))

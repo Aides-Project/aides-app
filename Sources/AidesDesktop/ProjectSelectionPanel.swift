@@ -117,25 +117,18 @@ struct ProjectSelectionPanel: View {
 
     @ViewBuilder private func controls(_ action: ComponentJSON, resources: [String]) -> some View {
         let title = profile == "trello" ? label("Choose board","选择看板") : label("Choose project","选择项目")
-        Menu(title) {
-            ForEach(resources,id:\.self) { resource in
-                Button {
-                    if grants(action).contains(resource) { change("resource",to:resource) }
-                } label: {
-                    if form.fields.text("resource") == resource {
-                        Label(resource,systemImage:"checkmark")
-                    } else {
-                        Text(verbatim:resource)
-                    }
-                }
+        DesktopPicker(title, selection: Binding(
+            get: { form.fields.text("resource") },
+            set: { resource in
+                if grants(action).contains(resource) { change("resource", to: resource) }
             }
-        }
+        ), options: resources.map { DesktopOption($0, $0) }, showsLabel: false)
         .accessibilityIdentifier("project-select-resource")
         let zone = TimeZone.current.identifier
         if zone != form.fields.text("zone") {
             Button(label("Use my time zone","使用本机时区") + " · " + zone) {
                 if !grants(action).isEmpty { change("zone",to:zone) }
-            }.buttonStyle(.link)
+            }.desktopLink()
         }
         if profile == "asana", !form.fields.text("also").isEmpty {
             Text(label("Select a task to work in its project. Clear additional projects before listing sections or creating tasks.",
@@ -210,19 +203,21 @@ struct ProjectSelectionPanel: View {
                     label("Start a new card before choosing its list.","请先展开新建卡片，再选择目标列表。"))
         } else {
             let rows = result.items("items")
-            Menu(title) {
-                ForEach(rows.indices,id:\.self) { index in
-                    let row = rows[index]
-                    let caption = ["key","id","projectResource","title"].map { row.text($0) }.filter { !$0.isEmpty }
-                    Button {
-                        guard form.result == result else { return }
-                        let allowed = grants(action)
-                        _ = ProjectRowSelection.fill(&form,binding:binding,action:action,granted:allowed,index:index,row:row)
-                    } label: {
-                        Text(verbatim:caption.joined(separator:" · "))
-                    }
-                }
+            // Row indices are scoped to a single result. Even if the next
+            // response has the same titles, never select into a stale form.
+            let options = rows.indices.map { index in
+                let row = rows[index]
+                let caption = ["key", "id", "projectResource", "title"].map { row.text($0) }.filter { !$0.isEmpty }
+                return DesktopOption<Int?>(index, caption.joined(separator: " · "))
             }
+            DesktopPicker(title, selection: Binding<Int?>(
+                get: { nil },
+                set: { index in
+                    guard let index, rows.indices.contains(index), form.result == result else { return }
+                    _ = ProjectRowSelection.fill(&form, binding: binding, action: action, granted: grants(action),
+                                                 index: index, row: rows[index])
+                }
+            ), options: options, showsLabel: false)
             .accessibilityIdentifier("project-select-" + action.fieldID)
             if !members && !sections {
                 Text(label("Selecting a row replaces current edits. Use the form below to review changes.",

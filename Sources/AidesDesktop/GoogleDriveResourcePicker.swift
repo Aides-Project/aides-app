@@ -155,18 +155,17 @@ struct GoogleDriveResourcePicker: View {
 
     @ViewBuilder private func list(_ page: GoogleDriveChoicePage) -> some View {
         if !page.items.isEmpty {
-            Menu {
-                ForEach(page.items) { item in
-                    Button {
-                        guard scope.current(client), draft.value.text("connection") == scope.connection else { return }
-                        candidate = GoogleDriveSelection(scope: scope, item: item)
-                    } label: {
-                        Label(item.title + " · " + identity(item),systemImage:item.folder ? "folder" : "doc")
-                    }
+            DesktopPicker(L10n.text("Authorized files and folders"), selection: Binding<String?>(
+                get: { candidate?.item.id },
+                set: { id in
+                    guard scope.current(client), draft.value.text("connection") == scope.connection,
+                          request == nil, let item = page.items.first(where: { $0.id == id }),
+                          self.page?.items.contains(item) == true else { return }
+                    candidate = GoogleDriveSelection(scope: scope, item: item)
                 }
-            } label: {
-                Text(L10n.text("Authorized files and folders"))
-            }.desktopSelectionControl()
+            ), options: page.items.map {
+                DesktopOption<String?>($0.id, $0.title, systemImage: $0.folder ? "folder" : "doc", detail: identity($0))
+            }, showsLabel: false)
         }
         SettingsActions {
             if offsets.count > 1 {
