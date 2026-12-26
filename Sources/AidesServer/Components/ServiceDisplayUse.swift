@@ -30,3 +30,64 @@ struct ServiceDisplayUse: Sendable {
             live.permits(.display, current: live.sources)
     }
 }
+
+/// A mixed native result cannot inherit a more permissive grant from one
+/// input. Retain every original lease (not merely the fingerprints), so a
+/// consumer can check all sources again immediately before returning data.
+/// Never encode this authority in a component payload or workspace row.
+struct ServiceDisplayReport: Sendable {
+    let sources: [ServiceDisplayUse]
+    let grant: DataPurposeGrant
+    private let project: UUID?
+    private let host: UUID?
+    private let areaEpoch: UUID?
+
+    init(_ uses: [ServiceDisplayUse], in state: ServerState, project: UUID? = nil) throws {
+        guard (1...32).contains(uses.count), let first = uses.first,
+              let owner = try? state.activeBinding(first.bindingID) else { throw ComponentAdapterError.denied }
+        host = state.devices?.host
+        areaEpoch = state.components.areaEpochs?[owner.area]
+        sources = uses
+        grant = DataPurposeGrant.combining(uses.map(\.grant)).restricted(to: [.display])
+        self.project = project
+        guard valid(in: state) else { throw ComponentAdapterError.denied }
+    }
+
+    func valid(in state: ServerState) -> Bool {
+        guard let first = sources.first, let owner = try? state.activeBinding(first.bindingID),
+              host == state.devices?.host, areaEpoch == state.components.areaEpochs?[owner.area],
+              (try? state.chatArea(owner.area, projectID: project)) == owner.area,
+              grant.permits(.display, current: grant.sources) else { return false }
+        return sources.allSatisfy { source in
+            guard let binding = try? state.activeBinding(source.bindingID),
+                  binding.area == owner.area, binding.component == owner.component,
+                  binding.projects.isEmpty || project.map(binding.projects.contains) == true,
+                  let execution = source.operation["execution"],
+                  execution["capability"] == .string("service"), execution["action"] == .string("read"),
+                  let effects = source.operation["effects"]?.strings,
+                  effects.contains("read"), Set(effects).isSubset(of: ["read", "outbound"]),
+                  source.operation["availability"]?.strings.contains("view") == true,
+                  source.valid(in: state) else { return false }
+            return true
+        }
+    }
+}
+
+extension ServerState {
+    /// Revocation removes the material, not just its UI affordance. A later
+    /// permission change cannot reinstate old links, exports or page results.
+    mutating func pruneServicePreviews() {
+        for (key, permit) in context.serviceLinks where permit.expires <= .now ||
+            components.receipts[key] == nil || !permit.display.valid(in: self) {
+            context.serviceLinks[key] = nil
+        }
+        for (key, permit) in context.comparisonExports where components.receipts[key] == nil || !permit.valid(in: self) {
+            context.comparisonExports[key] = nil
+        }
+        for (key, result) in context.pageResults where result.expires <= .now ||
+            result.serviceView?.valid(in: self) == false ||
+            (result.serviceView != nil && components.receipts[key] == nil) {
+            context.pageResults[key] = nil
+        }
+    }
+}

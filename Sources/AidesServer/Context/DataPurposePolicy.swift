@@ -22,7 +22,8 @@ enum DataPurposePolicy {
         guard execution["adapter"] == .string("host"),
               execution["capability"] == .string("service") || execution["capability"] == .string("sync"),
               let profile = execution["profile"]?["id"]?.stringValue else { return false }
-        return profile.hasPrefix("oauth.v2.") || OAuthServiceProfile.requiresNative(profile) ||
+        return profile.hasPrefix("oauth.v2.") || ServiceGroupPurpose.ceiling(for: profile) != nil ||
+            OAuthServiceProfile.requiresNative(profile) ||
             ComponentServiceSource.source(profile) != nil ||
             !routes(for: profile).isEmpty
     }
@@ -95,6 +96,7 @@ enum DataPurposePolicy {
     }
 
     static func sensitivity(for profile: String) -> Set<DataPurpose> {
+        if let group = ServiceGroupPurpose.ceiling(for: profile) { return group }
         var ceiling = Set(DataPurpose.allCases)
         // These sources may contain private locations, health data or files.
         // A route declaration alone does not authorize cloud processing.
