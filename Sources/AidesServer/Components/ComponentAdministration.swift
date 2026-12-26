@@ -78,6 +78,10 @@ extension ServerState {
                         if let translation = body["translations"]?[title.text] {
                             display["translations"] = .object([title.text:translation])
                         }
+                        if body["chat"] == .array([.object(["mode":.string("entry")])]) {
+                            display["chatEntry"] = .bool(true)
+                            if kind == .widget { display["target"] = body["target"] }
+                        }
                         names[key] = .object(display)
                     }
                 }
