@@ -112,6 +112,18 @@ private final class PeerTrust: NSObject, URLSessionTaskDelegate {
             return try await server.post(["areas"], body: body)
         case "sync":
             return try await server.get(["sync", "bootstrap"])
+        case "workspace":
+            // Keep pairing and credentials inside this process. Only allow
+            // workspace operations exercised by the parity fixture.
+            let route = message.text("path").split(separator: "/").map(String.init)
+            guard let group = route.first,
+                  ["settings", "models", "local-models", "areas", "projects", "chats", "threads",
+                   "context", "tasks", "state", "events", "sync", "reply-preview"].contains(group),
+                  route.allSatisfy({ !$0.contains(".") && !$0.contains("%") }),
+                  group != "models" || route.count == 1 else { throw ServerError.invalidAddress }
+            let query = message["after"]?.stringValue.map { [URLQueryItem(name: "after", value: $0)] } ?? []
+            if message["body"] != nil { return try await server.post(route, body: body, query: query) }
+            return try await server.get(route, query: query)
         case "revoke":
             return try await server.delete(["devices", message.text("id")])
         case "manage":
