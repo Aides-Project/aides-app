@@ -40,6 +40,10 @@ extension ComponentJSON {
 /// goes to preferences. Recovery asks this same host about the original ID.
 @MainActor
 struct ComponentActivationJournal {
+    // Two windows can have independent clients for the same installation.
+    // A lookup while the write is travelling could return "not found" and
+    // erase the only durable recovery handle. Serialize by scope on MainActor.
+    private static var writing = Set<String>()
     private let store: UserDefaults?
     private let key: String
     private var value: ComponentClient.Payload? {
@@ -62,8 +66,15 @@ struct ComponentActivationJournal {
 
     var hasPending: Bool { value != nil }
 
+    fileprivate func begin(_ fields: ComponentClient.Payload) throws {
+        try save(fields)
+        Self.writing.insert(key)
+    }
+
+    fileprivate func end() { Self.writing.remove(key) }
+
     func save(_ fields: ComponentClient.Payload) throws {
-        guard !hasPending else { throw ComponentActivationError.unknown }
+        guard !Self.writing.contains(key), !hasPending else { throw ComponentActivationError.unknown }
         let metadata = fields.filter { Self.allowed.contains($0.key) }
         guard Set(metadata.keys) == Self.allowed else { throw ComponentActivationError.invalid }
         store?.set(try JSONEncoder().encode(metadata), forKey: key)
@@ -74,6 +85,7 @@ struct ComponentActivationJournal {
     }
 
     func recover(_ client: ComponentClient, target: ComponentSetupTarget) async throws -> ComponentJSON? {
+        guard !Self.writing.contains(key) else { throw ComponentActivationError.unknown }
         guard let pending = value else { return nil }
         guard client.supportsActivation, pending["workspaceID"] == client.catalog?["workspaceID"],
               pending["area"]?.stringValue == client.area?.uuidString,
@@ -91,7 +103,21 @@ struct ComponentActivationJournal {
             throw ComponentActivationError.unknown
         }
         await client.refresh(force: true)
-        try ComponentActivationReview.validate(receipt, request: pending, client: client, target: target)
+        do { try ComponentActivationReview.validate(receipt, request: pending, client: client, target: target) }
+        catch {
+            // A subsequent edit can supersede an authenticated receipt. Show
+            // the conflict and allow a new preview instead of looping forever.
+            if let latest = client.revision, let saved = receipt["revision"]?.intValue, latest > saved,
+               let original = pending["revision"]?.intValue, original < Int.max, saved == original + 1,
+               client.catalog?["workspaceID"] == pending["workspaceID"],
+               ["requestID","workspaceID","area","installation","generation","activationVersion"].allSatisfy({
+                   receipt[$0] == pending[$0]
+               }) {
+                clear(pending["requestID"])
+                throw ComponentActivationError.changed
+            }
+            throw error
+        }
         clear(pending["requestID"])
         return receipt
     }
@@ -152,7 +178,8 @@ final class ComponentActivationReview {
               client.area?.uuidString == fields["area"]?.stringValue,
               client.installations.filter(target.matches).count == 1 else { throw ComponentActivationError.changed }
         consumed = true
-        try journal.save(fields)
+        try journal.begin(fields)
+        defer { journal.end() }
         let receipt: ComponentJSON
         do { receipt = try await client.change("activate", fields, at: revision) }
         catch {

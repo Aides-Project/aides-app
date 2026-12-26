@@ -16,6 +16,7 @@ struct ComponentActivationClientTests {
         var version: JSON? = .number(1)
         var calls = [String]()
         var dropped = false
+        var duringWrite: (@MainActor () async throws -> Void)?
         var disconnected = false
         var mismatched = false
         var committed: JSON?
@@ -68,6 +69,7 @@ struct ComponentActivationClientTests {
                     return JSON.object(common).updating("entries", .array([source]))
                         .updating("digest", .string(String(repeating: "a", count: 64)))
                 case "activate":
+                    try await duringWrite?()
                     #expect(input["intent"] == previewFields?["intent"])
                     #expect(input["revision"] == .number(Double(revision)))
                     committed = input
@@ -102,6 +104,32 @@ struct ComponentActivationClientTests {
         #expect(client.bindings.count == 1 && client.datasets.count == 1)
     }
 
+    @Test func secondWindowCannotRecoverOrOverwriteAnInFlightRequest() async throws {
+        let host = Host()
+        let first = host.makeClient()
+        let second = host.makeClient()
+        await first.refresh()
+        await second.refresh()
+        let target = host.target
+        let initial = try await ComponentActivationReview.preview(first, target: target, intent: .object([:]))
+        let competing = try await ComponentActivationReview.preview(second, target: target, intent: .object([:]))
+        let suite = "AidesActivationWindows." + UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let one = ComponentActivationJournal(client: first, target: target, store: store)
+        let two = ComponentActivationJournal(client: second, target: target, store: store)
+        host.duringWrite = {
+            #expect(two.hasPending)
+            await #expect(throws: ComponentActivationError.self) { try await two.recover(second, target: target) }
+            await #expect(throws: ComponentActivationError.self) { try await competing.commit(second, journal: two) }
+            #expect(two.hasPending)
+        }
+        defer { host.duringWrite = nil }
+        _ = try await initial.commit(first, journal: one)
+        #expect(!two.hasPending)
+        #expect(host.calls.filter { $0 == "activate" || $0 == "activationReceipt" } == ["activate"])
+    }
+
     @Test func restartUsesOnlyOpaqueIdentityAndDigest() async throws {
         let host = Host()
         let client = host.makeClient()
@@ -128,6 +156,25 @@ struct ComponentActivationClientTests {
         let result = try await next.recover(restarted, target: host.target)
         #expect(result == host.receipt && !next.hasPending)
         #expect(host.calls.suffix(2) == ["activationReceipt","catalog"])
+        #expect(host.calls.filter { $0 == "activate" }.count == 1)
+    }
+
+    @Test func laterRevocationDoesNotReplayOrLockOutTheNextReview() async throws {
+        let host = Host()
+        let client = host.makeClient()
+        await client.refresh()
+        let review = try await ComponentActivationReview.preview(client, target: host.target, intent: .object([:]))
+        let suite = "AidesActivationRevoked." + UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let journal = ComponentActivationJournal(client: client, target: host.target, store: store)
+        try journal.save(review.fields)
+        _ = try await client.request("activate", review.fields)
+        host.revision += 1
+        host.mismatched = true
+        await #expect(throws: ComponentActivationError.self) { try await journal.recover(client, target: host.target) }
+        #expect(!journal.hasPending && client.bindings.isEmpty)
+        _ = try await ComponentActivationReview.preview(client, target: host.target, intent: .object([:]))
         #expect(host.calls.filter { $0 == "activate" }.count == 1)
     }
 
