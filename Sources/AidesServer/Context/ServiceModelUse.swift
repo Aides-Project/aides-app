@@ -30,9 +30,9 @@ struct ServiceModelUse: Sendable {
     private static func validate(_ pinned: DataPurposeGrant, current: DataPurposeGrant,
                                  basis: TaskBasis, binding: ComponentBinding) throws {
         let local = basis.target.provider.isLocal
-        guard basis.agentVersion == 1, basis.selectedConnectors?.contains(binding.id) == true,
-              local || (basis.approvedCloud && binding.eligible && basis.method != nil &&
-                        basis.target.connection != nil) else { throw ComponentAdapterError.denied }
+        guard basis.selectedConnectors?.contains(binding.id) == true,
+              local || binding.eligible else { throw ComponentAdapterError.denied }
+        _ = try DataPurposePolicy.modelPurposes(basis)
         try CloudBoundary.validateModelUse(pinned, current: current, local: local,
                                            reviewing: !local && basis.reviewer != nil)
     }
@@ -52,7 +52,7 @@ struct ServiceModelUse: Sendable {
         self.receipt = receipt
         self.operation = operation
         self.resource = resource
-        grant = live
+        grant = try live.restricted(to: DataPurposePolicy.modelPurposes(basis))
     }
 
     func check(_ binding: ComponentBinding, basis: TaskBasis, in state: ServerState) throws {

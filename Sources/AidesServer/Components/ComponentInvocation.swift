@@ -164,6 +164,11 @@ struct ComponentInvocation: Sendable {
                   try state.pageConnector(page).id == binding.id,
                   let definition = package.definition(page),
                   NativePresentation.accepts(definition, capability: payload["presentationVersion"]) else { throw invalid }
+            // Includes both sides of a joined widget read, even when this
+            // caller did not perform the underlying network exchange.
+            if DataPurposePolicy.managed(execution) {
+                _ = try ServiceDisplayUse(op, binding: binding, input: input, in: state)
+            }
             if page.kind == .widget, ComponentCellMetric.supports(op) {
                 guard payload["readOnly"] == .bool(true), page.projects.isEmpty,
                       state.components.widgetLayout?[page.id]?["hidden"] != .bool(true),
@@ -535,7 +540,20 @@ struct ComponentInvocation: Sendable {
         // Gmail View approvals include full addresses, quoted messages and
         // attachment names. Keep even remote drafts and sends off disk.
         let gmailView = source.name == "view" && binding.entry == "gmail"
-        let privateView = gmailView || draftView || (source.name == "view" && binding.entry == DriveUse.view)
+        let serviceView: ServiceDisplayUse?
+        if source.name == "view", op["execution"].map(DataPurposePolicy.managed) == true {
+            if approval != nil {
+                guard let prior = initial.context.appleReviews[id]?.serviceView,
+                      prior.bindingID == binding.id, prior.operation == op, prior.valid(in: initial) else {
+                    throw ComponentAdapterError.denied
+                }
+                serviceView = prior
+            } else {
+                serviceView = try ServiceDisplayUse(op, binding: binding, input: input, in: initial)
+            }
+        } else { serviceView = nil }
+        let privateView = serviceView != nil || gmailView || draftView ||
+            (source.name == "view" && binding.entry == DriveUse.view)
         if !sensitive && approval != nil { throw Abort(.conflict) }
         if sensitive {
             let fileDetails = approval == nil && initial.components.receipts[id] == nil
@@ -697,9 +715,10 @@ struct ComponentInvocation: Sendable {
                     response["originDevice"] = .id(device)
                 }
                 if privateView {
-                    let marker = gmailView ? "gmailView" : (draftView ? "draftView" : "driveView")
+                    let marker = serviceView != nil ? "serviceView" :
+                        (gmailView ? "gmailView" : (draftView ? "draftView" : "driveView"))
                     pending[marker] = .bool(true)
-                    try state.retainAppleReview(&pending,id:id)
+                    try state.retainAppleReview(&pending, id: id, serviceView: serviceView)
                 }
                 state.components.receipts[id] = .object(pending)
                 return .object(response)
@@ -759,7 +778,7 @@ struct ComponentInvocation: Sendable {
                             try state.retainAppleReview(&fields,id:id,map:map ? data : nil)
                             state.components.receipts[id] = .object(fields)
                         }
-                        state.keepPageResult(data,id:id)
+                        state.keepPageResult(data, id: id, serviceView: serviceView)
                     }
                 }
             }
@@ -778,6 +797,7 @@ struct ComponentInvocation: Sendable {
                 return .object(["status": .string("ok"), "data": .object([:])])
             }
             _ = try resolve(latest,name:name)
+            if let serviceView, !serviceView.valid(in: latest) { throw ComponentAdapterError.denied }
             if (ModelHost.supports(op) || (apple && sensitive)), latest.components.receipts[id]?["status"] != .string("ok") {
                 throw ComponentAdapterError.denied
             }
@@ -915,10 +935,11 @@ extension ServerState {
         var fields = receipt.objectValue ?? [:]
         if let previous = components.receipts[id] {
             if previous["mail"] == .bool(true) { fields["mail"] = .bool(true) }
-            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","driveView","draftView","gmailView","project","githubComment","githubStamp","githubMatch"] {
+            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","driveView","draftView","gmailView","serviceView","project","githubComment","githubStamp","githubMatch"] {
                 fields[key] = previous[key]
             }
         }
+        if fields["serviceView"] == .bool(true) { fields["resultDigest"] = nil }
         components.receipts[id] = .object(fields)
     }
 
