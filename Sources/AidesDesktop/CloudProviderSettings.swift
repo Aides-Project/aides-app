@@ -77,6 +77,15 @@ enum CloudProviderDialog: Identifiable, Equatable {
     var replacing: Bool { replacement != nil }
 }
 
+enum CloudConnectionNotice {
+    static func removal(_ connection: CloudConnection) -> String {
+        let method = connection.method
+        let summary = L10n.text("Remove \(method.displayLabel) for \(method.provider.displayLabel) on all workspace devices? Existing chats are kept.")
+        let impact = L10n.text("Chats using this connection will need another model.")
+        return [summary, impact].joined(separator: " ")
+    }
+}
+
 struct CloudProviderSettings: View {
     let workspace: Workspace
     @Binding var dialog: CloudProviderDialog?
@@ -127,11 +136,15 @@ struct CloudProviderSettings: View {
             presenting: removal
         ) { connection in
             Button(L10n.text("Remove connection"), role: .destructive) {
-                Task { _ = await workspace.removeCloudConnection(connection) }
+                guard let session = workspace.cloudSession else { return }
+                Task {
+                    guard workspace.cloudSession == session else { return }
+                    _ = await workspace.removeCloudConnection(connection)
+                }
             }
             Button(L10n.text("Cancel"), role: .cancel) {}
         } message: { connection in
-            Text(L10n.text("Remove \(connection.method.displayLabel) for \(connection.method.provider.displayLabel) on all workspace devices? Existing chats are kept."))
+            Text(CloudConnectionNotice.removal(connection))
         }
     }
 
@@ -216,6 +229,8 @@ struct CloudProviderSettings: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .accessibilityLabel(L10n.text("Manage \(method.displayLabel)"))
+            .help(L10n.text("Manage \(method.displayLabel)"))
+            .accessibilityIdentifier("cloud-manage-\(method.rawValue)")
         }
         .fixedSize(horizontal: true, vertical: false)
         .disabled(workspace.isWorking || workspace.cloudSession == nil)
@@ -250,8 +265,9 @@ struct CloudProviderModal: View {
     @ViewState private var method: CloudConnectionMethod?
     @Environment(\.desktopTypography) private var typography
     @ViewState private var key = ""
-    @ViewState private var signInTask: Task<Void, Never>?
-    private var signInStarted: Bool { signInTask != nil }
+    @ViewState private var submission: Task<Void, Never>?
+    private var signInStarted: Bool { submission != nil && method == .chatGPTSubscription }
+    private var busy: Bool { submission != nil || workspace.isWorking }
     @ViewState private var departure: Departure?
     private enum Departure { case close, provider(CloudProvider), method(CloudConnectionMethod) }
 
@@ -265,53 +281,43 @@ struct CloudProviderModal: View {
         }
     }
 
-    private var title: String {
-        guard dialog.replacing, let method else { return L10n.text("Connect provider") }
-        return method == .chatGPTSubscription ? L10n.text("Sign in again") : L10n.text("Replace key")
-    }
-
     private var connections: [CloudConnection] { workspace.state.cloudConnections ?? [] }
 
     var body: some View {
-        ModelsModalCard(preferredHeight: { cardWidth in
-            let needsRoom = cardWidth < 518 || typography.uiSize > 16
-            if dialog.replacing { return needsRoom ? 535 : 390 }
-            return provider == nil ? (needsRoom ? 450 : 365) : 515
-        }, dismiss: close) {
-            VStack(spacing: 0) {
-                header
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        if dialog.replacing, let provider {
-                            HStack(spacing: 9) {
-                                CloudSeriesLogo(provider: provider)
-                                Text(provider.displayLabel).desktopUIFont(.headline, weight: .semibold)
-                            }
-                        } else {
-                            providerPicker.disabled(signInStarted)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if dialog.replacing, let provider {
+                        HStack(spacing: 9) {
+                            CloudSeriesLogo(provider: provider)
+                            DesktopSectionHeader(provider.displayLabel)
                         }
-                        if let provider, !dialog.replacing || method == .chatGPTSubscription {
-                            methodPicker(for: provider).disabled(signInStarted)
-                        }
-                        if let method {
-                            connectionForm(for: method)
-                        }
-                        if let error = workspace.cloudError {
-                            ModelSettingsError(message: error)
-                        }
+                    } else {
+                        Text(L10n.text("Choose a provider and how you want to connect."))
+                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        providerPicker.disabled(busy)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(20)
+                    if let provider, !dialog.replacing || method == .chatGPTSubscription {
+                        methodPicker(for: provider).disabled(busy)
+                    }
+                    if let method {
+                        connectionForm(for: method)
+                    }
+                    if let error = workspace.cloudError {
+                        ModelSettingsError(message: error)
+                    }
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                Divider()
-                footer
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("cloud-provider-modal")
+            .scrollBounceBehavior(.basedOnSize)
+            Divider()
+            footer
         }
-        .onExitCommand(perform: close)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("cloud-provider-modal")
+        .preference(key: SettingsDraftKey.self, value: !key.isEmpty)
+        .preference(key: SettingsBusyKey.self, value: submission != nil)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: Binding(
             get: { departure != nil }, set: { if !$0 { departure = nil } }
         ), presenting: departure) { target in
@@ -327,36 +333,13 @@ struct CloudProviderModal: View {
         }
         .onDisappear {
             key = ""
-            signInTask?.cancel()
+            submission?.cancel()
         }
         .onChange(of: workspace.cloudSession) {
             key = ""
-            signInTask?.cancel()
+            submission?.cancel()
             dismiss()
         }
-    }
-
-    private var header: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).desktopUIFont(.title2, weight: .semibold)
-                if !dialog.replacing {
-                    Text(L10n.text("Choose a provider and how you want to connect."))
-                        .desktopUIFont(.callout)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 12)
-            Button(action: close) {
-                Image(systemName: "xmark.circle.fill").font(.system(size: 20))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L10n.text("Close"))
-            .disabled(workspace.isWorking)
-        }
-        .padding(20)
     }
 
     private var providerPicker: some View {
@@ -433,7 +416,7 @@ struct CloudProviderModal: View {
                 SecureField(method.keyLabel, text: $key)
                     .desktopInput()
                     .accessibilityIdentifier("cloud-api-key")
-                    .disabled(workspace.isWorking)
+                    .disabled(busy)
             }
             Text(workspace.cloudCredentialLocation)
                 .desktopUIFont(.callout)
@@ -459,24 +442,32 @@ struct CloudProviderModal: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 9) {
-            if workspace.isWorking || signInStarted { ProgressView().controlSize(.small) }
-            Spacer(minLength: 0)
-            Button(L10n.text("Cancel"), action: close)
-                .keyboardShortcut(.cancelAction)
-                .disabled(workspace.isWorking)
-            if let method {
-                Button(dialog.replacing && method != .chatGPTSubscription ? L10n.text("Replace key") : method.addLabel) {
-                    submit(method)
+        HStack(spacing: 8) {
+            if submission != nil {
+                ProgressView().controlSize(.small)
+                    .accessibilityLabel(method?.displayLabel ?? L10n.text("Connect provider"))
+            }
+            SettingsActions(alignment: .trailing) {
+                Button(L10n.text("Cancel"), action: close)
+                    .disabled(busy && !signInStarted)
+                    .accessibilityIdentifier("cloud-cancel-credential")
+                if let method {
+                    Button(dialog.replacing && method != .chatGPTSubscription ? L10n.text("Replace key") : method.addLabel) {
+                        submit(method)
+                    }
+                    .buttonStyle(.desktopFlatProminent)
+                    .disabled(!canSubmit(method))
+                    .accessibilityIdentifier("cloud-submit-credential")
                 }
-                .buttonStyle(.desktopFlatProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(workspace.isWorking || signInStarted || workspace.cloudSession == nil ||
-                          (!dialog.replacing && isAdded(method)) || (method != .chatGPTSubscription && key.trimmed.isEmpty))
-                .accessibilityIdentifier("cloud-submit-credential")
             }
         }
-        .padding(16)
+        .padding(12)
+    }
+
+    private func canSubmit(_ method: CloudConnectionMethod) -> Bool {
+        guard !busy, workspace.cloudSession != nil, self.method == method,
+              dialog.replacing || !isAdded(method) else { return false }
+        return method == .chatGPTSubscription || !key.trimmed.isEmpty
     }
 
     private func isAdded(_ method: CloudConnectionMethod) -> Bool {
@@ -502,18 +493,18 @@ struct CloudProviderModal: View {
     }
 
     private func close() {
-        guard !workspace.isWorking else { return }
+        guard !busy || signInStarted else { return }
         if key.isEmpty {
-            signInTask?.cancel()
+            submission?.cancel()
             dismiss()
         } else { departure = .close }
     }
 
     private func submit(_ method: CloudConnectionMethod) {
-        guard !signInStarted, !workspace.isWorking, let session = workspace.cloudSession else { return }
+        guard canSubmit(method), let session = workspace.cloudSession else { return }
         if method == .chatGPTSubscription {
-            signInTask = Task {
-                defer { signInTask = nil }
+            submission = Task {
+                defer { submission = nil }
                 guard !Task.isCancelled, workspace.cloudSession == session else { return }
                 let saved: Bool
                 if workspace.isPreview {
@@ -525,9 +516,11 @@ struct CloudProviderModal: View {
             }
         } else {
             let form = CloudKeyForm(taking: &key, replacing: dialog.replacement)
-            Task {
-                guard workspace.cloudSession == session else { return }
-                if await workspace.saveCloudKey(method: method, form: form), workspace.cloudSession == session { dismiss() }
+            submission = Task {
+                defer { submission = nil }
+                guard !Task.isCancelled, workspace.cloudSession == session else { return }
+                if await workspace.saveCloudKey(method: method, form: form),
+                   !Task.isCancelled, workspace.cloudSession == session { dismiss() }
             }
         }
     }
@@ -540,15 +533,23 @@ struct ModelsSectionHeading: View {
     let add: () -> Void
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            DesktopSectionHeader(title)
-            Spacer(minLength: 8)
-            Button(action: add) {
-                Label(actionTitle, systemImage: "plus")
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                DesktopSectionHeader(title)
+                Spacer(minLength: 8)
+                action
             }
+            VStack(alignment: .leading, spacing: 8) {
+                DesktopSectionHeader(title)
+                action
+            }
+        }
+    }
+
+    private var action: some View {
+        Button(action: add) { Label(actionTitle, systemImage: "plus") }
             .buttonStyle(.desktopFlat)
             .accessibilityIdentifier(accessibilityID)
-        }
     }
 }
 
