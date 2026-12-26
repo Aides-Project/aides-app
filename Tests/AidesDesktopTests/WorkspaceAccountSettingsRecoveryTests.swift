@@ -230,8 +230,24 @@ extension WorkspaceAccountSettingsRecoveryTests {
                 try press(window, "account-review-" + selected.id.uuidString)
                 try await waitFor { requests.last?["action"] == .string("recoveryPreview") }
                 let sheet = try #require(window.attachedSheet)
-                try press(sheet, "account-restore-" + chosen.id.uuidString)
+                // SwiftUI may attach a toggle's identifier to a non-actionable
+                // wrapper. Exercise the two native switches in reading order.
+                @MainActor func switches(_ parent: NSView) -> [NSSwitch] {
+                    parent.subviews.flatMap { view -> [NSSwitch] in
+                        if let control = view as? NSSwitch { return [control] }
+                        return switches(view)
+                    }
+                }
+                let content = try #require(sheet.contentView)
+                content.layoutSubtreeIfNeeded()
+                let toggles = switches(content).sorted {
+                    $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+                }
+                try #require(toggles.count == 2)
+                try #require(toggles.allSatisfy { $0.state == .off && $0.isEnabled })
+                _ = toggles[0].accessibilityPerformPress()
                 try await Task.sleep(for: .milliseconds(100))
+                try #require(toggles[0].state == .on && toggles[1].state == .off)
                 try press(sheet, "account-restore-selected")
                 try await waitFor { window.attachedSheet == nil && requests.last?["action"] == .string("accounts") }
                 #expect(requests.filter { $0["action"] == .string("restoreBindings") }.count == 1)
