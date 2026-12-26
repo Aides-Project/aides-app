@@ -16,16 +16,22 @@ extension OAuthCoordinator {
         try account.validateOwner(in:state)
         guard state.components.connections[account.id] == (try CJ.encoding(account)),
               let provider = profile(for:account,in:state) else { throw ComponentAdapterError.unavailable }
-        try provider.requireCurrent(for:account,in:state)
         let lease = try state.connectionLease(account.id)
         let key = Key(store:ObjectIdentifier(store),generation:account.generation)
         let vault = HostAccountVault(host:host)
         let result: Rotation
         if let flight = refreshing[key] {
+            try provider.requireCurrent(for:account,in:state)
             result = await flight.value
         } else {
             let current = try vault.read(account)
-            guard provider.accepts(current,for:account), let expiry = current.expiresAt,
+            // An incompatible registration (e.g. a pre-issuer Google pin)
+            // is unavailable even if its old installation is no longer trusted.
+            // A rejected installation cannot change the saved grant either.
+            let compatible = provider.accepts(current,for:account)
+            do { try provider.requireCurrent(for:account,in:state) }
+            catch ComponentAdapterError.denied where !compatible { throw ComponentAdapterError.unavailable }
+            guard compatible, let expiry = current.expiresAt,
                   current.refreshPending != true, !current.expired || current.refresh != nil else {
                 await invalidate(account,lease:lease,version:current.version,vault:vault,store:store,retired:false)
                 throw ComponentAdapterError.unavailable
