@@ -39,6 +39,13 @@ struct ComponentInvocation: Sendable {
 
     func resolve(_ state:ServerState, name:String, child:Bool = false) throws -> CJ {
         let invalid = ComponentAdapterError.denied
+        if payload["contactHandoff"] != nil || payload["contactGrant"] != nil {
+            guard !child, case .page = source else { throw invalid }
+            try CardEmailOffer.validate(payload, device: device, in: state)
+        }
+        if let key = payload["selectionSource"]?["cardApproval"] {
+            guard let approval = key.uuid, state.context.contactOffers[approval]?.origin == device else { throw invalid }
+        }
         if payload["selectionSource"] != nil || payload["selectionGrant"] != nil {
             guard case .page = source, !child else { throw invalid }
             try SelectionSourceGrant.check(payload,in:state)
@@ -689,7 +696,9 @@ struct ComponentInvocation: Sendable {
                 guard bytes.count <= 524288 else { throw ComponentAdapterError.limit }
                 let service = apple ? try AppleHost(self,op:op,grant:grant ?? "",state:state) : nil
                 let fields: String
-                if let fileDetails {
+                if payload["contactHandoff"] != nil {
+                    fields = try state.contactReview(payload, device: device)
+                } else if let fileDetails {
                     let limit = service.map { AppleReview.argumentLimit($0.route) } ?? 32768
                     guard fileDetails.utf8.count <= limit else { throw ComponentAdapterError.limit }
                     fields = fileDetails
@@ -863,6 +872,7 @@ struct ComponentInvocation: Sendable {
                             try state.retainAppleReview(&fields,id:id,map:map ? data : nil)
                             state.components.receipts[id] = .object(fields)
                         }
+                        try state.offerContactEmail(data, id: id, payload: payload, display: serviceView)
                         state.keepPageResult(data, id: id, serviceView: serviceView)
                     }
                 }
@@ -887,6 +897,10 @@ struct ComponentInvocation: Sendable {
                 throw ComponentAdapterError.denied
             }
             if let grant, try hostGrant(op,in:latest) != grant { throw ComponentAdapterError.denied }
+            if let offer = latest.context.contactOffers[id], offer.delivered, offer.target == nil,
+               offer.origin == device, name == "emails" {
+                return .object(["status": .string("ok"), "data": answer, "cardHandoff": .bool(true)])
+            }
             return .object(["status":.string("ok"),"data":answer])
         } catch {
             if sensitive {
@@ -1008,7 +1022,7 @@ extension AidesService {
             }
             return result
         }
-        let sealed = try SelectionSourceGrant.seal(p,in:state)
+        let sealed = try SelectionSourceGrant.seal(state.sealContact(p, device: device),in:state)
         let result = try await invoke(sealed,from:.page(page),binding:binding,device:device,in:state,delivery:delivery)
         // Bookmark reads cannot mint a generic model reference, even if a
         // replacement package adds reference fields to its native layout.

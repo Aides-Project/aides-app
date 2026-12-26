@@ -385,12 +385,14 @@ extension OperationGateway {
             try package.requireClient(p)
             try state.requirePageProject(page, payload:p)
             try state.checkPageDependencies(page,definition:definition)
-            if p["comparisonExport"] != nil || p["serviceLink"] != nil {
-                guard page.kind == .view, p["comparisonExport"] == nil || p["serviceLink"] == nil else { throw Abort(.forbidden) }
+            let claims = ["comparisonExport", "serviceLink", "contactInvitation"].filter { p[$0] != nil }
+            if !claims.isEmpty {
+                guard page.kind == .view, claims.count == 1 else { throw Abort(.forbidden) }
                 return try await service.store.update { current in
                     guard try policy.page(device, in: current) == principal,
                           try TaskBasis.fingerprint(current.activeBinding(page.id)) == TaskBasis.fingerprint(page) else { throw Abort(.forbidden) }
                     try current.checkPageDependencies(page, definition: definition)
+                    if p["contactInvitation"] != nil { return try current.authorizeContactInvitation(p, device: device) }
                     if p["serviceLink"] != nil { return try current.authorizeServiceLink(p, device: device) }
                     return try current.authorizeComparisonExport(p, device: device)
                 }

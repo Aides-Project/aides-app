@@ -13,6 +13,12 @@ struct AppleReview: Sendable {
 
     func validSource(in state: ServerState) -> Bool {
         if let serviceView, !serviceView.valid(in: state) { return false }
+        if let payload = fields["payload"], let claim = payload["contactHandoff"] {
+            guard let key = claim["approval"]?.uuid, let origin = state.context.contactOffers[key]?.origin else {
+                return false
+            }
+            return (try? CardEmailOffer.validate(payload, device: origin, in: state)) != nil
+        }
         guard let payload = fields["payload"], payload["operation"] == .string("localdraft"),
               payload["selectionSource"] != nil else { return true }
         return (try? SelectionSourceGrant.check(payload, in: state)) != nil

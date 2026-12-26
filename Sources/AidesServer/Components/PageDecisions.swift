@@ -147,9 +147,17 @@ extension AidesService {
                   result.device == device, result.expires > .now, result.serviceView?.valid(in: state) != false,
                   try result.matches(latest)
             else { return .object(["status":status]) }
+            if let offer = state.context.contactOffers[key] {
+                guard offer.origin == device else { throw Abort(.forbidden) }
+                try offer.check(in: state)
+                state.context.contactOffers[key]?.delivered = true
+            }
             if let display = result.serviceView {
                 state.offerServiceLinks(result.data, id: key, display: display, until: result.expires)
                 state.offerMetImage(result.data, id: key, display: display, until: result.expires)
+            }
+            if let offer = state.context.contactOffers[key], offer.target == nil {
+                return .object(["status":status, "data":result.data, "cardHandoff":.bool(true)])
             }
             return .object(["status":status,"data":result.data])
         }
