@@ -8,6 +8,8 @@ struct HubSpotCRM: Sendable {
     let scope: HubSpotScope
     let read: @Sendable (Tool, [String: CJ]) async throws -> CJ
 
+    var activityChecks = false
+
     static let activities = ["calls", "meetings", "notes", "emails"]
 
     struct Access {

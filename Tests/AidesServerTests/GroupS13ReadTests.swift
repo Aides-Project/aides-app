@@ -29,7 +29,7 @@ struct GroupS13ReadTests {
                         pipeline: String = "custom",
                         search: @escaping @Sendable ([String: CJ]) throws -> CJ) throws -> HubSpotCRM {
         let scope = try GroupS13Tests.scope(name, input)
-        return HubSpotCRM(scope: scope) { tool, args in
+        return HubSpotCRM(scope: scope, read: { tool, args in
             switch tool {
             case .schema:
                 #expect(args.isEmpty)
@@ -45,7 +45,7 @@ struct GroupS13ReadTests {
                 }
                 return try search(args)
             }
-        }
+        }, activityChecks: true)
     }
 
     @Test func namedStagesAndPreciseDealFilters() async throws {

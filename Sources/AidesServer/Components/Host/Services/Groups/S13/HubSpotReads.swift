@@ -24,7 +24,7 @@ extension HubSpotCRM {
 
     private func deals(_ access: Access, pipeline: String, stages: [CJ]) async throws -> CJ {
         let follow = scope.operation == .followup
-        let full = access.full("tasks") && Self.activities.allSatisfy(access.full)
+        let full = activityChecks && access.full("tasks") && Self.activities.allSatisfy(access.full)
         var fields = ["dealname", "pipeline", "dealstage", "hubspot_owner_id", "closedate", "hs_lastmodifieddate"]
         var filters = [Self.filter("pipeline", "EQ", pipeline)]
         if let stage = scope.stage { filters.append(Self.filter("dealstage", "EQ", stage)) }
