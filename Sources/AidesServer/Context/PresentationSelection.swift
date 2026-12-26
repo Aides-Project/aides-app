@@ -49,6 +49,7 @@ struct PresentationSelection {
         var kinds: Set<String> = ["markdown"]
         var rules: [String] = []
         if requestsCanvas(intent) {
+            if model.kind == .mlx && !canSeedCanvas(intent) { return nil }
             // Even approved display data are not an approved canvas snapshot.
             // The artifact owner must check purpose independently at creation.
             guard plan.coverage.missing == 0 else { return missing }
@@ -190,6 +191,18 @@ struct PresentationSelection {
         // themselves may be in that quoted data, e.g. `20,30,25`.
         return !input.currentMessage.text.lowercased().matches(numbers) &&
             !input.history.suffix(2).contains { $0.text.matches(numbers) }
+    }
+
+    /// A request to discuss or transform a prompt should not force the
+    /// assistant into a canvas response. Keep other presentation paths intact.
+    private static func canSeedCanvas(_ intent: String) -> Bool {
+        let unquoted = intent.replacingOccurrences(
+            of: #"(?<![\p{L}\p{N}])'[^']*'(?![\p{L}\p{N}])|‘[^’]*’|『[^』]*』|《[^》]*》"#,
+            with: " ", options: .regularExpression
+        )
+        guard requestsCanvas(unquoted) else { return false }
+        let transforms = #"\b(?:translate|summari[sz]e|paraphrase|rephrase|proofread|rewrite)\b|翻译|翻譯|译成|翻成|总结|總結|概括|改写|改寫|润色|^摘要[：:]"#
+        return !unquoted.matches(transforms)
     }
 
     static func requestsCanvas(_ question: String) -> Bool {

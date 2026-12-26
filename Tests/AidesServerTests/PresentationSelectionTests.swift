@@ -121,6 +121,35 @@ struct PresentationSelectionTests {
         #expect(plain.presentationOffer?.expectsJSON == false)
     }
 
+    @Test func localCreationSeedingRequiresAnUnquotedCreationRequest() throws {
+        for prompt in ["Translate 'create an interactive canvas' into Spanish",
+                       "Translate the phrase create an interactive canvas",
+                       "Summarise: make an interactive calculator.",
+                       "I read ‘build an interactive dashboard’ yesterday.",
+                       "翻译下面的话：制作一个交互式计算器", "总结：创建一个交互式作品", "他说『制作一个交互式应用』"] {
+            #expect(plan(prompt).presentationOffer == nil, "\(prompt)")
+        }
+        let question = "Build an interactive calculator titled 'Today’s totals'."
+        var creation = plan(question)
+        let offer = try #require(creation.presentationOffer)
+        let seed = try #require(offer.creationHeader)
+        #expect(seed.canvasPrefix == offer.header + "\n{\"summary\":\"")
+        #expect(creation.input.applicationInstructions.contains("Continue inside the summary"))
+        #expect(!plan(question, provider: .openAI).input.applicationInstructions.contains("Continue inside the summary"))
+        #expect(try creation.trimOptional())
+        #expect(creation.presentationOffer == nil)
+        #expect(PresentationOffer(kinds: ["canvas"]).creationHeader == nil)
+        #expect(PresentationOffer(kinds: ["chart", "markdown"]).creationHeader == nil)
+        #expect(PresentationOffer(kinds: ["canvas", "markdown"], expectsJSON: false).creationHeader == nil)
+        let clarification = seed.canvasPrefix + #"Which currency?","blocks":[{"kind":"markdown","text":"Which currency?"}]}"#
+        #expect(PresentationProposal.parse(clarification, offer: offer).blocks.map(\.kind) == ["markdown"])
+        let second = try #require(plan(question).presentationOffer)
+        #expect(PresentationProposal.parse(clarification, offer: second).blocks.isEmpty)
+        for suffix in ["I cannot do that.", clarification, #"{"summary":"New","blocks":[{"kind":"canvas","payload":{}}]}"#] {
+            #expect(PresentationProposal.parse(seed.canvasPrefix + suffix, offer: offer).blocks.isEmpty)
+        }
+    }
+
     @Test func creationGuidanceCoversNewInteractiveNounsWithoutStealingCharts() throws {
         for question in ["Create an interactive counter with one button that adds one to a starting value of zero.",
                          "Build an interactive knitting tutor", "制作一个交互式观星指南"] {

@@ -49,6 +49,7 @@ struct CanvasReplyCheckTests {
 
     enum Route: CaseIterable, Sendable {
         case repaired, invalidTwice, failedCorrection, cloud, preview, outOfTime
+        case delayedTimer, timerWins, cancelDuringRepair
     }
 
     /// Real chat and dispatch, intercepted provider/MLX, unsigned test host.
@@ -91,6 +92,7 @@ struct CanvasReplyCheckTests {
             }
             return Self.answer(header, valid: route == .preview || (count == 2 && route == .repaired))
         }
+        let expired = Mutex(false)
         let client = ModelClient(exchange: { request in
             #expect(route == .cloud)
             let bytes = try #require(request.httpBody)
@@ -102,16 +104,34 @@ struct CanvasReplyCheckTests {
             return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: answer))
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, _ in
             #expect(request.context.localOnly && request.provider == .mlx)
-            return ModelOutput(text: try response(request.context.applicationInstructions), inputTokens: 11, outputTokens: 5)
+            let seed = try #require(request.localCanvasHeader)
+            let text = try response(request.context.applicationInstructions)
+            #expect(text.hasPrefix(seed.canvasPrefix))
+            return ModelOutput(text: text, inputTokens: 11, outputTokens: 5)
         })
         let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT, localModels: library, client: client)
-        let clock = LookupClock(now: { .now + .seconds(route == .outOfTime ? 90 : 0) })
+        let clock = LookupClock(now: {
+            .now + .seconds(route == .outOfTime || expired.withLock({ $0 }) ? 90 : 0)
+        }, sleep: { deadline in
+            if route == .timerWins {
+                while !expired.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(5)) }
+            } else {
+                try await Task.sleep(until: deadline, clock: .continuous)
+            }
+        })
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
                                    registry: ComponentRegistry(workspace: host.directory), clock: clock)
         let status = await runtime.run()
         let state = await service.store.snapshot()
+        if route == .cancelDuringRepair {
+            #expect(status == .cancelled)
+            #expect(state.app.metrics.requests == 2)
+            #expect(state.app.chats.first?.messages.count == 1)
+            #expect(state.artifacts.isEmpty)
+            return
+        }
         try #require(status == .completed, "\(state.runs.first?.error ?? "Missing reply")")
-        let calls = [Route.repaired, .invalidTwice, .failedCorrection].contains(route) ? 2 : 1
+        let calls = [Route.cloud, .preview, .outOfTime].contains(route) ? 1 : 2
         let received = route == .failedCorrection ? 1 : calls
         #expect(headers.withLock { $0.count } == calls)
         #expect(headers.withLock { Set($0).count } == calls)

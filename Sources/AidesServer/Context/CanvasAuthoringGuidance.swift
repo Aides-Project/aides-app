@@ -24,7 +24,7 @@ enum CanvasAuthoringGuidance {
         let source = grant.map { #""source":"\#($0.key)","# } ?? ""
         let policy = grant.map { "Allowed source tokens: \($0.key).\n" + $0.guidance } ?? "Use only public examples or values in the request. No source field."
         let opening = prefilling
-            ? "The header and opening of the JSON summary are already supplied. Continue inside the summary string, then finish the object. Do not restart or repeat the header. Full format:"
+            ? "The header and opening of the JSON summary are already supplied. Continue inside the summary string, then finish the object. Do not restart or repeat the header. For a refusal or clarification only, use one markdown block with kind and text instead of canvas. Full format:"
             : "Copy the first line exactly, then output one JSON object:"
         let format = """
         Create ONE working canvas for the request. No tutorial, tools, Markdown fences or prose outside the answer. \
