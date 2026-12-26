@@ -50,7 +50,8 @@ struct TrustedReplyProjection: Sendable {
             canvasInput = grant
         }
         let sum = request.selection?.canvasSummary == nil && request.projectWork == nil &&
-            plan.dependencies.canvasRevision == nil && plan.canvasInput == nil && plan.presentationOffer != nil
+            plan.dependencies.canvasRevision == nil && plan.canvasInput == nil &&
+            (plan.presentationOffer != nil || plan.checksPlainTotal)
             ? VerifiedCSVSum.request(question.text) : nil
         let input = Dictionary(grouping: plan.input.blocks, by: \.citation)
         let unique = Dictionary(grouping: plan.trace.sources, by: \.id)

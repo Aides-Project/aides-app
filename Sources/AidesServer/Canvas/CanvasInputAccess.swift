@@ -3,7 +3,8 @@ import Foundation
 
 extension ServerState {
     func hasCanvasSelection(_ selection: TurnSelection, chat: Chat, model: ModelProfile) -> Bool {
-        guard let choice = selection.scopedCanvasSummary, let scope = try? resolve(chat) else { return false }
+        guard ChatProjection.available, let choice = selection.scopedCanvasSummary,
+              let scope = try? resolve(chat) else { return false }
         return canvasSource(choice, scope: scope, local: model.kind.isLocal, basis: nil)
     }
 

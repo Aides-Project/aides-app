@@ -3,12 +3,16 @@ import Foundation
 import Vapor
 
 enum ChatProjection {
+    // Process rollback applies to all devices, including work resumed outside
+    // a request. It never changes stored messages, ownership or retention.
+    static let available = ProcessInfo.processInfo.environment["AIDES_DISABLE_PRESENTATION"] != "1"
+
     // Only the display version is ambient. The requesting device always
     // comes from the authenticated service argument, never a wire field.
     @TaskLocal static var enabled = false
 
     static func withRequest(_ request: Request, respond: () async throws -> Response) async throws -> Response {
-        let negotiated = request.headers[ChatPresentationProtocol.header] == [ChatPresentationProtocol.version]
+        let negotiated = available && request.headers[ChatPresentationProtocol.header] == [ChatPresentationProtocol.version]
         return try await $enabled.withValue(negotiated) {
             let response = try await respond()
             if negotiated {
@@ -25,7 +29,7 @@ extension ServerState {
     func projectedMessage(_ original: Message, chatID: UUID, deviceID: UUID?) -> Message {
         var message = original
         message.discardPrivateReply()
-        guard message.role != .system, let deviceID, ChatProjection.enabled,
+        guard message.role != .system, let deviceID, ChatProjection.available, ChatProjection.enabled,
               (try? requirePairedDevice(deviceID)) != nil else {
             message.presentation = nil
             return message

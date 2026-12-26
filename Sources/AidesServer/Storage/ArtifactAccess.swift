@@ -26,7 +26,7 @@ extension ServerState {
     /// select an object, even if a caller knows an ID and a valid checksum.
     func requireArtifact(_ access: ArtifactAccess, deviceID: UUID) throws -> ArtifactRecord {
         try requirePairedDevice(deviceID)
-        guard workspaceID == access.workspaceID, context.mail[access.messageID] == nil,
+        guard ChatProjection.available, workspaceID == access.workspaceID, context.mail[access.messageID] == nil,
               let viewer = access.owningMessage(in: app),
               let chat = app.chats.first(where: { $0.id == access.chatID }) else {
             throw ArtifactFileError.unavailable

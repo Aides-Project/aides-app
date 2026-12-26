@@ -76,7 +76,8 @@ actor AgentRuntime {
             let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
             // A structured provider may omit the header, or start with code.
             // Only the final validated answer can safely expose these replies.
-            let previewsText = !privateTurn && !plan.dependencies.mail && plan.presentationOffer == nil
+            let previewsText = !privateTurn && !plan.dependencies.mail && plan.presentationOffer == nil &&
+                !plan.checksPlainTotal
             let stream = try await notifications.openStream(claim.owner, previewsText: previewsText)
             streamID = stream
             let result: CallResult

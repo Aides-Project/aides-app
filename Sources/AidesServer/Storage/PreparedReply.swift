@@ -93,11 +93,15 @@ extension ServerState {
             .init(owner: claim.owner, callID: result.id, original: result.output.text, text: answer,
                   projection: projection, blocks: blocks, objects: files)
         }
-        guard eligible, (try? claim.index(in: self)) != nil,
+        guard eligible, ChatProjection.available || plan.checksPlainTotal, (try? claim.index(in: self)) != nil,
               let chat = app.chats.first(where: { $0.id == claim.chatID && $0.archivedAt == nil }),
               let scope = try? resolve(chat) else { return prepared() }
 
         let projection = TrustedReplyProjection(claim: claim, plan: plan, state: self)
+        guard ChatProjection.available else {
+            answer = projection.verifiedTotal ?? projection.totalUnavailable ?? answer
+            return prepared(projection)
+        }
         let files = ArtifactFiles(directory: workspace)
         var objects: [PreparedArtifact] = []
         var remaining = MessagePresentationLimits.maxFileBytes
@@ -175,7 +179,8 @@ extension ServerState {
                 context.chatCards[id]?.removeAll { $0.expires == nil }
             }
         }
-        guard context.mail[id] == nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard ChatProjection.available, context.mail[id] == nil,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         if pendingChatAttachments?[id] != nil {
             return snapshotReply(claim, text: text)
         }

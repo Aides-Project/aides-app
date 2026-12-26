@@ -75,14 +75,27 @@ struct ContextPlan: Sendable {
     /// or the retry context. The model is allowed to see only the fixed schema.
     mutating func restrictToCanvasSchema() throws {
         guard let canvasInput else { return }
+        guard ChatProjection.available else {
+            throw StorageError("Review the selected CSV summary and canvas request.")
+        }
         input = canvasInput.schemaOnly(input)
         try dependencies.fit(input, trace: &trace)
+    }
+
+    // In text-only mode a selected CSV can still have a host-checked
+    // answer. Never preview the model's provisional number in that case.
+    var checksPlainTotal: Bool {
+        !ChatProjection.available && purpose == .reply && canvasInput == nil &&
+            dependencies.blocks.values.contains { uses in
+                if case .document(_, _, .full)? = uses.first, uses.count == 1 { return true }
+                return false
+            } && VerifiedCSVSum.request(input.currentMessage.text) != nil
     }
 
     /// This is the same already approved, fitted context on every transport.
     /// Guidance is strictly optional, and never exposed to the lookup loop.
     mutating func selectPresentation(for model: ModelProfile) {
-        guard plainInput == nil, ProcessInfo.processInfo.environment["AIDES_DISABLE_PRESENTATION"] != "1",
+        guard plainInput == nil, ChatProjection.available,
               let choice = PresentationSelection.select(self, model: model),
               let enriched = try? input.appendingInstructions(choice.guidance),
               ContextBudget(model: model, purpose: purpose).accommodates(enriched),
@@ -98,7 +111,7 @@ struct ContextPlan: Sendable {
     /// for a newly generated attachment. Never trim and resend an edit.
     mutating func offerCanvasRevision(for model: ModelProfile) throws {
         let references = input.blocks.filter { $0.kind == .reference }
-        guard ProcessInfo.processInfo.environment["AIDES_DISABLE_PRESENTATION"] != "1",
+        guard ChatProjection.available,
               plainInput == nil, presentationOffer == nil, canvasInput == nil, purpose == .reply,
               model.kind.supportsChat, model.kind != .mock, dependencies.local == model.kind.isLocal,
               !dependencies.mail, !dependencies.deviceOperation, dependencies.lookup.isEmpty,

@@ -38,7 +38,8 @@ extension AidesService {
         guard !selected.isEmpty else { return .init(items: []) }
         let state = await store.snapshot()
         try state.requirePairedDevice(device)
-        guard ChatProjection.enabled, let chat = state.app.chats.first(where: { $0.id == chatID && $0.archivedAt == nil }),
+        guard ChatProjection.available, ChatProjection.enabled,
+              let chat = state.app.chats.first(where: { $0.id == chatID && $0.archivedAt == nil }),
               let modelID = input.modelID ?? chat.modelID ?? state.app.settings.defaultModelID,
               let model = state.app.models.first(where: { $0.id == modelID }),
               model.supportsLocalFiles, state.app.canUse(model, interactively: true),

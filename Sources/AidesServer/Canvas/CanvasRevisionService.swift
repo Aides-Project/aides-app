@@ -7,7 +7,7 @@ private struct CanvasWrite: Equatable, Sendable {
 
     init(_ request: CanvasRevisionRequest, peer: CanvasPeer, state: ServerState) throws {
         try state.requirePairedDevice(peer.device)
-        guard state.tokenOwners[peer.credentialHash] == peer.device,
+        guard ChatProjection.available, state.tokenOwners[peer.credentialHash] == peer.device,
               let chat = state.app.chats.first(where: { $0.id == request.chatID && $0.archivedAt == nil }),
               let scope = try? state.resolve(chat), scope.workspaceID == request.workspaceID,
               scope.projectID == request.projectID, scope.areaID == request.areaID else {

@@ -36,6 +36,7 @@ extension ServerState {
     /// Called before the terminal transition in the same transaction that
     /// commits the reply. The trace is the fitted host trace, not model text.
     mutating func prepareChatCards(task: UUID, trace: ContextTrace) -> [MessageBlock] {
+        guard ChatProjection.available else { return [] }
         let locations = trace.sources.filter { $0.kind == .reference && $0.location.position.hasPrefix("operation/") }
             .map(\.location)
         guard !locations.isEmpty, let request = context.requests[task], request.taskID == task,
@@ -62,7 +63,8 @@ extension ServerState {
 
     func checkedChatCard(task: UUID, id: UUID, device: UUID) throws -> ChatCardRecord {
         let denied = Abort(.notFound, reason: "Component result unavailable.")
-        guard let row = context.chatCards[task]?.first(where: { $0.card.id == id && $0.task == task }),
+        guard ChatProjection.available,
+              let row = context.chatCards[task]?.first(where: { $0.card.id == id && $0.task == task }),
               let request = context.requests[task], request.taskID == task,
               let run = runs.first(where: { $0.id == task && $0.status == .completed }),
               run.inputMessageID == request.origin, run.chatID == request.scope.chatID,
