@@ -6,10 +6,18 @@ extension OperationGateway {
     /// inside the installation transaction. Keep the allowlist deliberately
     /// small. Even a UI definition can change which operation a button invokes.
     func automaticReplacementAllowed(_ item: InstalledComponent, batch: LocalImport, in state: ServerState) -> Bool {
-        guard let source = item.github, source.official, item.effectiveUpdatePolicy == "auto",
+        guard item.effectiveUpdatePolicy == "auto",
+              state.installed?[item.storageKey]?.effectiveUpdatePolicy == "auto" else { return false }
+        return presentationReplacement(item, batch: batch, in: state)
+    }
+
+    /// The user's delivery policy determines who may initiate an update. The
+    /// same content checks determine which grants may survive either route.
+    func presentationReplacement(_ item: InstalledComponent, batch: LocalImport, in state: ServerState) -> Bool {
+        guard let source = item.github, source.official,
               item.installation != nil, let generation = item.generation,
               let active = state.installed?[item.storageKey], active.generation == generation,
-              active.effectiveUpdatePolicy == "auto", source.digest == item.digest,
+              source.digest == item.digest,
               source.version == item.manifest.version,
               let next = batch.files["component.json"],
               let previous = try? ComponentRead.entry(item, path: "component.json", registry: registry),

@@ -13,6 +13,48 @@ private extension MockReleaseSource {
 }
 
 struct ComponentTranslationUpdateTests {
+    @Test(arguments: ["manual", "notify"])
+    func confirmedTranslationUpdateAndSameVersionReinstallKeepOnlyExistingGrants(_ policy: String) async throws {
+        let f = try await ComponentUpdateTests.Fixture()
+        defer { f.dispose() }
+        try await f.remote.localized("1.0.0")
+        let receipt = try await f.perform("install", f.selection())
+        let key = try #require(receipt["installation"]?.text)
+        let original = try #require(await f.service.store.snapshot().installed?[key])
+        try await f.join(original)
+        try await f.perform("policy", ["installation": .string(key), "updatePolicy": .string(policy)])
+        try await f.service.store.update { state in
+            for enabled in [true, false] {
+                var binding = ComponentBinding(area: f.area.id, component: key, kind: .view, entry: "example")
+                binding.enabled = enabled
+                try state.bind(binding)
+                try state.recordBindingChoice(binding.id)
+            }
+        }
+        let before = await f.service.store.snapshot()
+        try await f.remote.localized("1.0.1")
+        try await f.perform("install", f.selection())
+        let updated = await f.service.store.snapshot()
+        let current = try #require(updated.installed?[key])
+        #expect(current.generation != original.generation)
+        #expect(current.executionGeneration == original.generation)
+        #expect(current.effectiveUpdatePolicy == policy)
+        #expect(try TaskBasis.fingerprint(before.bindings) == TaskBasis.fingerprint(updated.bindings))
+        try await f.perform("install", f.selection())
+        let same = await f.service.store.snapshot()
+        #expect(same.installed?[key]?.generation == current.generation)
+        #expect(try TaskBasis.fingerprint(before.bindings) == TaskBasis.fingerprint(same.bindings))
+        #expect(same.components.activationChoices?.map(\.enabled) == [true, false])
+
+        try await f.remote.localized("1.0.2")
+        try await f.perform("install", f.selection())
+        let changed = await f.service.store.snapshot()
+        #expect(changed.bindings?.count == 2)
+        #expect(changed.bindings?.allSatisfy { !$0.enabled } == true)
+        #expect(changed.installed?[key]?.executionGeneration == nil)
+        #expect(changed.components.activationChoices?.map(\.enabled) == [true, false])
+    }
+
     @Test func verifiedTranslationOnlyUpgradePreservesGrantsAndOffSwitches() async throws {
         let f = try await ComponentUpdateTests.Fixture()
         defer { f.dispose() }

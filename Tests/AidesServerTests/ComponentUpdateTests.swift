@@ -373,7 +373,11 @@ struct ComponentUpdateTests {
         try await f.perform("install", upgrade)
         let final = await f.service.store.snapshot()
         #expect(final.installed?[identity]?.generation != previous.installed?[identity]?.generation)
-        #expect(final.bindings?.first?.enabled == false && final.bindings?.first?.version == grant.version + 1)
+        // An explicitly confirmed version-only update passes the same
+        // compatibility and identity checks as its background equivalent.
+        #expect(final.bindings?.first?.enabled == true && final.bindings?.first?.version == grant.version)
+        #expect(final.bindings?.first?.generation == grant.generation)
+        #expect(final.installed?[identity]?.executionGeneration == previous.installed?[identity]?.generation)
         #expect(await f.remote.requests.allSatisfy { $0.hasPrefix("https://registry.aides.dev/") })
     }
 

@@ -71,9 +71,10 @@ struct ComponentRegistry: Sendable {
         try grant.check(self, in: state)
         let (manifest, definitions) = try PackageContract(files: package.files).validate()
         let previous = state.installed?[replacing?.uuidString ?? ""]
+        let gateway = OperationGateway(registry: self)
         if automatic {
             guard let previous, origin?.official == true,
-                  OperationGateway(registry: self).automaticReplacementAllowed(previous, batch: package, in: state)
+                  gateway.automaticReplacementAllowed(previous, batch: package, in: state)
             else { throw OperationGateway.AutomaticReviewRequired() }
         }
         if replacing != nil {
@@ -101,12 +102,15 @@ struct ComponentRegistry: Sendable {
                 }
             }
         }
+        let preservesGrants = automatic || previous.map {
+            origin?.official == true && gateway.presentationReplacement($0, batch: package, in: state)
+        } == true
         let hashes = package.files.mapValues(LocalImport.digest)
         let digest = try origin?.digest ?? TaskBasis.fingerprint(hashes)
         let record = InstalledComponent(manifest:manifest,source:package.source,hashes:hashes,
             installation:replacing ?? UUID(),github:origin,digest:digest,definitions:definitions,
             updatePolicy:previous?.updatePolicy ?? (origin?.official == true ? "auto" : nil),
-            executionGeneration: automatic ? (previous?.executionGeneration ?? previous?.generation) : nil)
+            executionGeneration: preservesGrants ? (previous?.executionGeneration ?? previous?.generation) : nil)
         let id = record.storageKey
         try LocalImport.makeDirectory(root)
         let stage = root.appending(path: ".install-" + UUID().uuidString)
@@ -123,7 +127,7 @@ struct ComponentRegistry: Sendable {
         try grant.check(self, in: state)
         if state.installed == nil { state.installed = [:] }
         state.installed?[id] = record
-        if automatic { return record }
+        if preservesGrants { return record }
         if previous != nil {
             state.revokeFileLocations(Set((state.bindings ?? []).filter { $0.component == id }.map(\.id)))
         }
