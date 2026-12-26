@@ -1,0 +1,123 @@
+#if DEBUG
+import AidesCore
+@testable import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct DictionaryChatTests {
+    /// Deliberately use unrelated package and connector IDs. Only the
+    /// validated host profile should determine the result's handling.
+    private func archive() throws -> LocalImport {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Fixtures/ComponentContract")
+        func fixture(_ file: String, _ name: String) throws -> CJ {
+            let data = try Data(contentsOf: root.appending(path: file + ".json"))
+            let rows = try JSONDecoder().decode([CJ].self, from: data)
+            return try #require(rows.first { $0["name"] == .string(name) })
+        }
+        let base = try fixture("chat-summary", "storage-list-inferred-row")
+        var files = try #require(base["files"]?.objectValue)
+        let apple = try fixture("apple", "apple.dictionary.lookup")
+        let connector = try #require(apple["connector"])
+        files["connector/local.json"] = connector
+        var view = try #require(files["views/panel.json"]?.objectValue)
+        view["chat"] = .array([.object(["mode": .string("temporary"), "connector": .string("local"),
+            "operation": .string("lookup"), "layout": .string("text"),
+            "fields": .array(["source", "term", "found", "definition", "truncated"].map(CJ.string))])])
+        files["views/panel.json"] = .object(view)
+        return LocalImport(source: "fixture", files: try files.mapValues { try JSONEncoder().encode($0) })
+    }
+
+    @Test(arguments: [false, true]) func definitionNeverEntersAgentEvidence(_ remote: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let registry = ComponentRegistry(workspace: f.service.host.directory)
+        let area = try #require(f.chat.areaID)
+        let package = try archive()
+        let store = f.service.store
+        let binding = try await store.update { state -> ComponentBinding in
+            try registry.install(package, state: &state)
+            let key = try #require(state.installed?.values.first?.storageKey)
+            state.components.areaMembers = [area: [key]]
+            state.contextRevision = state.contextRevision ?? 0
+            try state.bind(ComponentBinding(area: area, component: key, kind: .connector, entry: "local"))
+            let binding = try #require(state.bindings?.last)
+            state.components.settings[binding.id] = .object([
+                "operations": .array([.string("lookup")]), "resources": .array([.string("apple")]),
+                "apple": .object(["profile": .string("apple.dictionary"), "actions": .array([.string("lookup")]),
+                    "device": .id(remote ? f.peer : f.owner), "grant": .id(UUID()),
+                    "resource": .string("synthetic-source"), "label": .string("Synthetic source"),
+                    "revision": .int(binding.version), "cloud": .bool(false)])])
+            try state.saveBinding(.object(["installation": .string(key), "area": .id(area), "entry": .string("panel"),
+                "kind": .string("view"), "connector": .id(binding.id)]), registry: registry, device: f.owner)
+            return binding
+        }
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        var choice = TurnSelection(revision: await latest().contextRevision ?? 0)
+        choice.lookup = true
+        choice.modelID = f.model.id
+        choice.approved = [binding.id]
+        let input = NewMessage(text: "Use Demo to lookup apple", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice)
+        _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
+        let claim = try #require(try await store.claimQueuedReply())
+        let task = claim.run.id
+        let initial = await latest()
+        let pin = try #require(initial.context.requests[task])
+        let context = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)
+        let marker = "SYNTHETIC-VERBATIM-DEFINITION"
+        let definition = marker + String(repeating: "中", count: 2500)
+        let delivery = ComponentDelivery(testHostHandler: { request in
+            #expect(!remote)
+            #expect(request.target == f.owner && request.device == f.owner && request.caller == "agent")
+            return .object(["source": .string("system"), "term": .string("apple"), "found": .bool(true),
+                            "definition": .string(definition), "truncated": .bool(false)])
+        })
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model, registry: registry,
+            base: context, componentStore: store, componentHost: f.service.host, delivery: delivery)
+        let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        let op = try #require(turn.catalog.operations.first { $0.binding.id == binding.id && $0.id == "lookup" })
+        let range = try #require(prompt.range(of: op.handle + "-[0-9A-Fa-f]{8}", options: .regularExpression))
+        let command = #"{"requests":[{"op":"invoke_operation","handle":"\#(prompt[range])","input":{"text":"apple"}}]}"#
+        let observation = try await turn.evaluate(command, latest: latest)
+        let pending = await latest()
+        #expect(pending.agentReceipts(task).isEmpty)
+        #expect(pending.context.appleReviews.isEmpty)
+        #expect(!String(decoding: try pending.workspaceSnapshot(), as: UTF8.self).contains(marker))
+        #expect(try pending.workspaceRows().values.allSatisfy { !String(decoding: $0, as: UTF8.self).contains(marker) })
+        if remote {
+            #expect(pending.context.pendingChatCards[task] == nil)
+            return
+        }
+        #expect(observation.verified == 1)
+        #expect(try turn.evidence().checked(for: pin).operations.isEmpty)
+        let plan = try turn.plan(.reply, model: f.model)
+        let promptText = try plan.input.reviewableText()
+        #expect(!promptText.contains(marker) && promptText.contains("System dictionary results are for local display only"))
+        #expect(try !turn.plan(.lookup, model: f.model).input.reviewableText().contains(marker))
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: registry)
+        let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
+            localModels: f.service.localModels, client: ModelClient())
+        let answer = try await gateway.invoke(policy)
+        try await store.update { state in
+            try state.completeReply(policy.claim, model: f.model, result: answer, trace: plan.trace)
+        }
+        var completed = await latest()
+        #expect(completed.context.pendingChatCards[task] == nil)
+        let id = try #require(completed.temporaryChatCardIDs(task: task, device: f.owner).first)
+        let card = try completed.chatCard(task: task, id: id, device: f.owner)
+        #expect(card.rows.first?["definition"] == .string(definition))
+        #expect(card.expires != nil && card.page == nil && card.action == nil && !card.partial)
+        #expect(try completed.temporaryChatCardIDs(task: task, device: f.peer).isEmpty)
+        #expect(throws: (any Error).self) { try completed.chatCard(task: task, id: id, device: f.peer) }
+        #expect(!String(decoding: try completed.workspaceSnapshot(), as: UTF8.self).contains(marker))
+        #expect(try completed.workspaceRows().values.allSatisfy { !String(decoding: $0, as: UTF8.self).contains(marker) })
+        let reopened = try await AidesService(host: f.service.host)
+        #expect(await reopened.store.snapshot().context.chatCards[task] == nil)
+        completed.pruneChatCards(now: .distantFuture)
+        #expect(completed.context.chatCards[task] == nil)
+    }
+}
+#endif
