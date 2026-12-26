@@ -27,9 +27,16 @@ actor GoogleDrivePickerFlows {
 
         func validate(_ state: ServerState, gateway: OperationGateway) throws {
             try Task.checkCancellation()
-            guard ContinuousClock.now < deadline, try GoogleDrivePicker.reviewedClient() == picker.client,
+            if let office = picker.office {
+                let (current,provider) = try gateway.googleOfficeAccount(context,device:device,state:state)
+                guard current == account, provider.sameAuthorization(as:office) else { throw ComponentAdapterError.denied }
+            } else {
+                guard try GoogleDrivePicker.reviewedClient() == picker.client,
+                      try gateway.googleDriveAccount(context,device:device,state:state) == account
+                else { throw ComponentAdapterError.denied }
+            }
+            guard ContinuousClock.now < deadline,
                   credentials == state.tokenOwners.filter({ $0.value == device || $0.value == account.owner }),
-                  try gateway.googleDriveAccount(context,device:device,state:state) == account,
                   state.installed?[account.installation.uuidString]?.generation == generation,
                   try state.connectionLease(account.id) == lease else { throw ComponentAdapterError.denied }
         }
@@ -44,13 +51,30 @@ actor GoogleDrivePickerFlows {
                 let secret = try await auth.credential(account,host:service.host,store:store,check:check)
                 guard secret.oauth?.client == picker.client, secret.oauth?.verifiedSubject == account.subject
                 else { throw ComponentAdapterError.denied }
-                let id = try await picker.verify(response,existing:secret.access,transport:auth.transport) {
+                let result = try await picker.verify(response,existing:secret.access,transport:auth.transport) {
                     try await check()
                     guard !secret.expired,
                           try HostAccountVault(host:service.host).read(account).version == secret.version
                     else { throw ComponentAdapterError.denied }
                 }
-                return .object(["selectedID":.string(id)])
+                guard picker.office != nil else { return result }
+                guard let editable = result["editable"]?.boolValue, let id = result["selectedID"]?.stringValue,
+                      let area = context["area"]?.uuid else { throw ComponentAdapterError.denied }
+                return try await store.update { state -> CJ in
+                    try validate(state,gateway:gateway)
+                    guard let revision = state.contextRevision, revision < Int.max,
+                          try HostAccountVault(host:service.host).read(account).version == secret.version
+                    else { throw ComponentAdapterError.denied }
+                    let key = try GoogleDriveChoiceLease.key(in:state,account:account,device:device,area:area,id:id)
+                    let operations = account.officeOperations(in:state,editable:editable)
+                    state.context.driveChoices = state.context.driveChoices.filter { $0.value.expires > .now }
+                    guard state.context.driveChoices.count < 512 else { throw ComponentAdapterError.conflict }
+                    // editContext increments the revision before saveBinding.
+                    state.context.driveChoices[key] = GoogleDriveChoiceLease(connection:account.id,
+                        fingerprint:key,directory:false,officeEditable:editable,officeRevision:revision + 1)
+                    return .object(["selectedID":.string(id),"editable":.bool(editable),
+                                    "operations":.array(operations.sorted().map(CJ.string))])
+                }
             }
         }
     }
@@ -78,22 +102,35 @@ actor GoogleDrivePickerFlows {
         let scope = try gateway.policy.page(device,in:state)
         guard input["workspaceID"]?.uuid == scope.workspace, service.host.directory == gateway.registry.workspace,
               let values = input.objectValue else { throw ComponentAdapterError.denied }
-        let required: Set<String> = ["workspaceID","installation","area","connection","revision","hostCapabilities"]
+        let office = input["action"]?.text.hasPrefix("ecosystemPicker") == true
+        var required: Set<String> = ["workspaceID","installation","area","connection","revision","hostCapabilities"]
+        if office { required.insert("entry") }
         let context = CJ.object(values.filter { required.contains($0.key) })
         switch input["action"] {
-        case .string("googleDrivePickerStart"):
+        case .string("googleDrivePickerStart"), .string("ecosystemPickerStart"):
             guard Set(values.keys) == required.union(["action","port"]), let port = input["port"]?.intValue
             else { throw ComponentAdapterError.invalid }
-            let picker = try GoogleDrivePicker(port:port)
-            let account = try gateway.googleDriveAccount(context,device:device,state:state)
-            guard account.entry == GoogleDrivePurpose.view.rawValue,
-                  let installed = state.installed?[account.installation.uuidString], let generation = installed.generation,
-                  GoogleDriveContract.trusted(installed,installation:account.installation),
+            let picker: GoogleDrivePicker
+            let account: HostAccount
+            let provider: OAuthProvider
+            if office {
+                (account,provider) = try gateway.googleOfficeAccount(context,device:device,state:state)
+                picker = try GoogleDrivePicker(port:port,office:provider)
+            } else {
+                picker = try GoogleDrivePicker(port:port)
+                account = try gateway.googleDriveAccount(context,device:device,state:state)
+                provider = try GoogleDriveOAuth.profile(GoogleDriveOAuth.reviewed)
+                guard account.entry == GoogleDrivePurpose.view.rawValue,
+                      let package = state.installed?[account.installation.uuidString],
+                      GoogleDriveContract.trusted(package,installation:account.installation)
+                else { throw ComponentAdapterError.denied }
+            }
+            guard let installed = state.installed?[account.installation.uuidString], let generation = installed.generation,
                   try JSONEncoder().encode(context).count <= 65_536 else { throw ComponentAdapterError.denied }
             let secret = try HostAccountVault(host:service.host).read(account)
             guard secret.oauth?.client == picker.client, secret.oauth?.verifiedSubject == account.subject,
                   secret.refreshPending != true, !secret.expired || secret.refresh != nil,
-                  try GoogleDriveOAuth.profile(GoogleDriveOAuth.reviewed).accepts(secret,for:account)
+                  provider.accepts(secret,for:account)
             else { throw ComponentAdapterError.denied }
             try gateway.registry.verifyContents(installed)
             let sessions = pending.values.filter { $0.store === service.store }
@@ -112,15 +149,16 @@ actor GoogleDrivePickerFlows {
                 context:context,account:account,generation:generation,lease:lease,
                 picker:picker,deadline:deadline,cleanup:cleanup)
             return .object(["flow":.id(id),"authorization":.string(url.absoluteString)])
-        case .string("googleDrivePickerFinish"), .string("googleDrivePickerCancel"):
-            let cancel = input["action"] == .string("googleDrivePickerCancel")
+        case .string("googleDrivePickerFinish"), .string("googleDrivePickerCancel"),
+             .string("ecosystemPickerFinish"), .string("ecosystemPickerCancel"):
+            let cancel = input["action"]?.text.hasSuffix("Cancel") == true
             let expected = required.union(cancel ? ["action","flow"] : ["action","flow","response"])
             guard Set(values.keys) == expected, let id = input["flow"]?.uuid else { throw ComponentAdapterError.invalid }
             guard let ticket = pending[id] else {
                 if cancel { return .object([:]) }
                 throw ComponentAdapterError.denied
             }
-            guard ticket.store === service.store, ticket.device == device, ticket.account.workspace == scope.workspace,
+            guard office == (ticket.picker.office != nil), ticket.store === service.store, ticket.device == device, ticket.account.workspace == scope.workspace,
                   ticket.context == context
             else { throw ComponentAdapterError.denied }
             if cancel { discard(id); return .object([:]) }

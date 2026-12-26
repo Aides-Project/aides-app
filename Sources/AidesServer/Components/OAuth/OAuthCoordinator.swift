@@ -194,6 +194,10 @@ actor OAuthCoordinator {
             row["externalScopes"] = .array(CloudflareOAuth.externalScopes(provider.scopes).map(CJ.string))
         }
         if let review = provider.ecosystem {
+            if GoogleOfficeFile(rawValue:provider.id) != nil, review.family == .google {
+                row["pickerEnabled"] = .bool(provider.registeredClientID != nil)
+                row["pickerClientID"] = provider.registeredClientID.map(CJ.string)
+            }
             row["ecosystem"] = .string(review.family.rawValue)
             row["scopeMap"] = .object(review.scopeMap.mapValues(CJ.string))
             row["requiredScopes"] = .array(review.requiredScopes.sorted().map(CJ.string))

@@ -14,8 +14,8 @@ struct ComponentOAuthSession {
     }
 
     static func capture(_ workspace: Workspace, id: ComponentJSON, picker: GoogleDriveChoiceScope? = nil,
-                        agentPicker: DriveAgentPickerScope? = nil) throws -> Self {
-        guard picker == nil || agentPicker == nil else { throw CancellationError() }
+                        agentPicker: DriveAgentPickerScope? = nil, officePicker: EcosystemPickerScope? = nil) throws -> Self {
+        guard [picker != nil,agentPicker != nil,officePicker != nil].filter({ $0 }).count <= 1 else { throw CancellationError() }
         guard let channel = workspace.componentAccountChannel, let device = workspace.deviceID,
               let expected = UUID(uuidString:id.stringValue ?? ""),
               workspace.currentWorkspaceID == expected || (channel == .local && workspace.currentWorkspaceID == nil)
@@ -34,7 +34,11 @@ struct ComponentOAuthSession {
             // during the request. The caller will only use it to cancel.
             guard input["workspaceID"] == id else { throw CancellationError() }
             var payload = input
-            if let picker {
+            if let officePicker {
+                guard officePicker.workspace == id, input.filter({ $0.key != "port" }) == officePicker.fields
+                else { throw CancellationError() }
+                payload["action"] = .string("ecosystemPickerStart")
+            } else if let picker {
                 guard picker.workspace == id, input.filter({ $0.key != "port" }) == picker.fields else { throw CancellationError() }
                 payload["action"] = .string("googleDrivePickerStart")
             } else if let agentPicker {
@@ -48,10 +52,11 @@ struct ComponentOAuthSession {
             return try await client.post(route,body:payload)
         },cancel:{ flow in
             let cleanup = ServerClient(endpoint:client.endpoint,credential:client.credential)
-            var payload = agentPicker?.fields ?? picker?.fields ?? ["workspaceID":id]
+            var payload = officePicker?.fields ?? agentPicker?.fields ?? picker?.fields ?? ["workspaceID":id]
             payload["flow"] = flow
-            let action = picker == nil ? "oauthCancel" : "googleDrivePickerCancel"
-            payload["action"] = .string(agentPicker == nil ? action : "googleDriveAgentPickerCancel")
+            if officePicker != nil { payload["action"] = .string("ecosystemPickerCancel") }
+            else if agentPicker != nil { payload["action"] = .string("googleDriveAgentPickerCancel") }
+            else { payload["action"] = .string(picker == nil ? "oauthCancel" : "googleDrivePickerCancel") }
             let _: ComponentJSON? = try? await cleanup.post(route,body:payload)
         })
     }

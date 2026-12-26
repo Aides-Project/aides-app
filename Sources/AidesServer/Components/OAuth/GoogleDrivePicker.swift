@@ -16,8 +16,9 @@ struct GoogleDrivePicker: Sendable {
     private let state = Host.token()
     private let verifier = Host.token()
     private let redirect: String
-    private let purpose: GoogleDrivePurpose
-    private var callback: String { Self.path(for:purpose) }
+    private let purpose: GoogleDrivePurpose?
+    let office: OAuthProvider?
+    private let callback: String
     let client: String
 
     private static func path(for purpose: GoogleDrivePurpose) -> String {
@@ -43,17 +44,35 @@ struct GoogleDrivePicker: Sendable {
     init(port: Int, purpose: GoogleDrivePurpose = .view) throws {
         guard (1024...65535).contains(port) else { throw ComponentAdapterError.invalid }
         self.purpose = purpose
+        office = nil
+        callback = Self.path(for:purpose)
         client = try purpose == .view ? Self.reviewedClient() : Self.reviewedAgentClient()
         redirect = "http://127.0.0.1:\(port)" + Self.path(for:purpose)
     }
 
+    /// An installed, reviewed Office provider owns both grants. Picker itself
+    /// accepts drive.file only. Never use a Drive or another product client.
+    init(port: Int, office provider: OAuthProvider) throws {
+        guard (1024...65535).contains(port) else { throw ComponentAdapterError.invalid }
+        guard let product = GoogleOfficeFile(rawValue:provider.id),
+              let review = provider.ecosystem, review.family == .google,
+              review.scopeMap == ["file":Self.scope], review.requiredScopes == ["openid"],
+              let registered = provider.registeredClientID else { throw ComponentAdapterError.unavailable }
+        purpose = nil
+        office = provider
+        client = registered
+        callback = product.callback
+        redirect = "http://127.0.0.1:\(port)" + product.callback
+    }
+
     func authorization() throws -> URL {
-        let fields = [
+        var fields = [
             "client_id":client, "response_type":"code", "redirect_uri":redirect,
             "scope":Self.scope, "state":state, "code_challenge":OAuthProvider.challenge(verifier),
             "code_challenge_method":"S256", "access_type":"online", "include_granted_scopes":"false",
             "prompt":"consent", "trigger_onepick":"true", "allow_folder_selection":purpose == .view ? "true" : "false", "allow_multiple":"false"
         ]
+        if let office { fields["mimetypes"] = GoogleOfficeFile(rawValue:office.id)?.mime }
         let endpoint = try ServiceEndpoint(official:"https://accounts.google.com/o/oauth2/v2/auth")
         return try endpoint.url(query:fields.map { URLQueryItem(name:$0.key,value:$0.value) })
     }
@@ -87,8 +106,12 @@ struct GoogleDrivePicker: Sendable {
     /// Exchange the new code but never publish, refresh or revoke this grant.
     /// Revoking here could invalidate the user's existing Google connection.
     func verify(_ response: Response, existing: String, transport: ServiceTransport,
-                check: @escaping @Sendable () async throws -> Void) async throws -> String {
-        guard purpose == .view, case let .selected(code,id) = response, client == (try Self.reviewedClient()) else {
+                check: @escaping @Sendable () async throws -> Void) async throws -> CJ {
+        guard case let .selected(code,id) = response else { throw ComponentAdapterError.denied }
+        if let office {
+            guard let current = OAuthCoordinator.current.profile(origin:office.origin,declaration:office.id),
+                  current.sameAuthorization(as:office) else { throw ComponentAdapterError.denied }
+        } else if purpose != .view || (try? Self.reviewedClient()) != client {
             throw ComponentAdapterError.denied
         }
         let (access,start,seconds) = try await exchange(code,transport:transport,check:check)
@@ -135,7 +158,7 @@ struct GoogleDrivePicker: Sendable {
     }
 
     private func verifySelection(_ id: String, access: String, existing: String, transport: ServiceTransport,
-                                 recheck: @escaping @Sendable () async throws -> Void) async throws -> String {
+                                 recheck: @escaping @Sendable () async throws -> Void) async throws -> CJ {
         let drive = try ServiceEndpoint(official:GoogleDriveOAuth.origin + "/drive/v3")
         func get(_ path: [String], _ query: [URLQueryItem], _ credential: String) async throws -> CJ {
             try await recheck()
@@ -153,14 +176,32 @@ struct GoogleDrivePicker: Sendable {
               let other = actual["user"]?["permissionId"]?.stringValue,
               other.wholeMatch(of:/[A-Za-z0-9_-]{1,255}/) != nil else { throw ComponentAdapterError.denied }
         guard subject == other else { throw AccountMismatch() }
-        let file = try await get(["files",id], [
-            URLQueryItem(name:"fields",value:"id,mimeType,trashed,isAppAuthorized"),
+        // This human-initiated setup check requests no content, links, owner
+        // details or filenames. The MCP execution path never sees this grant.
+        let metadata = "id,mimeType,trashed,isAppAuthorized"
+        let query = [
+            URLQueryItem(name:"fields",value:office == nil ? metadata : metadata + ",capabilities(canEdit,canModifyContent)"),
             URLQueryItem(name:"supportsAllDrives",value:"true")
-        ],access)
+        ]
+        let file = try await get(["files",id],query,access)
         guard file["id"] == .string(id), file["trashed"] == .bool(false), file["isAppAuthorized"] == .bool(true),
               let mime = file["mimeType"]?.stringValue, GoogleDriveItem.supportedType(mime),
               file["shortcutDetails"] == nil else { throw ComponentAdapterError.denied }
-        return id
+        var result: [String:CJ] = ["selectedID":.string(id)]
+        if let office {
+            guard let product = GoogleOfficeFile(rawValue:office.id), mime == product.mime,
+                  let canEdit = file["capabilities"]?["canEdit"]?.boolValue,
+                  let canModify = file["capabilities"]?["canModifyContent"]?.boolValue else { throw ComponentAdapterError.denied }
+            // Confirm the durable grant actually sees the same file and rights.
+            let current = try await get(["files",id],query,existing)
+            guard current["id"] == .string(id), current["mimeType"] == .string(product.mime),
+                  current["trashed"] == .bool(false), current["isAppAuthorized"] == .bool(true),
+                  current["capabilities"]?["canEdit"] == .bool(canEdit),
+                  current["capabilities"]?["canModifyContent"] == .bool(canModify), current["shortcutDetails"] == nil
+            else { throw ComponentAdapterError.denied }
+            result["editable"] = .bool(canEdit && canModify)
+        }
+        return .object(result)
     }
 
     private static func json(_ response: ServiceResponse) throws -> CJ {

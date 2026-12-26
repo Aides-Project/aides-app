@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 import NIOCore
 import NIOHTTP1
@@ -7,9 +8,10 @@ import os
 /// One browser handoff on the initiating Mac. No verifier or tokens live here.
 /// The workspace must recheck the callback before exchanging the code.
 final class OAuthLoopbackReceiver: Sendable {
-    enum Kind {
+    enum Kind: Equatable {
         case component, chatGPT, googleDrivePicker, googleDriveAgentPicker
-        var isPicker: Bool { self == .googleDrivePicker || self == .googleDriveAgentPicker }
+        case officePicker(GoogleOfficeFile)
+        var isPicker: Bool { self != .component && self != .chatGPT }
     }
     enum Failure: Error { case unavailable, invalidRequest, timedOut }
 
@@ -204,10 +206,11 @@ private extension OAuthLoopbackReceiver {
                 else { throw Failure.invalidRequest }
                 self.path = "/auth/callback"
                 self.issuer = "https://auth.openai.com"
-            case .googleDrivePicker, .googleDriveAgentPicker:
-                let fixed = ["scope":"https://www.googleapis.com/auth/drive.file",
+            case .googleDrivePicker, .googleDriveAgentPicker, .officePicker:
+                var fixed = ["scope":"https://www.googleapis.com/auth/drive.file",
                              "prompt":"consent","trigger_onepick":"true",
-                             "allow_folder_selection":kind == .googleDriveAgentPicker ? "false" : "true"]
+                             "allow_folder_selection":kind == .googleDrivePicker ? "true" : "false"]
+                if case .officePicker(let product) = kind { fixed["mimetypes"] = product.mime }
                 let limits = ["access_type":"online","include_granted_scopes":"false","allow_multiple":"false"]
                 let keys: Set<String> = ["response_type","client_id","state","code_challenge","code_challenge_method","redirect_uri"]
                 guard path == nil, issuer == nil,
@@ -217,10 +220,15 @@ private extension OAuthLoopbackReceiver {
                       limits.allSatisfy({ fields[$0.key] == $0.value }),
                       Set(fields.keys).isSubset(of:keys.union(fixed.keys).union(limits.keys))
                 else { throw Failure.invalidRequest }
-                self.path = kind == .googleDriveAgentPicker ? "/oauth/googledriveagent-picker" : "/oauth/googledrive-picker"
+                if case .officePicker(let product) = kind {
+                    self.path = product.callback
+                } else {
+                    self.path = kind == .googleDriveAgentPicker ? "/oauth/googledriveagent-picker" : "/oauth/googledrive-picker"
+                }
                 self.issuer = "https://accounts.google.com"
             case .component:
                 guard let path, path.hasPrefix("/oauth/"),
+                      !GoogleOfficeFile.allCases.contains(where:{ $0.callback == path }),
                       !["/oauth/googledrive-picker","/oauth/googledriveagent-picker"].contains(path),
                       path.dropFirst(7).wholeMatch(of: /[a-z][a-z0-9-]{0,62}/) != nil,
                       issuer == nil || issuer == "https://\(host)" || reviewedMCP != nil
