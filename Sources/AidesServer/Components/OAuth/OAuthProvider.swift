@@ -44,12 +44,13 @@ struct OAuthProvider: Sendable {
     let issuer: String?
     let authorizationURL: String
     let github: GitHubAppOAuth.Client?
+    let mcp: MCPAuthorization?
     var connectorEntry: String { github == nil ? id : GitHubAppOAuth.entry }
     private let service: OAuthStandardService?
     var standard: OAuthServiceProfile? { service?.profile }
     var profileEpoch: Int? { service?.epoch }
     /// These interactive flows can start without a user-supplied identifier.
-    var verifiesIdentity: Bool { standard != nil || identityNamespace != nil }
+    var verifiesIdentity: Bool { standard != nil || mcp != nil || identityNamespace != nil }
     private let authorization: ServiceEndpoint
     private let token: ServiceEndpoint
     private let revoke: ServiceEndpoint?
@@ -64,16 +65,17 @@ struct OAuthProvider: Sendable {
          revoke: String? = nil, issuer: String? = nil, client: OAuthClient,
          scopes: Set<String>, rotating: Bool = true, parameters: [String:String] = [:],
          service: OAuthStandardService? = nil, github: GitHubAppOAuth.Client? = nil,
+         mcp: MCPAuthorization? = nil,
          requested: @escaping @Sendable (Set<String>) throws -> Set<String> = { $0 },
          granted: @escaping @Sendable (CJ, Set<String>) throws -> Set<String> = Self.standardScopes,
          verify: @escaping @Sendable (OAuthProof) async throws -> String) throws {
         func endpoint(_ url: String) throws -> ServiceEndpoint {
-            let service = try ServiceEndpoint(official:url)
+            let service = try mcp?.endpoint(url) ?? ServiceEndpoint(official:url)
             guard service.scheme == "https" else { throw ComponentAdapterError.invalid }
             return service
         }
         guard id.wholeMatch(of:/[a-z][a-z0-9-]{0,62}/) != nil, PackageContract.validID(declaration),
-              origin == "https://" + (try endpoint(origin)).host, Self.valid(scopes),
+              origin == "https://" + (try ServiceEndpoint(official:origin)).host, Self.valid(scopes),
               Set(parameters.keys).isSubset(of:["prompt","access_type","response_mode","resource","audience","include_granted_scopes"]),
               (parameters["response_mode"] ?? "query") == "query"
         else { throw ComponentAdapterError.invalid }
@@ -84,6 +86,12 @@ struct OAuthProvider: Sendable {
             guard rotating == (service.profile.refreshPolicy != .retainIfOmitted)
             else { throw ComponentAdapterError.invalid }
         }
+        if let mcp {
+            guard service == nil, github == nil, issuer != nil, id == declaration,
+                  parameters["resource"]?.utf8.elementsEqual(mcp.resource.utf8) == true,
+                  try endpoint(mcp.resource).scheme == "https" else { throw ComponentAdapterError.invalid }
+        }
+        self.mcp = mcp
         self.github = github
         self.service = service
         self.id = id
@@ -112,7 +120,8 @@ struct OAuthProvider: Sendable {
     func sameAuthorization(as other: Self) -> Bool {
         guard id == other.id, origin == other.origin, declaration == other.declaration,
               authorizationURL == other.authorizationURL, issuer == other.issuer, scopes == other.scopes,
-              registeredClientID == other.registeredClientID, parameters == other.parameters, rotating == other.rotating
+              registeredClientID == other.registeredClientID, parameters == other.parameters,
+              rotating == other.rotating, mcp == other.mcp
         else { return false }
         switch (service,other.service) {
         case (nil,nil): return true // The adapter registry is immutable for this coordinator.
@@ -136,7 +145,8 @@ struct OAuthProvider: Sendable {
 
     private func permissions(_ account: HostAccount, cleanup: Bool = false) throws -> Set<String> {
         guard account.origin == origin, account.declaration == declaration, account.method == "oauth",
-              account.scopes.isSubset(of:scopes), account.endpoint == nil, !account.privateNetwork
+              account.scopes.isSubset(of:scopes),
+              mcp?.matches(account) ?? (account.endpoint == nil && !account.privateNetwork)
         else { throw ComponentAdapterError.denied }
         if let purpose = GoogleDrivePurpose(rawValue:id) {
             guard account.entry == id, purpose.origin == origin else { throw ComponentAdapterError.denied }
@@ -188,6 +198,10 @@ struct OAuthProvider: Sendable {
             fields += [github.digest,account.workspace.uuidString,account.installation.uuidString,
                        account.owner.uuidString,account.generation.uuidString]
         }
+        if let mcp {
+            fields += [try mcp.digest(),account.workspace.uuidString,account.installation.uuidString,
+                       account.owner.uuidString,account.generation.uuidString,account.scopes.sorted().joined(separator:" ")]
+        }
         var trusted: OAuthRegistration.Standard?
         if let service {
             let revision = prior?.standard?.revision ?? service.profile.revision
@@ -225,7 +239,7 @@ struct OAuthProvider: Sendable {
 
     private func matchesSubject(_ stored: OAuthRegistration, account: HostAccount) -> Bool {
         // Pre-existing adapter accounts pin the verified subject in the vault envelope.
-        guard let subject = stored.verifiedSubject else { return service == nil && id != "vercel" }
+        guard let subject = stored.verifiedSubject else { return service == nil && mcp == nil && id != "vercel" }
         return subject.utf8.elementsEqual(account.subject.utf8)
     }
 
@@ -235,9 +249,11 @@ struct OAuthProvider: Sendable {
     }
 
     func begin(_ account: HostAccount, callback: OAuthCallback,
-               transport: ServiceTransport) async throws -> (URL, OAuthRegistration) {
+               transport: ServiceTransport,
+               check: @escaping @Sendable () async throws -> Void = {}) async throws -> (URL, OAuthRegistration) {
+        try await check()
         try callback.requireProvider(self)
-        guard github == nil, service == nil || account.subject == "oauth" else { throw ComponentAdapterError.denied }
+        guard github == nil, (service == nil && mcp == nil) || account.subject == "oauth" else { throw ComponentAdapterError.denied }
         let remote = try permissions(account)
         let value: String
         var requestedScopes = remote
@@ -251,7 +267,15 @@ struct OAuthProvider: Sendable {
                 requestedScopes.insert("offline_access")
                 fields["prompt"] = "consent"
             }
-            value = try await register(callback.redirect,transport,requestedScopes)
+            if let mcp {
+                value = try await mcp.register(callback.redirect,transport,requestedScopes,check:{
+                    try await check()
+                    try callback.checkActive()
+                })
+            } else {
+                value = try await register(callback.redirect,transport,requestedScopes)
+            }
+            try await check()
             try callback.requireProvider(self)
         }
         let registration = try registration(value,account:account)
@@ -322,10 +346,13 @@ struct OAuthProvider: Sendable {
         }
         let remote = try permissions(account)
         var fields = ["client_id":registration.client]
+        // RFC 8707. Keep the reviewed MCP audience on both exchanges.
+        // Fastmail's authorization-only resource parameter stays separate.
+        fields["resource"] = mcp?.resource
         switch grant {
         case let .code(code,callback):
             try callback.requireProvider(self)
-            guard registration.verifiedSubject == nil, service == nil || account.subject == "oauth"
+            guard registration.verifiedSubject == nil, (service == nil && mcp == nil) || account.subject == "oauth"
             else { throw ComponentAdapterError.denied }
             fields["grant_type"] = "authorization_code"
             fields["code"] = code
@@ -362,7 +389,7 @@ struct OAuthProvider: Sendable {
         }
         guard reply.status == 200 else { throw ComponentAdapterError.unavailable }
         do {
-            guard (service == nil && id != "fastmail") || OAuthStandardService.isJSON(reply)
+            guard (service == nil && mcp == nil && id != "fastmail") || OAuthStandardService.isJSON(reply)
             else { throw ComponentAdapterError.denied }
             try await check()
             return try await verified(body,grant:grant,account:account,registration:registration,
@@ -455,7 +482,7 @@ struct OAuthProvider: Sendable {
         guard response.status == 200 else { return false }
         // Keep the v1 status-only contract. For v2 and dedicated providers
         // never treat an HTML interstitial or error payload as acceptance.
-        guard standard?.minimumCapability == 2 || id == "cloudflare" ||
+        guard standard?.minimumCapability == 2 || mcp != nil || id == "cloudflare" ||
               ComponentOAuthService(rawValue:id) != nil else { return true }
         if id == "vercel", !usedAccess { return false }
         if response.body.isEmpty { return true }
