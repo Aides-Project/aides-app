@@ -46,6 +46,18 @@ struct ConfluencePanel: View {
         .onChange(of:selection?.input.text("_selection")) { selected = "" }
     }
 
+    /// Show the instant the host checked the source, including local offset
+    /// so the repeated hour at the end of daylight saving stays unambiguous.
+    nonisolated static func checkedAt(_ raw: String, chinese: Bool, zone: TimeZone = .autoupdatingCurrent) -> String {
+        guard !raw.isEmpty else { return "" }
+        let fractional = raw.contains(".")
+        guard let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds:fractional).parse(raw) else { return "—" }
+        let locale = Locale(identifier:chinese ? "zh-Hans" : "en")
+        let style = Date.FormatStyle(date:.abbreviated,time:.standard,locale:locale,timeZone:zone)
+            .timeZone(.iso8601(.long))
+        return date.formatted(fractional ? style.secondFraction(.fractional(3)) : style)
+    }
+
     @ViewBuilder private func metadata(_ response: ConfluenceSelection) -> some View {
         let result = response.result
         if !result.text("site").isEmpty {
@@ -60,7 +72,8 @@ struct ConfluencePanel: View {
             (result["retryAfter"]?.printable ?? "—") + l(" seconds."," 秒后重试。")
         default: l("Checked","核对时间")
         }
-        Text(verbatim:[notice,result.text("asOf")].filter { !$0.isEmpty }.joined(separator:" · "))
+        let checked = Self.checkedAt(result.text("asOf"),chinese:chinese)
+        Text(verbatim:[notice,checked].filter { !$0.isEmpty }.joined(separator:" · "))
             .desktopUIFont(.callout).foregroundStyle(.secondary)
         if ConfluenceAccess.writes.contains(response.operation) {
             if response.verified {
