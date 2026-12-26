@@ -51,9 +51,8 @@ struct CalMeeting: Sendable, Equatable {
               line.params["SENT-BY"] == nil, line.params["DELEGATED-TO"] == nil,
               line.params["DELEGATED-FROM"] == nil, line.params["MEMBER"] == nil,
               (line.params["CUTYPE"] ?? "INDIVIDUAL").uppercased() == "INDIVIDUAL",
-              line.value.utf8.count < 262, line.value.prefix(7).lowercased() == "mailto:",
-              line.value.dropFirst(7).wholeMatch(of:/[A-Za-z0-9_.+'-]+@[A-Za-z0-9._-]+/) != nil else { return nil }
-        return line.value.dropFirst(7).lowercased()
+              line.value.utf8.count < 262, line.value.prefix(7).lowercased() == "mailto:" else { return nil }
+        return DAVSchedule.mailbox(line.value.dropFirst(7))
     }
 }
 
