@@ -11,6 +11,23 @@ struct BotPageAccess: Sendable {
         var outbox: UUID?
     }
     private var revisions: [UUID: Revisions] = [:]
+    private var challenges: [UUID: BotChallenge] = [:]
+    private var bindings: [UUID: UUID] = [:]
+
+    /// Creating a challenge or accepting a proposal changes the inbox itself.
+    /// Validate the newly issued handle, not the pre-write inbox revision.
+    func permits(_ result: CJ, operation: String, connector: UUID, now: Date) -> Bool {
+        switch operation {
+        case "bindcode":
+            guard let challenge = challenges[connector], challenge.expires > now,
+                  let code = result["code"]?.stringValue else { return false }
+            return challenge.digest == challenge.scope.key.marker(code)
+        case "confirm":
+            guard let id = result["binding"]?.uuid else { return false }
+            return bindings[id] == connector
+        default: return true
+        }
+    }
 
     func revision(_ page: Page, connector: UUID) -> UUID? {
         switch page {
@@ -22,6 +39,11 @@ struct BotPageAccess: Sendable {
     /// A change to the transport cursor, status or an unrelated Area must
     /// not discard an approved page. Advance only on a loss of authority.
     mutating func retire(from old: BotLedger, to new: BotLedger) {
+        challenges.removeAll(keepingCapacity: true)
+        for item in new.challenges {
+            if let connector = item.scope.connector { challenges[connector] = item }
+        }
+        bindings = new.bindings.compactMapValues { $0.scope.connector }
         var inbox = Set<UUID>(), outbox = Set<UUID>()
         for (id, binding) in old.bindings {
             guard let connector = binding.scope.connector else { continue }
