@@ -1031,6 +1031,16 @@ final class Workspace {
                     attachments: attachments.isEmpty ? nil : attachments, operation: operation, expectedRoute: route, targetDevice:files.targets[source]
                 )
             )
+            let kept = attachments.filter { $0.keepSnapshot == true }
+            if !kept.isEmpty {
+                let history = state.chats.first(where: { $0.id == chatID })?.messages
+                let accepted = history?.last(where: { $0.role == .user && $0.attachments == attachments.map(\.label) })
+                if accepted?.presentation?.blocks.map(\.id) != kept.map({ $0.id.uuidString }) {
+                    // A legacy host may have accepted the message without
+                    // understanding the optional flag. Do not send it again.
+                    error = L10n.text("Message sent. The host did not confirm that it kept the file snapshots.")
+                }
+            }
             files.targets[source] = nil
             projectSelections[source] = nil
             turnSelections[source] = nil

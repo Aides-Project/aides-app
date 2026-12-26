@@ -1,4 +1,6 @@
 {
+  "Message sent. The host did not confirm that it kept the file snapshots.": "消息已发送。主机未确认是否保留了文件快照。",
+  "Choose a local model and a compatible host to keep snapshots.": "请选择本地模型和支持保留快照的主机。",
   "Attachment history": "附件历史记录",
   "Keep names only after this turn": "本轮结束后只保留名称",
   "Keep file snapshots in this chat": "在此聊天中保留文件快照",
