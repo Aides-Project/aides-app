@@ -15,6 +15,8 @@ struct AreaDetailsFields: View {
     @ViewState private var browsing: AreaIcon?
     @ViewState private var filtered: AreaIcon?
     @ViewState private var columns = 9
+    @ViewState private var fieldWidth: CGFloat = 371
+    @Environment(\.desktopTypography) private var typography
     @AppStorage(AreaIconCatalog.recentKey) private var recent = ""
     @FocusState private var focus: Field?
     private enum Field { case name, search }
@@ -38,10 +40,15 @@ struct AreaDetailsFields: View {
             if name.trimmed.count > 80 {
                 Text(L10n.text("Use up to 80 characters.")).desktopUIFont(.callout).foregroundStyle(palette.warning)
             }
-            HStack(spacing: 8) {
-                Text(L10n.text("Icon")).desktopUIFont(.body, weight: .medium)
-                categoryMenu
-                Spacer(minLength: 0)
+            let stacked = fieldWidth < 332 + max(0, typography.uiSize - 13) * 18
+            let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                                 : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                HStack(spacing: 8) {
+                    Text(L10n.text("Icon")).desktopUIFont(.body, weight: .medium)
+                    categoryMenu
+                    Spacer(minLength: 0)
+                }
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                     TextField(L10n.text("Search icons"), text: $search, prompt: Text(L10n.text("Search icons")))
@@ -55,7 +62,7 @@ struct AreaDetailsFields: View {
                 }
                 .desktopUIFont(.callout)
                 .desktopInput(.search)
-                .frame(maxWidth: 184)
+                .frame(maxWidth: stacked ? .infinity : 184)
             }
             iconGrid
             ViewThatFits(in: .horizontal) {
@@ -66,6 +73,7 @@ struct AreaDetailsFields: View {
             .accessibilityLabel(L10n.text("Area color"))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fieldWidth = $0 }
         .disabled(submitting)
         .onAppear { if focusOnOpen { focus = .name } }
     }
@@ -187,24 +195,82 @@ extension AreaTint {
     }
 }
 
+/// Short editors share the same leave guard as the management shell. Keep
+/// actions reachable when long errors or large text make the body scroll.
+private struct CreationEditor<Content: View>: View {
+    let title: String
+    let height: CGFloat
+    let workspace: Workspace
+    let changed: Bool
+    let submitting: Bool
+    let valid: Bool
+    let create: () -> Void
+    @ViewBuilder let fields: () -> Content
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.desktopTypography) private var type
+    @ViewState private var dirty = false
+    @ViewState private var blocked = false
+    @ViewState private var closing: Bool?
+    @ViewState private var size = ManagementLayout.preferred(NSApp?.keyWindow)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            PageHeading(title)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    fields()
+                        .disabled(submitting)
+                    if let error = workspace.error {
+                        Text(L10n.error(error)).desktopUIFont(.callout)
+                            .foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(2)
+            }.scrollBounceBehavior(.basedOnSize)
+            SettingsActions(alignment: .trailing) {
+                Button(L10n.text("Cancel")) {
+                    guard !submitting else { return }
+                    if changed { closing = true } else { dismiss() }
+                }
+                .keyboardShortcut(.cancelAction)
+                .disabled(submitting)
+                Button(L10n.text("Create"), action: create)
+                    .buttonStyle(.desktopFlatProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(submitting || !valid || workspace.isWorking || ChatSession(workspace) == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: min(size.width, 415 + max(0, type.uiSize - 13) * 12),
+               height: min(size.height, height + max(0, type.uiSize - 13) * 12))
+        .preference(key: SettingsDraftKey.self, value: changed)
+        .preference(key: SettingsBusyKey.self, value: submitting)
+        .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $closing) { _ in
+            if !submitting { dismiss() }
+        }
+    }
+}
+
 struct NewAreaSheet: View {
     let workspace: Workspace
     let onCreated: (UUID) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.desktopPalette) private var palette
     @ViewState private var name = ""
     @ViewState private var icon = AreaIcon.folder
     @ViewState private var tint = AreaTint.monochrome
-
     @ViewState private var submitting = false
 
+    private var valid: Bool { (1...80).contains(name.trimmed.count) }
+
     private func create() {
-        guard !submitting, !workspace.isWorking, !name.trimmed.isEmpty, name.trimmed.count <= 80 else { return }
+        guard !submitting, !workspace.isWorking, valid, let session = ChatSession(workspace) else { return }
         submitting = true
         Task {
             defer { submitting = false }
-            if let id = await workspace.createArea(name: name.trimmed, icon: icon, tint: tint) {
+            guard session == ChatSession(workspace) else { return }
+            if let id = await workspace.createArea(name: name.trimmed, icon: icon, tint: tint),
+               session == ChatSession(workspace), workspace.state.areas.contains(where: { $0.id == id }) {
                 dismiss()
                 onCreated(id)
             }
@@ -212,30 +278,12 @@ struct NewAreaSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PageHeading(L10n.text("New Area"))
-            AreaDetailsFields(name: $name, icon: $icon, tint: $tint, submitting: submitting, submitName: create, focusOnOpen: true)
-
-            if let error = workspace.error {
-                Text(L10n.error(error))
-                    .desktopUIFont(.callout)
-                    .foregroundStyle(palette.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            HStack {
-                Spacer()
-                Button(L10n.text("Cancel")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(submitting)
-                Button(L10n.text("Create"), action: create)
-                    .buttonStyle(.desktopFlatProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(submitting || name.trimmed.isEmpty || name.trimmed.count > 80 || workspace.isWorking)
-            }
+        CreationEditor(title: L10n.text("New Area"), height: 475, workspace: workspace,
+                       changed: !name.isEmpty || icon != .folder || tint != .monochrome,
+                       submitting: submitting, valid: valid, create: create) {
+            AreaDetailsFields(name: $name, icon: $icon, tint: $tint, submitting: submitting,
+                              submitName: create, focusOnOpen: true)
         }
-        .padding(22)
-        .frame(width: 415)
         .accessibilityIdentifier("new-area-sheet")
     }
 }
@@ -245,47 +293,41 @@ struct NewProjectSheet: View {
     let areaID: UUID
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.desktopPalette) private var palette
     @ViewState private var name = ""
-
     @ViewState private var submitting = false
+    @FocusState private var focused: Bool
+
+    private var area: Area? { workspace.state.areas.first { $0.id == areaID } }
+    private var valid: Bool { area != nil && (1...120).contains(name.trimmed.count) }
 
     private func create() {
-        guard !submitting, !workspace.isWorking, !name.trimmed.isEmpty, name.trimmed.count <= 120 else { return }
+        guard !submitting, !workspace.isWorking, valid, let session = ChatSession(workspace) else { return }
         submitting = true
         Task {
             defer { submitting = false }
-            if await workspace.createProject(name: name.trimmed, areaID: areaID) { dismiss() }
+            guard session == ChatSession(workspace), area != nil else { return }
+            if await workspace.createProject(name: name.trimmed, areaID: areaID),
+               session == ChatSession(workspace) { dismiss() }
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PageHeading(L10n.text("New Project"))
-            TextField(L10n.text("Name"), text: $name)
-                .desktopInput(.name)
-                .onSubmit(create)
-
-            if let error = workspace.error {
-                Text(L10n.error(error))
-                    .desktopUIFont(.callout)
-                    .foregroundStyle(palette.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            HStack {
-                Spacer()
-                Button(L10n.text("Cancel")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(submitting)
-                Button(L10n.text("Create"), action: create)
-                    .buttonStyle(.desktopFlatProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(submitting || name.trimmed.isEmpty || name.trimmed.count > 120 || workspace.isWorking)
+        CreationEditor(title: L10n.text("New Project"), height: 220, workspace: workspace, changed: !name.isEmpty,
+                       submitting: submitting, valid: valid, create: create) {
+            if let area {
+                Label(area.name, systemImage: area.icon.displaySymbol).foregroundStyle(.secondary)
+                TextField(L10n.text("Name"), text: $name)
+                    .focused($focused).desktopInput(.name)
+                    .accessibilityIdentifier("project-name")
+                    .onSubmit(create)
+                    .onAppear { focused = true }
+                if name.trimmed.count > 120 {
+                    Text(L10n.text("Use up to 120 characters.")).foregroundStyle(DesktopWarning())
+                }
+            } else {
+                Text(L10n.text("This Area is no longer available.")).foregroundStyle(DesktopWarning())
             }
         }
-        .padding(22)
-        .frame(width: 415)
         .accessibilityIdentifier("new-project-sheet")
     }
 }

@@ -20,11 +20,18 @@ struct LinuxPreparationNote: View {
             DisclosureGroup(L10n.text("Prepare a build with Linux support")) {
                 Text(L10n.text("Run the preparation script from the source folder. Include the verified assets and signed helper when packaging Aides."))
                 Text(verbatim: "scripts/macos/prepare-linux-vm.py --approve-download <NEW_DIRECTORY>")
-                    .desktopUIFont(.caption, design: .monospaced).textSelection(.enabled)
+                    .desktopCodeFont().textSelection(.enabled)
             }
         }
-        .desktopUIFont(.caption)
+        .desktopUIFont(.callout)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct ProjectNeedsArea: View {
+    var body: some View {
+        ContentUnavailableView(L10n.text("Choose an Area for this project"), systemImage: "folder.badge.questionmark",
+            description: Text(L10n.text("Open an Area and choose Assign to This Area in Projects. Then reopen project settings.")))
     }
 }
 
@@ -33,9 +40,52 @@ struct ProjectFolderSettings: View {
     let projectID: UUID
 
     var body: some View {
-        if let project = workspace.state.projects.first(where: { $0.id == projectID }), let area = project.areaID {
-            ProjectFolderForm(workspace: workspace, project: project, areaID: area).id(project.checkBinding?.id)
+        if let project = workspace.state.projects.first(where: { $0.id == projectID }),
+           let area = project.areaID, workspace.state.areas.contains(where: { $0.id == area }) {
+            ProjectFolderForm(workspace: workspace, project: project, areaID: area,
+                              draft: ProjectCheckDraft(previous: project.checkBinding?.id))
+                .id(area).id(ChatSession(workspace))
+        } else {
+            ProjectNeedsArea()
         }
+    }
+}
+
+/// Bind a choice to the folder access the user saw. Never silently replace
+/// a newer check binding after a picker, a remote request or a peer's edit.
+struct ProjectCheckDraft {
+    var previous: UUID?
+    var folder: URL?
+    var selected: ReadyResource?
+    var platform = ProjectPlatform.untrustedMac
+    var trusted = false
+    var canReport = false
+
+    var dirty: Bool { folder != nil || selected != nil || platform != .untrustedMac || trusted || canReport }
+    var permitsSelection: Bool {
+        (platform != .trustedMac || trusted) && (platform != .untrustedMac || !canReport)
+    }
+
+    mutating func changePlatform(_ next: ProjectPlatform) {
+        guard platform != next else { return }
+        platform = next
+        selected = nil
+        canReport = false
+        trusted = false
+    }
+
+    mutating func report(_ next: Bool) {
+        canReport = next && platform != .untrustedMac
+        trusted = false
+        selected = nil
+    }
+
+    mutating func choose(_ url: URL) {
+        self = ProjectCheckDraft(previous: previous, folder: url)
+    }
+
+    mutating func receive(_ next: UUID?) {
+        if !dirty { previous = next }
     }
 }
 
@@ -43,109 +93,169 @@ private struct ProjectFolderForm: View {
     let workspace: Workspace
     let project: Project
     let areaID: UUID
-    @ViewState private var folder: URL?
-    @ViewState private var selected: ReadyResource?
-    @ViewState private var platform = ProjectPlatform.untrustedMac
-    @ViewState private var trusted = false
-    @ViewState private var canReport = false
+    @ViewState var draft: ProjectCheckDraft
+    @ViewState private var owner = WorkspacePresentation()
+    @ViewState private var removing: UUID?
+    @ViewState private var working = false
+    @ViewState private var choosing = false
     private var binding: CheckBinding? { project.checkBinding }
+    private var conflict: Bool { draft.previous != binding?.id }
+    private var online: Bool { ChatSession(workspace) != nil && !workspace.isWorking && !workspace.isPreview }
+    private var matches: Bool {
+        workspace.state.projects.contains {
+            $0.id == project.id && $0.areaID == areaID && $0.checkBinding?.id == draft.previous
+        }
+    }
 
     private func scope(_ host: UUID) -> ResourceScope {
-        ResourceScope(target: host, project: project.id, area: areaID, previous: binding?.id,
-                      platform: platform, canReport: canReport)
+        ResourceScope(target: host, project: project.id, area: areaID, previous: draft.previous,
+                      platform: draft.platform, canReport: draft.canReport)
     }
 
     private var ready: Bool {
-        guard let selected, let host = workspace.files.board.host else { return false }
+        if workspace.isLocalMode { return draft.folder != nil }
+        guard let selected = draft.selected, let host = workspace.files.board.host else { return false }
         return selected.requester == workspace.deviceID && selected.scope == scope(host)
     }
 
     var body: some View {
-        Form {
-            Section {
-                ResourceDevices(workspace:workspace, requester:workspace.deviceID)
-                if let binding {
-                    Text(L10n.text(binding.platform.label))
-                    if binding.platform == .linux && folder == nil { LinuxPreparationNote() }
-                    if binding.canReport { Text(L10n.text("New reports allowed")) }
-                    if !workspace.isPreview {
-                        Button(L10n.text("Remove folder access")) {
-                            Task { await workspace.removeCheckFolder(binding.id, project: project.id) }
-                        }
-                    }
-                }
-            } header: {
-                DesktopSectionHeader(project.name)
-            }
-            if !workspace.isPreview {
+        VStack(spacing: 0) {
+            Form {
                 Section {
-                    Text(L10n.text("Select the folder containing the check.sh file you reviewed. Only that script and optional new reports in this folder can be used."))
-                    if workspace.isLocalMode {
-                        Button(L10n.text("Choose folder…")) { Task { await choose() } }
-                        if let folder { Text(verbatim: folder.path).textSelection(.enabled) }
-                    }
-                    if !workspace.isLocalMode || folder != nil {
-                        Picker(L10n.text("Execution"), selection: $platform) {
-                            ForEach(ProjectPlatform.allCases, id: \.self) { value in
-                                Text(L10n.text(value.label)).tag(value)
-                            }
-                        }.desktopSelectionControl()
-                        .onChange(of: platform) { _, _ in trusted = false; canReport = false; selected = nil }
-                        if platform == .linux { LinuxPreparationNote() }
-                        if platform != .untrustedMac {
-                            Toggle(L10n.text("Allow new Markdown reports here without overwriting files"), isOn: $canReport)
-                                .toggleStyle(.switch).onChange(of: canReport) { selected = nil; trusted = false }
-                        }
-                        if !workspace.isLocalMode {
-                            ResourceChoiceButton(workspace: workspace, title: L10n.text("Choose folder…"), scope: scope) {
-                                trusted = false
-                                selected = $0
-                            }
-                            if let selected, ready {
-                                Text(verbatim: selected.name).textSelection(.enabled)
-                            }
-                        }
-                        if folder != nil || ready {
-                            if platform == .trustedMac {
-                                Toggle(L10n.text("I reviewed and trust this macOS script."), isOn: $trusted)
-                            }
-                            Button(L10n.text("Use this folder")) {
-                                guard let device = workspace.deviceID else { return }
-                                if let folder, workspace.isLocalMode {
-                                    let choice = ProjectFolderChoice(project: project.id, area: areaID, device: device,
-                                        folder: folder, platform: platform, canReport: canReport, previous: binding?.id)
-                                    Task { _ = await workspace.bindCheckFolder(choice) }
-                                } else if let selected, ready {
-                                    Task { await workspace.bindRemoteCheckFolder(selected, for: scope(selected.scope.target)) }
-                                }
-                            }
-                            .disabled((platform == .trustedMac && !trusted) || workspace.deviceID == nil)
+                    ResourceDevices(workspace: workspace, requester: workspace.deviceID)
+                    if let binding {
+                        Text(L10n.text(binding.platform.label))
+                        if binding.platform == .linux && !draft.dirty { LinuxPreparationNote() }
+                        if binding.canReport { Text(L10n.text("New reports allowed")) }
+                        if !workspace.isPreview {
+                            Button(L10n.text("Remove folder access"), role: .destructive) { removing = binding.id }
+                                .disabled(draft.dirty || !online)
                         }
                     }
+                } header: { DesktopSectionHeader(project.name) }
+                if !workspace.isPreview {
+                    if conflict {
+                        Text(L10n.text("Folder access changed elsewhere. Review the new access and choose the folder again."))
+                            .foregroundStyle(DesktopWarning())
+                    }
+                    options.disabled(conflict || !online)
+                }
+                if let error = workspace.error { Text(L10n.error(error)).foregroundStyle(DesktopWarning()) }
+            }
+            .formStyle(.grouped)
+            if draft.dirty {
+                Divider()
+                SettingsActions(alignment: .trailing) {
+                    Button(L10n.text("Cancel")) { draft = ProjectCheckDraft(previous: binding?.id) }
+                    Button(L10n.text("Use this folder"), action: save)
+                        .buttonStyle(.desktopFlatProminent)
+                        .disabled(!ready || !draft.permitsSelection || conflict || !online)
+                }.padding(14)
+            }
+        }
+        .background { WorkspaceWindowAnchor(owner: owner).allowsHitTesting(false) }
+        .disabled(working || choosing)
+        .preference(key: SettingsDraftKey.self, value: draft.dirty)
+        .preference(key: SettingsBusyKey.self, value: working || choosing || removing != nil)
+        .onChange(of: binding?.id) { draft.receive(binding?.id) }
+        .onChange(of: draft.selected) { old, _ in workspace.discardResource(old) }
+        .onDisappear { workspace.discardResource(draft.selected) }
+        .alert(L10n.text("Remove folder access?"), isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { id in
+            Button(L10n.text("Remove folder access"), role: .destructive) {
+                guard online, !working, matches, id == draft.previous, let session = ChatSession(workspace) else { return }
+                working = true
+                Task {
+                    defer { working = false }
+                    guard session == ChatSession(workspace), matches else { return }
+                    await workspace.removeCheckFolder(id, project: project.id)
                 }
             }
-            if let error = workspace.error { Text(L10n.error(error)).foregroundStyle(DesktopWarning()) }
+            Button(L10n.text("Cancel"), role: .cancel) {}
+        } message: { _ in
+            Text(project.name + "\n" + L10n.text("Checks will lose access to this folder. Files and reports are kept."))
         }
-        .formStyle(.grouped)
-        .onChange(of: selected) { old, _ in workspace.discardResource(old) }
-        .onDisappear { workspace.discardResource(selected) }
-        .disabled(!workspace.isConnected || workspace.isWorking || workspace.isConnectionBusy)
     }
 
-    private func choose() async {
+    private var options: some View {
+        Section {
+            Text(L10n.text("Select the folder containing the check.sh file you reviewed. Only that script and optional new reports in this folder can be used."))
+            if workspace.isLocalMode {
+                Button(L10n.text("Choose folder…")) { choose() }
+                    .accessibilityIdentifier("project-check-folder")
+                if let folder = draft.folder { Text(verbatim: folder.path).textSelection(.enabled) }
+            }
+            SettingsField(L10n.text("Execution")) {
+                Picker(L10n.text("Execution"), selection: Binding(get: { draft.platform },
+                    set: { draft.changePlatform($0) })) {
+                    ForEach(ProjectPlatform.allCases, id: \.self) { value in
+                        Text(L10n.text(value.label)).tag(value)
+                    }
+                }.labelsHidden().desktopSelectionControl()
+            }
+            if draft.platform == .linux { LinuxPreparationNote() }
+            if draft.platform != .untrustedMac {
+                Toggle(L10n.text("Allow new Markdown reports here without overwriting files"),
+                       isOn: Binding(get: { draft.canReport }, set: { draft.report($0) })).toggleStyle(.switch)
+            }
+            if !workspace.isLocalMode {
+                ResourceChoiceButton(workspace: workspace, title: L10n.text("Choose folder…"), scope: scope) { selected in
+                    guard matches, workspace.files.board.host == selected.scope.target,
+                          scope(selected.scope.target) == selected.scope, selected.requester == workspace.deviceID
+                    else { workspace.discardResource(selected); return }
+                    draft.trusted = false
+                    draft.selected = selected
+                }
+                if let selected = draft.selected, ready {
+                    Text(verbatim: selected.name).textSelection(.enabled)
+                }
+            }
+            if ready && draft.platform == .trustedMac {
+                Toggle(L10n.text("I reviewed and trust this macOS script."), isOn: $draft.trusted)
+                    .toggleStyle(.switch)
+            }
+        } header: { DesktopSectionHeader(L10n.text("Project checks")) }
+    }
+
+    private func save() {
+        guard let device = workspace.deviceID, let session = ChatSession(workspace), !working,
+              online, matches, ready, draft.permitsSelection else { return }
+        working = true
+        Task {
+            defer { working = false }
+            guard session == ChatSession(workspace), matches, ready else { return }
+            if let folder = draft.folder, workspace.isLocalMode {
+                let choice = ProjectFolderChoice(project: project.id, area: areaID, device: device,
+                    folder: folder, platform: draft.platform, canReport: draft.canReport, previous: draft.previous)
+                guard await workspace.bindCheckFolder(choice) else { return }
+            } else if let selected = draft.selected, !workspace.isLocalMode {
+                await workspace.bindRemoteCheckFolder(selected, for: scope(selected.scope.target))
+                guard workspace.error == nil else { return }
+            } else { return }
+            guard session == ChatSession(workspace), let updated = workspace.state.projects.first(where: {
+                $0.id == project.id && $0.areaID == areaID
+            })?.checkBinding, updated.id != draft.previous,
+                  updated.platform == draft.platform, updated.canReport == draft.canReport else { return }
+            draft = ProjectCheckDraft(previous: updated.id)
+        }
+    }
+
+    private func choose() {
+        guard workspace.isLocalMode, online, matches, !choosing,
+              let parent = owner.window, parent.attachedSheet == nil, let session = ChatSession(workspace) else { return }
+        choosing = true
         let panel = NSOpenPanel()
+        panel.message = L10n.text("Select the folder containing the check.sh file you reviewed. Only that script and optional new reports in this folder can be used.")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = false
         panel.resolvesAliases = false
         panel.allowsMultipleSelection = false
-        let result = await withCheckedContinuation { continuation in
-            panel.begin { continuation.resume(returning: $0) }
+        panel.beginSheetModal(for: parent) { result in
+            choosing = false
+            guard result == .OK, let url = panel.url, session == ChatSession(workspace),
+                  workspace.isLocalMode, matches, owner.window === parent else { return }
+            draft.choose(url)
         }
-        guard result == .OK else { return }
-        folder = panel.url
-        platform = .untrustedMac
-        trusted = false
-        canReport = false
     }
 }
