@@ -87,10 +87,11 @@ enum MetRights {
         return approvedURL(raw["primaryImage"]?.stringValue, variant: "original")
     }
 
-    private static func approvedURL(_ value: String?, variant: String) -> URL? {
+    static func approvedURL(_ value: String?, variant: String) -> URL? {
         // Match the literal origin and documented JPEG path before any URL normalization.
         let prefix = "https://images.metmuseum.org/CRDImages/"
-        guard let value, value.utf8.count <= 512, value.hasPrefix(prefix) else { return nil }
+        guard variant == "web-large" || variant == "original",
+              let value, value.utf8.count <= 512, value.hasPrefix(prefix) else { return nil }
         let parts = value.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 3, parts[0].wholeMatch(of: /[a-zA-Z0-9_-]{1,32}/) != nil,
               parts[1] == variant, !parts[2].contains(".."),

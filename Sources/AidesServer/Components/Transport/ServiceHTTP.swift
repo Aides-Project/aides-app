@@ -183,6 +183,14 @@ extension ServiceTransport {
                 allowed.insert("user-agent")
             }
         }
+        if endpoint.host == "images.metmuseum.org" {
+            guard method == "GET", size == nil, !endpoint.privateNetwork, endpoint.scheme == "https",
+                  headers == MetImageFetch.headers,
+                  MetRights.approvedURL(url.absoluteString, variant: "web-large") != nil ||
+                    MetRights.approvedURL(url.absoluteString, variant: "original") != nil
+            else { throw ServiceTransportError.request }
+            allowed.insert("user-agent")
+        }
         if GroupHTTP.shop(endpoint), method == "POST", path == GroupHTTP.shopResource, url.query() == nil,
            headers["Authorization"] == nil {
             allowed.insert("x-shopify-access-token")

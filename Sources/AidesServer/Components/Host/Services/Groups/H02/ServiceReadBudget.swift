@@ -11,7 +11,7 @@ actor ServiceReadBudget {
         init?(host: String, path: String) {
             switch host {
             case "www.wikidata.org": self = .wikimedia
-            case "collectionapi.metmuseum.org": self = .met
+            case "collectionapi.metmuseum.org", "images.metmuseum.org": self = .met
             case "graphql.anilist.co": self = .anilist
             case "analyticsadmin.googleapis.com", "analyticsdata.googleapis.com": self = .analytics
             case "www.googleapis.com" where path.hasPrefix("/webmasters/v3/"): self = .search
