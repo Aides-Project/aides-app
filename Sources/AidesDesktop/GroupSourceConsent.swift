@@ -95,16 +95,31 @@ struct HealthSourceConsent: View {
             if entry == "googlehealth" {
                 Text(ccText("First set up your profile in the Google Health mobile app with the same personal Google Account.",
                             "请先在 Google Health 手机应用中使用同一个个人 Google 账户建立档案。"))
+                if scopes.contains("weight") {
+                    Text(ccText("The Google permission covers health measurements. Aides requests only weight. To withdraw this permission at Google, revoke access there and reconnect with the remaining choices.",
+                                "Google 的权限涵盖多项身体测量数据，Aides 仅请求体重。如要在 Google 端收回此权限，请先撤销授权，再仅连接要保留的指标。"))
+                }
+            } else if entry == "polar" {
+                Text(ccText("A reviewed sign-in service exchanges Polar credentials. The workspace host requests your readings directly from Polar.",
+                            "经审核的登录服务负责交换 Polar 凭据。工作区主机直接向 Polar 请求读数。"))
+                if scopes.contains("training") {
+                    Text(ccText("Training can include average heart rate. Choose whether to show it when you run the report.",
+                                "训练记录可能包含平均心率。生成报告时可另行选择是否显示。"))
+                }
             }
-            Text(ccText("The workspace host reads only your selected health data for charts and details on authorized workspace devices. These readings are excluded from AI, search, memory and background sharing.",
-                        "工作区主机仅为已授权设备上的图表和详情读取所选健康数据。读数不会交给 AI、搜索、记忆或后台共享。"))
-            Text(ccText("Health readings are displayed without saving a copy. Close the view to discard them. The host keeps your connection until you disconnect it in Settings → Accounts. You can also revoke access at the provider. Disconnecting leaves the original records there.",
-                        "健康读数仅用于显示，不保存副本，关闭页面即丢弃。主机会保留连接，直至你在「设置 → 账户」中断开。你也可以在服务提供方撤销授权。断开连接不会删除服务方的原始记录。"))
+            Text(ccText("For your personal review, the workspace host reads the selected records and displays reports on authorized workspace devices. Widgets hide readings until you choose a metric.",
+                        "工作区主机仅为你个人回顾读取所选记录，在已授权的工作区设备上显示报告。小组件默认隐藏读数，需单独选择指标才会显示。"))
+            Text(ccText("Aides keeps readings and reports in memory only. Close the report or hide the widget result to clear them. They stay out of AI, search, logs, memory features, automation and third-party sharing.",
+                        "读数和报告仅暂存在内存中，关闭报告或隐藏小组件结果即可清除。数据不会进入 AI、搜索、日志、记忆功能或自动化，也不会分享给第三方。"))
+            Text(ccText("The host keeps your connection until you disconnect it in Settings → Accounts. You can also revoke access at the provider. Original records stay with the provider.",
+                        "主机会保留连接，直至你在「设置 → 账户」中断开。你也可以在服务提供方撤销授权。原始记录仍留在服务方。"))
             Toggle(ccText("Allow display of the selected health data", "允许显示所选健康数据"), isOn: $accepted)
                 .toggleStyle(.switch).disabled(scopes.isEmpty)
                 .accessibilityIdentifier("health-display-consent-" + entry)
         } header: {
-            DesktopSectionHeader(ccText("Health data access", "健康数据访问"))
+            DesktopSectionHeader(entry == "polar"
+                ? ccText("How Aides uses Polar data", "Aides 如何使用 Polar 数据")
+                : ccText("How Aides uses Google Health data", "Aides 如何使用 Google Health 数据"))
         }
         .fixedSize(horizontal: false, vertical: true)
     }
