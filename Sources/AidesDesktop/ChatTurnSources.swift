@@ -64,7 +64,8 @@ struct ChatTurnTarget: Equatable {
         let approved = Set(selection.approved)
         let allowed = options.items.filter { route.kind.isLocal || $0.eligible }
         let documents = Set(allowed.filter { $0.kind == .reference }.map(\.id))
-        guard selection.revision == options.revision, selection.modelID == route.modelID,
+        guard selection.acceptsCanvas(in: allowed),
+              selection.revision == options.revision, selection.modelID == route.modelID,
               selection.connectionID == route.connectionID, selection.credentialRevision == route.credentialRevision,
               selection.preferenceRevision == preference, selection.withinLimits,
               approved.isSubset(of: Set(allowed.map(\.id))), Set(selection.documents).isSubset(of: documents),
@@ -91,6 +92,7 @@ extension TurnSelection {
     mutating func remove(_ id: UUID) {
         if skill == id { skill = nil }
         if reference == id { reference = nil }
+        if canvasSummary?.documentID == id { canvasSummary = nil }
         approved.removeAll { $0 == id }
         documents.removeAll { $0 == id }
     }
@@ -221,7 +223,7 @@ struct ChatTurnBar: View {
                             .frame(maxWidth:.infinity,alignment:.leading)
                     }.frame(maxHeight:125)
                     HStack {
-                        if target.route.kind.isLocal || offer.flag("eligible") {
+                        if selection?.canvasSummary == nil && (target.route.kind.isLocal || offer.flag("eligible")) {
                             Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : L10n.text("Send this record to the cloud model once")) {
                                 guard ChatSession(workspace) == target.session, target.route.available(in:workspace.state),
                                       target.revision == workspace.state.revision, valid else { return }
@@ -294,6 +296,11 @@ struct ChatTurnBar: View {
                 ForEach(items.filter { selection.approved.contains($0.id) }) { item in
                     chip(item.displayTitle, icon: item.kind == .skill ? "sparkles" : "doc.text", id: item.id)
                 }
+                if let consent = selection.canvasSummary {
+                    Button(ChatCanvasConsent.label(export: consent.allowExport)) {
+                        review(TurnReview(id: consent.documentID, revision: selection.revision, mention: nil))
+                    }
+                }
                 if selection.record != nil { Label(L10n.text("Selected record"),systemImage:"doc.text") }
                 if let id = selection.reference {
                     chip(L10n.text("Reference one message"), icon: "quote.bubble", id: id)
@@ -364,6 +371,10 @@ struct ChatTurnBar: View {
         guard scoped, let target, let options = sources.options, valid,
               ChatSession(workspace) == target.session, target.revision == workspace.state.revision,
               target.route.available(in: workspace.state), !workspace.isWorking else { return }
+        if let consent = selection?.canvasSummary, item.id != consent.documentID {
+            review(TurnReview(id: consent.documentID, revision: options.revision, mention: nil))
+            return
+        }
         if !target.route.kind.isLocal {
             guard item.eligible else { return }
             review(TurnReview(id: item.id, revision: options.revision, mention: sources.mention))

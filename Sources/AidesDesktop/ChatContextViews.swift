@@ -43,6 +43,7 @@ struct ChatContextPicker: View {
                         Section {
                             Text(L10n.text("Only selected sources may be sent with this message. Expand a source to review it."))
                             Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
+                                .disabled(selection.canvasSummary != nil)
                             if !preference.isEmpty {
                                 Toggle(preference, isOn: Binding(get: { selection.approvePreference == true },
                                                                  set: { selection.approvePreference = $0 }))
@@ -58,6 +59,7 @@ struct ChatContextPicker: View {
                                     Text(item.displayTitle)
                                 } else {
                                     Toggle(item.displayTitle, isOn: chosen(item))
+                                        .disabled(selection.canvasSummary.map { $0.documentID != item.id } ?? false)
                                         .disabled(!item.canChoose(local: model.kind.isLocal, preview: previews[item.id],
                                                                   selection: selection))
                                 }
@@ -71,8 +73,14 @@ struct ChatContextPicker: View {
                                             else {
                                                 selection.documents.removeAll { $0 == item.id }
                                                 if on { selection.documents.append(item.id) }
+                                                else if selection.canvasSummary?.documentID == item.id {
+                                                    selection.canvasSummary = nil
+                                                }
                                             }
                                         }))
+                                }
+                                if let source = item.canvasChoice, selection.documents.contains(item.id) {
+                                    ChatCanvasConsent(selection: $selection, source: source, reviewed: previews[item.id] != nil)
                                 }
                                 if item.kind == .progress {
                                     Text(model.kind.isLocal
@@ -111,7 +119,7 @@ struct ChatContextPicker: View {
                     } header: {
                         DesktopSectionHeader(L10n.text("Skills and references"))
                     }
-                    if model.kind.isLocal {
+                    if model.kind.isLocal && selection.canvasSummary == nil {
                         Section {
                             Picker(L10n.text("Chat"), selection: $fromChat) {
                                 Text(L10n.text("None")).tag(UUID?.none)
@@ -213,6 +221,7 @@ struct ChatContextPicker: View {
                 selection.skill = on ? item.id : nil
             }
             if !on && selection.skill == item.id { selection.skill = nil }
+            if !on && selection.canvasSummary?.documentID == item.id { selection.canvasSummary = nil }
             selection.approved.removeAll { $0 == item.id }
             selection.documents.removeAll { $0 == item.id }
             if on {
