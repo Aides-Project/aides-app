@@ -133,6 +133,63 @@ struct EcoN08AirtableTests {
         }
     }
 
+    @Test func boundedFilterAndReadback() async throws {
+        let definition = try grid()
+        let query: CJ = .object(["filter":.string(key),"term":.string("3"),"predicate":.string("below")])
+        #expect(try definition.filter(query) == "AND(COUNT({Stock},3.0)=2,{Stock}<3.0)")
+        #expect(throws:ComponentAdapterError.invalid) {
+            try self.grid(name:"Unsafe}").filter(query)
+        }
+        let textGrid = try grid("singleLineText")
+        let term: CJ = .object(["filter":.string(key),"predicate":.string("contains"),"term":.string("x\"y")])
+        #expect(try textGrid.filter(term) == "SEARCH(\"x\\\"y\",{Stock})>0")
+        let old = row(1,.int(2))
+        for create in [true,false] {
+            var form: [String:CJ] = ["schema":.string(definition.schema),"resource":.string(target),
+                "field":.string(key),"value":.string(create ? "4" : "")]
+            if !create {
+                form["clear"] = .bool(true)
+                form["before"] = .string(try definition.preview(old))
+                form["id"] = old["id"]
+                form["version"] = .string(try definition.version(old))
+            }
+            actor Capture {
+                var requests = 0
+                func mutate() { requests += 1 }
+            }
+            let capture = Capture()
+            let current = row(1,create ? .int(4) : nil)
+            let api = try AirtableAPI(scope:scope,generation:generation,input:.object(form)) { command,path,query in
+                if path == ["meta","bases"] {
+                    return .object(["bases":.array([.object(["id":.string(base),"permissionLevel":.string("create")])])])
+                }
+                if path == ["meta","bases",base,"tables"] {
+                    #expect(query == [.init(name:"include[]",value:"visibleFieldIds")])
+                    return meta()
+                }
+                switch command {
+                case .get:
+                    let observed = await capture.requests == 0 ? old : current
+                    return .object(["records":.array([observed])])
+                case .post(let body):
+                    #expect(create)
+                    #expect(body["records"]?.list.first?["fields"] == .object([key:.int(4)]))
+                    #expect(body["records"]?.list.first?["id"] == nil)
+                case .patch(let body):
+                    #expect(!create)
+                    #expect(body["records"]?.list.first?["fields"] == .object([key:.null]))
+                default: throw ComponentAdapterError.denied
+                }
+                await capture.mutate()
+                return .object(["records":.array([current])])
+            }
+            let result = try await api.write(create:create)
+            let mutations = await capture.requests
+            #expect(mutations == 1)
+            #expect(result["status"] == .string("verified"))
+        }
+    }
+
     @Test func failureBoundaries() async throws {
         let scope = try scope
         func decode(_ status: Int) throws -> CJ {
