@@ -72,7 +72,8 @@ extension ExternalWorkspaceAdapterTests {
             if reply.ticket != nil { pending = reply; break }
             try await Task.sleep(for: .milliseconds(15))
         }
-        let ticket = try await receive(.claim, ticket: #require(pending))
+        let offer = try #require(pending)
+        let ticket = try await receive(.claim, ticket: offer)
         let invocation = try #require(ticket.invocation)
         #expect(invocation.origin == f.remote.id && invocation.target == f.owner.id)
         #expect(invocation.area == f.area.id && invocation.binding == binding)

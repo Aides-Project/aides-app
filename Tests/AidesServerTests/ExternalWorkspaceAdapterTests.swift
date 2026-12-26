@@ -160,6 +160,35 @@ struct ExternalWorkspaceAdapterTests {
         #expect(throws: (any Error).self) { try changed.validateWorkspaceSource(hit.source) }
     }
 
+    @Test func localModelCannotBorrowAnInboxOrClaimHostHandoffIntent() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try await Fixture(root)
+        var state = await fixture.f.service.store.snapshot()
+        let model = ModelProfile(name: "Local fixture", kind: .mock, endpoint: "", model: "test")
+        let message = Message("Find Agenda", role: .user)
+        var chat = fixture.chat
+        chat.messages.append(message)
+        state.app.chats = [chat]
+        state.app.models = [model]
+        var work = Run(chatID: chat.id, input: message, modelID: model.id, authority: .frozen(cutoff: 0))
+        work.status = .running
+        state.runs = [work]
+        var pin = ContextRequest(scope: try state.resolve(chat), deviceID: fixture.f.remote.id, taskID: work.id,
+            origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil,
+            preferenceRevision: state.app.settings.preferenceRevision, cutoff: 0)
+        pin.attemptID = UUID()
+        try pin.freeze(work: work, model: model, in: state)
+        state.context.requests[work.id] = pin
+        let search = WorkspaceSearchRequest(workspace: fixture.account.workspace, draft: OptionsRequest(chat),
+                                           query: "Agenda", area: fixture.f.area.id, kind: .external)
+        let result = try await fixture.gateway.searchWorkspace(search, caller: .run(pin), in: state)
+        #expect(result.total == 0 && result.issues.first?.reason == .unauthorized)
+        await #expect(throws: (any Error).self) {
+            try await fixture.gateway.searchWorkspace(search, caller: .handoff(pin), in: state)
+        }
+    }
+
     @Test func privatePinsAreNotPortableAcrossTasksOrVersions() throws {
         let first = WorkspaceMailIndex(), second = WorkspaceMailIndex()
         let row: CJ = .object(["id":.string("view"),"version":.string("a")])
