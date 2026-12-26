@@ -10,9 +10,12 @@ extension InstalledComponent {
     static func hostRequirements(_ manifest: ComponentManifest, definitions: [String:CJ]?) -> CJ {
         var required = [String:CJ]()
         for entry in (manifest.views ?? []) + (manifest.widgets ?? []) {
-            if let page = definitions?[entry.entry], !PlotPresentation.nodes(page).isEmpty {
+            guard let page = definitions?[entry.entry] else { continue }
+            if page["chat"] != nil {
+                required[HostCapability.chatSummary] = .int(HostCapability.version)
+            }
+            if !PlotPresentation.nodes(page).isEmpty {
                 required[HostCapability.plotView] = .int(HostCapability.version)
-                break
             }
         }
         for entry in manifest.connectors ?? [] {

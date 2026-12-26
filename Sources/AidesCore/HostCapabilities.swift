@@ -10,7 +10,7 @@ package enum HostCapability: String, CaseIterable, Sendable {
     // A shipped client and its server must both use the actual product release.
     package static let componentVersion: String = {
         #if DEBUG
-        if !supportsHost(AidesVersion.current) { return minimum }
+        if !supportsHost(AidesVersion.current, minimum: chatFloor) { return chatMinimum }
         #endif
         return AidesVersion.current
     }()
@@ -28,6 +28,9 @@ package enum HostCapability: String, CaseIterable, Sendable {
 
     // Presentation only. Never acceptable as execution.capability.
     package static let plotView = "plotView"
+    package static let chatSummary = "chatSummary"
+    static let chatFloor = [0, 8, 3]
+    package static let chatMinimum = chatFloor.map(String.init).joined(separator: ".")
 
     package static let advertisement = capabilities(for: componentVersion)
 
@@ -40,6 +43,9 @@ package enum HostCapability: String, CaseIterable, Sendable {
             result[driveView] = .number(Double(version))
             result[plotView] = .number(Double(version))
         }
+        if supportsHost(release, minimum: chatFloor) {
+            result[chatSummary] = .number(Double(version))
+        }
         return .object(result)
     }
 
@@ -51,7 +57,8 @@ package enum HostCapability: String, CaseIterable, Sendable {
     package static func accepts(_ requirements: ComponentJSON, advertised: ComponentJSON?) -> Bool {
         guard let fields = requirements.objectValue else { return false }
         return fields.allSatisfy { key, value in
-            (HostCapability(rawValue: key) != nil || key == driveView || key == plotView) && value.intValue == version && advertised?[key] == value
+            (HostCapability(rawValue: key) != nil || [driveView, plotView, chatSummary].contains(key)) &&
+                value.intValue == version && advertised?[key] == value
         }
     }
 }
