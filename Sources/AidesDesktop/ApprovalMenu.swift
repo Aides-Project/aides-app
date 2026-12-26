@@ -64,7 +64,7 @@ struct ApprovalMenu: View {
         .help(title + " · " + workspace.executionDevice)
         .accessibilityLabel(title)
         .accessibilityIdentifier("approval-menu")
-        .popover(isPresented: $choosing, arrowEdge: .bottom) {
+        .desktopPopover(isPresented: $choosing, width: 350) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(L10n.text("This chat’s approval mode applies on every workspace device."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
@@ -82,7 +82,7 @@ struct ApprovalMenu: View {
                         }
                     } label: {
                         HStack(alignment: .firstTextBaseline) {
-                            Image(systemName: "checkmark").opacity(mode == option ? 1 : 0)
+                            Image(systemName: "checkmark").opacity(mode == option ? 1 : 0).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(L10n.text(option.label))
                                 Text(L10n.text(option.explanation)).desktopUIFont(.caption).foregroundStyle(.secondary)
@@ -93,6 +93,7 @@ struct ApprovalMenu: View {
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(mode == option ? .isSelected : [])
                 }
                 if chat.projectID != nil {
                     Divider()
@@ -108,10 +109,10 @@ struct ApprovalMenu: View {
                     }
                 }
             }
-            .padding(16)
-            .frame(width: 330, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
         }
+        .onChange(of: chat.id) { choosing = false }
+        .onChange(of: workspace.connectionRevision) { choosing = false }
+        .onChange(of: current.approval?.version) { choosing = false }
         .alert(L10n.text("Allow full access for this chat?"), isPresented: Binding(
             get: { prompt?.chat.id == chat.id && prompt?.available(in: workspace) == true }, set: { if !$0 { prompt = nil } }
         ), presenting: prompt) { original in

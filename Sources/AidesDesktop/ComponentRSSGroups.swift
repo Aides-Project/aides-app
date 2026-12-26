@@ -63,51 +63,83 @@ struct RSSGroups: View {
     let current: ComponentJSON
     let open: (String) -> Void
     @ViewState private var presented = false
-    @ViewState private var index: RSSGroupIndex?
-    @ViewState private var failed = false
-
     var body: some View {
-        let choices = RSSGroupIndex.candidates(client,from:current)
+        let choices = RSSGroupIndex.candidates(client, from: current)
         if choices.count > 1 && choices.contains(current) {
             Button { presented = true } label: {
-                Label(L10n.text("Subscriptions by group"),systemImage:"folder")
-            }.accessibilityIdentifier("rss-groups")
-            .popover(isPresented:$presented) {
-                VStack(alignment:.leading,spacing:12) {
-                    Text(L10n.text("Subscriptions by group")).desktopUIFont(.headline)
-                    if failed { Text(L10n.text("Could not load data.")).foregroundStyle(DesktopWarning()) }
-                    else if let index, index.epoch == client.epoch {
-                        let groups = Dictionary(grouping:index.entries,by:\.group)
-                        ScrollView {
-                            VStack(alignment:.leading,spacing:10) {
-                                ForEach(groups.keys.sorted(),id:\.self) { name in
-                                    Text(verbatim:name.isEmpty ? L10n.text("Ungrouped feeds") : name)
-                                        .desktopUIFont(.headline).foregroundStyle(.secondary)
-                                    ForEach(groups[name] ?? []) { entry in
-                                        Button {
-                                            presented = false
-                                            Task {
-                                                await client.refresh()
-                                                if index.valid(entry,in:client,from:current) { open(entry.id) }
-                                            }
-                                        } label: {
-                                            Text(verbatim:entry.source).multilineTextAlignment(.leading)
-                                                .fixedSize(horizontal:false,vertical:true)
-                                        }.buttonStyle(.link).disabled(entry.binding == current)
-                                    }
-                                }
-                            }.frame(maxWidth:.infinity,alignment:.leading)
+                Label(L10n.text("Subscriptions by group"), systemImage: "folder")
+            }
+            .accessibilityIdentifier("rss-groups")
+            .desktopPopover(isPresented: $presented, width: 360) {
+                RSSGroupPicker(client: client, current: current) { id in
+                    guard presented else { return }
+                    presented = false
+                    open(id)
+                }
+            }
+            .onChange(of: client.epoch) { presented = false }
+            .onChange(of: current) { presented = false }
+        }
+    }
+}
+
+private struct RSSGroupPicker: View {
+    let client: ComponentClient
+    let current: ComponentJSON
+    let open: (String) -> Void
+    @ViewState private var load = UUID()
+    @ViewState private var index: RSSGroupIndex?
+    @ViewState private var failed = false
+    @ViewState private var selection: RSSGroupIndex.Entry?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L10n.text("Subscriptions by group")).desktopUIFont(.headline)
+            if failed {
+                Text(L10n.text("Could not load data.")).foregroundStyle(DesktopWarning())
+                Button(L10n.text("Retry")) { failed = false; load = UUID() }
+                    .buttonStyle(.desktopFlat)
+            } else if let index, index.epoch == client.epoch {
+                let groups = Dictionary(grouping: index.entries, by: \.group)
+                ForEach(groups.keys.sorted(), id: \.self) { name in
+                    Text(verbatim: name.isEmpty ? L10n.text("Ungrouped feeds") : name)
+                        .desktopUIFont(.headline).foregroundStyle(.secondary)
+                    ForEach(groups[name] ?? []) { entry in
+                        Button {
+                            guard selection == nil else { return }
+                            selection = entry
+                        } label: {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(verbatim: entry.source).fixedSize(horizontal: false, vertical: true)
+                                if entry.binding == current { Image(systemName: "checkmark").accessibilityHidden(true) }
+                                if selection?.id == entry.id { ProgressView().controlSize(.small) }
+                            }
                         }
-                    } else { ProgressView().controlSize(.small) }
+                        .buttonStyle(.link)
+                        .disabled(selection != nil || entry.binding == current)
+                        .accessibilityAddTraits(entry.binding == current ? .isSelected : [])
+                    }
                 }
-                .frame(width:330,height:275,alignment:.topLeading).padding(16)
-                .task {
-                    index = nil
-                    failed = false
-                    do { index = try await RSSGroupIndex.load(client,from:current) }
-                    catch { if !Task.isCancelled { failed = true } }
-                }
-                .onDisappear { index = nil }
+            } else { ProgressView().controlSize(.small) }
+        }
+        .task(id: load) {
+            index = nil
+            do {
+                let result = try await RSSGroupIndex.load(client, from: current)
+                try Task.checkCancellation()
+                guard !result.entries.isEmpty else { throw ServerError.invalidResponse }
+                index = result
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+        .task(id: selection?.id) {
+            guard let selection, let index else { return }
+            await client.refresh()
+            guard !Task.isCancelled else { return }
+            if index.valid(selection, in: client, from: current) {
+                open(selection.id)
+            } else {
+                self.selection = nil
+                failed = true
             }
         }
     }
