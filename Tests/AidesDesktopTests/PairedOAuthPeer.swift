@@ -46,7 +46,7 @@ final class PairedOAuthPeer: XCTestCase {
     }
 }
 
-private final class PeerTrust: NSObject, URLSessionTaskDelegate {
+final class PeerTrust: NSObject, URLSessionTaskDelegate {
     let anchor: Data
     init(_ anchor: Data) { self.anchor = anchor }
 
