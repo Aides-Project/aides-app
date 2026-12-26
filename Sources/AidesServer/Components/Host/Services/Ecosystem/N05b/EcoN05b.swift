@@ -16,7 +16,7 @@ enum EcoN05b: ServiceAdapter {
     }
 
     static let routes = [
-        route("browse","read",["query","page"]),
+        route("browse","read",["search","page"]),
         route("highlights","read",["id","version","page"]),
         route("save","create",["link","title","tags"]),
         route("move","update",["id","version","destination"]),
