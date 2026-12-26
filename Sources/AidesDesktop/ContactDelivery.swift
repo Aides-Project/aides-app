@@ -50,18 +50,30 @@ extension ComponentClient {
 
     func contactDestinations(from source: ComponentJSON) -> [ContactDestination] {
         let views = pages("view")
+        let card = CardDAVSource(self, page: source)
         guard areaEnabled, project == nil, let workspace = UUID(uuidString: catalog?.text("workspaceID") ?? ""),
               views.contains(source), let (origin, original) = handoffLink(source),
-              handoffDevice(source, origin, profile: "apple.contacts", operation: "get") != nil else { return [] }
+              card != nil || handoffDevice(source, origin, profile: "apple.contacts", operation: "get") != nil else { return [] }
         return views.compactMap { view in
             guard view["installation"] != source["installation"],
                   let (link, generation) = handoffLink(view) else { return nil }
             let purpose: ContactDestination.Purpose
             if let device = handoffDevice(view, link, profile: "apple.calendar", operation: "create") {
                 purpose = .invitation(device)
-            } else if selectionMayRetain(from: source), let account = localDraftAccount(view, link) {
+            } else if card?.permitsStorage ?? selectionMayRetain(from: source), let account = localDraftAccount(view, link) {
                 purpose = .draft(account)
             } else { return nil }
+            if card != nil {
+                let name: String
+                switch purpose {
+                case .draft: name = "email"
+                case .invitation: name = "calendar"
+                }
+                guard selectionConnector(for: view) == link, link.flag("enabled"), link.items("projects").isEmpty,
+                      link["installation"] == view["installation"],
+                      installations.first(where: { $0["id"] == view["installation"] })?["manifest"]?.fieldID == name
+                else { return nil }
+            }
             return ContactDestination(source: source, sourceLink: origin, view: view, link: link,
                                       generation: generation, sourceGeneration: original, purpose: purpose,
                                       workspace: workspace, epoch: epoch)
@@ -78,7 +90,28 @@ final class ContactDelivery: Identifiable {
     }
     let id = UUID()
     let destination: ContactDestination
-    let selection: ContactAddressSelection
+    enum Recipient {
+        case apple(ContactAddressSelection)
+        case card(CardDAVSelection)
+    }
+
+    private let recipient: Recipient
+    private var draft: (subject: String, body: String)?
+    var card: CardDAVSelection? {
+        if case .card(let selection) = recipient { return selection }
+        return nil
+    }
+    var address: String {
+        switch recipient {
+        case .apple(let selection): selection.expected
+        case .card(let selection): selection.address.value
+        }
+    }
+    var checkingCard: Bool {
+        guard let card, let waiting else { return false }
+        return waiting["approval"] == .string(card.recheck.uuidString)
+    }
+    var reviewBinding: ComponentJSON { checkingCard ? destination.source : destination.view }
     private let client: ComponentClient
     private let online: () -> Bool
     private let discover: () async throws -> [AppleDeviceStatus]
@@ -87,23 +120,32 @@ final class ContactDelivery: Identifiable {
     private(set) var waiting: ComponentJSON?
     private(set) var outcome: Outcome?
 
-    init(client: ComponentClient, destination: ContactDestination, selection: ContactAddressSelection,
+    convenience init(client: ComponentClient, destination: ContactDestination, selection: ContactAddressSelection,
+                     online: @escaping () -> Bool, discover: @escaping () async throws -> [AppleDeviceStatus]) {
+        self.init(client: client, destination: destination, recipient: .apple(selection), online: online, discover: discover)
+    }
+
+    init(client: ComponentClient, destination: ContactDestination, recipient: Recipient,
          online: @escaping () -> Bool, discover: @escaping () async throws -> [AppleDeviceStatus]) {
         self.client = client
         self.destination = destination
-        self.selection = selection
+        self.recipient = recipient
         self.online = online
         self.discover = discover
     }
 
-    var current: Bool { !closed && online() && destination.current(client) }
+    var current: Bool {
+        guard !closed, online(), destination.current(client) else { return false }
+        if let card { return card.current(client, destination: destination) }
+        return destination.sourceLink["apple"] != nil
+    }
 
     private func check() throws {
         try Task.checkCancellation()
         guard current else { throw AppleFailure.revoked }
     }
 
-    private func freshAddress() async throws -> String {
+    private func freshAddress(_ selection: ContactAddressSelection) async throws -> String {
         let input: ComponentJSON = .object(["id": .string(selection.contact), "field": .string("email"),
                                            "offset": .number(Double(selection.offset))])
         // "get" is an explicit view action, never an automatic data source.
@@ -150,26 +192,46 @@ final class ContactDelivery: Identifiable {
         guard !busy, outcome == nil, waiting == nil else { return }
         busy = true
         defer { busy = false }
-        var requested = false
         do {
             try check()
             try await validateDestination()
-            let address = try await freshAddress()
-            await client.refresh(force: true)
-            try check()
-            if destination.calendar != nil {
-                outcome = .preview(address)
-                return
+            switch recipient {
+            case .apple(let selection):
+                let fresh = try await freshAddress(selection)
+                await client.refresh(force: true)
+                try check()
+                if destination.calendar != nil { outcome = .preview(fresh) }
+                else { await requestDraft(subject: subject, body: body) }
+            case .card(let selection):
+                let result = try await client.pageRequest("invoke", binding: destination.source,
+                    fields: selection.recheckFields(destination, delivery: id))
+                try check()
+                guard result.text("status") == "waiting", result["approval"] == .string(selection.recheck.uuidString),
+                      result["review"]?.text("operation") == "emails", !result.text("summary").isEmpty
+                else { outcome = Self.receipt(result, approved: false); return }
+                if destination.calendar == nil { draft = (subject, body) }
+                waiting = result
             }
+        } catch let failure as AppleFailure {
+            outcome = .unavailable(AppleSourceAvailability.message(failure))
+        } catch { outcome = .failed }
+    }
+
+    private func requestDraft(subject: String, body: String) async {
+        var requested = false
+        do {
+            try check()
             var fields = Dictionary(uniqueKeysWithValues: Self.fields.map { ($0, ComponentJSON.string("")) })
             fields["to"] = .string(address)
             fields["subject"] = .string(subject)
             fields["body"] = .string(body)
             let key = ComponentJSON.string(id.uuidString)
-            let request = try client.selectionFields(destination.source, [
+            var request: ComponentClient.Payload = [
                 "operation": .string("localdraft"), "source": .string("localdraft"), "input": .object(fields),
                 "workspaceID": .string(destination.workspace.uuidString), "readOnly": .bool(false), "requestID": key
-            ])
+            ]
+            if let card { request["selectionSource"] = card.draftProof(destination.workspace) }
+            else { request = try client.selectionFields(destination.source, request) }
             requested = true
             let result = try await client.pageRequest("invoke", binding: destination.view, fields: request)
             try check()
@@ -177,11 +239,7 @@ final class ContactDelivery: Identifiable {
                   result["review"]?.text("operation") == "localdraft", !result.text("summary").isEmpty
             else { outcome = Self.receipt(result, approved: false); return }
             waiting = result
-        } catch let failure as AppleFailure {
-            outcome = requested ? .unknown : .unavailable(AppleSourceAvailability.message(failure))
-        } catch {
-            outcome = requested ? .unknown : .failed
-        }
+        } catch { outcome = requested ? .unknown : .failed }
     }
 
     static func receipt(_ result: ComponentJSON, approved: Bool) -> Outcome {
@@ -197,31 +255,61 @@ final class ContactDelivery: Identifiable {
         }
     }
 
+    private func finish(_ result: ComponentJSON, allowed: Bool) async throws {
+        try check()
+        guard checkingCard, let card else {
+            waiting = nil
+            outcome = Self.receipt(result, approved: allowed)
+            return
+        }
+        defer { draft = nil }
+        guard allowed, card.address.matches(result) else {
+            waiting = nil
+            outcome = result.text("status") == "ok" ? .failed : Self.receipt(result, approved: false)
+            return
+        }
+        await client.refresh(force: true)
+        try check()
+        try await validateDestination()
+        if destination.calendar != nil {
+            try await card.authorizePreview(client, destination: destination, delivery: id) {
+                try self.check()
+                try await self.validateDestination()
+            }
+            try check()
+            outcome = .preview(address)
+        } else if let draft {
+            await requestDraft(subject: draft.subject, body: draft.body)
+        } else { outcome = .failed }
+        if outcome != nil { waiting = nil }
+    }
+
     func decide(_ pending: ComponentJSON, allow: Bool) async {
-        guard current, !busy, pending == waiting else { return }
-        waiting = nil
+        guard current, !busy, pending == waiting, let approval = pending["approval"] else { return }
         busy = true
         defer { busy = false }
         do {
-            let result = try await client.pageRequest("approve", binding: destination.view, fields: [
-                "approval": .string(id.uuidString), "allow": .bool(allow),
+            let result = try await client.pageRequest("approve", binding: reviewBinding, fields: [
+                "approval": approval, "allow": .bool(allow),
                 "workspaceID": .string(destination.workspace.uuidString)
             ])
-            try check()
-            outcome = Self.receipt(result, approved: allow)
-        } catch { outcome = .unknown }
+            try await finish(result, allowed: allow)
+        } catch { waiting = nil; draft = nil; outcome = .unknown }
     }
 
     func pickup(_ pending: ComponentJSON, interval: Duration = .seconds(2)) async {
-        guard let result = await client.pickup(pending, binding: destination.view, visible: {
-            self.current && self.waiting == pending
-        }, interval: interval), current, waiting == pending else { return }
-        waiting = nil
-        outcome = Self.receipt(result, approved: true)
+        guard let result = await client.pickup(pending, binding: reviewBinding, visible: {
+            self.current && !self.busy && self.waiting == pending
+        }, interval: interval), current, !busy, waiting == pending else { return }
+        busy = true
+        defer { busy = false }
+        do { try await finish(result, allowed: true) }
+        catch { waiting = nil; draft = nil; outcome = .unknown }
     }
 
     func close() {
         closed = true
+        draft = nil
         waiting = nil
         outcome = nil
     }
