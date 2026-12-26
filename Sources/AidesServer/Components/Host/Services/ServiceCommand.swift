@@ -106,7 +106,7 @@ enum ServiceCommand: Sendable {
                   path.count == 4, path.prefix(2) == ["mylibrary", "bookshelves"],
                   path[2].wholeMatch(of: /0|[1-9][0-9]{0,9}/) != nil,
                   ["addVolume", "removeVolume"].contains(path[3]) else { throw denied }
-            return try plan("POST", writes: ["update"])
+            return try plan("POST", body: Data(), writes: ["update"])
         case .wordpressUpload(let name, let mime, let data, let alt):
             guard profile == "wordpress", action == "create", endpoint.scheme == "https",
                   path == ["wp-json", "wp", "v2", "media"], headers.isEmpty else { throw denied }

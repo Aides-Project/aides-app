@@ -22,6 +22,7 @@ enum EcoN20b: ServiceAdapter {
     }()
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
+        try GoogleBooksDistribution.require()
         let route = session.route, request = session.request, account = try session.principal()
         guard account.origin == origin, request.binding.entry == route.profile,
               account.entry == route.profile, account.declaration == route.profile,
