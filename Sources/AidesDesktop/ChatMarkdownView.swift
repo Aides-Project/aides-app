@@ -6,6 +6,7 @@ struct ChatMarkdownView: View {
     let source: String
     var streaming = false
 
+    @ViewState private var cache = ChatMarkdownCache()
     @Environment(\.selectionContext) private var selection
     @Environment(\.displayScale) private var displayScale
     @Environment(\.desktopTypography) private var typography
@@ -13,12 +14,23 @@ struct ChatMarkdownView: View {
     private var codeSize: CGFloat { typography.codeSize }
 
     var body: some View {
-        let document = streaming ? ChatMarkdownDocument(source) : ChatMarkdownCache.document(for: source)
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(document.sections.indices, id: \.self) { index in
-                let section = document.sections[index]
-                sectionView(section)
-                    .padding(.top, spacing(before: index, in: document))
+        if !streaming, source.utf8.count > 4_096 {
+            ChatLongMarkdown(source: source, render: render).id(source)
+        } else {
+            render(streaming ? ChatMarkdownDocument(source) : cache.document(for: source))
+        }
+    }
+
+    private func render(_ document: ChatMarkdownDocument) -> some View {
+        let sections = ForEach(document.sections.indices, id: \.self) { index in
+            sectionView(document.sections[index])
+                .padding(.top, spacing(before: index, in: document))
+        }
+        return Group {
+            if document.sections.count > 48 {
+                LazyVStack(alignment: .leading, spacing: 0) { sections }
+            } else {
+                VStack(alignment: .leading, spacing: 0) { sections }
             }
         }
         .desktopContentFont()
@@ -54,27 +66,31 @@ struct ChatMarkdownView: View {
             }
             .modifier(QuoteStyle(depth: block.quoteDepth))
         case .table(let table):
-            let widths = tableColumnWidths(table)
-            ScrollView(.horizontal) {
-                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                    ForEach(table.rows.indices, id: \.self) { index in
-                        GridRow {
-                            ForEach(table.columns.indices, id: \.self) { column in
-                                inlineText(table.rows[index].cells[column] ?? AttributedString(),bold:table.rows[index].isHeader)
-                                    .fontWeight(table.rows[index].isHeader ? .semibold : .regular)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .frame(width: widths[column], alignment: columnAlignment(table.columns[column]))
+            ChatMarkdownPages(table: table) { page in
+                let widths = tableColumnWidths(table, page: page)
+                ScrollView(.horizontal) {
+                    Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                        ForEach(page.rows, id: \.self) { index in
+                            GridRow {
+                                ForEach(page.columns, id: \.self) { column in
+                                    let row = table.rows[index]
+                                    inlineText(row.cells[column] ?? AttributedString(), bold: row.isHeader)
+                                        .fontWeight(row.isHeader ? .semibold : .regular)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .frame(width: widths[column - page.columns.lowerBound],
+                                               alignment: columnAlignment(table.columns[column]))
+                                }
                             }
+                            .background(index.isMultiple(of: 2) ? Color.primary.opacity(0.045) : Color.clear)
                         }
-                        .background(index.isMultiple(of: 2) ? Color.primary.opacity(0.045) : Color.clear)
                     }
                 }
+                // Keep the outer edge stationary while the columns scroll beneath it.
+                .frame(maxWidth: widths.reduce(0, +), alignment: .leading)
+                .clipShape(.rect(cornerRadius: 9))
+                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.quaternary).allowsHitTesting(false) }
             }
-            // Keep the outer edge stationary while the columns scroll beneath it.
-            .frame(maxWidth: widths.reduce(0, +), alignment: .leading)
-            .clipShape(.rect(cornerRadius: 9))
-            .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.quaternary).allowsHitTesting(false) }
         }
     }
 
@@ -150,14 +166,15 @@ struct ChatMarkdownView: View {
         }
     }
 
-    private func tableColumnWidths(_ table: ChatMarkdownDocument.Table) -> [CGFloat] {
+    private func tableColumnWidths(_ table: ChatMarkdownDocument.Table, page: ChatMarkdownPage) -> [CGFloat] {
         let bodyFont = NSFont.systemFont(ofSize: bodySize)
         let headerFont = NSFont.systemFont(ofSize: bodySize, weight: .semibold)
         let codeFont = NSFont.monospacedSystemFont(ofSize: codeSize, weight: .regular)
         let maximum = min(400, max(180, bodySize * 16))
 
-        return table.columns.indices.map { column in
-            let width = table.rows.reduce(CGFloat(0)) { widest, row in
+        return page.columns.map { column in
+            let width = page.rows.reduce(CGFloat(0)) { widest, index in
+                let row = table.rows[index]
                 guard let cell = row.cells[column] else { return widest }
                 let textFont = row.isHeader ? headerFont : bodyFont
                 let estimate = cell.runs.reduce(CGFloat(0)) { estimate, run in
@@ -182,30 +199,102 @@ struct ChatMarkdownView: View {
     }
 }
 
-@MainActor
-private enum ChatMarkdownCache {
-    private final class Entry: NSObject {
-        let document: ChatMarkdownDocument
+/// Parse long durable answers away from the main actor. The selection,
+/// original text and copy action still belong to the message. A recycled
+/// view cannot publish an earlier task's result into a replacement message.
+private struct ChatLongMarkdown<BodyView: View>: View {
+    let source: String
+    let render: (ChatMarkdownDocument) -> BodyView
+    @ViewState private var result: ChatMarkdownDocument?
+    @ViewState private var height: CGFloat?
+    @ViewState private var visible = false
 
-        init(_ document: ChatMarkdownDocument) {
-            self.document = document
+    var body: some View {
+        Group {
+            if let result {
+                render(result)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured in
+                        if measured > 0 && measured.isFinite { height = measured }
+                    }
+            } else {
+                Color.clear.frame(height: height ?? 280)
+                    .overlay { ProgressView().controlSize(.small) }
+            }
+        }
+        .onScrollVisibilityChange(threshold: 0.001) { visible = $0 }
+        .task(id: visible) {
+            guard visible else { result = nil; return }
+            guard result == nil else { return }
+            let document = await ChatMarkdownDocument.parse(source)
+            if !Task.isCancelled { result = document }
         }
     }
+}
 
-    private static let cache: NSCache<NSString, Entry> = {
-        let cache = NSCache<NSString, Entry>()
-        cache.countLimit = 256
-        cache.totalCostLimit = 4 * 1_024 * 1_024
-        return cache
-    }()
+/// Bound both dimensions. Very wide tables page across the columns of the
+/// same row range first. Every page repeats the original formatted header.
+struct ChatMarkdownPage {
+    let index: Int
+    let count: Int
+    let rows: [Int]
+    let columns: Range<Int>
 
-    static func document(for source: String) -> ChatMarkdownDocument {
-        let cost = source.utf8.count
-        guard cost <= 32_768 else { return ChatMarkdownDocument(source) }
-        let key = source as NSString
-        if let hit = cache.object(forKey: key) { return hit.document }
+    init(_ table: ChatMarkdownDocument.Table, index requested: Int) {
+        let header = table.rows.first?.isHeader == true ? 1 : 0
+        let width = 12
+        let across = max(1, (table.columns.count + width - 1) / width)
+        let height = min(12, 48 / min(width, max(1, table.columns.count)))
+        let down = max(1, (table.rows.count - header + height - 1) / height)
+        count = across * down
+        index = min(max(0, requested), count - 1)
+        let column = (index % across) * width
+        let row = header + (index / across) * height
+        columns = column..<min(column + width, table.columns.count)
+        rows = (header == 1 ? [0] : []) + Array(row..<min(row + height, table.rows.count))
+    }
+}
+
+private struct ChatMarkdownPages<PageView: View>: View {
+    let table: ChatMarkdownDocument.Table
+    @ViewBuilder let content: (ChatMarkdownPage) -> PageView
+    @ViewState private var index = 0
+
+    var body: some View {
+        let page = ChatMarkdownPage(table, index: index)
+        VStack(alignment: .leading, spacing: 6) {
+            content(page)
+            if page.count > 1 {
+                HStack(spacing: 8) {
+                    Button { index = page.index - 1 } label: {
+                        Label(L10n.text("Previous page"), systemImage: "chevron.left")
+                    }
+                    .disabled(page.index == 0)
+                    .accessibilityIdentifier("chat-markdown-previous")
+                    Text(verbatim: "\(page.index + 1) / \(page.count)")
+                        .monospacedDigit().foregroundStyle(.secondary)
+                    Button { index = page.index + 1 } label: {
+                        Label(L10n.text("Next page"), systemImage: "chevron.right")
+                    }
+                    .disabled(page.index + 1 == page.count)
+                    .accessibilityIdentifier("chat-markdown-next")
+                }
+                .labelStyle(.iconOnly)
+                .desktopUIFont(.callout)
+            }
+        }
+    }
+}
+
+/// One entry per message view, never shared across chats or workspaces.
+/// Only parsed, unstyled text is cached. Typography and colors remain live.
+@MainActor
+private final class ChatMarkdownCache {
+    private var entry: (source: String, document: ChatMarkdownDocument)?
+
+    func document(for source: String) -> ChatMarkdownDocument {
+        if let entry, entry.source == source { return entry.document }
         let document = ChatMarkdownDocument(source)
-        cache.setObject(Entry(document), forKey: key, cost: max(512, cost * 4))
+        entry = (source, document)
         return document
     }
 }
@@ -278,6 +367,12 @@ private struct QuoteStyle: ViewModifier {
 }
 
 struct ChatMarkdownDocument {
+    @concurrent static func parse(_ text: String) async -> Self? {
+        guard !Task.isCancelled else { return nil }
+        let result = Self(text)
+        return Task.isCancelled ? nil : result
+    }
+
     struct Block {
         let components: [PresentationIntent.IntentType]
         var text = AttributedString()

@@ -74,6 +74,7 @@ struct ChatMessageBlocks: View {
             ForEach(ChatGallerySequence.rows(presentation.blocks)) { block in
                 if block.kind == "markdown", let source = block.text, !source.isEmpty, block.artifact == nil {
                     ChatMarkdownView(source: source)
+                        .id(ChatBlockScope(workspace, chat, message, block))
                 } else if let kind = ChatBlockKind(rawValue: block.kind), kind != .markdown {
                     let scope = ChatBlockScope(workspace, chat, message, block)
                     ChatBlockSlot(workspace: workspace, chat: chat, message: message,
