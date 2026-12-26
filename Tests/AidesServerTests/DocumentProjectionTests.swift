@@ -73,11 +73,20 @@ extension DocumentProjectionTests {
             var request = common
             request["action"] = .string(action)
             request["presentationVersion"] = presentation
+            request["hostCapabilities"] = HostCapability.advertisement
             request["operation"] = .string(operation)
             request["input"] = input
             request["readOnly"] = .bool(operation == "list")
             request["requestID"] = .id(UUID())
             return try await gateway.manage(.object(request),device:device.id,service:service)
+        }
+        if snapshot.installed?[view.component]?.definition(view)?["chat"] != nil {
+            var oldClient = common
+            oldClient["action"] = .string("page")
+            oldClient["presentationVersion"] = presentation
+            await #expect(throws: StorageError.self) {
+                try await gateway.manage(.object(oldClient), device: device.id, service: service)
+            }
         }
         let descriptor = try await manage("page",operation:"",input:.object([:]))
         #expect(descriptor["page"]?["presentationVersion"] == presentation)
