@@ -83,6 +83,18 @@ struct ReviewedAccountConsent {
               profile["ecosystem"] != nil || profile["requiredScopes"] == nil,
               let extra = Self.scopes(profile["requiredScopes"] ?? .array([])),
               Set(mapping.values).union(extra) == Set(all) else { return nil }
+        if GroupSourceConsent.google(id) != nil {
+            guard GroupSourceConsent.acceptsGoogle(profile, map: mapping, required: Set(extra)) else { return nil }
+        }
+        if let product = ReviewedRelay.Product(rawValue: id) {
+            guard profile.text("ecosystem") == "relay",
+                  let relay = ReviewedRelay.installed.first(where: { $0.product == product }),
+                  relay.current(), relay.product.origin == profile.text("origin"),
+                  relay.clientID == profile.text("clientID"), relay.issuer == profile.text("issuer"),
+                  relay.issuer + "/authorize" == profile.text("authorizationURL"),
+                  relay.endpoint.map(ComponentJSON.string) == profile["endpoint"],
+                  relay.scopeMap == mapping, relay.requiredScopes == Set(extra) else { return nil }
+        }
         self.map = mapping
         self.separator = separator
         self.required = Set(extra)
@@ -90,6 +102,8 @@ struct ReviewedAccountConsent {
     }
 
     static func family(_ id: String) -> String? {
+        if GroupSourceConsent.google(id) != nil { return "google" }
+        if ReviewedRelay.Product(rawValue: id) != nil { return "relay" }
         switch id {
         case "googlecalendar","googletasks","googledocs","googlesheets","googleslides","youtube","googlebookslibrary",
              "googlecalendaragent","googletasksagent","googledocsagent","googlesheetsagent","googleslidesagent":
@@ -106,6 +120,12 @@ struct ReviewedAccountConsent {
         guard pins.allSatisfy({ profile[$0] == response[$0] }),
               let selection = Self.scopes(selected), !selection.isEmpty, Set(selection).isSubset(of:map.keys),
               let receipt = Self.scopes(response["externalScopes"]) else { return false }
+        if GroupSourceConsent.google(profile.fieldID) != nil, !GroupSourceConsent.googleQuery(query) { return false }
+        if profile.text("ecosystem") == "relay" {
+            let clients = query.filter { $0.name == "client_id" }
+            guard clients.count == 1, clients.first?.value == profile.text("clientID"),
+                  profile["clientID"] == response["clientID"], profile["endpoint"] == response["endpoint"] else { return false }
+        }
         let expected = required.union(selection.compactMap { map[$0] })
         let scopes = query.filter { $0.name == "scope" }
         let resources = query.filter { $0.name == "resource" }

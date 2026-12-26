@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 
 extension ComponentServiceSource {
-    var needsLogin: Bool { ["wordpress","zotero","toggl"].contains(id) }
+    var needsLogin: Bool { isBot || requiresNextcloudLogin || ["wordpress","zotero","toggl"].contains(id) }
 
     static func validInstance(_ address: String) -> Bool {
         guard address.utf8.count <= 2048, ReviewedAccountConsent.https(address),
@@ -31,6 +31,10 @@ extension ComponentAccountDraft {
         guard !scopes.isEmpty else { return [] }
         let required: Set<String>
         switch entry {
+        case "discord", "telegram": required = ["bot.receive"]
+        case "asana":
+            required = Set(["users.read", "workspaces.read", "projects.read", "tasks.read"])
+                .union(scopes.contains("stories.write") ? ["stories.read"] : [])
         case "airtable": required = scopes.contains("write") ? ["schema","read"] : ["schema"]
         case "airtableagent": required = ["schema","read"]
         case "zoom":
@@ -56,11 +60,12 @@ extension ComponentAccountDraft {
         guard let choice = choices.first, choices.count == 1, choice.fieldID == entry,
               !scopes.isEmpty, Set(scopes).count == scopes.count, missingServiceScopes(entry).isEmpty
         else { return nil }
+        guard !GroupSourceConsent.isHealth(entry) || (healthDisplayConsent && method == "oauth") else { return nil }
         let source = ComponentServiceSource.source(entry)
         let address = endpoint.trimmed
         var payload: [String:ComponentJSON] = ["scopes":.array(scopes.map(ComponentJSON.string))]
         if let source {
-            guard method == source.method, choice.text("origin") == source.origin else { return nil }
+            guard !source.requiresNextcloudLogin, method == source.method, choice.text("origin") == source.origin else { return nil }
         }
         if method == "oauth" {
             guard replacing == nil, subject.isEmpty, !limited, let profile,
@@ -86,7 +91,12 @@ extension ComponentAccountDraft {
             guard source.validSubject(subject.trimmed) else { return nil }
         }
         guard declaration == entry, !name.trimmed.isEmpty, name.trimmed.utf8.count <= 160 else { return nil }
-        if source?.bound == true {
+        if entry == "shopify" {
+            guard method == "oauth", let shop = profile?["endpoint"]?.stringValue, address.isEmpty,
+                  !privateNetwork else { return nil }
+            payload["endpoint"] = .string(shop)
+            payload["privateNetwork"] = .bool(false)
+        } else if source?.bound == true {
             guard ComponentServiceSource.validInstance(address) else { return nil }
             payload["endpoint"] = .string(address)
             payload["privateNetwork"] = .bool(privateNetwork)
@@ -112,9 +122,11 @@ struct ServiceAccountForm: View {
 
     private var consent: ReviewedAccountConsent? { profile.flatMap(ReviewedAccountConsent.init) }
     private var accountLabel: String {
-        source?.id == "wordpress" ? L10n.text("WordPress username") : L10n.text("Numeric user ID")
+        if source?.isBot == true { return ccText("Numeric bot user ID", "机器人的数字用户 ID") }
+        return source?.id == "wordpress" ? L10n.text("WordPress username") : L10n.text("Numeric user ID")
     }
     private var credentialLabel: String {
+        if source?.isBot == true { return ccText("Bot token", "机器人令牌") }
         if source?.method == "appPassword" { return L10n.text("App-specific password") }
         if ["zotero","openalex","pubmed","usda","aeroapi","googlebooks","youtubepublic","immich"].contains(source?.id ?? "") {
             return L10n.text("Service API key")
@@ -123,6 +135,7 @@ struct ServiceAccountForm: View {
     }
 
     private func label(_ scope: String) -> String? {
+        if let label = GroupSourceConsent.label(scope, entry: draft.declaration) { return label }
         if source?.id == "immich" { return ImmichSelection.label(scope) }
         if source?.id == "paperless" {
             switch scope {
@@ -170,7 +183,10 @@ struct ServiceAccountForm: View {
                         .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 }
             }
-            if source?.bound == true { instance }
+            if profile?.fieldID == "shopify", let endpoint = profile?["endpoint"]?.stringValue {
+                Text(verbatim: ccText("Approved store", "获准店铺") + " · " + endpoint)
+                    .desktopUIFont(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            } else if source?.bound == true { instance }
             if let profile {
                 let issuer = profile["issuer"]?.stringValue ?? URL(string:profile.text("authorizationURL"))?.host ?? ""
                 Text(L10n.text("Sign in at \(issuer). Aides uses the account name only as a label."))
@@ -202,7 +218,12 @@ struct ServiceAccountForm: View {
                 Text(L10n.text("A personal Raindrop token can access your entire account. Use your own token only in a trusted personal workspace."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
-            if source?.method == "appPassword" {
+            if source?.isBot == true {
+                Text(ccText("Use a dedicated bot. Enter its user ID and bot token, never a personal account token. Each chat must be linked and confirmed separately before messages can be exchanged.",
+                            "请使用专用机器人，填写机器人的用户 ID 和令牌，切勿输入个人账户令牌。每个会话均需单独绑定并确认后方可收发消息。"))
+                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if source?.id == "wordpress" {
                 Text(L10n.text("Self-hosted WordPress only. WordPress.com needs a separate sign-in service that is unavailable. Create a 24-character application password in your site profile. Never enter your login password."))
                     .desktopUIFont(.callout)
             }

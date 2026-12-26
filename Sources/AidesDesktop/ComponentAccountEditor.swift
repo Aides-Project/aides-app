@@ -58,7 +58,10 @@ struct ComponentAccountDraft: Equatable {
     var declaration = ""
     var method = "token"
     var subject = ""
-    var scopeText = ""
+    var healthDisplayConsent = false
+    var scopeText = "" {
+        didSet { if oldValue != scopeText { healthDisplayConsent = false } }
+    }
     var endpoint = ""
     var privateNetwork = false
     var mailServer = ComponentMailProfile.Server()
@@ -269,6 +272,7 @@ struct ComponentAccountEditor: View {
     }
     private var manualScopes: [String] {
         guard let source = serviceSource, source.method != "oauth", let access, access.pairedCallbacks,
+              !source.requiresNextcloudLogin,
               access.availability == nil || access.availability == "available",
               item["manifest"]?.fieldID == source.component, choices.count == 1,
               choice?.fieldID == source.id, choice?.text("origin") == source.origin,
@@ -468,6 +472,9 @@ struct ComponentAccountEditor: View {
                     }
                     ServiceAccountForm(source:serviceSource,profile:profile,replacing:replacing,
                         scopes:browserRequired ? oauthScopes : manualScopes,draft:$draft,secret:$secret)
+                    if GroupSourceConsent.isHealth(entry.fieldID) {
+                        HealthSourceConsent(entry: entry.fieldID, scopes: draft.scopes, accepted: $draft.healthDisplayConsent)
+                    }
                     if blockedEndpoint { signInUnavailable }
                     if !browserRequired { expiration }
                 } else if vercel {
@@ -579,6 +586,7 @@ struct ComponentAccountEditor: View {
             if draft.name.isEmpty || draft.name == prior {
                 draft.name = identities.first { $0.id == new.id }?.name ?? ""
             }
+            draft.healthDisplayConsent = false
             draft.scopeText = vercelDefault ?? driveDefault ?? storage?.required ?? ""
             error = nil
         }
