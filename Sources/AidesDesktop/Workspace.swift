@@ -807,7 +807,26 @@ final class Workspace {
         guard state.supportsExtendedAreaAppearance || !input.needsExtendedAppearance else {
             throw ServerError.response(status: 409, message: "Update the host to save this Area icon or color.")
         }
-        try await update(route, input)
+        if input.expected != nil { try await submitSettings(route, input) }
+        else { try await update(route, input) }
+    }
+
+    /// A competing edit or a lost receipt must never cause a second write.
+    /// Reconcile through the original lease and let the editor merge the result.
+    private func submitSettings<Body: Encodable & Sendable>(_ route: [String], _ input: Body) async throws {
+        let session = try authenticated()
+        do {
+            try await update(route, input)
+        } catch {
+            try requireCurrentSession(session)
+            if (error as? ServerError)?.isUnauthorized == true {
+                receive(.revoked)
+            } else if let latest: AppState = try? await session.get(["state"]) {
+                try requireCurrentSession(session)
+                apply(latest)
+            }
+            throw error
+        }
     }
 
     static let areaAppearanceWarning = "The host saved the Area with a different appearance. Update the host to use this icon or color."
@@ -838,7 +857,8 @@ final class Workspace {
         return created.id
     }
 
-    func updateArea(id: UUID, name: String, icon: AreaIcon, tint: AreaTint = .monochrome) async -> Area? {
+    func updateArea(id: UUID, name: String, icon: AreaIcon, tint: AreaTint = .monochrome,
+                    expected: Area? = nil) async -> Area? {
         var saved: Area?
         await perform {
             if isPreview {
@@ -849,10 +869,15 @@ final class Workspace {
                     next.areas[index].tint = tint
                 }
             } else {
-                try await submitArea(["areas", id.uuidString], AreaDetails(name: name, icon: icon, tint: tint))
+                var input = AreaDetails(name: name, icon: icon, tint: tint)
+                input.expected = expected
+                try await submitArea(["areas", id.uuidString], input)
             }
             saved = state.areas.first { $0.id == id }
-            if let saved { recordAreaAppearance(saved, icon: icon, tint: tint) }
+            if let saved {
+                recordAreaAppearance(saved, icon: expected?.icon == icon ? saved.icon : icon,
+                                     tint: expected?.tint == tint ? saved.tint : tint)
+            }
         }
         return saved
     }
@@ -1166,23 +1191,25 @@ final class Workspace {
         await perform { try await update(["tasks", taskID.uuidString, "cancel"], EmptyRequest()) }
     }
 
-    func saveSettings(modelID: UUID?, preference: String?, reviewModelID: UUID?, clearReviewModel: Bool) async {
+    @discardableResult
+    func saveSettings(modelID: UUID?, preference: String?, reviewModelID: UUID?, clearReviewModel: Bool,
+                      expected: SettingsBaseline? = nil) async -> Bool {
+        var saved = false
         await perform {
             let input = SettingsRequest(
                 defaultModelID: modelID, preference: preference,
-                reviewModelID: reviewModelID, clearReviewModel: clearReviewModel
+                reviewModelID: reviewModelID, clearReviewModel: clearReviewModel,
+                expected: expected ?? SettingsBaseline(state.settings)
             )
-            try await update(["settings"], input)
-        }
-    }
-
-    func saveReplyPreference(_ preference: String) async -> Bool {
-        var saved = false
-        await perform {
-            try await update(["settings"], ReplyPreferenceRequest(preference: preference))
+            try await submitSettings(["settings"], input)
             saved = true
         }
         return saved
+    }
+
+    func saveReplyPreference(_ preference: String, expected: SettingsBaseline? = nil) async -> Bool {
+        await saveSettings(modelID: nil, preference: preference, reviewModelID: nil,
+                           clearReviewModel: false, expected: expected)
     }
 
     func createInvite() async {
@@ -1246,13 +1273,12 @@ private struct MessageRequest: Encodable {
     let componentTimeZone = TimeZone.current.identifier
     let componentLocale = Locale.current.identifier(.bcp47)
 }
-private struct ReplyPreferenceRequest: Encodable { let preference: String }
-
 private struct SettingsRequest: Encodable {
     let defaultModelID: UUID?
     let preference: String?
     let reviewModelID: UUID?
     let clearReviewModel: Bool
+    let expected: SettingsBaseline
 }
 
 private struct LocalModelProfileForm: Encodable {
