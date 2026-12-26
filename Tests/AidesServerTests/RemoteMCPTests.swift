@@ -168,3 +168,36 @@ struct RemoteMCPTests {
         #expect(await peer.calls == 1)
     }
 }
+
+extension RemoteMCPTests {
+    @Test func assistSelectorUnion() throws {
+        let raw = #"{"type":"object","properties":{"domain":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]}}}"#
+        let schema = try ComponentJSONDocument.decode(Data(raw.utf8),path:"assist")
+        try RemoteMCPTool.validate(schema)
+        try RemoteMCPTool.check(.object(["domain":.string("light")]),schema:schema)
+        try RemoteMCPTool.check(.object(["domain":.array([.string("light")])]),schema:schema)
+        for value in [CJ.object(["domain":.array([.number(1)])]), .object(["unselected":.string("x")])] {
+            #expect(throws:ComponentAdapterError.invalid) { try RemoteMCPTool.check(value,schema:schema) }
+        }
+        #expect(throws:ComponentAdapterError.invalid) {
+            try RemoteMCPTool.validate(.object(["type":.string("object"),"$ref":.string("https://untrusted.example")]))
+        }
+    }
+
+    @Test func eventChunkBoundariesAndEnvelope() throws {
+        let data = Data("id: 23\r\ndata: {\"jsonrpc\":\"2.0\",\r\ndata: \"id\":4,\"result\":{\"text\":\"测试\"}}\r\n\r\n".utf8)
+        for index in 0...data.count {
+            var parser = try RemoteMCPResponse(mime:"text/event-stream")
+            try parser.feed(data.prefix(index))
+            try parser.feed(data.dropFirst(index))
+            let message = try parser.finish()
+            #expect(message["result"]?["text"] == .string("测试"))
+        }
+        let bad = #"{"jsonrpc":"2.0","id":4,"\u0069d":4,"result":{}}"#
+        #expect(throws:ComponentAdapterError.invalid) {
+            try RemoteMCPResponse.decode(Data(bad.utf8),mime:"application/json",excluding:[])
+        }
+        var parser = try RemoteMCPResponse(mime:"application/json")
+        #expect(throws:ComponentAdapterError.limit) { try parser.feed(Data(count:(1 << 20) + 1)) }
+    }
+}

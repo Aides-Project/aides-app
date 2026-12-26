@@ -87,9 +87,16 @@ enum RemoteMCPTool {
     /// constraint, resolve a remote reference, or execute a server regex.
     static func validate(_ schema: CJ, depth: Int = 0) throws {
         let invalid = ComponentAdapterError.invalid
-        guard depth < 12, let members = schema.objectValue, let type = schema["type"]?.stringValue,
-              depth != 0 || type == "object" else { throw invalid }
-        var allowed: Set<String> = ["type","title","description","default","enum","$schema","examples"]
+        guard depth < 12, let members = schema.objectValue else { throw invalid }
+        var allowed: Set<String> = ["title","description","default","$schema","examples"]
+        if let union = schema["anyOf"] {
+            guard depth > 0, let branches = union.arrayValue, (1...8).contains(branches.count),
+                  allowed.union(["anyOf"]).isSuperset(of:members.keys) else { throw invalid }
+            for branch in branches { try validate(branch,depth:depth + 1) }
+            return
+        }
+        guard let type = schema["type"]?.stringValue, depth != 0 || type == "object" else { throw invalid }
+        allowed.formUnion(["type","enum"])
         if let values = schema["enum"] { guard values.arrayValue?.isEmpty == false else { throw invalid } }
         switch type {
         case "object":
@@ -126,8 +133,29 @@ enum RemoteMCPTool {
     }
 
     static func check(_ value: CJ, schema: CJ) throws {
-        do { try ComponentSchema.check(value,schema) }
-        catch { throw ComponentAdapterError.invalid }
+        let invalid = ComponentAdapterError.invalid
+        if let branches = schema["anyOf"]?.arrayValue {
+            guard branches.contains(where:{ (try? check(value,schema:$0)) != nil }) else { throw invalid }
+            return
+        }
+        if let choices = schema["enum"]?.arrayValue, !choices.contains(value) { throw invalid }
+        switch schema["type"] {
+        case .string("object"):
+            guard let object = value.objectValue, object.count <= 128,
+                  Set(schema["required"]?.strings ?? []).isSubset(of:object.keys) else { throw invalid }
+            for (key,member) in object {
+                if let property = schema["properties"]?[key] { try check(member,schema:property) }
+                else if schema["additionalProperties"] != .bool(true) { throw invalid }
+            }
+        case .string("array"):
+            guard let values = value.arrayValue, let item = schema["items"],
+                  values.count >= (schema["minItems"]?.intValue ?? 0),
+                  values.count <= min(10000,schema["maxItems"]?.intValue ?? 10000) else { throw invalid }
+            for member in values { try check(member,schema:item) }
+        default:
+            do { try ComponentSchema.check(value,schema) }
+            catch { throw invalid }
+        }
     }
 
     static func output(_ result: CJ, schema: CJ?) throws -> CJ {
@@ -137,9 +165,9 @@ enum RemoteMCPTool {
             guard let object = result["structuredContent"], object.objectValue != nil else { throw ComponentAdapterError.invalid }
             try check(object,schema:schema)
             output["structuredContent"] = object
-        } else if result["structuredContent"] != nil {
-            throw ComponentAdapterError.invalid
         }
+        // Unreviewed structuredContent and protocol metadata never leave
+        // this boundary. Some servers send them alongside legacy text.
         if let content = result["content"] {
             guard let items = content.arrayValue, items.count <= 512 else { throw ComponentAdapterError.invalid }
             output["content"] = .array(try items.map { item in
