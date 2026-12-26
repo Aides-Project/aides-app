@@ -308,6 +308,7 @@ struct ComponentBindingEditor: View {
     }
     private var storageRoles: Set<String>? {
         if TranslationSession.recognizes(connector) { return ["source","output"] }
+        if serviceResources?.entry == "canva" { return ["output"] }
         if storage == .googledrive { return checkedDriveItem?.roles(selectedAccount) ?? [] }
         return storage.map { $0.acceptsResources(draft.value.strings("resources")) ? $0.fileRoles(selectedAccount) : [] }
     }
