@@ -189,7 +189,9 @@ struct ComponentEntrySettings: View {
 
 struct BindingDraft: Identifiable {
     let id = UUID()
-    var value: ComponentJSON
+    var value: ComponentJSON {
+        didSet { value = ComponentDataPurposeSelection.restrictAfterChange(from: oldValue, to: value) }
+    }
     var sourceDefaults: AdditionalSourceDefaults?
     var vercelTarget: VercelTarget?
     var appleTarget: UUID?
@@ -557,6 +559,7 @@ struct ComponentBindingEditor: View {
                 if kind == "connector", let connector {
                     if WeatherSetup.usesOpenMeteo(connector) { OpenMeteoTerms() }
                     access(connector)
+                    ComponentDataPurposeSection(connector: connector, draft: $draft.value, selectingSource: activation != nil)
                 }
                 if let profile = appleProfile, let connector {
                     AppleSourcePicker(workspace: workspace, client: client, revision: revision,

@@ -1,0 +1,104 @@
+import AidesCore
+import Foundation
+
+/// The permissions displayed by the sheet, the receipt from the host and the
+/// browser destination all have to describe the same grant. No package data
+/// provides a destination or a translation between permission names.
+struct ReviewedAccountConsent {
+    let map: [String:String]
+    let required: Set<String>
+    let resource: String?
+    let separator: String
+
+    static func applies(_ profile: ComponentJSON) -> Bool {
+        ["scopeMap", "minimumCapability", "mcp", "ecosystem"].contains { profile[$0] != nil }
+    }
+
+    static func scopes(_ value: ComponentJSON?) -> [String]? {
+        guard let list = value?.arrayValue, list.count <= 128 else { return nil }
+        let strings = list.compactMap(\.stringValue)
+        guard strings.count == list.count, Set(strings).count == strings.count,
+              strings.allSatisfy({ token in
+                  (1...256).contains(token.utf8.count) &&
+                      token.utf8.allSatisfy { (33...126).contains($0) && ![34,44,92].contains($0) }
+              }) else { return nil }
+        return strings
+    }
+
+    static func https(_ address: String) -> Bool {
+        guard let url = URLComponents(string:address, encodingInvalidCharacters:false),
+              url.scheme == "https", url.host?.isEmpty == false, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil, (1...65535).contains(url.port ?? 443),
+              !address.contains("\\"), !address.contains("%"), url.url?.absoluteString == address
+        else { return false }
+        return true
+    }
+
+    init?(_ profile: ComponentJSON) {
+        let id = profile.fieldID
+        guard profile.flag("verifiesIdentity"), id == profile.text("declaration"),
+              profile.text("callbackPath") == "/oauth/" + id,
+              id.wholeMatch(of: /[a-z][a-z0-9-]{0,62}/) != nil,
+              Self.https(profile.text("authorizationURL")), Self.https(profile.text("origin")),
+              profile["issuer"] == nil || Self.https(profile.text("issuer")),
+              let keys = Self.scopes(profile["scopes"]), !keys.isEmpty,
+              let declared = profile["scopeMap"]?.objectValue, Set(declared.keys) == Set(keys),
+              let all = Self.scopes(profile["externalScopes"]) else { return nil }
+        let mapping = declared.compactMapValues(\.stringValue)
+        guard mapping.count == keys.count else { return nil }
+        let separator = profile["scopeSeparator"]?.stringValue ?? " "
+        if profile.flag("standard") {
+            guard profile["minimumCapability"] == .number(2), profile["native"]?.boolValue != nil,
+                  profile["mcp"] == nil, profile["ecosystem"] == nil,
+                  separator == " " || (id == "linear" && separator == ",") else { return nil }
+        } else {
+            guard profile["minimumCapability"] == nil, profile["native"] == nil, separator == " " else { return nil }
+            if profile.flag("mcp") {
+                guard profile["ecosystem"] == nil, Self.https(profile.text("resource")),
+                      profile["issuer"] != nil else { return nil }
+                if id == "homeassistant" {
+                    let base = profile.text("issuer")
+                    guard profile.text("authorizationURL") == base + "/auth/authorize",
+                          profile.text("resource") == base + "/api/mcp/assist" else { return nil }
+                }
+            } else {
+                let expected = Self.family(id)
+                guard let expected, profile.text("ecosystem") == expected,
+                      profile["requiredScopes"] != nil else { return nil }
+            }
+        }
+        guard profile.flag("mcp") || profile["resource"] == nil,
+              profile["ecosystem"] != nil || profile["requiredScopes"] == nil,
+              let extra = Self.scopes(profile["requiredScopes"] ?? .array([])),
+              Set(mapping.values).union(extra) == Set(all) else { return nil }
+        self.map = mapping
+        self.separator = separator
+        self.required = Set(extra)
+        self.resource = profile["resource"]?.stringValue
+    }
+
+    static func family(_ id: String) -> String? {
+        let base = id.hasSuffix("agent") ? String(id.dropLast(5)) : id
+        switch base {
+        case "googlecalendar","googletasks","googledocs","googlesheets","googleslides","youtube","googlebookslibrary": return "google"
+        case "outlookcalendar","mstodo","onenote": return "microsoft"
+        default: return nil
+        }
+    }
+
+    func verifies(profile: ComponentJSON, response: ComponentJSON, selected: ComponentJSON?,
+                  query: [URLQueryItem]) -> Bool {
+        let pins = ["id","scopeMap","scopeSeparator","requiredScopes","minimumCapability","native",
+                    "ecosystem","mcp","resource"]
+        guard pins.allSatisfy({ profile[$0] == response[$0] }),
+              let selection = Self.scopes(selected), !selection.isEmpty, Set(selection).isSubset(of:map.keys),
+              let receipt = Self.scopes(response["externalScopes"]) else { return false }
+        let expected = required.union(selection.compactMap { map[$0] })
+        let scopes = query.filter { $0.name == "scope" }
+        let resources = query.filter { $0.name == "resource" }
+        guard Set(receipt) == expected, scopes.count == 1, let value = scopes[0].value,
+              resources.count == (resource == nil ? 0 : 1), resources.first?.value == resource else { return false }
+        let actual = value.components(separatedBy:separator)
+        return actual.count == expected.count && Set(actual) == expected
+    }
+}
