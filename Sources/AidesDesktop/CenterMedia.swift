@@ -11,7 +11,7 @@ final class CenterMedia: ImageSource {
     private struct Location: Equatable {
         let host: ComponentUpdateHost?
         let workspace, device: UUID
-        let locale: String
+        var locale: String
         let revision: Int
         let modern: Bool
     }
@@ -77,15 +77,11 @@ final class CenterMedia: ImageSource {
     }
 
     func reset() {
-        let previous = session
+        clearLanguage()
         session = UUID()
         binding = UUID()
-        retryID = UUID()
-        endRefresh()
         expiryTask?.cancel()
         expiryTask = nil
-        requests.cancel()
-        pipeline.invalidate(scope: previous)
         projection = nil
         frozen = nil
         prior.removeAll()
@@ -94,6 +90,13 @@ final class CenterMedia: ImageSource {
         epoch = nil
         location = nil
         expiry = nil
+    }
+
+    private func clearLanguage() {
+        retryID = UUID()
+        endRefresh()
+        requests.cancel()
+        pipeline.invalidate(scope: session)
         copy = nil
         cached = false
         failed = false
@@ -141,9 +144,12 @@ final class CenterMedia: ImageSource {
                                         client.catalog?["revision"] == catalog["revision"]) else { reset(); return }
         let place = Location(host: host, workspace: workspace, device: device, locale: locale,
                              revision: revision, modern: catalog["artworkVersion"]?.intValue == 1)
-        let same = valid && self.client === client && self.location == place && self.expiry == expiry &&
-            self.catalog?["entries"] == catalog["entries"] && self.catalog?["selections"] == catalog["selections"]
-        if !same {
+        var localized = self.location
+        localized?.locale = locale
+        let sameScope = valid && self.client === client && localized == place && self.expiry == expiry &&
+            self.catalog?["revision"] == catalog["revision"] && self.catalog?["entries"] == catalog["entries"] &&
+            self.catalog?["selections"] == catalog["selections"]
+        if !sameScope {
             reset()
             self.client = client
             self.catalog = catalog
@@ -161,6 +167,11 @@ final class CenterMedia: ImageSource {
                     if self?.session == token { self?.reset() }
                 }
             }
+        } else if self.locale != locale {
+            // Retire language-specific requests and details, but keep the approved
+            // layout and public pixels visible until the replacement is verified.
+            clearLanguage()
+            self.location = place
         }
         let id = UUID()
         binding = id
@@ -170,7 +181,7 @@ final class CenterMedia: ImageSource {
             retryID = UUID()
             retryAfter.removeAll()
         }
-        if !same || projection == nil {
+        if projection?.index.text("locale") != locale {
             let previous = Self.recent.first { $0.location == place }
             let seed = useSeed ? seeds[locale] : nil
             let content = previous?.content ?? seed?.index
@@ -178,8 +189,8 @@ final class CenterMedia: ImageSource {
                 let current = await CenterProjection.make(content, catalog: catalog, locale: locale,
                     artwork: previous == nil ? seed?.artwork : previous?.artwork, scope: session, expiry: expiry)
                 guard id == binding, valid, !Task.isCancelled else { return }
-                if let current, !current.records.isEmpty {
-                    projection = current
+                if let current, !current.records.isEmpty, copy == nil {
+                    publish(current)
                     frozen = current.index
                     copy = previous
                     checkedAt = previous?.checkedAt ?? ""
@@ -273,6 +284,21 @@ final class CenterMedia: ImageSource {
               let next = await CenterProjection.make(content, catalog: catalog, locale: locale,
                                                       artwork: artwork, scope: token, expiry: expiry),
               token == session, valid, !Task.isCancelled else { return }
+        // A missing local translation can arrive over the network. Replace an
+        // existing layout, but never insert a late layout into a cold first visit.
+        if let frozen, frozen.text("locale") != locale { self.frozen = next.index }
+        publish(next)
+        failed = false
+        self.cached = cached
+        checkedAt = reply.text("checkedAt")
+        let current = Copy(location: location, content: next.index, artwork: artwork, checkedAt: checkedAt)
+        copy = current
+        Self.recent.removeAll { $0.location == location }
+        Self.recent.insert(current, at: 0)
+        Self.recent = Array(Self.recent.prefix(8))
+    }
+
+    private func publish(_ next: CenterProjection) {
         // Only bridge a re-encoding of the same authorized original. Replacing
         // the v1 PNG immediately retires its pixels, including any derivatives.
         var retained = [String: [ImageReference]]()
@@ -290,14 +316,6 @@ final class CenterMedia: ImageSource {
         prior = retained
         retryAfter = retryAfter.filter { $0.value > .now && next.files[$0.key.resource]?.contains($0.key) == true }
         projection = next
-        failed = false
-        self.cached = cached
-        checkedAt = reply.text("checkedAt")
-        let current = Copy(location: location, content: next.index, artwork: artwork, checkedAt: checkedAt)
-        copy = current
-        Self.recent.removeAll { $0.location == location }
-        Self.recent.insert(current, at: 0)
-        Self.recent = Array(Self.recent.prefix(8))
     }
 
     @concurrent private static func mapping(_ content: ComponentJSON) async -> CenterArtworkIndex? {
@@ -356,7 +374,7 @@ final class CenterMedia: ImageSource {
     func detail(for entry: ComponentJSON) async -> ComponentJSON? {
         let token = session
         if loading { await refresh() }
-        guard token == session else { return nil }
+        guard token == session, projection?.index.text("locale") == locale else { return nil }
         guard !Task.isCancelled, let descriptor = record(for: entry)?["detail"],
               let digest = descriptor["sha256"]?.stringValue, digest.wholeMatch(of: /[0-9a-f]{64}/) != nil,
               descriptor.text("path") == "/component-center/v1/details/" + digest + ".json",

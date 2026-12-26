@@ -294,6 +294,89 @@ import Testing
         #expect(f.media.index == nil && f.requests.count == 3)
     }
 
+    @Test func languageSwitchKeepsVerifiedLayoutAndPixelsUntilReplacement() async throws {
+        let f = MediaFixture()
+        f.stamp = ISO8601DateFormatter().string(from: Date())
+        await f.load()
+        f.media.resumeLayout()
+        let old = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
+        #expect(await f.image(old) != nil)
+        #expect(await f.media.detail(for: f.signed)?.text("locale") == "en")
+
+        // No local Chinese snapshot. The host may take several frames to respond.
+        f.index = f.index.updating("locale", .string("zh"))
+        f.detail = f.detail.updating("locale", .string("zh"))
+        f.hold = true
+        let change = Task { await f.media.load(client: f.client, catalog: f.catalog, locale: "zh") }
+        try await f.waitFor { f.held.count == 1 }
+        #expect(f.requests.last?["locale"] == .string("zh"))
+        #expect(f.media.index?.text("locale") == "en")
+        #expect(f.media.layout?.strings("daily") == ["calendar"])
+        #expect(f.media.pipeline.peek(old, from: f.media) != nil)
+        f.hold = false
+        f.held.forEach { $0.resume() }
+        await change.value
+        #expect(f.media.index?.text("locale") == "zh")
+        #expect(f.media.layout?.text("locale") == "zh")
+        #expect(await f.media.detail(for: f.signed)?.text("locale") == "zh")
+
+        // Switching back uses the English copy and the same decoded public pixels.
+        let count = f.requests.count
+        await f.load()
+        #expect(f.media.index?.text("locale") == "en")
+        #expect(f.media.layout?.text("locale") == "en")
+        #expect(f.media.pipeline.peek(old, from: f.media) != nil)
+        #expect(f.requests.count == count)
+    }
+
+    @Test func languageSwitchCannotExtendOrRestoreRevokedAccess() async throws {
+        let f = MediaFixture()
+        await f.load()
+        f.media.resumeLayout()
+        let old = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
+        #expect(await f.image(old) != nil)
+        f.index = f.index.updating("locale", .string("zh"))
+        f.hold = true
+        let change = Task { await f.media.load(client: f.client, catalog: f.catalog, locale: "zh") }
+        try await f.waitFor { f.held.count == 1 }
+        f.client.invalidate()
+        #expect(f.media.layout == nil && f.media.pipeline.peek(old, from: f.media) == nil)
+        f.hold = false
+        f.held.forEach { $0.resume() }
+        await change.value
+        #expect(f.media.index == nil && !f.media.permits(old))
+
+        f.index = f.index.updating("locale", .string("en"))
+        for changed in [f.catalog.updating("selections", .object([:])),
+                        f.catalog.updating("expiresAt", .string("2001-01-01T00:00:00Z"))] {
+            await f.load()
+            let active = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
+            await f.media.bind(client: f.client, catalog: changed, locale: "zh")
+            #expect(f.media.index == nil && f.media.layout == nil && !f.media.permits(active))
+        }
+    }
+
+    @Test func languageSwitchDoesNotPostponeExpiryWhileWaitingForHost() async throws {
+        let f = MediaFixture()
+        let stamp = ISO8601DateFormatter().string(from: Date().addingTimeInterval(2))
+        let catalog = f.catalog.updating("expiresAt", .string(stamp))
+        await f.load(catalog)
+        f.media.resumeLayout()
+        let old = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
+        let expiry = try #require(old.expiresAt)
+        f.index = f.index.updating("locale", .string("zh"))
+        f.hold = true
+        let change = Task { await f.media.load(client: f.client, catalog: catalog, locale: "zh") }
+        try await f.waitFor { f.held.count == 1 }
+        #expect(f.media.layout != nil && f.media.permits(old))
+        try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow) + 0.05))
+        #expect(f.media.layout == nil && !f.media.permits(old))
+        f.hold = false
+        f.held.forEach { $0.resume() }
+        await change.value
+        #expect(f.media.index == nil && f.media.layout == nil)
+    }
+
     @Test func derivativeRequestsAreDigestBoundAndFallbackIsOrdered() async throws {
         let f = MediaFixture()
         let png = f.file.text("sha256")
