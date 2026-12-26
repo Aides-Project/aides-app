@@ -102,6 +102,67 @@ extension DesktopPickerTests {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_PICKER_APPEARANCE"] == "1"),
+          arguments: [false, true])
+    func pointerLeavingAnOptionCannotConfirmTheOldTarget(ontoDisabled: Bool) throws {
+        _ = NSApplication.shared
+        let window = HiddenWindow(contentRect: CGRect(x: 80, y: 100, width: 320, height: 400),
+                                  styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        defer { window.close() }
+        let button = DesktopPickerTrigger(frame: CGRect(x: 50, y: 300, width: 200, height: 32))
+        window.contentView?.addSubview(button)
+        let items = ["A", "B", "Offline", "D"].map {
+            DesktopPickerItem(DesktopOption($0, $0, disabled: $0 == "Offline"))
+        }
+        var writes: [AnyHashable] = []
+        button.configure(title: "Device", placeholder: "", items: items, selection: "A", enabled: true,
+                         style: .init(palette: DesktopTheme.study.palette(dark: false),
+                                      typography: DesktopTypography(), rtl: false)) { writes.append($0) }
+        try #require(button.accessibilityPerformPress())
+        let panel = try #require(window.childWindows?.first as? DesktopPickerPanel)
+        let rows = try #require(panel.contentView?.accessibilityChildren() as? [DesktopPickerButton])
+        try #require(rows.count == 4)
+
+        @MainActor func pointer(_ index: Int, _ kind: NSEvent.EventType) throws {
+            let row = rows[index]
+            let rect = row.convert(row.bounds, to: nil)
+            let event = try #require(NSEvent.enterExitEvent(with: kind, location: NSPoint(x: rect.midX, y: rect.midY),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+            if kind == .mouseEntered { row.mouseEntered(with: event) } else { row.mouseExited(with: event) }
+        }
+        @MainActor func key(_ code: UInt16, _ text: String) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+            NSApplication.shared.sendEvent(event)
+        }
+        try pointer(1, .mouseEntered)
+        #expect(rows[1].hovered && panel.highlightedID == AnyHashable("B"))
+        // Tracking events can arrive in either order at the boundary.
+        if ontoDisabled { try pointer(2, .mouseEntered) }
+        try pointer(1, .mouseExited)
+        #expect(panel.highlightedID == nil)
+        try key(36, "\r")
+        #expect(writes.isEmpty)
+        try #require(button.isAccessibilityExpanded())
+
+        try pointer(1, .mouseEntered)
+        try key(125, "\u{f701}")
+        #expect(rows[3].isAccessibilityFocused() && !rows[1].hovered)
+        try pointer(1, .mouseExited)
+        #expect(panel.highlightedID == AnyHashable("D"))
+        try pointer(0, .mouseEntered)
+        #expect(!rows[3].isAccessibilityFocused() && rows[0].hovered)
+        try pointer(1, .mouseEntered)
+        try pointer(0, .mouseExited)
+        try key(49, " ")
+        #expect(writes == [AnyHashable("B")])
+        #expect(!button.isAccessibilityExpanded())
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_PICKER_APPEARANCE"] == "1"))
     func wrappingAndRefreshingOptionsPreservesTheConfirmationTarget() async throws {
         _ = NSApplication.shared
