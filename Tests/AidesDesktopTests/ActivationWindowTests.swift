@@ -97,14 +97,29 @@ final class ActivationWindowTests: XCTestCase {
                 _ = host.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
                 var nodes = [host as AnyObject]
                 var seen = Set<ObjectIdentifier>()
+                var labels = [String]()
+                var matches = [AnyObject]()
                 while let node = nodes.popLast(), seen.count < 800 {
                     guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
                     if let id = node.accessibilityIdentifier?(), id.hasPrefix(identifier),
                        node.isAccessibilityEnabled?() != false {
-                        try capture(stage)
-                        if node.accessibilityPerformPress?() == true { return }
+                        matches.append(node)
                     }
+                    if let label = node.accessibilityLabel?() { labels.append(label) }
+                    if let value = (node as? NSAccessibilityProtocol)?.accessibilityValue() as? String { labels.append(value) }
                     nodes += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+                }
+                for match in matches {
+                    try capture(stage)
+                    if identifier == "activation-confirm" {
+                        let button = try XCTUnwrap(match.accessibilityFrame?())
+                        let bounds = window.convertToScreen(host.convert(host.bounds, to: nil))
+                        XCTAssertFalse(button.isEmpty)
+                        XCTAssertTrue(bounds.contains(button), "Confirmation must fit the first screen")
+                        XCTAssertFalse(labels.contains { $0.contains("Community · Local ·") ||
+                            ($0.contains("Work") && $0.contains(target.id.uuidString.prefix(8))) })
+                    }
+                    if match.accessibilityPerformPress?() == true { return }
                 }
             } while ContinuousClock.now < deadline
             try capture("failed-" + stage)
@@ -113,6 +128,11 @@ final class ActivationWindowTests: XCTestCase {
 
         try await press("setup-area-" + area.uuidString, stage: "area")
         try await Task.sleep(for: .milliseconds(500))
+        if ProcessInfo.processInfo.environment["AIDES_LIMIT"] == "1" {
+            try await press("activation-permissions", stage: "collapsed")
+            try await press("activation-connector:calendar-schedule", stage: "expanded")
+            try await Task.sleep(for: .milliseconds(350))
+        }
         try await press("activation-confirm", stage: "preview")
         try await Task.sleep(for: .milliseconds(550))
         try await press("activation-open-", stage: "saved")
@@ -122,6 +142,17 @@ final class ActivationWindowTests: XCTestCase {
         XCTAssertEqual(destination, .component(view.fieldID))
         XCTAssertEqual(check.bindings.count, 4)
         XCTAssertEqual(check.datasets.count, 1)
+        let package = try XCTUnwrap(check.installations.first)
+        let entry = try XCTUnwrap(package["manifest"]?.items("connectors").first)
+        let revision = try XCTUnwrap(check.revision)
+        let extra = try XCTUnwrap(ComponentBindingSession(client: check, revision: revision, item: package,
+                                                         entry: entry, kind: "connector", existing: nil))
+        XCTAssertEqual(Set(extra.draft.value.strings("operations")), ["list", "commit", "agenda", "schedule"])
+        XCTAssertNil(extra.draft.value["slots"])
+        let connector = try XCTUnwrap(check.bindings.first { $0.text("kind") == "connector" })
+        let saved = try XCTUnwrap(ComponentBindingSession(client: check, revision: revision, item: package,
+                                                         entry: entry, kind: "connector", existing: connector))
+        XCTAssertEqual(saved.draft.value["operations"], connector["operations"])
     }
 }
 #endif

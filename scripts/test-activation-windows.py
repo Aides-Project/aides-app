@@ -14,7 +14,7 @@ fixture = pairs["fixture"]
 uid, edit, call, binding = (pairs[k] for k in ("uid", "edit", "call", "binding"))
 
 
-def scenario(products, output, root, legacy, local):
+def scenario(products, output, root, legacy, local, limited=False):
     archive = (Path(os.environ["AIDES_PILOT_PACKS"]) / "comp-calendar/dist/calendar-1.3.0.zip").read_bytes()
     assert hashlib.sha256(archive).hexdigest() == pairs["archive_hash"]
     output.mkdir(parents=True, exist_ok=True)
@@ -41,7 +41,7 @@ def scenario(products, output, root, legacy, local):
         assert not before["datasets"] and len(before["bindings"]) == (2 if legacy else 0)
         env = dict(AIDES_PEER_CA=str(root / "observer/ca.der"), AIDES_PEER_PORT=str(peer.link.server_port),
                    AIDES_ACTIVATION_WINDOW=str(output), AIDES_TEST_AREA=area,
-                   AIDES_DARK=str(int(local != legacy)), AIDES_LOCAL=str(int(local)))
+                   AIDES_LIMIT=str(int(limited)), AIDES_DARK=str(int(local != legacy)), AIDES_LOCAL=str(int(local)))
         with fixture["worker"](root, root, "AidesDesktopTests.ActivationWindowTests/testJoinOrRepair",
                                "AIDES_ACTIVATION_PIPE", env) as (pipe, _):
             assert pipe.write(server.invite().encode()) == 64
@@ -51,7 +51,7 @@ def scenario(products, output, root, legacy, local):
         assert len(after["bindings"]) == 4 and len(after["datasets"]) == 1
         assert not after["rules"]
         connector, widget = (binding(after, k) for k in ("connector", "widget"))
-        assert set(connector["operations"]) == ({"list", "commit", "agenda"} if legacy else
+        assert set(connector["operations"]) == ({"list", "commit", "agenda"} if (legacy or limited) else
                                                {"list", "commit", "agenda", "schedule"})
         if legacy:
             assert connector["id"] == source["id"]
@@ -72,3 +72,6 @@ if __name__ == "__main__":
             name = ("local" if local else "remote") + ("-repair" if legacy else "-new")
             with tempfile.TemporaryDirectory(prefix="aides-activation-", dir="/private/tmp") as folder:
                 scenario(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve() / name, Path(folder), legacy, local)
+    with tempfile.TemporaryDirectory(prefix="aides-activation-", dir="/private/tmp") as folder:
+        scenario(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve() / "limited", Path(folder),
+                 legacy=False, local=False, limited=True)
