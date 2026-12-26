@@ -45,11 +45,7 @@ struct EcosystemOAuthReview: Sendable, Equatable {
     private static func product(_ entry: String, family: Family) -> String? {
         switch family {
         case .google:
-            if entry == "youtubeagent" || entry == "googlebookslibraryagent" { return nil }
-            let service = entry.hasSuffix("agent") ? String(entry.dropLast(5)) : entry
-            return ["googlecalendar":"calendar","googletasks":"tasks","googledocs":"documents",
-                    "googlesheets":"spreadsheets","googleslides":"presentations","youtube":"youtube",
-                    "googlebookslibrary":"books"][service]
+            return EcosystemGoogleOAuth.Product.reviewed(entry)?.component
         case .microsoft:
             return ["outlookcalendar":"calendar","mstodo":"tasks","onenote":"notes"][entry]
         }
@@ -69,13 +65,7 @@ struct EcosystemOAuthReview: Sendable, Equatable {
         switch family {
         case .microsoft: return Self.acceptsGraph(entry:id,declaration:declaration,origin:origin)
         case .google:
-            let hosts = ["googlecalendar":"www","googletasks":"tasks","googledocs":"docs",
-                         "googlesheets":"sheets","googleslides":"slides","youtube":"youtube",
-                         "googlebookslibrary":"books","googlecalendaragent":"calendarmcp",
-                         "googletasksagent":"tasksmcp","googledocsagent":"docsmcp",
-                         "googlesheetsagent":"sheetsmcp","googleslidesagent":"slidesmcp"]
-            guard let host = hosts[id] else { return false }
-            return origin == "https://" + host + ".googleapis.com"
+            return origin == EcosystemGoogleOAuth.Product.reviewed(id)?.origin(agent:id.hasSuffix("agent"))
         }
     }
 

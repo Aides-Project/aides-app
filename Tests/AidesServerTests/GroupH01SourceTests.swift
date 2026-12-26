@@ -1,0 +1,48 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct GroupH01SourceTests {
+    @Test func separateDavProductsRequireBrowserLogin() throws {
+        for (id, component) in [("nextcloud","webdav"),("caldav","calendar"),("carddav","contacts")] {
+            let source = try #require(ComponentServiceSource.source(id))
+            #expect(source.component == component)
+            #expect(source.origin == "https://" + id + ".invalid")
+            #expect(source.bound && source.requiresNextcloudLogin)
+            #expect(source.validSubject("user-1"))
+            for label in [".","..","/user","tenant/user","user\n","",String(repeating:"x",count:256)] {
+                #expect(!source.validSubject(label))
+            }
+            #expect(!ManualConnectionPolicy.validSecret(String(repeating:"x",count:24),declaration:id,subject:"user-1"))
+        }
+        #expect(ManualConnectionPolicy.validSecret("legacy",declaration:"webdav",subject:"user-1"))
+    }
+
+    @Test func botSourceDoesNotAcceptGenericTransportOrCrossPlatformIdentity() throws {
+        for id in ["discord","telegram"] {
+            let source = try #require(ComponentServiceSource.source(id))
+            #expect(source.validSubject("123456"))
+            for label in ["@bot","0","001","123:456","-42","18446744073709551616"] {
+                #expect(!source.validSubject(label))
+            }
+            func grant(_ endpoint: ServiceRoute.Endpoint, _ scopes: Set<String>, caller: String = "view") throws {
+                let action = ServiceRoute(profile:id,operation:"inbox",action:"read",origin:source.origin,
+                    endpoint:endpoint,methods:["token"],scopes:scopes,callers:[caller],inputs:["resource"])
+                let definition: CJ = .object([
+                    "connections":.array([.object(["id":.string(id),"origin":.string(source.origin)])]),
+                    "operations":.array([.object(["id":.string("inbox"),"availability":.array([.string(caller)]),
+                        "connection":.string(id),"execution":.object(["adapter":.string("host"),"action":.string("read"),
+                            "capability":.string("service"),"profile":.object(["id":.string(id)])])])])
+                ])
+                _ = try ServiceSourceGrant(source:source,component:"bot-channels",definition:definition,catalog:[action])
+            }
+            try grant(.specialized,["bot.receive"])
+            #expect(throws:ComponentAdapterError.denied) { try grant(.official(source.origin),["bot.receive"]) }
+            #expect(throws:ComponentAdapterError.denied) { try grant(.specialized,["bot.send"]) }
+            #expect(throws:ComponentAdapterError.denied) { try grant(.specialized,["bot.receive"],caller:"agent") }
+        }
+        #expect(ManualConnectionPolicy.validSecret("123:synthetic",declaration:"telegram",subject:"123"))
+        #expect(!ManualConnectionPolicy.validSecret("123:synthetic",declaration:"telegram",subject:"999"))
+    }
+}

@@ -32,11 +32,20 @@ struct ServiceSourceGrant {
                 guard route.action == "read", route.scopes == ["history.read"], route.optionalScopes.isEmpty,
                       route.callers == ["view"] else { throw denied }
             }
-            switch route.endpoint {
-            case .bound: guard source.bound else { throw denied }
-            case .official(let base):
-                guard !source.bound, base == source.origin || base.hasPrefix(source.origin + "/") else { throw denied }
-            default: throw denied
+            if source.isBot {
+                // The Telegram token is part of its request path. Never give
+                // a generic HTTP command the ability to construct that URL.
+                guard case .specialized = route.endpoint, route.callers == ["view"],
+                      route.methods == ["token"], route.optionalScopes.isEmpty,
+                      route.scopes == ["bot.receive"] || route.scopes == ["bot.receive","bot.send"]
+                else { throw denied }
+            } else {
+                switch route.endpoint {
+                case .bound: guard source.bound else { throw denied }
+                case .official(let base):
+                    guard !source.bound, base == source.origin || base.hasPrefix(source.origin + "/") else { throw denied }
+                default: throw denied
+                }
             }
             approved[name] = route
         }
@@ -105,7 +114,8 @@ extension HostAccount {
     /// clients on authorities shared with existing integrations. This predicate
     /// alone never authorizes a grant, an installation or a service route.
     static func sharedOAuthOrigin(entry: String, declaration: String, origin: String) -> Bool {
-        (entry == "googlecalendar" && declaration == entry && origin == "https://www.googleapis.com") ||
+        (entry == declaration && origin == "https://www.googleapis.com" &&
+         EcosystemGoogleOAuth.Product.reviewed(entry)?.origin(agent:entry.hasSuffix("agent")) == origin) ||
             EcosystemOAuthReview.acceptsGraph(entry:entry,declaration:declaration,origin:origin)
     }
 

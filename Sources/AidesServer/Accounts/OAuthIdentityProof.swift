@@ -21,6 +21,7 @@ struct OAuthIdentityChoice: Sendable {
 }
 
 struct OAuthIdentityNamespace: Equatable, Sendable {
+    static let googleHealth = Self(provider:"Google Health",domain:"google-health")
     static let fastmail = Self(provider:"Fastmail",domain:"fastmail-jmap")
 
     let provider: String
@@ -33,6 +34,8 @@ struct OAuthIdentityNamespace: Equatable, Sendable {
             let pair = subject.components(separatedBy:":")
             guard pair.count == 2, UUID(uuidString:pair[0])?.uuidString.lowercased() == pair[0],
                   pair[1].wholeMatch(of:/[A-Za-z0-9-]{1,128}/) != nil else { return nil }
+        case "google-health":
+            guard subject.wholeMatch(of:/[A-Za-z0-9_-]{1,255}:[A-Za-z0-9_-]{1,255}/) != nil else { return nil }
         case "google":
             guard subject.wholeMatch(of:/[A-Za-z0-9_-]{1,255}/) != nil else { return nil }
         default:
@@ -67,7 +70,7 @@ extension OAuthProvider {
             // Identity hints only. Grants and client registrations remain
             // isolated even for a verified subject reused across products.
             switch ecosystem.family {
-            case .google: return .init(provider:"Google",domain:"google")
+            case .google: return id == "googlehealth" ? .googleHealth : .init(provider:"Google",domain:"google")
             case .microsoft: return .init(provider:"Microsoft",domain:"microsoft-graph")
             }
         }

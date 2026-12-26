@@ -8,6 +8,7 @@ enum EcosystemGoogleOAuth {
         case calendar = "googlecalendar", tasks = "googletasks"
         case docs = "googledocs", sheets = "googlesheets", slides = "googleslides"
         case youtube, books = "googlebookslibrary"
+        case blogger, ga4, searchconsole, googlehealth
 
         var component: String {
             switch self {
@@ -18,13 +19,28 @@ enum EcosystemGoogleOAuth {
             case .slides: "presentations"
             case .youtube: "youtube"
             case .books: "books"
+            case .blogger: "blogger"
+            case .ga4, .searchconsole: "website-analytics"
+            case .googlehealth: "health"
             }
         }
 
-        var workspace: Bool { self != .youtube && self != .books }
+        var workspace: Bool { [.calendar,.tasks,.docs,.sheets,.slides].contains(self) }
+        var supportsAgent: Bool { workspace || self == .ga4 || self == .searchconsole }
+
+        static func reviewed(_ entry: String) -> Product? {
+            let agent = entry.hasSuffix("agent")
+            guard let product = Product(rawValue:agent ? String(entry.dropLast(5)) : entry),
+                  !agent || product.supportsAgent else { return nil }
+            return product
+        }
+
         var file: Bool { self == .docs || self == .sheets || self == .slides }
 
         func origin(agent: Bool) -> String {
+            if self == .ga4 { return "https://analyticsdata.googleapis.com" }
+            if self == .searchconsole || self == .blogger { return "https://www.googleapis.com" }
+            if self == .googlehealth { return "https://health.googleapis.com" }
             let service = workspace ? String(rawValue.dropFirst("google".count)) : component
             let host = agent ? service + "mcp" : (self == .calendar ? "www" : service)
             return "https://" + host + ".googleapis.com"
@@ -38,6 +54,12 @@ enum EcosystemGoogleOAuth {
             case .docs, .sheets, .slides: ["file":"drive.file"]
             case .youtube: ["read":"youtube.readonly","write":"youtube.force-ssl"]
             case .books: ["library":"books"]
+            case .ga4: ["read":"analytics.readonly"]
+            case .searchconsole: ["read":"webmasters.readonly"]
+            case .blogger: ["read":"blogger.readonly","write":"blogger"]
+            case .googlehealth:
+                ["sleep":"googlehealth.sleep.readonly","activity":"googlehealth.activity_and_fitness.readonly",
+                 "weight":"googlehealth.health_metrics_and_measurements.readonly"]
             }
             return suffixes.mapValues { "https://www.googleapis.com/auth/" + $0 }
         }
@@ -65,14 +87,17 @@ enum EcosystemGoogleOAuth {
             ]
             if product.workspace { result.formUnion([.adminAccess,.standardTier]) }
             if product.file { result.formUnion([.driveAPI,.picker]) }
-            if agent { result.formUnion([.agentClient,.mcpAPI]) }
+            if agent {
+                result.insert(.agentClient)
+                if product.workspace { result.insert(.mcpAPI) }
+            }
             else { result.insert(.humanOnly) }
             return result
         }
 
         fileprivate func provider() throws -> OAuthProvider {
             let map = product.permissions.filter { scopes.contains($0.value) }
-            guard !agent || product.workspace, checks == requiredChecks,
+            guard !agent || product.supportsAgent, checks == requiredChecks,
                   clientID.wholeMatch(of:/[1-9][0-9]{0,19}-[a-z0-9]{1,128}\.apps\.googleusercontent\.com/) != nil,
                   !map.isEmpty, Set(map.values).union(["openid"]) == scopes,
                   map["write"] == nil || map["read"] != nil, reference > 0
@@ -95,7 +120,7 @@ enum EcosystemGoogleOAuth {
                     guard values.count == expected.count, Set(values) == expected else { throw ComponentAdapterError.denied }
                     return expected
                 },verify:{ proof in
-                    try await EcosystemGoogleIdentity.verify(proof,client:clientID)
+                    try await EcosystemGoogleIdentity.verify(proof,client:clientID,health:product == .googlehealth)
                 })
         }
     }

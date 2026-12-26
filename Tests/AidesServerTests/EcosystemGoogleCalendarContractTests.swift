@@ -21,6 +21,18 @@ struct EcosystemGoogleCalendarContractTests {
                                          entry:entry,minimum:minimum)
     }
 
+    @Test func sharedAuthorityDoesNotAuthorizeOtherProductsOrCallers() throws {
+        for entry in ["blogger","searchconsole","searchconsoleagent"] {
+            let caller = entry.hasSuffix("agent") ? "agent" : "view"
+            try check(entry:entry,profile:entry,connection:entry,caller:caller)
+            #expect(throws:StorageError.self) { try check(entry:entry,profile:entry,connection:"googlecalendar",caller:caller) }
+            #expect(throws:StorageError.self) { try check(entry:entry,profile:"googledrive",connection:entry,caller:caller) }
+            #expect(throws:StorageError.self) {
+                try check(entry:entry,profile:entry,connection:entry,caller:caller == "agent" ? "view" : "agent")
+            }
+        }
+    }
+
     @Test func calendarUsesOnlyItsReviewedHostProfile() throws {
         try check()
         try check(caller:"widget")

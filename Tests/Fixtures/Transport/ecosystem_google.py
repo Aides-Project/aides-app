@@ -17,7 +17,7 @@ keyUsage = critical, keyCertSign, cRLSign
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
-subjectAltName = DNS:www.googleapis.com,DNS:oauth2.googleapis.com,DNS:openidconnect.googleapis.com
+subjectAltName = DNS:www.googleapis.com,DNS:oauth2.googleapis.com,DNS:openidconnect.googleapis.com,DNS:health.googleapis.com
 """)
 
 
@@ -75,9 +75,9 @@ class Peer(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def reply(self, value):
+    def reply(self, value, status=200):
         data = json.dumps(value).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -100,6 +100,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == "/token"
         result = dict(token_type="Bearer", expires_in=3600, access_token="access-only",
                       scope="openid https://www.googleapis.com/auth/tasks.readonly")
+        if mode.startswith("health"):
+            result["scope"] = "openid https://www.googleapis.com/auth/googlehealth.sleep.readonly"
         if values["grant_type"] == ["refresh_token"]:
             assert set(values) == {"grant_type", "client_id", "refresh_token"}
             assert values["refresh_token"] == ["refresh-only"]
@@ -108,11 +110,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
         else:
             assert values["grant_type"] == ["authorization_code"]
             assert set(values) == {"grant_type", "client_id", "code", "code_verifier", "redirect_uri"}
-            assert values["redirect_uri"] == ["http://127.0.0.1:55555/oauth/googletasks"]
+            profile = "googlehealth" if mode.startswith("health") else "googletasks"
+            assert values["redirect_uri"] == ["http://127.0.0.1:55555/oauth/" + profile]
             assert values["code"] == [encode(hashlib.sha256(values["code_verifier"][0].encode()).digest())]
             if mode != "missing-refresh":
                 result["refresh_token"] = "refresh-only"
-        if mode not in {"missing-id", "renewed", "switch"}:
+        if mode not in {"missing-id", "renewed", "switch", "health-renew", "health-switch"}:
             result["id_token"] = signed_token(client, mode)
         if mode == "extra":
             result["scope"] += " https://www.googleapis.com/auth/drive.file"
@@ -127,6 +130,14 @@ class Peer(http.server.BaseHTTPRequestHandler):
         if self.headers["Host"] == "www.googleapis.com":
             assert self.path == "/oauth2/v3/certs" and not self.headers["Authorization"]
             return self.reply(dict(keys=[public, public] if mode == "duplicate-key" else [public]))
+        if self.headers["Host"] == "health.googleapis.com":
+            assert mode.startswith("health")
+            assert self.path == "/v4/users/me/identity" and self.headers["Authorization"] == "Bearer access-only"
+            if mode == "health-unlinked":
+                return self.reply({"error": {"status": "FAILED_PRECONDITION", "details": [
+                    {"reason": "ACCOUNT_NOT_LINKED", "domain": "health.googleapis.com"}]}}, status=400)
+            return self.reply(dict(name="users/me/identity",
+                                   healthUserId="229900" if mode == "health-switch" else "119900"))
         assert self.headers["Host"] == "openidconnect.googleapis.com"
         assert self.path == "/v1/userinfo" and self.headers["Authorization"] == "Bearer access-only"
         return self.reply(dict(sub="887766" if mode in {"other-user", "switch"} else "1099887766"))
