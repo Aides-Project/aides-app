@@ -1,5 +1,6 @@
 #if DEBUG
 import AidesCore
+import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
@@ -49,8 +50,13 @@ struct GroupX03saveTests {
          "actions":[{"id":"download","operation":"download"},{"id":"preview","operation":"preview"},
                     {"id":"save","operation":"save"}]}
         """
+        // Replay the same calls against the packaged connector when available.
+        let external = try ProcessInfo.processInfo.environment["AIDES_TEST_NEXTCLOUD_ARCHIVE"].map {
+            let archive = try ComponentArchive.unpack(Data(contentsOf: URL(filePath: $0)))
+            return try #require(archive.files["connector/nextcloud.json"])
+        }
         let archive = LocalImport(source: "test", files: ["component.json": Data(manifest.utf8),
-            "connector/nextcloud.json": Data(connector.utf8), "views/files.json": Data(view.utf8)])
+            "connector/nextcloud.json": external ?? Data(connector.utf8), "views/files.json": Data(view.utf8)])
         let registry = ComponentRegistry(workspace: f.service.host.directory, testImports: true)
         let token = UUID()
         try archive.stage(in: registry.workspace, id: token)
@@ -136,7 +142,9 @@ struct GroupX03saveTests {
             #expect(saved["data"]?["items"]?.list.first?["status"] == .string("ok"))
             #expect(try Data(contentsOf: path) == data)
             let id = try #require(saved["data"]?["receipt"]?.uuid)
-            let journal = await store.snapshot().components.receipts[id]?["fileJournal"]
+            let row = await store.snapshot().components.receipts[id]
+            #expect(row?["resultDigest"] == nil)
+            let journal = row?["fileJournal"]
             #expect(journal == .object(["items": .array([.object(["index": .int(0), "status": .string("ok")])])]))
             await #expect(throws: (any Error).self) { try await invoke(page, "save", input) }
             return
