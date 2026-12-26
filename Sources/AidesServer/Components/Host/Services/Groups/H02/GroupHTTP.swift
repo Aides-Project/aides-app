@@ -41,3 +41,33 @@ enum GroupHTTP {
         }
     }
 }
+
+extension GroupHTTP {
+    /// Only the RPC path contains a literal colon. Never rewrite opaque
+    /// pagination values or the caller's date filter to change a URL.
+    static func healthURL(_ command: ServiceCommand, endpoint: ServiceEndpoint, path: [String],
+                          query: [URLQueryItem], scopes: Set<String>) throws -> URL {
+        guard case .get = command, !endpoint.privateNetwork,
+              try endpoint.url().absoluteString == "https://health.googleapis.com" else {
+            throw ComponentAdapterError.denied
+        }
+        let url = try endpoint.url(segments: path, query: query)
+        if path == ["v4", "users", "me", "identity"], query.isEmpty { return url }
+        guard path.count == 6, path.prefix(4) == ["v4", "users", "me", "dataTypes"],
+              Set(query.map(\.name)).count == query.count,
+              Set(query.map(\.name)).isSubset(of: ["pageToken", "pageSize", "filter", "dataSourceFamily"]),
+              query.contains(.init(name: "pageSize", value: "25")), query.contains(where: { $0.name == "filter" })
+        else { throw ComponentAdapterError.denied }
+        if path[4] == "weight", path[5] == "dataPoints", scopes == ["weight"],
+           !query.contains(where: { $0.name == "dataSourceFamily" }) { return url }
+        guard ["sleep", "exercise"].contains(path[4]), path[5] == "dataPoints:reconcile",
+              scopes == [path[4] == "sleep" ? "sleep" : "activity"],
+              query.contains(.init(name: "dataSourceFamily", value: "users/me/dataSourceFamilies/google-wearables")),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw ComponentAdapterError.denied
+        }
+        parts.percentEncodedPath = "/" + path.joined(separator: "/")
+        guard let result = parts.string else { throw ComponentAdapterError.denied }
+        return try endpoint.validate(result)
+    }
+}

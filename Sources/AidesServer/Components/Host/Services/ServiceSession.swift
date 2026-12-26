@@ -118,6 +118,12 @@ struct ServiceSession: Sendable {
         var url = try endpoint.url(segments: path, query: query, trailingSlash: trailingSlash)
         let plan = try command.prepare(on: endpoint, path: path, action: route.action, headers: headers,
                                        profile: route.profile)
+        if route.profile == "googlehealth" {
+            guard route.action == "read", request.caller == "view", !trailingSlash, headers.isEmpty else {
+                throw ComponentAdapterError.denied
+            }
+            url = try GroupHTTP.healthURL(command, endpoint: endpoint, path: path, query: query, scopes: route.scopes)
+        }
         if ReportRead.profiles.contains(route.profile) {
             guard query.isEmpty, !trailingSlash else { throw ComponentAdapterError.denied }
             if ReportRead.gaProfiles.contains(route.profile) {
@@ -256,7 +262,7 @@ extension ServiceSession {
     /// same-path check, require the service to validate the new query scope.
     func next(_ link: String, pages: inout ServicePagination, headers: [String: String] = [:],
               validate: ([URLQueryItem]) -> Bool) async throws -> ServiceResponse {
-        guard !ReportRead.profiles.contains(route.profile) else { throw ComponentAdapterError.denied }
+        guard route.profile != "googlehealth", !ReportRead.profiles.contains(route.profile) else { throw ComponentAdapterError.denied }
         let endpoint = try endpoint()
         let url = try pages.next(link, on: endpoint)
         guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,

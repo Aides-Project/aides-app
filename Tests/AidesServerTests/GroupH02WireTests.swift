@@ -46,3 +46,19 @@ struct GroupH02WireTests {
         }
     }
 }
+
+extension GroupH02WireTests {
+    @Test func healthRPCPreservesOpaqueCursorAndScope() throws {
+        let endpoint = try ServiceEndpoint(official: "https://health.googleapis.com")
+        let path = ["v4", "users", "me", "dataTypes", "exercise", "dataPoints:reconcile"]
+        let query = [URLQueryItem(name: "filter", value: "time > 0"), .init(name: "pageSize", value: "25"),
+                     .init(name: "pageToken", value: "p+/:reconcile"),
+                     .init(name: "dataSourceFamily", value: "users/me/dataSourceFamilies/google-wearables")]
+        let url = try GroupHTTP.healthURL(.get, endpoint: endpoint, path: path, query: query, scopes: ["activity"])
+        #expect(url.path(percentEncoded: true).hasSuffix("/dataPoints:reconcile"))
+        #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems == query)
+        #expect(throws: ComponentAdapterError.denied) {
+            try GroupHTTP.healthURL(.get, endpoint: endpoint, path: path, query: query, scopes: ["sleep"])
+        }
+    }
+}
