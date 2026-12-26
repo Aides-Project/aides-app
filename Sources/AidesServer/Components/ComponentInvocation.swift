@@ -141,6 +141,12 @@ struct ComponentInvocation: Sendable {
                       $0["id"] == .string(action) && $0["operation"] == .string(name) && $0["input"]?["transfer"] == .bool(true)
                   }) == true else { throw invalid }
         }
+        if execution["profile"]?["id"] == .string("blogger") {
+            guard !child, case .page(let page) = source, package.manifest.id == "blogger",
+                  BloggerTile.permits(payload, page: page, definition: package.definition(page),
+                                      settings: state.components.settings[page.id], operation: name)
+            else { throw invalid }
+        }
         // Flight status can incur charges. Never run it during automatic page loads.
         if execution["profile"]?["id"] == .string("aeroapi") {
             guard !child, source.name == "view", payload["readOnly"] == .bool(false),
@@ -878,11 +884,13 @@ struct ComponentInvocation: Sendable {
                             state.components.receipts[id] = .object(fields)
                         }
                         try state.offerContactEmail(data, id: id, payload: payload, display: serviceView)
+                        if let serviceView { state.offerBloggerTile(data, id: id, display: serviceView) }
                         state.keepPageResult(data, id: id, serviceView: serviceView)
                     }
                 }
             }
             let latest = await store.snapshot()
+            if latest.context.bloggerTiles[id] != nil { BloggerTile.scheduleExpiry(id, in: store) }
             if latest.context.pageResults[id] != nil { PageDecisionResult.scheduleExpiry(id,in:store) }
             if apple, latest.context.appleReviews[id] != nil { AppleReview.scheduleExpiry(id,store:store) }
             // A successful local handoff has already closed the target run
@@ -902,6 +910,13 @@ struct ComponentInvocation: Sendable {
                 throw ComponentAdapterError.denied
             }
             if let grant, try hostGrant(op,in:latest) != grant { throw ComponentAdapterError.denied }
+            if source.name == "widget", op["execution"]?["profile"]?["id"] == .string("blogger") {
+                let tile = try latest.bloggerTile(device: device, binding: binding.id,
+                                                  resource: input["resource"]?.text ?? "", operation: op)
+                guard tile.counts.data == answer else { throw ComponentAdapterError.denied }
+                return .object(["status": .string("ok"), "data": answer,
+                                "displayUntil": .int(Int(tile.expires.timeIntervalSince1970))])
+            }
             if let offer = latest.context.contactOffers[id], offer.delivered, offer.target == nil,
                offer.origin == device, name == "emails" {
                 return .object(["status": .string("ok"), "data": answer, "cardHandoff": .bool(true)])
@@ -976,7 +991,15 @@ extension AidesService {
         let key = try authorizedKey(state)
         let response = try await widgetReads.join(key:key) { try await invocation.dispatch() }
         try Task.checkCancellation()
-        guard try authorizedKey(await store.snapshot()) == key else { throw ComponentAdapterError.denied }
+        let delivered = await store.snapshot()
+        guard try authorizedKey(delivered) == key else { throw ComponentAdapterError.denied }
+        if binding.entry == "blogger", name == "queue" {
+            let op = try invocation.resolve(delivered, name: name)
+            let tile = try delivered.bloggerTile(device: device, binding: binding.id,
+                resource: invocation.input["resource"]?.text ?? "", operation: op)
+            guard response["data"] == tile.counts.data, response["displayUntil"] == .int(Int(tile.expires.timeIntervalSince1970))
+            else { throw ComponentAdapterError.denied }
+        }
         return response
     }
 

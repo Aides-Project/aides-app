@@ -37,6 +37,24 @@ enum GroupS08: ServiceAdapter {
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let request = session.request, route = session.route
         let intent = try intent(session)
+        guard request.localModel == nil else { throw ComponentAdapterError.denied }
+        try await session.check()
+        let state = await request.store.snapshot()
+        if request.caller == "widget" {
+            guard intent.operation == "queue" else { throw ComponentAdapterError.denied }
+            let tile = try state.bloggerTile(device: request.device, binding: request.binding.id,
+                                             resource: intent.blog, operation: request.operation)
+            guard tile.display.grant.sources == request.purposeGrant?.sources else { throw ComponentAdapterError.denied }
+            return tile.counts.data
+        }
+        // A View data source is not an approved action. Fail before creating
+        // the API client, reading an OAuth credential or attempting refresh.
+        guard request.caller == "view", let row = state.components.receipts[request.id],
+              row["source"] == .string("view"), row["serviceView"] == .bool(true),
+              row["status"] == .string("dispatching"), row["operation"] == .string(intent.operation),
+              row["device"] == .id(request.device), row["binding"] == .id(request.binding.id),
+              row["approver"]?.uuid != nil, row["chatGesture"] == nil
+        else { throw ComponentAdapterError.denied }
         let generation = try session.principal().generation
         let gate = BloggerGate.shared
         let api = BloggerAPI(intent:intent) { command,path,query,headers in
