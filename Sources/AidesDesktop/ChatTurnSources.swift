@@ -109,6 +109,15 @@ extension TurnSelection {
         if !approved.contains(item.id) { approved.append(item.id) }
     }
 
+    /// Number the two visible chips in assignment order, independent of
+    /// catalog sorting. The task journal retains ordinals, never file names.
+    func chips(in items: [TurnOption]) -> [TurnOption] {
+        guard let analysisDocuments, analysisDocuments.count == 2 else {
+            return items.filter { approved.contains($0.id) }
+        }
+        return analysisDocuments.compactMap { id in items.first { $0.id == id && $0.kind == .reference } }
+    }
+
     var hasChoices: Bool {
         !approved.isEmpty || !documents.isEmpty || skill != nil || reference != nil || record != nil || lookup || approvePreference == true
     }
@@ -297,8 +306,9 @@ struct ChatTurnBar: View {
     private func chips(_ selection: TurnSelection, items: [TurnOption]) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
-                ForEach(items.filter { selection.approved.contains($0.id) }) { item in
-                    chip(item.displayTitle, icon: item.kind == .skill ? "sparkles" : "doc.text", id: item.id)
+                ForEach(selection.chips(in: items)) { item in
+                    let prefix = selection.analysisDocuments?.firstIndex(of: item.id).map { "\($0 + 1) · " } ?? ""
+                    chip(prefix + item.displayTitle, icon: item.kind == .skill ? "sparkles" : "doc.text", id: item.id)
                 }
                 if selection.analysisDocuments != nil {
                     Button(L10n.text("Analyze with two agents")) { review(nil) }
