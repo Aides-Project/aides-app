@@ -155,8 +155,7 @@ struct OAuthCallback: Sendable {
             input[pair.name] = value
         }
         if path == TraktAppLink.redirect {
-            guard Set(input.keys).isSubset(of:["state","code","error","error_description","error_uri"]),
-                  input["error"] != nil || input.count == 2 else { return nil }
+            guard input.count == 2, input["code"] != nil || input["error"] == "access_denied" else { return nil }
         }
         // These are protocol identifiers, not human-readable text. Swift's
         // canonical Unicode equality must not turn another nonce into ours.
