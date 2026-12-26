@@ -5,6 +5,8 @@ enum GroupAdapters {
         GroupS01b.self,
         GroupS02.self,
         GroupS03a.self,
+        GroupS03b.self,
+        GroupS03c.self,
         GroupS07a.self,
         GroupS07b.self,
         GroupS10a.self,
@@ -12,5 +14,7 @@ enum GroupAdapters {
         GroupS15a.self,
         GroupS15b.self,
         GroupX03a.self,
+        GroupX03b.self,
+        GroupX03c.self,
     ]
 }
