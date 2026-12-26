@@ -41,11 +41,17 @@ struct ChatCardEdit {
         let dataset = try state.grantedDataset(binding, execution: write)
         let row = try state.grantedRecord(binding, slot: read["slot"]?.stringValue,
                                           collection: collection, id: identity.id, version: identity.version)
+        let sources = view["dataSources"]?.list.filter { $0["operation"] == source["id"] } ?? []
         guard dataset.revision == revision, row["status"] == .string("open"),
               dataset.records[collection]?.first(where: { $0["id"] == .string(identity.id) }) == row,
-              let sourceID = view["dataSources"]?.list.first(where: {
-                  $0["operation"] == source["id"]
-              })?["id"]?.stringValue else { throw ComponentAdapterError.conflict }
+              sources.count == 1, let sourceID = sources.first?["id"]?.stringValue,
+              let sourceSchema = source["input"] else { throw ComponentAdapterError.conflict }
+        // Respect the View's own list filter, projection and page boundary.
+        // This is a read of the same granted snapshot, never a new Agent call.
+        let arguments = sources[0]["input"] ?? .object([:])
+        try ComponentSchema.check(arguments, sourceSchema)
+        let visible = try dataset.query(read, input: arguments)
+        guard visible["items"]?.list.contains(row) == true else { throw denied }
         let changed = try Self.completedRow(row, displayed: card.rows[index], view: view,
                                              source: sourceID, editor: editor)
         let input = CJ.object(["revision": .int(revision), "records": .array([changed])])

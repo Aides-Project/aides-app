@@ -218,6 +218,8 @@ struct ChatCardActionTests {
             let forged = #"{"id":"B","phase":"review","index":1,"requestID":"\#(a)"}"#
             #expect(try await send(review, token: left.token, negotiated: false).status == .badRequest)
             #expect(try await send(duplicate, token: left.token).status == .badRequest)
+            let fractional = review.replacingOccurrences(of: "index\":1", with: "index\":1.00000000000000000001")
+            #expect(try await send(fractional, token: left.token).status == .badRequest)
             #expect(try await send(forged, token: left.token).status == .conflict)
             #expect(try await send(review, token: "not-a-session").status == .unauthorized)
             async let first = send(review, token: left.token)

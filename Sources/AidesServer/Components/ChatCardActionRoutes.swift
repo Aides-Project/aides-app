@@ -7,7 +7,8 @@ func registerChatCardActionRoutes(_ api: RoutesBuilder, service: AidesService) {
         let device = try await service.authenticatedDevice(request)
         guard ChatProjection.enabled, let task = request.parameters.get("task", as: UUID.self),
               let bytes = request.body.data,
-              let body = try? ComponentJSONDocument.decode(Data(bytes.readableBytesView), path: "action", maxDepth: 1)
+              let body = try? ComponentJSONDocument.decode(Data(bytes.readableBytesView), path: "action",
+                                                            maxDepth: 1, unsignedNumberKeys: ["index"])
         else { throw Abort(.badRequest) }
         let result: CJ
         do {
