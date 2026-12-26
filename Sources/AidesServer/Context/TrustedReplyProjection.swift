@@ -324,7 +324,7 @@ extension ServerState {
               grant.execution["adapter"] == .string("storage"),
               ["list", "summary"].contains(grant.execution["action"]?.stringValue ?? ""),
               grant.operation.effects == "read", !grant.operation.mutatingAction,
-              !ContentUse.privateTurn(grant.execution),
+              !grant.operation.privateTurn,
               let digest = try? TaskBasis.fingerprint([request.taskID.uuidString, TaskBasis.fingerprint(location)]),
               let id = try? OperationGateway.operationID(digest) else { return nil }
         return .component(installationID: installation, bindingID: grant.binding.id, operationID: id)

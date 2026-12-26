@@ -35,7 +35,7 @@ final class RecordEvidence: @unchecked Sendable {
         func verify(_ request: ContextRequest, state: ServerState, local: Bool, now: Date) throws -> Bool {
             let error = StorageError("A source or its authorization changed. Review the selection and send a new message.")
             try state.requirePairedDevice(device)
-            guard !DataPurposePolicy.managed(execution),
+            guard !LocalDatasetUse.applies(connector, in: state), !DataPurposePolicy.managed(execution),
                   now < expires, request.deviceID == device, request.scope.workspaceID == workspace,
                   workspace == state.workspaceID, request.scope.areaID == page.area, request.scope.projectID == nil,
                   state.components.areaEpochs?[page.area] == epoch, page.projects.isEmpty, connector.projects.isEmpty,
@@ -139,7 +139,7 @@ final class RecordEvidence: @unchecked Sendable {
         let account = config["connection"]?.uuid.flatMap { state.components.connections[$0] }
         // A native display grant cannot issue a generic model token.
         // Managed results require selection and an approval-backed receipt.
-        guard !DataPurposePolicy.managed(execution),
+        guard !LocalDatasetUse.applies(connector, in: state), !DataPurposePolicy.managed(execution),
               !ContentUse.isolated(execution, account: account) else { return result }
         let apple = AppleHost.matches(execution)
         if apple, (try? AppleHost.selection(op,caller:"agent",binding:connector,settings:config,state:state)) == nil {

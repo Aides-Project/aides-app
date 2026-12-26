@@ -46,6 +46,12 @@ enum DataPurposePolicy {
     static func catalog(_ definition: CJ, entry: String, package: InstalledComponent, state: ServerState) -> CJ? {
         var result = [String:CJ]()
         for op in definition["operations"]?.list ?? [] {
+            if LocalDatasetUse.sensitive(package), definition["datasets"]?.list.isEmpty == false,
+               let name = op["id"]?.stringValue {
+                let uses = LocalDatasetUse.uses(op, in: definition)
+                result[name] = .array(uses.map(\.rawValue).sorted().map(CJ.string))
+                continue
+            }
             guard let execution = op["execution"], managed(execution),
                   let profile = execution["profile"]?["id"]?.stringValue,
                   let name = op["id"]?.stringValue else { continue }
@@ -103,6 +109,10 @@ enum DataPurposePolicy {
                       resource: String? = nil) throws -> DataPurposeGrant? {
         let denied = ComponentAdapterError.denied
         guard let execution = operation["execution"] else { throw denied }
+        if LocalDatasetUse.applies(binding, in: state) {
+            guard resource == nil else { throw denied }
+            return try LocalDatasetUse.grant(operation, binding: binding, state: state)
+        }
         guard managed(execution) else { return nil }
         guard let workspace = state.workspaceID, binding.kind == .connector,
               let package = state.installed?[binding.component],

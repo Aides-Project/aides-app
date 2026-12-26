@@ -563,7 +563,8 @@ extension ServerState {
                   let choices = package.definitions?[entry.entry]?["datasets"]?.list,
                   let schema = choices.first(where: { $0["id"] == payload["schema"] || (payload["schema"] == nil && choices.count == 1) })
             else { throw Abort(.badRequest) }
-            let set = ComponentDataset(area:area,name:try payload.field("name"),definition:schema,manager:installer,source:installer)
+            let set = ComponentDataset(area:area,name:try payload.field("name"),definition:schema,manager:installer,
+                                       source:installer,privateLocal:LocalDatasetUse.sensitive(package) ? true : nil)
             try set.validate()
             components.datasets[set.id] = set
             return .object(["dataset":.id(set.id)])
@@ -572,6 +573,10 @@ extension ServerState {
             try requireArea(area)
             guard let data = payload["data"], let definition = data["definition"] else { throw Abort(.badRequest) }
             var set = ComponentDataset(area:area,name:try data.field("name"),definition:definition)
+            if let marker = data["privateLocal"] {
+                guard marker == .bool(true), definition != ComponentDataset.documents else { throw Abort(.badRequest) }
+                set.privateLocal = true
+            }
             for (key,rows) in data["records"]?.objectValue ?? [:] {
                 guard let list = rows.arrayValue else { throw Abort(.badRequest) }
                 set.records[key] = list
@@ -611,8 +616,10 @@ extension ServerState {
                     guard LocalImport.digest(bytes) == doc.digest else { throw Abort(.conflict) }
                     return .object(["name":.string(doc.name),"content":.string(bytes.base64EncodedString()),"digest":.string(doc.digest),"version":.int(doc.version),"id":.id(doc.id)])
                 }
-                return .object(["data":.object(["definition":set.definition,"name":.string(set.name),
-                    "records":.object(set.records.mapValues(CJ.array)),"attachments":.array(attachments)])])
+                var copy: [String:CJ] = ["definition":set.definition, "name":.string(set.name),
+                    "records":.object(set.records.mapValues(CJ.array)), "attachments":.array(attachments)]
+                if LocalDatasetUse.sensitive(set, in: self) { copy["privateLocal"] = .bool(true) }
+                return .object(["data":.object(copy)])
             case "deleteDataset":
                 guard !components.settings.values.contains(where:{ Self.datasetIDs($0).contains(id) }) else { throw Abort(.conflict) }
                 components.datasets[id] = nil
@@ -634,6 +641,11 @@ extension ServerState {
                     if compatible { return .object(["compatible":.bool(true)]) }
                     let prepared = try preparedMigration(payload,source:set,package:package)
                     return .object(["migration":prepared.ticket])
+                }
+                if set.definition != ComponentDataset.documents,
+                   LocalDatasetUse.sensitive(package) || LocalDatasetUse.sensitive(set, in: self) {
+                    set.privateLocal = true
+                    set.ordinaryRecordScope = nil
                 }
                 let former = set.manager
                 let migrating = payload["migration"] != nil

@@ -98,7 +98,7 @@ extension ActivationPlanner {
         row["options"] = options(definition, selected: selected, effective: effective, pending: pending)
         row["operations"] = .array(effective.sorted().map(CJ.string))
         row["resources"] = .array(resources.map { resource in
-            guard existing == nil, base["history"] == .string("first"),
+            guard !LocalDatasetUse.sensitive(package), existing == nil, base["history"] == .string("first"),
                   resource["create"] == .bool(true), resource["type"] == .string("dataset"),
                   let slot = resource["key"]?.stringValue,
                   intent["sources"]?[entry.id] == nil, intent["datasets"]?[entry.id] == nil,

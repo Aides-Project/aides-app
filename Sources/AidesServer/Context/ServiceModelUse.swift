@@ -11,7 +11,8 @@ struct ServiceModelUse: Sendable {
 
     static func eligible(_ operation: CJ, binding: ComponentBinding, state: ServerState,
                          basis: TaskBasis?, settings: CJ) -> Bool {
-        guard let execution = operation["execution"], DataPurposePolicy.managed(execution) else { return true }
+        guard let execution = operation["execution"],
+              DataPurposePolicy.managed(execution) || LocalDatasetUse.applies(binding, in: state) else { return true }
         let resources: [String?] = operation["resources"]?.list.isEmpty == false
             ? AppleSourceGrant.ordinaryResources(settings).map { Optional($0) } : [nil]
         return resources.contains { resource in

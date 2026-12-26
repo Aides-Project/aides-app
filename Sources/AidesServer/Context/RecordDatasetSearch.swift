@@ -15,6 +15,7 @@ struct RecordDatasetSearch {
 
     init(_ id: UUID, in state: ServerState) throws {
         guard let workspace = state.workspaceID, let data = state.components.datasets[id], data.id == id,
+              !LocalDatasetUse.sensitive(data, in: state),
               data.revision >= 0, data.copiesVerified != false, data.definition != ComponentDataset.documents,
               state.app.areas.filter({ $0.id == data.area }).count == 1 else { throw Self.stale }
         let descriptors = try data.definition.entries("collections", "dataset")
