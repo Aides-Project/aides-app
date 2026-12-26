@@ -19,6 +19,7 @@ enum ServiceCommand: Sendable {
     case post(CJ), patch(CJ), put(Data), delete, mkcol
     case aniListSearch(keyword: String, page: Int, perPage: Int), aniListMedia(id: Int)
     case nextcloudDAV(DAVRead)
+    case bloggerPublish
     case googleBooksVolume
     case oneNoteCreate(title: String, text: String), oneNotePatch(target: String, text: String)
     case wordpressUpload(name: String, mime: String, data: Data, alt: String)
@@ -43,6 +44,23 @@ enum ServiceCommand: Sendable {
             return ServicePlan(method: "GET", headers: PublicCatalog.headers, body: nil, mutating: false)
         }
         guard !PublicCatalog.hosts.values.contains(profile) else { throw denied }
+        if profile == "blogger" {
+            guard try endpoint.url().absoluteString == "https://www.googleapis.com", !endpoint.privateNetwork else {
+                throw denied
+            }
+            switch self {
+            case .get: break
+            case .bloggerPublish:
+                guard GroupHTTP.bloggerPath(path, for: .publish), headers.keys.allSatisfy({ $0.lowercased() == "if-match" }) else {
+                    throw denied
+                }
+            case .post:
+                guard action == "create", GroupHTTP.bloggerPath(path, for: .create) else { throw denied }
+            case .patch:
+                guard action == "update", GroupHTTP.bloggerPath(path, for: .edit) else { throw denied }
+            default: throw denied
+            }
+        }
         if profile == "shopify" {
             guard case .graphql = self, action == "read", GroupHTTP.shop(endpoint),
                   path == GroupHTTP.shopPath, headers.isEmpty else { throw denied }
@@ -163,6 +181,9 @@ enum ServiceCommand: Sendable {
             default: throw denied
             }
             return try plan("POST", body: json(value))
+        case .bloggerPublish:
+            guard profile == "blogger" else { throw denied }
+            return try plan("POST", body: Data(), writes: ["update"])
         case .googleBooksVolume:
             // Books mutations carry a single volumeId query item and no body.
             guard profile == "googlebookslibrary", action == "update", headers.isEmpty,

@@ -35,8 +35,6 @@ enum GroupHTTP {
             return resource.wholeMatch(of: #//ex/confluence/[a-f0-9-]+/wiki/api/v2/pages/[1-9][0-9]*/#) != nil
         case ("feishu", "open.feishu.cn"), ("lark", "open.larksuite.com"):
             return resource.wholeMatch(of: #//open-apis/bitable/v1/apps/[A-Za-z0-9_-]+/tables/[A-Za-z0-9_-]+/records/[A-Za-z0-9_-]+/#) != nil
-        case ("blogger", "www.googleapis.com"):
-            return resource.wholeMatch(of: #//blogger/v3/blogs/[0-9]+/posts/[0-9]+/#) != nil
         default: return false
         }
     }
@@ -69,5 +67,35 @@ extension GroupHTTP {
         parts.percentEncodedPath = "/" + path.joined(separator: "/")
         guard let result = parts.string else { throw ComponentAdapterError.denied }
         return try endpoint.validate(result)
+    }
+}
+
+extension GroupHTTP {
+    enum BloggerAction { case create, edit, publish }
+
+    static func bloggerPath(_ path: [String], for action: BloggerAction) -> Bool {
+        guard path.count >= 5, path.prefix(3) == ["blogger", "v3", "blogs"],
+              path[3].wholeMatch(of: /[1-9][0-9]{0,19}/) != nil, path[4] == "posts" else { return false }
+        if action == .create { return path.count == 5 }
+        guard path.count >= 6, path[5].wholeMatch(of: /[1-9][0-9]{0,19}/) != nil else { return false }
+        if action == .edit { return path.count == 6 }
+        return path.count == 7 && path[6] == "publish"
+    }
+
+    /// Bind the empty publish RPC to the exact approved post and instant.
+    /// The adapter separately verifies the saved text, role, zone and version.
+    static func bloggerPublish(operation: String, input: CJ, selector: String?, path: [String],
+                               query: [URLQueryItem], now: Date = .now) throws {
+        guard bloggerPath(path, for: .publish), selector == path[3], input["resource"] == .string(path[3]),
+              input["id"] == .string(path[5]), input["audience"] == .string("public") else {
+            throw ComponentAdapterError.denied
+        }
+        if operation == "publish", input["when"] == nil, query.isEmpty { return }
+        let date = ISO8601DateFormatter()
+        guard operation == "schedule", let requested = input["when"]?.stringValue,
+              requested.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})/) != nil,
+              let instant = date.date(from: requested), instant > now,
+              query == [URLQueryItem(name: "publishDate", value: date.string(from: instant))]
+        else { throw ComponentAdapterError.denied }
     }
 }
