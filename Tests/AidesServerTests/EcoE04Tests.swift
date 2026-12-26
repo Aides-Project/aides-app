@@ -161,3 +161,17 @@ extension EcoE04Tests {
         else { #expect(op["updateTextStyle"]?["fields"] == .string(mode)) }
     }
 }
+
+extension EcoE04Tests {
+    @Test func approvalOmitsTicket() throws {
+        let token = UUID().uuidString
+        var edit = fields
+        edit["review"] = .string(token)
+        let summary = try EcoE04.summary(.object(edit),account:"Team A",id:"doc_A",operation:"commit")
+        #expect(summary.contains("Team A") && summary.contains("doc_A") && summary.contains("t.1"))
+        #expect(summary.contains("UTF-16 [1, 3)") && !summary.contains(token))
+        #expect(throws: ComponentAdapterError.invalid) {
+            try EcoE04.summary(.object(edit),account:"Team B",id:nil,operation:"commit")
+        }
+    }
+}

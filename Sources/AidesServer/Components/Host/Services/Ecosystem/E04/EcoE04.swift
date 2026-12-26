@@ -31,12 +31,13 @@ enum EcoE04: ServiceAdapter {
               account.installation.uuidString == request.binding.component,
               request.binding.entry == route.profile, request.caller == (agent ? "agent" : "view"),
               request.localModel == (agent ? true : nil), let generation = request.binding.generation,
+              let lease = request.accountLease,
               request.purposeGrant?.allowed.isSuperset(of:route.uses) == true,
               let values = request.input.objectValue, route.inputs == Set(values.keys)
         else { throw ComponentAdapterError.denied }
 
         let scope = try TaskBasis.fingerprint(CJ.array([.id(account.workspace),.id(account.id),.id(account.generation),
-            .id(account.installation),.id(request.device),.id(request.binding.id),.id(generation),
+            .id(lease),.id(account.installation),.id(request.device),.id(request.binding.id),.id(generation),
             .id(request.binding.area),.int(request.binding.version),.string(route.profile)]))
         let api = DocsWorkflow(agent:agent,scope:scope) { call in
             try await exchange(call,session:session)
