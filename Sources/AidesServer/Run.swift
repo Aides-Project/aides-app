@@ -21,6 +21,12 @@ struct Run: Codable, Identifiable, Sendable {
     let inputDigest: String
     let authority: Authority
     let operationSeal: String?
+    /// A remote submission ID is a retry key, never a client-chosen message or run ID.
+    var submissionID: UUID?
+    var submissionDigest: String?
+    /// Set only by the host when accepting an Area handoff.
+    var handoffID: UUID?
+    var handoffDigest: String?
     var modelID: UUID?
     var approvedCloud: Bool
     var cloudCredentialRevision: Int?
