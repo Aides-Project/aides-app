@@ -41,12 +41,13 @@ enum EDGAR {
     }
 
     static func label(_ name: String) -> String {
+        let punctuation = CharacterSet(charactersIn: "<>[]{}\\\u{60}")
         let safe = name.unicodeScalars.filter {
             !CharacterSet.controlCharacters.contains($0) &&
-            !CharacterSet(charactersIn: "<>[]{}\\\u{60}").contains($0)
+            !$0.properties.isBidiControl && !punctuation.contains($0)
         }
         let text = String(safe).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let first = text.first, !text.contains("://"), !text.lowercased().contains("www."),
+        guard text.utf8.count <= 512, let first = text.first, !text.contains("://"), !text.lowercased().contains("www."),
               !text.lowercased().contains("javascript:"), !"=+-@".contains(first) else { return "—" }
         return String(text.prefix(128))
     }

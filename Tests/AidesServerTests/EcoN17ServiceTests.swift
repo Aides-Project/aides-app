@@ -72,3 +72,26 @@ struct EcoN17ServiceTests {
         }
     }
 }
+
+extension EcoN17ServiceTests {
+    @Test func historicalOverlapMustNotDuplicateOrEraseRecentRows() async throws {
+        let client = SECClient(operation:"filings",input:["cik":"1"]) { path,_ in
+            let duplicate = """
+            {"form":["10-K"],"filingDate":["2024-03-01"],"reportDate":["2023-12-31"],"accessionNumber":["0000000001-24-000002"]}
+            """
+            if path == ["submissions","CIK0000000001.json"] {
+                return Data("""
+                {"cik":1,"name":"Issuer","filings":{"recent":\(duplicate),"files":[
+                {"name":"CIK0000000001-submissions-002.json","filingTo":"2010-01-15"},
+                {"name":"CIK0000000001-submissions-001.json","filingTo":"2024-03-01"}]}}
+                """.utf8)
+            }
+            if path == ["submissions","CIK0000000001-submissions-001.json"] { return Data(duplicate.utf8) }
+            #expect(path == ["submissions","CIK0000000001-submissions-002.json"])
+            throw EDGAR.Failure.missing
+        }
+        let result = try await client.run()
+        #expect(result["status"] == .string("partial"))
+        #expect(result["filings"]?.arrayValue?.count == 1)
+    }
+}
