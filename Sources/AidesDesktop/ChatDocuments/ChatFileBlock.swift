@@ -67,6 +67,7 @@ struct ChatFileBlock: View {
             .padding(10)
             .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .privacySensitive()
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat-file-card")
             .task(id: attempt) { await load() }
             .sheet(isPresented: $reader) {
