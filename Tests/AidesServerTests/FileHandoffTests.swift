@@ -50,7 +50,15 @@ struct FileHandoffTests {
         let before = source.appending(path: "Voucher.txt"), after = source.appending(path: "Filed.txt")
         let bytes = Data("private fixture contents".utf8)
         try bytes.write(to: before)
-        let pack = files
+        let pack: LocalImport
+        let page: String
+        if let zip = ProcessInfo.processInfo.environment["AIDES_CHAT_FILES_ZIP"] {
+            pack = try ComponentArchive.unpack(Data(contentsOf: URL(fileURLWithPath: zip)))
+            page = "organizer"
+        } else {
+            pack = files
+            page = "panel"
+        }
         let binding = try await store.update { state -> UUID in
             var board = DeviceBoard()
             board.host = f.owner
@@ -77,7 +85,7 @@ struct FileHandoffTests {
                 "operations": .array(["files","plan","move"].map(CJ.string))]), registry: registry)
             let id = try #require(state.bindings?.last?.id)
             try state.saveBinding(.object(["installation": .string(key), "area": .id(owner.id), "kind": .string("view"),
-                "entry": .string("panel"), "connector": .id(id)]), registry: registry)
+                "entry": .string(page), "connector": .id(id)]), registry: registry)
             state.revise()
             return id
         }

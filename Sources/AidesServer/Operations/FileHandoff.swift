@@ -38,7 +38,9 @@ struct FileHandoff: Sendable {
               let input = try HostFileSelection.grants(settings)["source"],
               let output = try HostFileSelection.grants(settings)["output"],
               input.actions.isSuperset(of: ["list","move"]), input.pin.name == nil,
-              output.pin == input.pin, output.actions == ["create"], output.metric == nil,
+              output.pin.name == nil, output.pin.identity == input.pin.identity,
+              output.pin.root.path.utf8.elementsEqual(input.pin.root.path.utf8),
+              output.actions == ["create"], output.metric == nil,
               output.binding == binding.id, output.target == grant.target, output.area == binding.area,
               output.installation == binding.component, output.entry == binding.entry,
               output.resource == input.resource else { throw denied }
@@ -162,7 +164,7 @@ struct FileHandoff: Sendable {
         // Same bounded listing as WorkspaceOriginals. Each page owns fresh
         // capabilities, including the directory. Release all of them here.
         for _ in 0..<4 {
-            let input = CJ.object(["offset": .int(offset), "limit": .int(200)])
+            let input = try ResolvedFileLocation.hostListing(schema: listing["input"], resource: resource, offset: offset)
             let list = try await hostRequest(execution, op: listing, input: input)
             let output = try await FileHost.execute(list)
             let tokens = (output["items"]?.list.compactMap { $0["handle"]?.stringValue } ?? [])
@@ -220,7 +222,8 @@ struct FileHandoff: Sendable {
             let change = try await hostRequest(execution, op: move, input: args)
             let plan = try await FileSavePlan.make(change)
             guard plan.steps.count == 1, let step = plan.steps.first, step.action == "move",
-                  step.source == pin, step.pin == root, step.name.utf8.elementsEqual(name.utf8),
+                  step.source == pin, step.pin.identity == root.identity,
+                  step.pin.root.path.utf8.elementsEqual(root.root.path.utf8), step.name.utf8.elementsEqual(name.utf8),
                   let schema = move["output"] else { throw ComponentAdapterError.denied }
             try ComponentSchema.check(.object(["receipt": .id(id), "items": .array([.object([
                 "index": .int(0), "name": .string(name), "status": .string("ok")])])]), schema)
@@ -272,7 +275,9 @@ struct FileHandoff: Sendable {
         guard execution.claim.run.hadComponentReview == true, record.receipt == id,
               let fields = state.components.receipts[id]?.objectValue, fields["status"] == .string(status),
               fields["approved"] == .bool(true), let approver = fields["approver"]?.uuid,
-              fields["operationID"]?.uuid == id, fields["decisionTime"]?.intValue != nil,
+              fields["operationID"]?.uuid == id,
+              let stamp = fields["timestamp"]?.intValue, let decision = fields["decisionTime"]?.intValue,
+              Double(decision) / 1000 >= Double(stamp), Double(decision) / 1000 <= Date().timeIntervalSince1970,
               try DocumentWorkspaceAdapter.matchesHostFile(record.proposal.source, pin: original)
         else { throw ComponentAdapterError.denied }
         try state.requirePairedDevice(approver)
