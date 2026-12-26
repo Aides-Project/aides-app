@@ -194,6 +194,14 @@ struct MailHandoffTests {
             if mode == "approve" {
                 #expect(outcome == .completed && handoff.status == .completed && handoff.receipt == second)
                 #expect(final.components.receipts[second]?["status"] == .string("ok"))
+                let request = try #require(final.chatState(for: f.owner.id).chats.flatMap(\.messages)
+                    .first { $0.id == record.targetMessageID })
+                #expect(request.handoff?.status == .completed && request.handoff?.action == .markRead)
+                let projected = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+                #expect(!projected.contains("Agenda m0") && !projected.contains("Private inbox"))
+                var mismatched = final
+                mismatched.handoffs?.records[record.id]?.receipt = first
+                #expect(mismatched.handoffDisplays(for: f.remote.id)[record.sourceTaskID]?.notice.status == .unknown)
                 #expect(final.context.mail[task]?.evidence.isEmpty == true)
                 let flag = try String(contentsOf: peer.root.appending(path: "flag"), encoding: .utf8)
                 #expect(flag == "\\Seen")

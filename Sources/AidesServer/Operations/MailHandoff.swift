@@ -40,10 +40,14 @@ enum MailHandoff {
                             "change": .string("read")])
     }
 
-    private static func key(_ request: ContextRequest, _ binding: ComponentBinding,
+    private static func key(_ task: UUID, _ binding: UUID,
                             _ operation: String, _ input: CJ) throws -> UUID {
-        try OperationGateway.operationID(TaskBasis.fingerprint([request.taskID.uuidString, binding.id.uuidString,
+        try OperationGateway.operationID(TaskBasis.fingerprint([task.uuidString, binding.uuidString,
                                                                operation, TaskBasis.fingerprint(input)]))
+    }
+
+    static func lookupID(task: UUID, binding: UUID) throws -> UUID {
+        try key(task, binding, "find", find)
     }
 
     /// Called before review, on approval, and again inside dispatch and the
@@ -55,10 +59,10 @@ enum MailHandoff {
               payload["area"]?.uuid == binding.area, payload["binding"]?.uuid == binding.id,
               payload["readOnly"] == .bool(false), payload["actionKey"]?.stringValue == request.handoffDigest,
               let operation = payload["operation"]?.stringValue, let input = payload["input"],
-              try key(request, binding, operation, input) == id else { throw denied }
+              try key(request.taskID, binding.id, operation, input) == id else { throw denied }
         let rows = state.agentReceipts(request.taskID)
         let turn = state.context.mail[request.taskID]
-        let findID = try key(request, binding, "find", find)
+        let findID = try lookupID(task: request.taskID, binding: binding.id)
         switch operation {
         case "find":
             guard input == find, rows.allSatisfy({ $0.0 == findID }) else { throw denied }

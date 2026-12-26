@@ -37,7 +37,7 @@ struct FileHandoffTests {
     }
 
     @Test(arguments: ["approve", "selected", "reject", "collision", "replace", "revoke", "approver",
-                      "expire", "tamper", "unknown", "differentRoot", "readOnly", "wrongDevice"])
+                      "expire", "tamper", "unknown", "differentRoot", "readOnly", "wrongDevice", "restart"])
     func owningChatRenamesExactlyOneOriginal(_ mode: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -143,8 +143,23 @@ struct FileHandoffTests {
         try #require(first == .waiting)
         let pending = await store.snapshot()
         #expect(pending.handoff(forTargetTask: task)?.status == .awaitingApproval)
+        let request = try #require(pending.chatState(for: approver).chats.flatMap(\.messages)
+            .first { $0.id == handoff.targetMessageID })
+        #expect(request.handoff?.status == .awaitingApproval && request.handoff?.action == .rename)
+        let projected = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+        #expect(!projected.contains("Voucher.txt") && !projected.contains("Filed.txt"))
         #expect(try Data(contentsOf: before) == bytes)
         #expect(!FileManager.default.fileExists(atPath: after.path))
+        if mode == "restart" {
+            var restored = try #require(try StateStore<ServerState>.readExisting(directory: service.host.directory))
+            #expect(restored.interruptedFileHandoffs.contains(task))
+            restored.recoverChatQueue()
+            #expect(restored.handoff(forTargetTask: task)?.status == .cancelled)
+            #expect(try restored.claimReply() == nil)
+            #expect(try Data(contentsOf: before) == bytes)
+            #expect(!FileManager.default.fileExists(atPath: after.path))
+            return
+        }
         let rows = pending.agentReceipts(task)
         try #require(rows.count == 1)
         let stored = String(decoding: try JSONEncoder.sortedComponent(rows[0].1), as: UTF8.self)
@@ -196,6 +211,8 @@ struct FileHandoffTests {
             #expect(outcome?.status == .completed && outcome?.receipt == vote.id)
             #expect(final.components.receipts[vote.id]?["status"] == .string("ok"))
             #expect(final.components.receipts[vote.id]?["approver"]?.uuid == approver)
+            #expect(final.handoffDisplays(for: f.peer)[handoff.sourceTaskID]?.notice.status == .completed)
+            #expect(final.handoffDisplays(for: approver)[handoff.targetMessageID]?.notice.action == .rename)
             #expect(try Data(contentsOf: after) == bytes)
             #expect(!FileManager.default.fileExists(atPath: before.path))
         } else {

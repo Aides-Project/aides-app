@@ -27,8 +27,19 @@ extension ServerState {
         switch record.proposal.action {
         case .shiftEvent: return row["operation"] == .string("commit")
         case .pauseRule: return row["operation"] == .string("pauseRule") && row["enabled"] == .bool(false)
-        case .rename: return row["operation"]?.stringValue != nil
-        case .markRead: return row["mail"] == .bool(true)
+        case .rename:
+            guard let digest = run.handoffDigest,
+                  let id = try? OperationGateway.operationID(TaskBasis.fingerprint(["rename", digest])) else { return false }
+            return key == id && row["operation"]?.stringValue != nil
+        case .markRead:
+            // The durable mail rows intentionally omit the operation and all
+            // inputs. The lookup has a known, non-private ID, unlike the write.
+            guard row["mail"] == .bool(true), let binding = record.proposal.source.binding,
+                  let id = try? MailHandoff.lookupID(task: run.id, binding: binding), key != id,
+                  let find = components.receipts[id] else { return false }
+            return find["source"] == .string("agent") && find["mail"] == .bool(true) &&
+                find["task"]?.uuid == run.id && find["device"]?.uuid == record.deviceID &&
+                find["binding"]?.uuid == binding && find["status"] == .string("ok")
         }
     }
 
