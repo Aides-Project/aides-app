@@ -11,7 +11,7 @@ struct ReviewedAccountConsent {
     let separator: String
 
     static func applies(_ profile: ComponentJSON) -> Bool {
-        ["scopeMap", "minimumCapability", "mcp", "ecosystem"].contains { profile[$0] != nil }
+        ["scopeMap", "minimumCapability", "mcp", "ecosystem", "mastodon"].contains { profile[$0] != nil }
     }
 
     static func scopes(_ value: ComponentJSON?) -> [String]? {
@@ -59,9 +59,12 @@ struct ReviewedAccountConsent {
             guard XeroSignIn.accepts(profile) else { return nil }
         } else if profile["appLink"] != nil { return nil }
         let mapping = declared.compactMapValues(\.stringValue)
-        guard mapping.count == keys.count else { return nil }
+        guard mapping.count == keys.count, id == "mastodon" || profile["mastodon"] == nil,
+              id != "hubspot" || profile.flag("mcp") && profile["standard"] == nil else { return nil }
         let separator = profile["scopeSeparator"]?.stringValue ?? " "
-        if profile.flag("standard") {
+        if id == "mastodon" {
+            guard MastodonSignIn.template(profile), mapping == MastodonSignIn.permissions else { return nil }
+        } else if profile.flag("standard") {
             guard profile["minimumCapability"] == .number(2), profile["native"]?.boolValue != nil,
                   profile["mcp"] == nil, profile["ecosystem"] == nil,
                   separator == " " || (id == "linear" && separator == ",") else { return nil }
@@ -70,7 +73,14 @@ struct ReviewedAccountConsent {
             if profile.flag("mcp") {
                 guard profile["ecosystem"] == nil, Self.https(profile.text("resource")),
                       profile["issuer"] != nil else { return nil }
-                if id == "homeassistant" {
+                if id == "hubspot" {
+                    let issuer = profile.text("issuer")
+                    guard mapping == ["read":"read"], profile.text("resource") == "https://mcp.hubspot.com",
+                          profile.text("origin") == profile.text("resource"),
+                          issuer.wholeMatch(of: #/https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}/oauth/v1/(?:testing|production)/hubspot/[1-9][0-9]{0,18}/#) != nil,
+                          let host = URLComponents(string:issuer)?.host, !host.hasSuffix(".hubspot.com"), host != "hubspot.com",
+                          profile.text("authorizationURL") == issuer + "/authorize" else { return nil }
+                } else if id == "homeassistant" {
                     let base = profile.text("issuer")
                     guard profile.text("authorizationURL") == base + "/auth/authorize",
                           profile.text("resource") == base + "/api/mcp/assist" else { return nil }
@@ -82,7 +92,7 @@ struct ReviewedAccountConsent {
             }
         }
         guard profile.flag("mcp") || profile["resource"] == nil,
-              profile["ecosystem"] != nil || profile["requiredScopes"] == nil,
+              id == "mastodon" || profile["ecosystem"] != nil || profile["requiredScopes"] == nil,
               let extra = Self.scopes(profile["requiredScopes"] ?? .array([])),
               Set(mapping.values).union(extra) == Set(all) else { return nil }
         if GroupSourceConsent.google(id) != nil {
@@ -119,11 +129,15 @@ struct ReviewedAccountConsent {
     func verifies(profile: ComponentJSON, response: ComponentJSON, selected: ComponentJSON?,
                   query: [URLQueryItem]) -> Bool {
         let pins = ["id","scopeMap","scopeSeparator","requiredScopes","minimumCapability","native",
-                    "ecosystem","mcp","resource","appLink"]
+                    "ecosystem","mcp","resource","appLink","mastodon"]
         guard pins.allSatisfy({ profile[$0] == response[$0] }),
               let selection = Self.scopes(selected), !selection.isEmpty, Set(selection).isSubset(of:map.keys),
               let receipt = Self.scopes(response["externalScopes"]) else { return false }
         if GroupSourceConsent.google(profile.fieldID) != nil, !GroupSourceConsent.googleQuery(query) { return false }
+        if profile.fieldID == "mastodon" {
+            guard selection.contains("profile"), !selection.contains("save") || selection.contains("timeline"),
+                  MastodonSignIn.markers(response), MastodonSignIn.validQuery(query) else { return false }
+        }
         if profile.fieldID == "xero" {
             guard selection.contains("invoices.read"), response["clientID"] == profile["clientID"],
                   XeroSignIn.excludesOverrides(response) else { return false }

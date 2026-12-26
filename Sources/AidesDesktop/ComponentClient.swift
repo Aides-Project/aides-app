@@ -298,6 +298,17 @@ final class ComponentClient {
             guard profile["origin"] == fields["origin"], profile["declaration"] == fields["declaration"],
                   profile["origin"] != nil, profile["declaration"] != nil else { throw ServerError.invalidResponse }
         }
+        let mastodonEndpoint: String?
+        if fields["entry"] == .string("mastodon") || profile?.fieldID == "mastodon" ||
+            fields["origin"] == .string(MastodonSignIn.origin) {
+            guard fields["entry"] == .string("mastodon"), fields["subject"] == .string("oauth"),
+                  fields["privateNetwork"] == .bool(false), let profile, MastodonSignIn.template(profile),
+                  let consent = ReviewedAccountConsent(profile), let scopes = ReviewedAccountConsent.scopes(fields["scopes"]),
+                  scopes.contains("profile"), !scopes.contains("save") || scopes.contains("timeline"),
+                  Set(scopes).isSubset(of:consent.map.keys), let instance = fields["endpoint"]?.stringValue,
+                  MastodonSignIn.accepts(instance) else { throw ComponentAccountAccess.Failure.invalidService }
+            mastodonEndpoint = instance
+        } else { mastodonEndpoint = nil }
         busy = true
         defer { busy = false }
         let kind = try OAuthLoopbackReceiver.Kind.service(profile,entry:fields["entry"]?.stringValue)
@@ -332,13 +343,17 @@ final class ComponentClient {
             }.value
         } onCancel: { listener?.close() }
         guard let flow = response["flow"], UUID(uuidString:flow.stringValue ?? "") != nil else {
+            if mastodonEndpoint != nil, let reason = MastodonSignIn.Failure(rawValue: response.text("mastodonError")) {
+                throw reason
+            }
             throw ServerError.invalidResponse
         }
         let lookup: Payload = ["workspaceID":workspace,"flow":flow]
         do {
             try Task.checkCancellation()
             try session?.check()
-            let url = try ComponentAccountAccess.verifiedAuthorization(response,profile:profile,selected:fields["scopes"])
+            let url = try ComponentAccountAccess.verifiedAuthorization(response,profile:profile,selected:fields["scopes"],
+                                                                       mastodonEndpoint:mastodonEndpoint)
             if let profile, fields["entry"] == .string("onedrive"),
                !OneDriveConsent.verifies(url,profile:profile,response:response,fields:.object(fields)) {
                 throw ComponentAccountAccess.Failure.invalidService

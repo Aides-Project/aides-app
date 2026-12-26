@@ -40,7 +40,14 @@ extension ComponentAccountDraft {
         case "zoom":
             required = Set(scopes).isDisjoint(with:["create","update","cancel"]) ? ["identity"] : ["identity","read"]
         case "zoomagent": required = ["search"]
-        case "todoist","linear": required = ["read"]
+        case "todoist","linear","miro","trello","blogger","jira","hubspot": required = ["read"]
+        case "mastodon": required = scopes.contains("save") ? ["profile","timeline"] : ["profile"]
+        case "confluence": required = ["read","tree","space"]
+        case "feishu", "lark":
+            var prerequisites: Set<String> = ["folder.read"]
+            if scopes.contains("docs.write") { prerequisites.insert("docs.read") }
+            if !Set(scopes).isDisjoint(with:["base.create","base.update"]) { prerequisites.insert("base.read") }
+            required = prerequisites
         case "xero": required = ["invoices.read"]
         case "immich": required = ["albums.read"]
         case "dropbox": required = ["account_info.read","files.metadata.read"]
@@ -96,6 +103,10 @@ extension ComponentAccountDraft {
             guard method == "oauth", let shop = profile?["endpoint"]?.stringValue, address.isEmpty,
                   !privateNetwork else { return nil }
             payload["endpoint"] = .string(shop)
+            payload["privateNetwork"] = .bool(false)
+        } else if entry == "mastodon" {
+            guard method == "oauth", endpoint == address, MastodonSignIn.accepts(address), !privateNetwork else { return nil }
+            payload["endpoint"] = .string(address)
             payload["privateNetwork"] = .bool(false)
         } else if source?.bound == true {
             guard ComponentServiceSource.validInstance(address) else { return nil }
@@ -197,11 +208,23 @@ struct ServiceAccountForm: View {
             if profile?.fieldID == "shopify", let endpoint = profile?["endpoint"]?.stringValue {
                 Text(verbatim: ccText("Approved store", "获准店铺") + " · " + endpoint)
                     .desktopUIFont(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            } else if source?.id == "mastodon" {
+                TextField("", text:$draft.endpoint, prompt:Text(verbatim:"https://social.example.org"))
+                    .desktopInput(label:ccText("Mastodon instance", "Mastodon 实例地址"))
+                    .onChange(of:draft.endpoint) { _,_ in draft.privateNetwork = false }
+                Text(ccText("Enter the public HTTPS address of your instance in lowercase, without a port, path or trailing slash. Aides registers a new client there for each sign-in.",
+                            "输入实例的公共 HTTPS 地址，使用小写，不含端口、路径和末尾斜线。每次登录时，Aides 都会在该实例注册新的客户端。"))
+                    .desktopUIFont(.caption).fixedSize(horizontal:false,vertical:true)
+                if !draft.endpoint.isEmpty && !MastodonSignIn.accepts(draft.endpoint) {
+                    Text(MastodonSignIn.Failure.instance.message).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                }
             } else if source?.bound == true { instance }
             if let profile {
-                let issuer = profile["issuer"]?.stringValue ?? URL(string:profile.text("authorizationURL"))?.host ?? ""
-                Text(L10n.text("Sign in at \(issuer). Aides uses the account name only as a label."))
-                    .desktopUIFont(.callout)
+                if profile.fieldID != "mastodon" {
+                    let issuer = profile["issuer"]?.stringValue ?? URL(string:profile.text("authorizationURL"))?.host ?? ""
+                    Text(L10n.text("Sign in at \(issuer). Aides uses the account name only as a label."))
+                        .desktopUIFont(.callout)
+                }
                 if profile.fieldID == "xero" {
                     Text(XeroConsent.purpose).desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
                     Text(XeroConsent.revocation).desktopUIFont(.callout).foregroundStyle(DesktopWarning())

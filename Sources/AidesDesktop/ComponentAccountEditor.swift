@@ -616,6 +616,12 @@ struct ComponentAccountEditor: View {
             try Task.checkCancellation()
             guard workspace.componentAccountChannel == channel else { throw ComponentAccountAccess.Failure.expired }
             access = options
+            if reviewedService, reauthorizeConnection == nil, replacing == nil,
+               draft.scopeText.isEmpty, original?.scopeText.isEmpty == true,
+               let initial = GroupSourceConsent.initialScope(entry.fieldID, offered:browserRequired ? oauthScopes : manualScopes) {
+                draft.scopeText = initial
+                original?.scopeText = initial
+            }
             if let reauthorizeConnection, reviewedService, let choice, profile != nil,
                draft.scopeText.isEmpty, original?.scopeText.isEmpty == true {
                 let previous = GroupSourceChoice.restoreScopes(reauthorizeConnection, installation: item.fieldID,
@@ -658,6 +664,10 @@ struct ComponentAccountEditor: View {
             if entry.fieldID == "trakt", item["manifest"]?.fieldID == "movies",
                !TraktAppLink.isEnabled || status == "missingReview" {
                 return L10n.text("Trakt sign-in requires an approved app and a verified link to this Mac. Once available, update Aides on this Mac and the workspace host, then reload account options.")
+            }
+            if entry.fieldID == "hubspot", status == "missingReview" {
+                return ccText("HubSpot requires an approved sign-in service and reviewed read-only tools. Ask your workspace administrator to check both.",
+                              "HubSpot 需要获准的登录服务和已审核的只读工具，请联系工作区管理员检查两项配置。")
             }
             if status == "missingReview" { return ExternalServiceState.notApproved.message }
             if blockedEndpoint {

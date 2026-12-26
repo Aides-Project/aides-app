@@ -4,6 +4,8 @@ extension ComponentAccountAccess.Failure {
     /// Never echo a response body or an underlying URL into the form.
     static func message(_ error: Error, browser: Bool) -> String {
         switch error {
+        case let refusal as MastodonSignIn.Failure:
+            refusal.message
         case let refusal as ExternalServiceState:
             refusal.message
         case ServerError.response(429,_):
