@@ -39,16 +39,32 @@ final class Workspace {
     /// Exercise the real subscription and device lifecycle with an isolated
     /// transport and synthetic Apple adapters. Never open a saved connection.
     func activateTestPeer(_ initial: SyncBootstrap, device: UUID) throws {
+        let endpoint = try ServerEndpoint("https://\(device.uuidString).example.invalid")
+        try activateFixture(initial, endpoint: endpoint, credential: AccountCredential(token: "synthetic", deviceID: device))
+    }
+
+    /// Isolated paired desktops may also use the live loopback server behind
+    /// the test CA. No restore, persisted pairing, or access to the daily host.
+    func activateLoopbackPeer(_ initial: SyncBootstrap, using peer: ServerClient, local: Bool) throws {
+        let url = peer.endpoint.url
+        guard url.scheme == "https", url.host == "127.0.0.1", let port = url.port,
+              (1024...65535).contains(port), port != 8317, let credential = peer.credential else {
+            throw ServerError.invalidAddress
+        }
+        try activateFixture(initial, endpoint: peer.endpoint, credential: credential, local: local)
+    }
+
+    private func activateFixture(_ initial: SyncBootstrap, endpoint: ServerEndpoint,
+                                 credential: AccountCredential, local: Bool = false) throws {
         guard !isPreview, previewHost == nil, !hasRestored, client == nil,
               ServerClient.testSession != nil, testingAppleRegistry != nil else {
             throw ServerError.invalidAddress
         }
-        let endpoint = try ServerEndpoint("https://\(device.uuidString).example.invalid")
         hasRestored = true
-        connection = WorkspaceConnection(mode: .remote(endpoint.url.absoluteString),
+        connection = WorkspaceConnection(mode: local ? .local : .remote(endpoint.url.absoluteString),
                                          workspaceID: initial.cursor.workspaceID)
         isConnectionBusy = false
-        activate(endpoint, credential: AccountCredential(token: "synthetic", deviceID: device),
+        activate(endpoint, credential: credential,
                  state: .init(state: initial.state, sync: WorkspaceSync(initial)))
     }
     #endif

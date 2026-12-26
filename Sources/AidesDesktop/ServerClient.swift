@@ -127,8 +127,12 @@ final class ConnectionRequests {
 
 struct ServerClient: Sendable {
     #if DEBUG
-    // An isolated integration test can trust its ephemeral CA for one task only.
+    // An isolated integration test can trust its ephemeral CA for a scoped task.
     @TaskLocal static var testSession: URLSession?
+
+    // SwiftUI creates independent tasks for open windows. Only reuse their
+    // test transport on a loopback client built inside the scoped fixture.
+    private let fixtureSession = ServerClient.testSession
     #endif
 
     private static let defaultSession = makeSession(waitingForApple: false)
@@ -180,6 +184,9 @@ struct ServerClient: Sendable {
         _ method: String, route: [String], query: [URLQueryItem] = [], body: Data? = nil,
         session: URLSession = Self.session()
     ) async throws -> Response {
+        #if DEBUG
+        let session = endpoint.isLoopback ? fixtureSession ?? session : session
+        #endif
         if let requests {
             return try await requests.run {
                 try await send(method, route: route, query: query, body: body, session: session)
