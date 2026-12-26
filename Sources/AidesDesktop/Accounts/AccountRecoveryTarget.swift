@@ -22,6 +22,7 @@ struct AccountRecoveryTarget: Identifiable {
             guard !account.paused else { return .accountPaused }
             guard !row.paused, row.status != .paused else { return .connectionPaused }
             guard installations.contains(row.installation) else { return .missingComponent }
+            if account.provider == "Nextcloud", row.isNextcloud { return .signIn }
             guard row.method == "oauth", row.canReauthorize else { return .unverified }
             if row.pendingRecovery {
                 return row.status == .active ? .review : .unverified
