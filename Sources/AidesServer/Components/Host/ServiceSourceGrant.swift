@@ -72,7 +72,7 @@ struct ServiceSourceGrant {
     func validate(_ account: HostAccount, operation: CJ? = nil) throws {
         guard account.entry == source.id, account.declaration == source.id, account.method == source.method,
               account.origin == source.origin, source.validSubject(account.subject),
-              account.scopes.isSubset(of:scopes),
+              account.scopes.isSubset(of:scopes), source.missingTokenScopes(account.scopes).isEmpty,
               routes.values.contains(where: { $0.scopes.isSubset(of:account.scopes) })
         else { throw ComponentAdapterError.denied }
         if source.bound {
