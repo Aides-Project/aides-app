@@ -78,3 +78,53 @@ private let mixed = MessagePresentation(revision: 7, blocks: [
     #expect(!context.isVisible)
     #expect(!context.expanded.isCurrent)
 }
+
+@MainActor
+@Test func chatBlocksCannotExtendOrReviveAnExpiredPreview() async {
+    let lifetime = ChatBlockLifetime()
+    let expiry = Date.now.addingTimeInterval(0.01)
+    lifetime.limit(to: expiry)
+    lifetime.limit(to: .distantFuture)
+    lifetime.limit(to: nil)
+    #expect(lifetime.expiresAt == expiry)
+    await lifetime.waitForExpiry()
+    #expect(!lifetime.visible)
+    lifetime.limit(to: .distantFuture)
+    #expect(!lifetime.visible)
+    let late = ChatBlockLifetime()
+    late.limit(to: .distantPast)
+    #expect(!late.visible)
+}
+
+@MainActor
+@Test func chatBlocksRequireVisibleCurrentPurposeBoundArtifact() async throws {
+    let workspace = Workspace(preview: true)
+    let reply = Message("Summary", role: .assistant, presentation: mixed)
+    let area = UUID()
+    let project = Project(name: "Synthetic", areaID: area)
+    workspace.state.projects = [project]
+    var chat = Chat(title: "Fixture", role: .project, projectID: project.id)
+    chat.messages = [reply]
+    workspace.state.chats = [chat]
+    let block = try #require(reply.presentation?.blocks.last)
+    let scope = ChatBlockScope(workspace, chat, reply, block)
+    #expect(scope.areaID == area)
+    let lifetime = ChatBlockLifetime()
+    let context = ChatBlockContext(workspace: workspace, chat: chat, message: reply, block: block,
+                                   scope: scope, lifetime: lifetime)
+    #expect(context.isCurrent)
+    for purpose in [ArtifactPurpose.model, .run] {
+        do {
+            _ = try await context.artifact(for: purpose)
+            Issue.record("A host-only purpose reached the renderer")
+        } catch is CancellationError {}
+    }
+    workspace.state.projects[0].areaID = UUID()
+    #expect(!context.isCurrent)
+    workspace.state.projects[0].areaID = area
+    lifetime.invalidate()
+    do {
+        _ = try await context.artifact(for: .display)
+        Issue.record("Hidden content retained access")
+    } catch is CancellationError {}
+}

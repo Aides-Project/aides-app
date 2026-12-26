@@ -94,7 +94,11 @@ struct ChatBlockScope: Hashable {
         session = ChatSession(workspace)
         workspaceID = workspace.currentWorkspaceID
         chatID = chat.id
-        areaID = chat.areaID
+        if let project = chat.projectID {
+            areaID = workspace.state.projects.first(where: { $0.id == project })?.areaID
+        } else {
+            areaID = chat.areaID
+        }
         projectID = chat.projectID
         messageID = message.id
         revision = message.presentation?.revision
@@ -133,6 +137,23 @@ struct ChatBlockContext {
         return copy
     }
 
+    /// Do not accept a path, URL, client-selected artifact ID, or a second
+    /// reference from the payload. Even an export of the displayed data needs
+    /// a separate host check using its actual purpose.
+    func artifact(for purpose: ArtifactPurpose) async throws -> ArtifactDownload {
+        try Task.checkCancellation()
+        guard isCurrent, purpose.allowsClientDownload, let reference = block.artifact,
+              let workspaceID = scope.workspaceID else { throw CancellationError() }
+        let access = ArtifactAccess(workspaceID: workspaceID, areaID: scope.areaID, chatID: chat.id,
+                                    messageID: message.id, reference: reference, purpose: purpose)
+        let result = try await workspace.artifact(access)
+        try Task.checkCancellation()
+        guard isCurrent, result.access == access else { throw CancellationError() }
+        lifetime.limit(to: result.expiresAt)
+        guard isVisible else { throw CancellationError() }
+        return result
+    }
+
     var fallback: some View { ChatBlockFallback(block: block) }
     var isVisible: Bool { lifetime.visible }
 
@@ -151,9 +172,34 @@ struct ChatBlockContext {
 
 @MainActor @Observable
 final class ChatBlockLifetime {
-    private(set) var visible = true
+    private var active = true
+    private(set) var expiresAt: Date?
 
-    func invalidate() { visible = false }
+    var visible: Bool { active && (expiresAt.map { $0 > .now } ?? true) }
+
+    func invalidate() { active = false }
+
+    /// Neither a later export nor a second read may extend a preview lease.
+    func limit(to date: Date?) {
+        guard let date, expiresAt.map({ date < $0 }) ?? true else { return }
+        expiresAt = date
+        checkClock()
+    }
+
+    func checkClock() {
+        if let expiresAt, expiresAt <= .now { invalidate() }
+    }
+
+    func waitForExpiry() async {
+        guard let expiresAt else { return }
+        do {
+            while active, !Task.isCancelled {
+                let remaining = expiresAt.timeIntervalSinceNow
+                guard remaining > 0 else { invalidate(); return }
+                try await Task.sleep(for: .seconds(min(remaining, 3_600)))
+            }
+        } catch { return }
+    }
 }
 
 /// A tall message may span several viewports. Keep a measured placeholder so
@@ -176,8 +222,23 @@ private struct ChatBlockSlot: View {
             if let lifetime {
                 let context = ChatBlockContext(workspace: workspace, chat: chat, message: message, block: block,
                                                scope: scope, lifetime: lifetime)
-                ChatBlockRenderer(context: context)
+                Group {
+                    if !context.isVisible || (scope.accessRevision != nil && !context.isCurrent) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            context.fallback
+                            Text(scope.session == nil ? L10n.text("Offline") : L10n.text("Unavailable"))
+                                .desktopUIFont(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        ChatBlockRenderer(context: context)
+                    }
+                }
                     .id(ObjectIdentifier(lifetime))
+                    .task(id: lifetime.expiresAt) { await lifetime.waitForExpiry() }
+                    .onReceive(NotificationCenter.default.publisher(for: .NSSystemClockDidChange)) { _ in
+                        lifetime.checkClock()
+                    }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured in
                         if measured.isFinite, measured > 0 { height = measured }
                     }
