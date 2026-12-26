@@ -732,10 +732,13 @@ struct TurnSession: Sendable {
             try await gitPin.savePreview(excerpt, request: request, binding: operation.binding,
                                          key: key, location: location, store: componentStore)
         }
+        let cardState = await latest()
         if !operation.mutatingAction,
-           let card = try? ChatCardRecord(state: await latest(), request: request,
+           let card = try? ChatCardRecord(state: cardState, request: request,
                 source: location, operation: operation.id, result: result, partial: partial,
-                gitPin: await invocation.gitCapture?.pin) {
+                gitPin: await invocation.gitCapture?.pin,
+                fileChecks: await ChatCardFiles(state: cardState, request: request, operation: operation,
+                                                input: resolved, result: result)) {
             let pin = request
             try await componentStore.update { state in
                 _ = try access.gateway.policy.scope(for: pin, in: state)

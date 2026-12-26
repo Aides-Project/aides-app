@@ -28,6 +28,7 @@ struct ChatCardRecord: Codable, Sendable {
     let receipt: UUID?
     let authorizedBy: [UUID]
     let gitPin: GitChatPin?
+    private let fileChecks: ChatCardFiles?
     let seal: String
 
     var expires: Date? { card.expires }
@@ -156,7 +157,7 @@ struct ChatCardRecord: Codable, Sendable {
 
     init(state: ServerState, request: ContextRequest, source: SourceLocation, operation: String,
          result: CJ, partial: Bool, receipt: UUID? = nil, reviewers: [UUID] = [], now: Date = .now,
-         dictionaryActionKey: String? = nil, gitPin: GitChatPin? = nil) throws {
+         dictionaryActionKey: String? = nil, gitPin: GitChatPin? = nil, fileChecks: ChatCardFiles? = nil) throws {
         let denied = ComponentAdapterError.denied
         let grant = try Authority(state: state, request: request, source: source, operation: operation)
         let match = try grant.match(in: state, request: request)
@@ -179,6 +180,11 @@ struct ChatCardRecord: Codable, Sendable {
             try gitPin.check(result, declaration: match.summary)
         } else if gitPin != nil { throw denied }
         self.gitPin = gitPin
+        if ChatCardFiles.matches(grant.execution) {
+            guard let fileChecks, receipt == nil else { throw denied }
+            try fileChecks.verify(in: state, request: request, binding: grant.binding)
+        } else if fileChecks != nil { throw denied }
+        self.fileChecks = fileChecks
         let projection = try ChatCardProjection(result, fields: match.summary.fields, schema: output,
                                                 collection: grant.collection, dictionary: dictionary, gitPin: gitPin)
         let execution = grant.execution
@@ -296,6 +302,11 @@ struct ChatCardRecord: Codable, Sendable {
                   card.action == nil else { throw denied }
             try gitPin.validate(request: request, operation: grant.operation, state: state)
         } else if gitPin != nil { throw denied }
+        if ChatCardFiles.matches(grant.execution) {
+            guard let fileChecks, expires != nil, device == request.deviceID,
+                  receipt == nil, card.action == nil else { throw denied }
+            try fileChecks.verify(in: state, request: request, binding: grant.binding)
+        } else if fileChecks != nil { throw denied }
         try checkRecords(in: state, grant: grant)
         for reviewer in authorizedBy { try state.requirePairedDevice(reviewer) }
         if ContentUse.privateTurn(grant.execution) {
