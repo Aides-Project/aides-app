@@ -17,6 +17,7 @@ extension ServiceRoute {
 
 enum PublicServiceAPI {
     static let hosts = [
+        "cdn.mbta.com": "gtfs",
         "api.worldbank.org": "worldbank", "www.sec.gov": "sec", "data.sec.gov": "sec",
         "api.zotero.org": "zotero", "api.openalex.org": "openalex", "api.crossref.org": "crossref",
         "eutils.ncbi.nlm.nih.gov": "pubmed", "openlibrary.org": "openlibrary", "books.googleapis.com": "googlebooks"
@@ -33,6 +34,9 @@ enum PublicServiceAPI {
         else { throw denied }
         let path = url.path(percentEncoded: true)
         switch endpoint.authority {
+        case "cdn.mbta.com":
+            guard parts?.query == nil, ["/realtime/TripUpdates.json", "/realtime/Alerts.json"].contains(path),
+                  plan.headers.keys.allSatisfy({ $0 == "accept" }) else { throw denied }
         case "data.sec.gov", "www.sec.gov":
             guard limit <= 16 << 20 else { throw ComponentAdapterError.limit }
             guard parts?.query == nil, let agent = plan.headers["user-agent"],
