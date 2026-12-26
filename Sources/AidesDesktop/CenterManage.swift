@@ -253,8 +253,8 @@ struct CenterAccess: View {
                         .buttonStyle(.desktopFlat)
                 } else { Text(L10n.text("This installation changed. Reopen the component to continue.")) }
             } else {
-                Text(ccText("Installing adds the component to this workspace. Choose resources, accounts and permissions separately in each Area. Actions follow that Area’s approval settings.",
-                            "安装仅添加组件。每个领域分别选择数据来源、连接账户并授权。执行时沿用该领域的审批设置。"))
+                Text(ccText("Installation alone grants no access. Choose an Area and review permissions before enabling. Actions follow that Area’s approval settings.",
+                            "仅安装不会授予访问权。请选择领域，核对权限后再启用。操作仍须遵守该领域的审批设置。"))
                     .desktopContentFont().fixedSize(horizontal: false, vertical: true)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)

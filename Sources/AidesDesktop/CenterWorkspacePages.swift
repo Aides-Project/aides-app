@@ -181,8 +181,8 @@ struct CenterWorkspacePages: View {
                 fact(ccText("This Mac", "本机"), model.workspace.isPreview ? "Mac" : model.workspace.deviceName)
                 Divider()
                 fact(ccText("Installation scope", "安装范围"),
-                     ccText("The workspace server installs and updates components. Adding to an Area and granting access are separate steps.",
-                            "由工作区主机安装和更新组件。加入领域和授予访问权限分开完成。"))
+                     ccText("The host installs and updates components for the workspace. Choose an Area to review and enable access.",
+                            "由工作区主机安装和更新组件。选择领域后，核对并启用所需权限。"))
             }
             VStack(alignment: .leading, spacing: 0) {
                 heading(ccText("Where component information comes from", "组件资料从哪里来"))
