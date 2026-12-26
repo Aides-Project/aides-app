@@ -41,6 +41,7 @@ private struct AccountPanelSize: ViewModifier {
 
     func body(content: Content) -> some View {
         content.managementSheetSize(preferred)
+            .buttonStyle(.desktopFlat)
             .foregroundStyle(palette.text.color, palette.secondary.color)
             .background(palette.surface.color)
     }

@@ -20,8 +20,7 @@ struct AccountRecoverySheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.text("Reauthorize this account"))
-                .desktopUIFont(.title3, weight: .semibold).accessibilityAddTraits(.isHeader)
+            DesktopSectionHeader(L10n.text("Reauthorize this account"))
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -50,6 +49,7 @@ struct AccountRecoverySheet: View {
             }
         }
         .desktopUIFont(.body)
+        .buttonStyle(.desktopFlat)
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .preference(key: SettingsBusyKey.self, value: checking || presenting || client.busy)
