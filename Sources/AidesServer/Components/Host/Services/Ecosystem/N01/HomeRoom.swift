@@ -104,13 +104,17 @@ struct HomeRoom: Sendable {
         if exact != nil && raw.count != 1 { throw ComponentAdapterError.conflict }
         var output = [CJ]()
         for device in devices where device.domain != "preset" && (exact == nil || device.id == exact) {
-            let matches = raw.filter {
+            // Assist omits entity_id and can perform substring matching.
+            // Require an explicit voice alias equal to the exact approved ID.
+            // Alias collisions must never resolve by order.
+            let candidates = raw.filter {
                 $0["domain"] == device.domain &&
                 $0["areas"]?.components(separatedBy:", ").first == name &&
-                $0["names"]?.components(separatedBy:", ").first == device.title
+                $0["names"]?.components(separatedBy:", ").contains(device.id) == true
             }
-            guard matches.count <= 1 else { throw ComponentAdapterError.conflict }
-            guard let match = matches.first, let value = match["state"] else { continue }
+            guard candidates.count <= 1 else { throw ComponentAdapterError.conflict }
+            guard let match = candidates.first, match["names"]?.components(separatedBy:", ").first == device.title,
+                  let value = match["state"] else { continue }
             var state = value, unit = "", level = ""
             switch device.domain {
             case "sensor":
