@@ -98,6 +98,9 @@ class Peer(Peer):
         else:
             assert login["op"]==6 and login["d"]["session_id"]=="sample"
             mark("resume-"+str(login["d"]["seq"]))
+        if mode=="hold":
+            time.sleep(5)
+            return
         if mode=="timeout":
             assert read()["op"]==1
             mark("silent")
@@ -159,6 +162,24 @@ class Peer(Peer):
             #expect(trace.filter { $0 == "ack" }.count == 2)
             #expect(trace.filter { $0.hasPrefix("resume") } == ["resume-1", "resume-3", "resume-6"])
             #expect(!trace.contains("fixture-error"))
+        }
+    }
+
+    @Test func cancellationInterruptsAnIdleRead() async throws {
+        try await DiscordFixture.run(extra: websocket) { fixture in
+            try fixture.mode("hold")
+            let receiver = DiscordReplay()
+            let task = Task { try await DiscordGateway.run(fixture.api, receiver: receiver) }
+            defer { task.cancel() }
+            for _ in 0..<100 {
+                if await receiver.ready > 0 { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(await receiver.ready == 1)
+            let start = ContinuousClock.now
+            task.cancel()
+            await #expect(throws: CancellationError.self) { try await task.value }
+            #expect(start.duration(to: .now) < .seconds(2))
         }
     }
 
