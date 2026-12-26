@@ -123,3 +123,55 @@ struct EcoN04ReadwiseTests {
         }
     }
 }
+
+extension EcoN04ReadwiseTests {
+    @Test func cursorRoundIncludesSameSecondChangesAndNoStoredText() async throws {
+        let prior = "2026-01-01T00:00:00Z"
+        let input = ["includeDeleted":"true", "updatedAfter":prior]
+        let tape = ReadwiseTape([
+            .init(["export"], 200, #"{"nextPageCursor":"a+b=","results":[{"user_book_id":7,"is_deleted":false,"highlights":[{"id":12,"is_deleted":false,"text":"private","updated_at":"2026-01-01T00:00:01.01Z"}]}]}"#, query: input),
+            .init(["export"], 200, #"{"nextPageCursor":null,"results":[{"user_book_id":7,"is_deleted":false,"highlights":[{"id":13,"is_deleted":true},{"id":12,"is_deleted":false,"updated_at":"2026-01-01T00:00:01.02Z"}]},{"user_book_id":8,"is_deleted":true}]}"#, query: input.merging(["pageCursor":"a+b="]) { _,new in new })
+        ])
+        let start = try ReadwiseV2.time("2026-01-01T00:00:06Z")
+        let committed: [String:CJ] = ["21": .object(["book": .string("8")])]
+        let first = try await tape.api.export(.init(baseline: prior, next: nil), committed: committed, now: start)
+        guard case let .page(changes, next?, nil) = first, case let .upsert("12", row) = changes.first
+        else { Issue.record("Premature baseline or lost first page"); return }
+        #expect(row["text"] == nil)
+        let final = try await tape.api.export(.init(baseline: prior, next: next), committed: committed)
+        guard case let .page(changes, nil, watermark?) = final, changes.count == 3,
+              case .delete("13") = changes[0], case .upsert("12", let updated) = changes[1],
+              case .delete("21") = changes[2] else { Issue.record("Missing updates or tombstones"); return }
+        #expect(updated["version"] == .string("2026-01-01T00:00:01.02Z"))
+        #expect(watermark == "2026-01-01T00:00:01Z")
+        await tape.done()
+    }
+
+    @Test func malformedContinuationDoesNotCompleteSync() async throws {
+        let tape = ReadwiseTape([.init(["export"], 200, #"{"results":[]}"#, query: ["includeDeleted":"true"])])
+        await #expect(throws: ComponentAdapterError.invalid) {
+            try await tape.api.export(.init(baseline: nil, next: nil), committed: [:])
+        }
+        await tape.done()
+    }
+
+    @Test func searchNeedsHostPinAndReturnsOnlyReviewedFields() async throws {
+        let input: CJ = .object(["query": .string("planets")])
+        await #expect(throws: ComponentAdapterError.unavailable) {
+            try await ReadwiseSearch.run(input, review: nil) { _,_,_ in Issue.record("Unapproved call"); return .null }
+        }
+        let pin = ReadwiseSearch(tool: "synthetic_search", digest: String(repeating:"a", count:64))
+        let payload = "{\"results\":[\(line)]}"
+        let reply = try await ReadwiseSearch.run(input, review: pin) { name,digest,args in
+            #expect(name == pin.tool)
+            #expect(digest == pin.digest)
+            #expect(args == ["query": .string("planets")])
+            return .object(["content": .array([.object(["type": .string("text"), "text": .string(payload)])])])
+        }
+        #expect(reply["items"]?.list.first?["id"] == .string("12"))
+        #expect(reply["items"]?.list.first?["secret"] == nil)
+        await #expect(throws: ComponentAdapterError.denied) {
+            try await ReadwiseSearch.run(input, review: pin) { _,_,_ in throw ComponentAdapterError.denied }
+        }
+    }
+}
