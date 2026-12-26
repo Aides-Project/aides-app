@@ -1,0 +1,17 @@
+{
+  "Export picture (PNG)…": "导出画面 (PNG)…",
+  "Export current data (CSV)…": "导出当前数据 (CSV)…",
+  "Export editable canvas…": "导出可编辑的画布…",
+  "Export or import a canvas": "导出或导入画布",
+  "Could not export canvas": "无法导出画布",
+  "Choose a new file on this Mac. Existing files will be kept.": "请选择这台 Mac 上的新文件，已有文件不会被覆盖。",
+  "Check the folder and choose a new filename.": "请检查文件夹，并使用新的文件名。",
+  "Check export access and the current data. For a 3D picture, start the scene first.": "请检查导出权限和当前数据。如需导出三维画面，请先启动场景。",
+  "Import canvas…": "导入画布…",
+  "Choose an editable Aides canvas (.aidescanvas).": "请选择可编辑的 Aides 画布（.aidescanvas）。",
+  "Add a copy to this chat?": "将副本添加到此对话？",
+  "The workspace host will save the canvas and its parameters. It will stay paused until you choose Interact.": "工作区主机将保存画布及其参数。只有选择「交互」后才会运行。",
+  "Import canvas": "导入画布",
+  "Could not confirm canvas import": "无法确认画布是否已导入",
+  "Check this chat before retrying. Only compatible canvases without linked data can be imported.": "请先检查此对话再重试。只能导入没有关联数据且格式兼容的画布。"
+}

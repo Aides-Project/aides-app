@@ -6,12 +6,8 @@ import Foundation
 enum CanvasTransferData {
     enum Failure: Error { case restricted, invalid, destination }
 
-    static func portable(_ document: CanvasDocument) -> Bool {
-        document.snapshot.basis == .example && document.snapshot.input == .object([:])
-    }
-
     static func package(_ document: CanvasDocument, frame: CanvasFrame) throws -> Data {
-        guard portable(document) else { throw Failure.restricted }
+        guard document.isIndependentExample else { throw Failure.restricted }
         try frame.validate(for: document.work, validators: .standard)
         let copy = CanvasDocument(work: document.work, snapshot: document.snapshot, savedState: frame.state)
         let bytes = try copy.encoded(validators: .standard)
@@ -22,7 +18,7 @@ enum CanvasTransferData {
 
     static func unpack(_ data: Data) throws -> CanvasDocument {
         let copy = try CanvasDocument.decode(data, validators: .standard)
-        guard portable(copy) else { throw Failure.restricted }
+        guard copy.isIndependentExample else { throw Failure.restricted }
         // The work and saved state have passed the real parsers. Also screen
         // free-form strings (including source and embedded labels) for common
         // accidental disclosures before they leave or enter a workspace.
@@ -39,7 +35,7 @@ enum CanvasTransferData {
         if frame.state["rows"]?.arrayValue != nil {
             return document.snapshot.basis == .verified || frame.state["columns"]?.arrayValue != nil
         }
-        return portable(document) && document.work.controls.contains { $0.kind != .button }
+        return document.isIndependentExample && document.work.controls.contains { $0.kind != .button }
     }
 
     static func csv(_ document: CanvasDocument, frame: CanvasFrame) throws -> Data {
@@ -62,14 +58,14 @@ enum CanvasTransferData {
                 remaining.remove(at: index)
             }
             rows = selection
-        } else if portable(document), let selection = frame.state["rows"]?.arrayValue {
+        } else if document.isIndependentExample, let selection = frame.state["rows"]?.arrayValue {
             guard let keys = frame.state["columns"]?.arrayValue else { throw Failure.invalid }
             columns = keys.compactMap(\.stringValue)
             guard columns.count == keys.count, Set(columns).count == columns.count,
                   columns.allSatisfy({ !$0.isEmpty }) else { throw Failure.invalid }
             rows = selection
         } else {
-            guard portable(document) else { throw Failure.restricted }
+            guard document.isIndependentExample else { throw Failure.restricted }
             columns = ["parameter", "value"]
             rows = try document.work.controls.filter { $0.kind != .button }.map { control in
                 guard let value = frame.state[control.id] else { throw Failure.invalid }
