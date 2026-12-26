@@ -275,7 +275,15 @@ extension ServerState {
             }
             pins.append(try TaskBasis.fingerprint(TaskBasis.Model(selected)))
         }
-        let live = try DataPurposePolicy.grant(for: op, binding: binding, state: self)
+        var selector: String?
+        if let execution = op["execution"], DataPurposePolicy.managed(execution),
+           op["resources"]?.arrayValue?.isEmpty == false {
+            // Match the host's single-resource choice before pinning the rule.
+            let resources = AppleSourceGrant.ordinaryResources(settings)
+            selector = input["resource"] == nil && resources.count == 1 ? resources.first : input["resource"]?.stringValue
+            guard let selector, resources.contains(selector) else { throw ComponentAdapterError.denied }
+        }
+        let live = try DataPurposePolicy.grant(for: op, binding: binding, state: self, resource: selector)
         pins += try AutomationAuthority.pins(live, summarizing: model != nil)
         return try AutomationAuthority(lock: TaskBasis.fingerprint(pins), grant: live)
     }
