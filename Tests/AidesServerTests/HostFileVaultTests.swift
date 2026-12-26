@@ -19,6 +19,37 @@ struct HostFileVaultTests {
     private let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     private let bytes = Data(repeating: 77, count: 670_921)
 
+    @Test func chatVerifierCannotExtendOrReplaceAFileLease() async throws {
+        let vault = HostFileVault()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "a.bin")
+        try bytes.write(to: file)
+        let pin = try ComponentFilePin.choose(file, directory: false)
+        let selected = HostFile(source: .external(pin), name: "a.bin", size: pin.size, actions: ["read"])
+        var agent = scope
+        agent.caller = "agent"
+        let token = try await vault.issue(selected, scope: agent)
+        let verify = try await vault.chatCheck(token, scope: agent, action: "read", leaf: "a.bin")
+        try verify()
+        await #expect(throws: ComponentAdapterError.denied) {
+            _ = try await vault.chatCheck(token, scope: agent, action: "read", leaf: "b.bin")
+        }
+        await #expect(throws: ComponentAdapterError.denied) {
+            _ = try await vault.chatCheck(token, scope: scope, action: "read", leaf: "a.bin")
+        }
+        await #expect(throws: ComponentAdapterError.denied) {
+            _ = try await vault.chatCheck(token, scope: agent, action: "move", leaf: "a.bin")
+        }
+        await vault.revoke(token)
+        #expect(throws: ComponentAdapterError.denied) { try verify() }
+        let next = try await vault.issue(selected, scope: agent)
+        let check = try await vault.chatCheck(next, scope: agent, action: "read", leaf: "a.bin")
+        try check()
+        try bytes.write(to: file, options: .atomic)
+        #expect(throws: ComponentAdapterError.conflict) { try check() }
+    }
+
     @Test func selectionRejectsLinksAndChangedParents() throws {
         let fm = FileManager.default
         try fm.createDirectory(at: root, withIntermediateDirectories: true)

@@ -85,10 +85,16 @@ struct HostFile: Sendable {
 
 actor HostFileVault {
     static let shared = HostFileVault()
-    private struct Entry {
+    private final class Entry: Sendable {
         let scope: HostFileScope
         let file: HostFile
         let expires: ContinuousClock.Instant
+
+        init(scope: HostFileScope, file: HostFile, expires: ContinuousClock.Instant) {
+            self.scope = scope
+            self.file = file
+            self.expires = expires
+        }
     }
     private var entries: [String:Entry] = [:]
     private var cleaning = false
@@ -133,6 +139,22 @@ actor HostFileVault {
         guard handle.utf8.count == 64, let entry = entries[handle], entry.expires > .now,
               entry.scope == scope, entry.file.actions.contains(action) else { throw ComponentAdapterError.denied }
         return entry.file
+    }
+
+    /// The card gets a verifier, not authority to reopen or transfer a file.
+    /// A weak reference cannot keep a revoked or purged capability alive.
+    func chatCheck(_ handle: String, scope: HostFileScope, action: String,
+                   leaf: String?) throws -> @Sendable () throws -> Void {
+        let file = try resolve(handle, scope: scope, action: action)
+        guard scope.caller == "agent", let entry = entries[handle],
+              case .external(let pin) = file.source, pin.name == leaf,
+              (leaf == nil) == (action == "create") else { throw ComponentAdapterError.denied }
+        return { [weak entry] in
+            guard let entry, entry.expires > .now, case .external(let original) = entry.file.source else {
+                throw ComponentAdapterError.denied
+            }
+            try FileSaveDisk.checked { try original.withParent { _ in } }
+        }
     }
 
     typealias Check = @Sendable (HostFile) async throws -> Void
