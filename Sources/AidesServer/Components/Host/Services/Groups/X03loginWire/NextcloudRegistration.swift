@@ -171,10 +171,14 @@ extension NextcloudCredential {
     /// An app password is a per-connection revocation unit. Do not let an
     /// instance reuse a sibling's secret across products or account labels.
     func requireDedicated(in state: ServerState, vault: HostAccountVault, account: HostAccount) throws {
+        let site = try ServiceInstance(endpoint: ServiceEndpoint.selfHosted(account))
         for row in state.components.connections.values where row["method"] == .string("appPassword") {
             let sibling = try HostAccount.decode(row)
-            guard sibling.isNextcloud, sibling.endpoint == account.endpoint,
-                  sibling.subject.utf8.elementsEqual(uid.utf8) else { continue }
+            // Use the same origin and deployment comparison as the browser
+            // receipt, including a trailing slash and the default HTTPS port.
+            guard sibling.isNextcloud, let address = sibling.endpoint,
+                  sibling.subject.utf8.elementsEqual(uid.utf8),
+                  (try? site.requireBase(address)) != nil else { continue }
             let current = try Self.decode(vault.read(sibling).access, subject:sibling.subject)
             guard current.password != password else { throw ComponentAdapterError.denied }
         }
