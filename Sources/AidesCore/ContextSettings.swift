@@ -82,6 +82,7 @@ public struct TurnSelection: Codable, Sendable {
     public var record: UUID?
     public var approveRecord: Bool?
     public var canvasSummary: CanvasSummarySelection?
+    public var canvasRevision: CanvasRevisionSelection?
     public var documents: [UUID] = []
     public var approved: [UUID] = []
     public var lookup = false
@@ -95,7 +96,7 @@ public struct TurnSelection: Codable, Sendable {
 
 extension TurnSelection {
     public var scopedCanvasSummary: CanvasSummarySelection? {
-        guard let choice = canvasSummary, choice.version >= 0,
+        guard canvasRevision == nil, let choice = canvasSummary, choice.version >= 0,
               documents == [choice.documentID], approved == [choice.documentID],
               !lookup, reference == nil, skill == nil, record == nil, approveRecord != true else { return nil }
         return choice
