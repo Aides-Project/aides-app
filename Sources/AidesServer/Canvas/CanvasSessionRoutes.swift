@@ -19,7 +19,7 @@ func registerCanvasSessionRoutes(_ api: RoutesBuilder, service: AidesService) {
                 case "event": output = try await sessions.event(canvasInput(data), peer: peer)
                 default:
                     let stop: CanvasSessionStop = try canvasInput(data)
-                    await sessions.stop(stop.sessionID, peer: peer)
+                    await sessions.stop(stop, peer: peer)
                     return Response(status: .noContent)
                 }
                 let encoder = JSONEncoder()

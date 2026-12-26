@@ -31,11 +31,13 @@ actor CanvasSessions {
         let peer: CanvasPeer
         let start: CanvasSessionStart
         let record: ArtifactRecord
+        let expiresAt: Date?
 
         func check(_ state: ServerState) throws {
             let access = start.access
             guard state.tokenOwners[peer.credentialHash] == peer.device,
                   access.purpose == .run, record.format == .canvas,
+                  state.artifactDeadline(record) == expiresAt, expiresAt.map({ $0 > .now }) ?? true,
                   try state.requireArtifact(access, deviceID: peer.device) == record,
                   let presentation = access.owningMessage(in: state.app)?.presentation,
                   presentation.revision == start.presentationRevision,
@@ -71,8 +73,11 @@ actor CanvasSessions {
         session.timer?.cancel()
     }
 
-    func stop(_ id: UUID, peer: CanvasPeer) {
-        if sessions[id]?.scope.peer == peer { discard(id) }
+    func stop(_ input: CanvasSessionStop, peer: CanvasPeer) {
+        guard let id = sessions.first(where: {
+            $0.value.scope.peer == peer && $0.value.scope.start.attemptID == input.attemptID
+        })?.key else { return }
+        discard(id)
     }
 
     private func monitor(_ id: UUID, scope: Scope) {
@@ -101,7 +106,7 @@ actor CanvasSessions {
     private func remaining(_ id: UUID) -> Duration? {
         guard let session = sessions[id] else { return nil }
         var delay = ContinuousClock.now.duration(to: session.deadline)
-        if let expiry = session.scope.record.expiresAt {
+        if let expiry = session.scope.expiresAt {
             delay = min(delay, .seconds(min(30, expiry.timeIntervalSinceNow)))
         }
         guard delay > .zero else { discard(id); return nil }
@@ -122,9 +127,11 @@ actor CanvasSessions {
     func start(_ start: CanvasSessionStart, peer: CanvasPeer) async throws -> CanvasOutput {
         let state = await service.store.snapshot()
         let record = try state.requireArtifact(start.access, deviceID: peer.device)
-        let scope = Scope(peer: peer, start: start, record: record)
+        let scope = Scope(peer: peer, start: start, record: record, expiresAt: state.artifactDeadline(record))
         try scope.check(state)
         // Reserve capacity before waiting on a possibly large read or runner.
+        guard !sessions.values.contains(where: { $0.scope.peer == peer && $0.scope.start.attemptID == start.attemptID })
+        else { throw ArtifactFileError.conflict }
         guard sessions.count < 8, sessions.values.lazy.filter({ $0.scope.peer.device == peer.device }).count < 2
         else { throw CanvasRunnerError.limit }
         let id = UUID()
@@ -183,6 +190,6 @@ actor CanvasSessions {
         sessions[id]?.sequence = sequence
         sessions[id]?.deadline = .now + idle
         return CanvasOutput(receipt: .init(sessionID: id, reference: scope.record.ref, sequence: sequence,
-                                          expiresAt: scope.record.expiresAt), frame: frame)
+                                          expiresAt: scope.expiresAt), frame: frame)
     }
 }

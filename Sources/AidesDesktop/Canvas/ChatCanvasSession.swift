@@ -26,6 +26,7 @@ enum ChatCanvasSessionError: LocalizedError {
 final class ChatCanvasSession: ChatCanvasConnection {
     private let context: ChatBlockContext
     private let work: CanvasWork
+    private let attemptID = UUID()
     private var client: ServerClient?
     private var sessionID: UUID?
     private var sequence = 0
@@ -45,7 +46,8 @@ final class ChatCanvasSession: ChatCanvasConnection {
         let access = ArtifactAccess(workspaceID: workspaceID, areaID: context.scope.areaID,
                                     chatID: context.chat.id, messageID: context.message.id,
                                     reference: reference, purpose: .run)
-        let input = CanvasSessionStart(access: access, blockID: context.block.id, presentationRevision: revision)
+        let input = CanvasSessionStart(access: access, blockID: context.block.id,
+                                       presentationRevision: revision, attemptID: attemptID)
         let client = try context.workspace.authenticated()
         self.client = client
         return try await execute(client, path: "start", body: input, reference: reference, sequence: 0)
@@ -94,10 +96,10 @@ final class ChatCanvasSession: ChatCanvasConnection {
 
     func stop() {
         stopped = true
-        guard let client, let sessionID else { return }
+        guard let client else { return }
         self.sessionID = nil
         self.client = nil
-        Task { await client.closeCanvas(sessionID) }
+        Task { [attemptID] in await client.closeCanvas(attemptID) }
     }
 }
 
@@ -141,7 +143,7 @@ extension ServerClient {
     @MainActor fileprivate func closeCanvas(_ id: UUID) async {
         guard let requests, let credential else { return }
         try? await requests.run {
-            let request = try canvasRequest("stop", body: CanvasSessionStop(sessionID: id), credential: credential)
+            let request = try canvasRequest("stop", body: CanvasSessionStop(attemptID: id), credential: credential)
             let (bytes, response) = try await Self.session().bytes(for: request)
             defer { bytes.task.cancel() }
             guard let http = response as? HTTPURLResponse, http.url == request.url else {

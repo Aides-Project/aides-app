@@ -76,10 +76,16 @@ struct CanvasSessionTests {
             }
             let a = try await sessions.start(f.input, peer: f.peer).receipt.sessionID
             let b = try await sessions.start(f.input, peer: f.other).receipt.sessionID
-            let c = try await sessions.start(f.input, peer: f.peer).receipt.sessionID
-            await #expect(throws: (any Error).self) { try await sessions.start(f.input, peer: f.peer) }
-            await sessions.stop(c, peer: f.peer)
-            await sessions.stop(a, peer: f.other)
+            func additionalStart() -> CanvasSessionStart {
+                CanvasSessionStart(access: f.input.access, blockID: f.input.blockID, presentationRevision: 1)
+            }
+            await #expect(throws: ArtifactFileError.conflict) { try await sessions.start(f.input, peer: f.peer) }
+            let extra = additionalStart()
+            _ = try await sessions.start(extra, peer: f.peer)
+            await #expect(throws: CanvasRunnerError.self) { try await sessions.start(additionalStart(), peer: f.peer) }
+            await sessions.stop(.init(attemptID: extra.attemptID), peer: f.other)
+            await #expect(throws: CanvasRunnerError.self) { try await sessions.start(additionalStart(), peer: f.peer) }
+            await sessions.stop(.init(attemptID: extra.attemptID), peer: f.peer)
             await #expect(throws: (any Error).self) { try await sessions.event(f.event(a, 1), peer: f.other) }
             await #expect(throws: (any Error).self) { try await sessions.event(f.event(a, 2), peer: f.peer) }
             await #expect(throws: (any Error).self) { try await sessions.event(f.event(a, 1, value: 11), peer: f.peer) }
@@ -93,8 +99,26 @@ struct CanvasSessionTests {
             await #expect(throws: (any Error).self) { try await sessions.event(f.event(a, 2), peer: f.peer) }
             let second = try await sessions.event(f.event(b, 1, value: 7), peer: f.other)
             #expect(second.frame.state["n"] == .number(7))
-            await sessions.stop(b, peer: f.other)
+            await sessions.stop(.init(attemptID: f.input.attemptID), peer: f.other)
             await #expect(throws: (any Error).self) { try await sessions.event(f.event(b, 2), peer: f.other) }
+        }
+    }
+
+    @Test func stopCancelsBeforeFirstFrame() async throws {
+        try await withFixture { f in
+            let (started, signal) = AsyncStream<Void>.makeStream()
+            let sessions = CanvasSessions(service: f.service) { invocation in
+                signal.yield()
+                try? await Task.sleep(for: .seconds(3))
+                return CanvasFrame(state: invocation.state)
+            }
+            let pending = Task {
+                defer { signal.finish() }
+                return try await sessions.start(f.input, peer: f.peer)
+            }
+            for await _ in started { break }
+            await sessions.stop(.init(attemptID: f.input.attemptID), peer: f.peer)
+            await #expect(throws: (any Error).self) { try await pending.value }
         }
     }
 
@@ -109,7 +133,10 @@ struct CanvasSessionTests {
                 return CanvasFrame(state: invocation.state)
             }
             let id = try await sessions.start(f.input, peer: f.peer).receipt.sessionID
-            let pending = Task { try await sessions.event(f.event(id, 1), peer: f.peer) }
+            let pending = Task {
+                defer { signal.finish() }
+                return try await sessions.event(f.event(id, 1), peer: f.peer)
+            }
             for await _ in started { break }
             await #expect(throws: (any Error).self) { try await sessions.event(f.event(id, 1), peer: f.peer) }
             try await f.service.store.update { state in

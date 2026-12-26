@@ -3,11 +3,14 @@ import Foundation
 /// These are requests against a persisted message. The wire has no place for
 /// client-supplied source, input, state, permission, device or runner options.
 package struct CanvasSessionStart: Codable, Sendable {
+    // A client can cancel startup before it receives the host-issued session ID.
+    package let attemptID: UUID
     package let access: ArtifactAccess
     package let blockID: String
     package let presentationRevision: Int
 
-    package init(access: ArtifactAccess, blockID: String, presentationRevision: Int) {
+    package init(access: ArtifactAccess, blockID: String, presentationRevision: Int, attemptID: UUID = UUID()) {
+        self.attemptID = attemptID
         self.access = access
         self.blockID = blockID
         self.presentationRevision = presentationRevision
@@ -27,9 +30,9 @@ package struct CanvasSessionEvent: Codable, Sendable {
 }
 
 package struct CanvasSessionStop: Codable, Sendable {
-    package let sessionID: UUID
+    package let attemptID: UUID
 
-    package init(sessionID: UUID) { self.sessionID = sessionID }
+    package init(attemptID: UUID) { self.attemptID = attemptID }
 }
 
 /// Bound the envelope separately from the raw frame so CanvasFrame.decode
