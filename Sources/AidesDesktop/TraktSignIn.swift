@@ -63,7 +63,7 @@ struct TraktSignIn: Sendable {
     @MainActor func receive() async throws -> String {
         try Task.checkCancellation()
         #if DEBUG
-        if let fixtureBrowser { return try await verifiedTarget(fixtureBrowser(authorization)) }
+        if let fixtureBrowser = Self.fixtureBrowser { return try await verifiedTarget(fixtureBrowser(authorization)) }
         #endif
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { throw Failure.unavailable }
         return try await verifiedTarget(Browser(window:window).run(authorization))
