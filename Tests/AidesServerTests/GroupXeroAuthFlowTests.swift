@@ -18,15 +18,14 @@ struct GroupXeroAuthFlowTests {
     @Test func closedUntilOfficialRegistration() throws {
         #expect(GroupXeroOAuth.installed.isEmpty)
         #expect(!XeroAppLink.isEnabled)
-        #expect(throws:ComponentAdapterError.denied) { try GroupXeroOAuth.profile(configuration()) }
+        #expect(throws:ComponentAdapterError.denied) { _ = try GroupXeroOAuth.profile(configuration()) }
         try XeroAppLink.$fixtureClientID.withValue(client) {
             for row in [configuration(testing:false),configuration(expiry:.distantPast),
                         configuration(repository:0),configuration(association:false)] {
-                #expect(throws:ComponentAdapterError.denied) { try GroupXeroOAuth.profile(row) }
+                #expect(throws:ComponentAdapterError.denied) { _ = try GroupXeroOAuth.profile(row) }
             }
-            let provider = try GroupXeroOAuth.$fixture.withValue(configuration()) {
-                try #require(GroupXeroOAuth.installed.first)
-            }
+            let reviewed = GroupXeroOAuth.$fixture.withValue(configuration()) { GroupXeroOAuth.installed }
+            let provider = try #require(reviewed.first)
             #expect(provider.id == "xero")
             #expect(provider.verifiesIdentity)
             #expect(provider.registeredClientID == client)
