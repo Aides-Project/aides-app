@@ -160,40 +160,42 @@ struct AccountsPane: View {
     private var directory: some View {
         Form {
             Section {
-                SettingsActions {
-                    if let location, highlighted != nil, let account = snapshot?.account(at: location) {
-                        Button { navigate(.init(workspace: workspaceID, destination: .account(account.id))) } label: {
-                            Label(L10n.text("Back to account"), systemImage: "chevron.left")
-                        }.accessibilityIdentifier("account-back-to-details")
-                    } else if location != nil {
-                        Button { navigate(nil) } label: {
-                            Label(L10n.text("All accounts"), systemImage: "chevron.left")
+                VStack(alignment: .leading, spacing: 6) {
+                    SettingsActions {
+                        if let location, highlighted != nil, let account = snapshot?.account(at: location) {
+                            Button { navigate(.init(workspace: workspaceID, destination: .account(account.id))) } label: {
+                                Label(L10n.text("Back to account"), systemImage: "chevron.left")
+                            }.accessibilityIdentifier("account-back-to-details")
+                        } else if location != nil {
+                            Button { navigate(nil) } label: {
+                                Label(L10n.text("All accounts"), systemImage: "chevron.left")
+                            }
+                        } else if let snapshot {
+                            addAccount(snapshot.directory.revision)
                         }
-                    } else if let snapshot {
-                        addAccount(snapshot.directory.revision)
+                        if loading || client.busy { ProgressView().controlSize(.small) }
+                        Button(L10n.text("Reload")) { actionFailed = false; reload() }
+                            .disabled(loading || client.busy)
                     }
-                    if loading || client.busy { ProgressView().controlSize(.small) }
-                    Button(L10n.text("Reload")) { actionFailed = false; reload() }
-                        .disabled(loading || client.busy)
+                    if let error {
+                        Text(error).foregroundStyle(DesktopWarning())
+                    }
+                    if actionFailed {
+                        Text(L10n.text("The change could not be confirmed. Reload and check the current status."))
+                            .foregroundStyle(DesktopWarning())
+                    }
+                    if let latest {
+                        receiptView(latest)
+                        Button(L10n.text("Done")) { self.latest = nil }
+                    }
                 }.id("account-page-start")
-                if let error {
-                    Text(error).foregroundStyle(DesktopWarning())
-                }
-                if actionFailed {
-                    Text(L10n.text("The change could not be confirmed. Reload and check the current status."))
-                        .foregroundStyle(DesktopWarning())
-                }
-                if let latest {
-                    receiptView(latest)
-                    Button(L10n.text("Done")) { self.latest = nil }
-                }
             }
             if let snapshot, editingMetadata || snapshot.directory.revision == client.revision {
                 content(snapshot)
                 receiptSection
             }
         }
-        .formStyle(.grouped)
+        .formStyle(.desktopSettings)
         .disabled(client.busy || (loading && !editingMetadata))
         .task(id: refresh) { await load() }
         .onChange(of: workspace.state.revision) { reload() }

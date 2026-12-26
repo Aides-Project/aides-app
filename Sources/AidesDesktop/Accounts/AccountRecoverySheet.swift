@@ -30,7 +30,7 @@ struct AccountRecoverySheet: View {
                     } else if let failure {
                         Text(failure).foregroundStyle(DesktopWarning())
                     } else if let snapshot {
-                        overview(snapshot)
+                        DesktopSettingsGroup { overview(snapshot) }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -84,7 +84,6 @@ struct AccountRecoverySheet: View {
             }
         }
         ForEach(account.connections) { row in
-            Divider()
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: row.reviewLabel).desktopUIFont(.body, weight: .medium)
                 Text(row.accessLabel).desktopUIFont(.callout)

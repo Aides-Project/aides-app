@@ -16,6 +16,17 @@ extension AccountCategory {
     }
 }
 
+extension AccountsSnapshot.Filter {
+    static var options: [DesktopOption<Self>] {
+        var rows: [DesktopOption<Self>] = [.init(.all, L10n.text("All purposes"))]
+        for category in AccountCategory.allCases {
+            rows.append(.init(.category(category), category.localizedTitle))
+        }
+        rows.append(.init(.uncategorized, L10n.text("Uncategorized")))
+        return rows
+    }
+}
+
 extension AccountConnectionStatus {
     var managementLabel: String { label(issue: nil) }
 
@@ -92,13 +103,8 @@ struct AccountsIndex: View {
         let groups = snapshot.groups(filter)
         Section {
             Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
-            Picker(L10n.text("Purpose"), selection: $filter) {
-                Text(L10n.text("All purposes")).tag(AccountsSnapshot.Filter.all)
-                ForEach(AccountCategory.allCases, id: \.self) { value in
-                    Text(value.localizedTitle).tag(AccountsSnapshot.Filter.category(value))
-                }
-                Text(L10n.text("Uncategorized")).tag(AccountsSnapshot.Filter.uncategorized)
-            }.desktopSelectionControl().accessibilityIdentifier("account-purpose-filter")
+            DesktopPicker(L10n.text("Purpose"), selection: $filter, options: AccountsSnapshot.Filter.options)
+                .accessibilityIdentifier("account-purpose-filter")
             if AccountConnectTarget.targets(items, revision: snapshot.directory.revision).isEmpty {
                 Text(L10n.text("Install a component with an account connection to add an account."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
@@ -119,7 +125,7 @@ struct AccountsIndex: View {
                     } label: {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: account.name).desktopUIFont(.body, weight: .medium)
+                                Text(verbatim: account.name).desktopUIFont(.body, weight: .regular)
                                 let duplicate = group.accounts.contains { $0.id != account.id && $0.name == account.name }
                                 let category = account.category?.localizedTitle ?? L10n.text("Uncategorized")
                                 Text(verbatim: duplicate ? category + " · " + account.id.accountTag : category)
@@ -145,7 +151,7 @@ struct AccountsIndex: View {
             Section {
                 ForEach(snapshot.systemSources) { source in
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(verbatim: source.label).desktopUIFont(.body, weight: .medium)
+                        Text(verbatim: source.label).desktopUIFont(.body, weight: .regular)
                         Text(verbatim: [AppleSourceCopy.title(source.profile), workspace.deviceLabel(source.device)]
                             .joined(separator: " · ")).desktopUIFont(.callout)
                         Text(verbatim: source.actions.map(AppleSourceCopy.operation).joined(separator: ", "))
