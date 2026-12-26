@@ -9,6 +9,8 @@ struct ChatContextPicker: View {
     var reference: Message?
     var requested: TurnReview?
     let consume: (ComposerMention) -> Void
+    var origin: String? = nil
+    var sourceIsCurrent: () -> Bool = { true }
     @Environment(\.dismiss) private var dismiss
     @ViewState private var options: ContextOptions?
     @ViewState private var selection = TurnSelection(revision: 0)
@@ -20,7 +22,7 @@ struct ChatContextPicker: View {
     @ViewState private var opened: ChatTurnTarget?
 
     private var live: Bool {
-        guard let opened else { return false }
+        guard let opened, sourceIsCurrent() else { return false }
         return opened == ChatTurnTarget(workspace, chat: chat, model: model)
     }
 
@@ -38,6 +40,7 @@ struct ChatContextPicker: View {
     var body: some View {
         VStack(alignment: .leading) {
             Text(L10n.text("Context for next message")).desktopUIFont(.headline)
+            if let origin { Text(verbatim: origin).desktopUIFont(.callout) }
             Text(model.name + " · " + workspace.state.billingLabel(for: model)).foregroundStyle(.secondary)
             if let error { Text(error).foregroundStyle(DesktopWarning()) }
             if !selection.withinLimits {
@@ -135,7 +138,11 @@ struct ChatContextPicker: View {
                 Spacer()
             } else { Spacer() }
             HStack {
-                Button(L10n.text("Clear")) { workspace.turnSelections[chat.id] = nil; dismiss() }
+                Button(L10n.text("Clear")) {
+                    guard live else { return }
+                    workspace.turnSelections[chat.id] = nil
+                    dismiss()
+                }.disabled(!live)
                 Spacer()
                 Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(L10n.text("Use once")) {

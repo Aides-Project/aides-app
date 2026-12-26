@@ -27,6 +27,18 @@ struct ChatCanvasVersions: View {
     }
 }
 
+/// A source review belongs to one visible artifact and one model route. The
+/// review only stages a choice for the next turn. It never resends the snapshot.
+struct CanvasSourceReview: Identifiable {
+    let id = UUID()
+    let scope: ChatBlockScope
+    let target: ChatTurnTarget
+
+    func matches(_ current: ChatBlockScope, target: ChatTurnTarget?) -> Bool {
+        scope == current && self.target == target
+    }
+}
+
 private struct CanvasVersionSheet: View {
     let context: ChatBlockContext
     let document: CanvasDocument
@@ -43,7 +55,7 @@ private struct CanvasVersionSheet: View {
     @ViewState private var chosen = Set<String>()
     @ViewState private var failure: String?
     @ViewState private var pending: Task<Void, Never>?
-    @ViewState private var showSources = false
+    @ViewState private var sourceReview: CanvasSourceReview?
     @ViewState private var inspectSource = false
 
     private var workspace: Workspace { context.workspace }
@@ -88,14 +100,23 @@ private struct CanvasVersionSheet: View {
             } else {
                 Text(canvasLabel("To make a new canvas, review and select the CSV summary again in Skills and references. The previous snapshot stays private.",
                                  "如需生成新画布，请在「技能与引用」中重新审阅并选择 CSV 汇总。旧快照不会转发。"))
-                Button(canvasLabel("Review sources…", "重新审阅来源…")) { showSources = true }
-                    .disabled(target == nil)
-                    .sheet(isPresented: $showSources) {
-                        if let target, let model {
-                            ChatContextPicker(workspace: workspace, chat: context.chat, model: model,
-                                              target: target, consume: { _ in })
-                        }
+                Button(canvasLabel("Review sources…", "重新审阅来源…")) {
+                    guard let target, context.isCurrent, context.chat.archivedAt == nil else { return }
+                    sourceReview = CanvasSourceReview(scope: context.scope, target: target)
+                }
+                .disabled(target == nil || !context.isCurrent || context.chat.archivedAt != nil)
+                .accessibilityIdentifier("canvas-review-sources")
+                .sheet(item: $sourceReview) { review in
+                    if let model, review.matches(context.scope, target: target), context.isCurrent {
+                        ChatContextPicker(workspace: workspace, chat: context.chat, model: model,
+                            target: review.target, consume: { _ in },
+                            origin: document.work.title + " · v" + String(review.scope.artifactRevision ?? 1),
+                            sourceIsCurrent: { context.isCurrent && review.matches(context.scope, target: target) })
+                    } else {
+                        Text(L10n.text("Review sources after a model or permission change."))
+                            .padding().onAppear { sourceReview = nil }
                     }
+                }
             }
             if let failure {
                 Text(verbatim: failure).foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
