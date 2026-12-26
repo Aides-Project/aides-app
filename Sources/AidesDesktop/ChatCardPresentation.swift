@@ -63,7 +63,7 @@ extension ComponentChatCard {
             return label
         }
         let title = localized("component", key:"component.name") ?? component
-        let repeatsTitle = source == title || source.hasPrefix(title + " · ")
+        let repeatsTitle = [title,component].contains { source == $0 || source.hasPrefix($0 + " · ") }
         var parts = repeatsTitle ? [source] : [title,source]
         if let name = localized("operation", key:"op." + operation), !parts.contains(name) {
             parts.append(name)

@@ -100,13 +100,18 @@ extension ChatCardPresentationTests {
 
 extension ChatCardPresentationTests {
     @Test func repeatedComponentPrefixLeavesVerbatimMailboxNameAndFractionalDateIsTyped() {
-        func source(_ name: String) -> String {
+        func source(_ name: String, _ labels: ComponentJSON = .null) -> String {
             let message = ComponentChatCard(id:UUID(),task:UUID(),installation:UUID(),binding:UUID(),page:nil,
                 component:"Email",operation:"find",source:name,layout:"list",fields:["items.date"],
                 rows:[],partial:true,createdAt:.now,expires:.distantFuture,action:nil)
-            return message.sourceLabel(metadata:.null)
+            return message.sourceLabel(metadata:labels)
         }
         #expect(source("Email · Hidden mailbox alias") == "Email · Hidden mailbox alias")
+        let localized = ComponentJSON.object(["component":.string("@l10n:component.name"),
+            "locales":.object(["en":.object(["component.name":.string("Mail")])])])
+        #expect(source("Email · Alias",localized) == "Email · Alias")
+        #expect(source("Mail · Alias",localized) == "Mail · Alias")
+        #expect(source("Email Plus",localized) == "Mail · Email Plus")
         #expect(source("Email") == "Email")
         #expect(source("Email Plus") == "Email · Email Plus")
         #expect(source("@l10n:field.name") == "Email · @l10n:field.name")
