@@ -105,9 +105,20 @@ extension Policy {
                 matches.formUnion(candidates)
             }
         }
+        // For a named owner Area or selected original, the host must first
+        // resolve a unique signed file. No device permission is inferred here.
+        // Explicit targets and ambiguous aliases keep their ordinary meaning.
+        var ownerLookup = false
+        if action == .rename, matches.isEmpty, !host, request.handoffDigest == nil,
+           let intent = try? AreaHandoffIntent.parse(text, areas: state.app.areas),
+           case .rename = intent.action {
+            let selected = request.selection?.workspaceSources ?? []
+            let owner = selected.count == 1 && selected.first?.kind == .file ? selected.first?.area : intent.area
+            ownerLookup = owner != nil && owner != request.scope.areaID
+        }
         // A bound project can run on the server without a registered desktop.
         let clarify = matches.count > 1 || (host && hostID == nil && (!bound || !matches.isEmpty)) ||
-            (action != nil && !bound && matches.isEmpty)
+            (action != nil && !bound && matches.isEmpty && !ownerLookup)
         var turn = DeviceTurn(id:request.taskID,chat:request.scope.chatID,origin:request.deviceID,host:hostID,
                               target:clarify ? nil : matches.first,action:action,clarify:clarify,cloud:cloud)
         turn.initiatorInfo = local ? hostInfo : sender ?? initiator?.description

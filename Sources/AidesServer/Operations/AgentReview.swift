@@ -15,11 +15,15 @@ extension ServerState {
         try validateRequest(run, model: model)
         let binding = try activeBinding(bindingID)
         _ = try Policy().agentAction(request, binding: binding, payload: payload, id: key, in: self)
+        if let record = handoff(forTargetTask: id), case .rename = record.proposal.action {
+            return (key, try FileHandoff.review(record, row: row, in: self))
+        }
         return (key, row)
     }
 
     mutating func finishAgentReceipts(_ taskID: UUID) {
         context.gitPreviews[taskID] = nil
+        context.fileHandoffPreviews[taskID] = nil
         for (id, row) in agentReceipts(taskID) {
             // Only this expiring native result may outlive successful inference.
             if context.appleReviews[id]?.fields["map"] == nil ||
