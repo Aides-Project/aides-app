@@ -32,6 +32,16 @@ struct WorkspaceLookupCloudTests {
         }
     }
 
+    @Test func recordDisplayFallbacksStayOnDevice() {
+        for field in ["description", "question", "term"] {
+            let row: CJ = .object([field: .string("UnopenedParagraph")])
+            #expect(RecordDatasetSearch.directoryTitle(row, fallback: "Ledger", local: true) == "UnopenedParagraph")
+            #expect(RecordDatasetSearch.directoryTitle(row, fallback: "Ledger", local: false) == "Ledger")
+        }
+        let titled: CJ = .object(["name": .string("Trip"), "description": .string("Paragraph")])
+        #expect(RecordDatasetSearch.directoryTitle(titled, fallback: "Ledger", local: false) == "Trip")
+    }
+
     @Test(.timeLimit(.minutes(1)), arguments: [false, true])
     func unselectedMatchingBodiesNeverLeaveTheHost(_ open: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

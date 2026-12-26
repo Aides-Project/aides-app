@@ -109,7 +109,14 @@ struct RecordDatasetSearch {
         let localOnly: Bool
     }
 
-    private func page(_ p: Projection, offset: Int, count: Int) throws -> [Row] {
+    /// Descriptions, flashcard questions and terms can be the entire body.
+    /// Keep these display fallbacks on-device, even for cloud-eligible rows.
+    static func directoryTitle(_ item: CJ, fallback: String, local: Bool) -> String {
+        let fields = local ? ["title", "description", "name", "question", "term"] : ["title", "name"]
+        return fields.compactMap { item[$0]?.stringValue }.first { !$0.isEmpty } ?? fallback
+    }
+
+    private func page(_ p: Projection, offset: Int, count: Int, local: Bool) throws -> [Row] {
         let call = CJ.object(["action": .string("list"), "collection": .string(p.collection)])
         let input = CJ.object(["offset": .int(offset), "limit": .int(count), "revision": .int(set.revision),
                                "fields": .array(p.fields.sorted().map(CJ.string))])
@@ -143,8 +150,7 @@ struct RecordDatasetSearch {
             let body = ([set.name] + lines).joined(separator: "\n")
             level = CloudBoundary.classify(body, inherited: level)
             guard level != .credential else { return nil }
-            let title = ["title","description","name","question","term"].compactMap { item[$0]?.stringValue }
-                .first { !$0.isEmpty } ?? set.name
+            let title = Self.directoryTitle(item, fallback: set.name, local: local)
             return Row(offset: offset + i, item: item, title: title, body: body, localOnly: level != .ordinary)
         }
     }
@@ -226,7 +232,7 @@ struct RecordDatasetSearch {
                 var selected: [Row] = []
                 for start in stride(from: 0, to: set.records[p.collection]?.count ?? 0, by: 500) {
                     try Task.checkCancellation()
-                    for row in try page(p, offset: start, count: 500) where local || !row.localOnly {
+                    for row in try page(p, offset: start, count: 500, local: local) where local || !row.localOnly {
                         guard needle.isEmpty || row.body.localizedCaseInsensitiveContains(needle) ||
                                 Self.matchesDay(weekday, row: row, columns: p.dates) else { continue }
                         if total { selected.append(row) }
@@ -251,7 +257,7 @@ struct RecordDatasetSearch {
         let count = set.records[p.collection]?.count ?? 0
         var rows: [Row] = []
         if parts[0] == "row", let offset = Int(parts[2]), (0..<count).contains(offset) {
-            rows = try page(p, offset: offset, count: 1)
+            rows = try page(p, offset: offset, count: 1, local: true)
         } else if parts[0] == "sum" {
             var end = 0
             for range in parts[2].split(separator: ",") {
@@ -260,7 +266,7 @@ struct RecordDatasetSearch {
                       start >= end, stop > start, stop <= count else { throw Self.stale }
                 for base in stride(from: start, to: stop, by: 500) {
                     try Task.checkCancellation()
-                    rows += try page(p, offset: base, count: min(500, stop - base))
+                    rows += try page(p, offset: base, count: min(500, stop - base), local: true)
                 }
                 end = stop
             }
