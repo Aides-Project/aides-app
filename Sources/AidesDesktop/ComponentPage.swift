@@ -32,12 +32,38 @@ extension ComponentJSON {
 /// if validation or delivery fails, so a failed second preview cannot revive it.
 struct ComponentActionForm {
     var fields: ComponentJSON = .object([:]) {
-        didSet { if oldValue != fields { result = nil } }
+        didSet {
+            if oldValue != fields {
+                result = nil
+                edited = edited.filter { fields[$0] == oldValue[$0] }
+            }
+        }
     }
     var result: ComponentJSON?
     private(set) var actionID: String?
     private(set) var submittedRow: ComponentJSON?
     private(set) var submittedFields: ComponentJSON?
+
+    // Remember keys only. A programmatic replacement (row, file, template,
+    // or host output) invalidates provenance even between two user edits.
+    private(set) var edited = Set<String>()
+
+    mutating func userEdited(_ node: ComponentJSON) {
+        guard node["source"] == nil, node["initialField"] == nil,
+              NativePresentation.inputs.contains(node.text("type")),
+              node.text("type") != "file", !node.fieldID.isEmpty else { return }
+        edited.insert(node.fieldID)
+    }
+
+    mutating func discardSubmission(on page: ComponentPage, binding: ComponentJSON) {
+        var draft = page.content["state"] ?? .object([:])
+        for key in edited { draft = draft.updating(key, fields[key]) }
+        for (key, value) in binding["configuration"]?.objectValue ?? [:] {
+            draft = draft.updating(key, value)
+        }
+        fields = draft
+        clearSubmission()
+    }
 
     mutating func clearSubmission() {
         result = nil
