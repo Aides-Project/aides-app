@@ -43,6 +43,14 @@ private actor HistoryServer {
 }
 
 struct EcoN01HistoryTests {
+    @Test func fullTimestampRequired() throws {
+        let utc = try HomeHistory.date(.string("2026-09-01T08:00:00.123456+00:00"))
+        #expect(try HomeHistory.date(.string("2026-09-01T10:00:00.123456+02:00")) == utc)
+        for invalid in ["08:00:00.123","2026-09-01T08:00:00Zextra","2026-09-01T08:00:00"] {
+            #expect(throws: ComponentAdapterError.invalid) { try HomeHistory.date(.string(invalid)) }
+        }
+    }
+
     @Test func separateGrantAndBoundedHistory() async throws {
         let server = HistoryServer("segmented")
         let result = try await server.api().trend(hours:"24")
