@@ -46,6 +46,7 @@ extension ServerState {
             let entries = package.manifest.entries
             let occurrences = Dictionary(grouping: entries.filter { $0.0 != .connector }, by: { $0.1.id })
             var configurations = [String:CJ]()
+            var sourceDefaults = [String:CJ]()
             var presentation = [String:CJ]()
             var names = [String:CJ]()
             // Management sees names and form labels. Limit other page copy to
@@ -94,12 +95,24 @@ extension ServerState {
                     var display = body.objectValue ?? [:]
                     display["supportsDocuments"] = .bool(body["resources"]?.list.contains { $0["type"] == .string("documents") } == true)
                     metadata[entry.id] = .object(display)
+                    if let area, project == nil, componentsEnabled(area),
+                       members[area]?.contains(package.storageKey) == true, !invalid.contains(package.storageKey) {
+                        let siblings = visible.filter {
+                            $0.component == package.storageKey && $0.kind == .connector && $0.entry == entry.id
+                        }
+                        let restricted = !siblings.isEmpty && !siblings.contains {
+                            $0.enabled && ids.contains($0.id) && $0.projects.isEmpty
+                        }
+                        sourceDefaults[entry.id] = additionalSourceOperations(package, entry: entry.id,
+                            definition: body, area: area, restricted: restricted)
+                    }
                 } else if let schema = body["configuration"] {
                     if occurrences[entry.id]?.count == 1 { pages[entry.id] = .object(["configuration":schema]) }
                     else { configurations[identity] = schema }
                 }
             }
             var extra = [String:CJ]()
+            if !sourceDefaults.isEmpty { extra["additionalSourceOperations"] = .object(sourceDefaults) }
             if !configurations.isEmpty { extra["entryConfigurations"] = .object(configurations) }
             if localized, !invalid.contains(package.storageKey), let definitions = package.definitions {
                 extra["presentations"] = .object(presentation)
@@ -249,6 +262,29 @@ extension ServerState {
             catalog["fileTargets"] = .object(targets)
         }
         return .object(catalog)
+    }
+
+    // These are requested actions for a NEW source, never proof of access.
+    // Existing choices belong to the particular source the user reviewed.
+    private func additionalSourceOperations(_ package: InstalledComponent, entry: String, definition: CJ,
+                                            area: UUID, restricted: Bool) -> CJ {
+        guard !restricted, let workspaceID, let installation = package.installation else { return .array([]) }
+        let pending = components.activationChoices?.first {
+            $0.binding == nil && $0.matches(workspaceID, installation, area, .connector, entry)
+        }
+        var requested = Set((definition["operations"]?.list ?? []).compactMap { op -> String? in
+            guard op["availability"]?.strings.contains(where: { OperationEligibility.permits(op, $0) }) == true
+            else { return nil }
+            return op["id"]?.stringValue
+        })
+        if let pending {
+            guard pending.enabled, !pending.removed, pending.requiresReview != true,
+                  let current = try? ActivationChoice.signatures(definition, package: package) else { return .array([]) }
+            requested = requested.intersection(pending.selected).filter {
+                current[$0] != nil && pending.reviewed[$0] == current[$0]
+            }
+        }
+        return .array(requested.sorted().map(CJ.string))
     }
 
     func bindingInTime(_ id: UUID, now: Date = .now) -> Bool {
