@@ -73,4 +73,6 @@ After v2 is live, set `AIDES_VERIFY_REGISTRY=production` for an HTTPS readback o
 
 Before upgrading, back up the entire stopped workspace, including the database and its files. Test rollback on a separate copy. The new storage format quarantines prototype components. Reconnect retained documents explicitly with a compatible package.
 
+For new desktop icons, illustrations, banners, covers, previews and thumbnails, follow the [shared image guide](scripts/macos/desktop-images.md) and [contribution checklist](CONTRIBUTING.md). Use `ArtworkView` with an approved source. It checks decoded memory first, then permitted local files, then the authorized transport. Private and temporary images default to session memory only. Run `node --test scripts/macos/deliver/artwork-routing.test.mjs` to check the entry points.
+
 See [macOS packaging](scripts/macos/README.md), [workspace compatibility tests](Tests/Fixtures/RunsV1/README.md) and the [optional offline Linux helper](Helpers/LinuxVM/README.md).
