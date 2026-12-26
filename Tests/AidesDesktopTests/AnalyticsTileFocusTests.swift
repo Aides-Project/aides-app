@@ -110,6 +110,19 @@ struct AnalyticsTileFocusTests {
         }
     }
 
+    @Test func expireDisplayedReportAndClearPendingNavigation() async throws {
+        let host = Host("ga4")
+        await host.read()
+        let deadline = try #require(host.session.deadline)
+        let grant = try #require(host.grant)
+        try #require(host.stage())
+        #expect(grant.report(in: host.session) != nil)
+        host.session.expire(at: deadline)
+        #expect(host.session.snapshot == nil && grant.report(in: host.session) == nil)
+        #expect(host.take(now: deadline) == nil && !host.stage())
+        #expect(host.actions == ["page", "invoke"])
+    }
+
     @Test(arguments: ["ga4", "searchconsole"])
     func explicitReadAndSingleUseFilters(_ source: String) async throws {
         let host = Host(source)

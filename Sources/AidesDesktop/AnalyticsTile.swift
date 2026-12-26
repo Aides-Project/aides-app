@@ -9,6 +9,7 @@ struct AnalyticsTile: View {
     let title: String
     let navigate: (String) -> Bool
     @Environment(\.analyticsTileFocus) private var focus
+    @Environment(\.accountNavigation) private var accountNavigation
     @Environment(\.scenePhase) private var phase
     @Environment(\.appearsActive) private var active
     @ViewState private var visible = false
@@ -108,6 +109,13 @@ struct AnalyticsTile: View {
             } else if visible && active && phase == .active {
                 if let issue = client.accountIssue(for: binding) {
                     Text(verbatim: issue.reason).foregroundStyle(DesktopWarning())
+                    if let accountNavigation, workspace.currentWorkspaceID == issue.workspace {
+                        Button(L10n.text("Manage connection…")) {
+                            guard online, workspace.currentWorkspaceID == issue.workspace,
+                                  client.accountIssue(for: binding)?.connection == issue.connection else { return }
+                            accountNavigation.open(issue.workspace, issue.connection)
+                        }
+                    }
                 } else {
                     Text(label("In Area Settings, check the selected property, report permission and display access.",
                                "请在领域设置中核对所选属性、报表权限和展示授权。")).foregroundStyle(.secondary)

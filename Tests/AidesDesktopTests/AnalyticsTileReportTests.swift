@@ -29,6 +29,23 @@ struct AnalyticsTileReportTests {
         return .object(data)
     }
 
+    @Test(arguments: [14, 28])
+    func fallBackAndLongerPeriods(_ days: Int) throws {
+        // Both examples end on the Pacific clock-change day. An elapsed
+        // time subtraction would pick a different date just before midnight.
+        let resource = "sc-domain:example.org"
+        let data = Self.sample("searchconsole", resource: resource)
+            .updating("fetched", .string("2026-11-05T07:59:59Z"))
+            .updating("currentEnd", .string("2026-11-01"))
+            .updating("currentStart", .string(days == 14 ? "2026-10-19" : "2026-10-05"))
+            .updating("previousEnd", .string(days == 14 ? "2026-10-18" : "2026-10-04"))
+            .updating("previousStart", .string(days == 14 ? "2026-10-05" : "2026-09-07"))
+        let report = try #require(AnalyticsTileReport(data, source: "searchconsole", resource: resource, days: days))
+        #expect(report.current.end == "2026-11-01" && report.delta == -2)
+        let later = data.updating("fetched", .string("2026-11-05T08:00:00Z"))
+        #expect(AnalyticsTileReport(later, source: "searchconsole", resource: resource, days: days) == nil)
+    }
+
     @Test(arguments: ["ga4", "searchconsole"])
     func onlyValidatedTotals(_ source: String) throws {
         let resource = source == "ga4" ? "123/456" : "https://example.org/News/"
