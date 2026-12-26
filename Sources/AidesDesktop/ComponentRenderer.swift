@@ -64,7 +64,7 @@ struct ComponentRenderer: View {
     var locationContext: PageLocationContext?
     var openMeteo: OpenMeteoAttribution?
     var comparison: ComponentComparison?
-    var filingAccess: (() -> Bool)?
+    var serviceLinks: ComponentServiceLinks?
     struct Replacement {
         let action: String?
         let row, fields: ComponentJSON
@@ -457,7 +457,7 @@ struct ComponentRenderer: View {
                 let source = comparison.report.source
                 if node.text("itemsKey") == source.key {
                     let heading = title.isEmpty ? page.action(action).map { page.localize($0.fieldName) } ?? page.title : title
-                    return AnyView(ComparisonPanel(context: comparison, columns: columns, title: heading,
+                    return AnyView(ComparisonPanel(context: comparison, serviceLinks: serviceLinks, columns: columns, title: heading,
                                                    chinese: page.copy.languages.first == "zh-Hans")
                         .id(comparison.approval))
                 }
@@ -474,7 +474,7 @@ struct ComponentRenderer: View {
                 return AnyView(IWorkTemplateRows(title: title, controls: templates))
             }
             return AnyView(PresentationResult(node:node,title:title,result:result,columns:columns,
-                query:state.text(node.text("highlight")),reference:useReference(node), filingAccess: filingAccess))
+                query:state.text(node.text("highlight")),reference:useReference(node), serviceLinks: serviceLinks))
         case "image":
             if let value = page.assets[node.text("asset")]?.stringValue, value.utf8.count <= 700_000,
                let bytes = Data(base64Encoded: value), bytes.starts(with: [137,80,78,71,13,10,26,10]),
