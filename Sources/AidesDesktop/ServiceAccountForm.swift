@@ -31,7 +31,9 @@ extension ComponentAccountDraft {
         guard !scopes.isEmpty else { return [] }
         let required: Set<String>
         switch entry {
-        case "discord", "telegram": required = ["bot.receive"]
+        case "discord", "telegram", "stripe", "trello":
+            guard let source = ComponentServiceSource.source(entry) else { return [] }
+            return source.missingTokenScopes(Set(scopes)).sorted()
         case "asana":
             required = Set(["users.read", "workspaces.read", "projects.read", "tasks.read"])
                 .union(scopes.contains("stories.write") ? ["stories.read"] : [])
@@ -40,7 +42,7 @@ extension ComponentAccountDraft {
         case "zoom":
             required = Set(scopes).isDisjoint(with:["create","update","cancel"]) ? ["identity"] : ["identity","read"]
         case "zoomagent": required = ["search"]
-        case "todoist","linear","miro","trello","blogger","jira","hubspot": required = ["read"]
+        case "todoist","linear","miro","blogger","jira","hubspot": required = ["read"]
         case "mastodon": required = scopes.contains("save") ? ["profile","timeline"] : ["profile"]
         case "confluence": required = ["read","tree","space"]
         case "feishu", "lark":
@@ -299,8 +301,13 @@ struct ServiceAccountForm: View {
             }
             let missing = draft.missingServiceScopes(draft.declaration)
             if !missing.isEmpty {
-                Text(L10n.text("Also select these permissions to continue") + " · " + missing.joined(separator:", "))
+                let descriptions = missing.map { scope in
+                    label(scope).map { $0 + " (" + scope + ")" } ?? scope
+                }
+                Text(L10n.text("Also select these permissions to continue") + " · " + descriptions.joined(separator:", "))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("service-missing-permissions-" + draft.declaration)
             }
         } header: {
             DesktopSectionHeader(L10n.text("Service permissions"))

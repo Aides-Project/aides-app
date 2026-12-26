@@ -57,6 +57,12 @@ enum GroupSourceConsent {
         case ("mastodon","bookmarks"): ccText("Read your bookmarks", "读取书签")
         case ("mastodon","save"): ccText("Add or remove bookmarks", "添加或移除书签")
         case ("mastodon","publish"): ccText("Publish reviewed posts", "发布已确认的帖子")
+        case ("stripe","payments.read"): ccText("Read sandbox payment intents and amounts received", "读取沙箱支付意向和已收金额")
+        case ("stripe","charges.read"): ccText("Read charge attempts for a payment", "读取一笔支付的扣款尝试记录")
+        case ("stripe","invoices.read"): ccText("Read invoices, outstanding balances and overdue totals", "读取发票、未付余额和逾期汇总")
+        case ("stripe","allocations.read"):
+            ccText("Read payments applied to invoices. Also select invoice access.", "读取发票的收款分配明细。请同时勾选发票读取权限。")
+        case ("stripe","subscriptions.read"): ccText("Read subscription and cancellation status", "读取订阅和取消状态")
         case ("sentry","event.read"): ccText("Read issues and events", "读取问题和事件")
         case ("hubspot","read"): ccText("Read records available to this HubSpot user", "读取当前 HubSpot 用户可访问的记录")
         case ("confluence","tree"): ccText("Read the page hierarchy", "读取页面层级")
