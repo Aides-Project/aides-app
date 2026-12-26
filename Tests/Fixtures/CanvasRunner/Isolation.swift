@@ -4,7 +4,10 @@ import Foundation
 
 @main
 struct CanvasRunnerCheck {
-    enum Failure: Error { case unexpected, leaked }
+    enum Failure: Error {
+        case unexpected, leaked
+        case syntax(sample: Int, expected: CanvasRunner.Syntax, actual: CanvasRunner.Syntax)
+    }
 
     static func request(_ script: String, initial: Bool = false, input: ComponentJSON = .object([:])) -> CanvasInvocation {
         CanvasInvocation(script: script, input: input, state: .object(["x": .number(2)]),
@@ -23,14 +26,45 @@ struct CanvasRunnerCheck {
         catch { print("FAIL", error); exit(1) }
     }
 
+    static func testSyntax() async throws {
+        let start = ContinuousClock.now
+        // A runtime throw, endless loop, or early wrapper close with an
+        // immediate throw must compile successfully, without evaluation.
+        for (index, script) in ["return {state};", "throw Error('not executed');", "while (true) {}",
+                       "}); throw 1; (function(){", "state.title = '轨道 🛰️'; return {state};",
+                       "//" + String(repeating: "a", count: CanvasLimits.sourceBytes - 2)].enumerated() {
+            let actual = await CanvasRunner.checkSyntax(script)
+            guard actual == .valid else { throw Failure.syntax(sample: index, expected: .valid, actual: actual) }
+        }
+        for (index, script) in ["state.y = (state.x + 1; return {state};", "return {state;",
+                       "with (input) {}", "return 'private-marker;"].enumerated() {
+            let actual = await CanvasRunner.checkSyntax(script)
+            guard actual == .invalid else { throw Failure.syntax(sample: index, expected: .invalid, actual: actual) }
+        }
+        for (index, script) in ["", "x\0", String(repeating: "a", count: CanvasLimits.sourceBytes + 1),
+                       String(repeating: "(", count: 16_384) + "1" + String(repeating: ")", count: 16_384)].enumerated() {
+            let actual = await CanvasRunner.checkSyntax(script)
+            guard actual == .unavailable else { throw Failure.syntax(sample: index, expected: .unavailable, actual: actual) }
+        }
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await CanvasRunner.checkSyntax("return {state};")
+        }
+        guard await cancelled.value == .unavailable else { throw Failure.unexpected }
+        print("OK compile-only, strict syntax, source and stack limits, cancellation", start.duration(to: .now))
+    }
+
     static func test() async throws {
         let first = request("state.x *= input.n; if(event !== null) throw 1; return {state};",
                             initial: true, input: .object(["n": .number(21)]))
         if CommandLine.arguments.contains("--deny") {
+            guard await CanvasRunner.checkSyntax("return {state};") == .unavailable,
+                  await CanvasRunner.checkSyntax("return {state;") == .unavailable else { throw Failure.unexpected }
             do { _ = try await CanvasRunner.run(first) }
             catch CanvasRunnerError.unavailable { print("OK rejected before execution"); return }
             throw Failure.unexpected
         }
+        try await testSyntax()
         let start = ContinuousClock.now
         let firstResult = try await CanvasRunner.run(first)
         guard firstResult.state["x"] == .number(42) else { throw Failure.unexpected }
@@ -98,6 +132,7 @@ struct CanvasRunnerCheck {
         try await Task.sleep(for: .milliseconds(90))
         do { _ = try await CanvasRunner.run(first); throw Failure.unexpected }
         catch CanvasRunnerError.limit {}
+        guard await CanvasRunner.checkSyntax("return {state};") == .unavailable else { throw Failure.unexpected }
         for child in children { child.cancel(); _ = try? await child.value }
         guard try await CanvasRunner.run(first) == firstResult else { throw Failure.unexpected }
         var status: Int32 = 0

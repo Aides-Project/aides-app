@@ -29,6 +29,8 @@ plutil -insert CFBundleIdentifier -string org.typogalaxy.aides.preview "$content
 plutil -insert CFBundleExecutable -string AidesDesktop "$contents/Info.plist"
 plutil -insert CFBundlePackageType -string APPL "$contents/Info.plist"
 bash scripts/macos/canvas-runner.sh sign "$contents" "$tmp/AidesCanvasRunner" --sign -
+# Even a correctly pinned helper needs a signed outer app.
+"$server" --deny
 codesign --force --sign - "$app"
 bash scripts/macos/canvas-runner.sh verify "$contents"
 "$server"

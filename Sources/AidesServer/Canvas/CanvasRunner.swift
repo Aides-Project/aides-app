@@ -12,15 +12,45 @@ enum CanvasRunnerError: Error, Sendable {
 enum CanvasRunner {
     private static let active = OSAllocatedUnfairLock(initialState: 0)
 
+    enum Syntax: Sendable, Equatable {
+        case valid, invalid, unavailable
+    }
+
+    /// A compile-only probe for structurally validated proposals. It receives
+    /// no work state or source data beyond the script. Never fall back to
+    /// evaluating JS in the host, even in an unsigned development build.
+    static func checkSyntax(_ script: String) async -> Syntax {
+        guard !script.isEmpty, script.utf8.count <= CanvasLimits.sourceBytes,
+              !script.utf8.contains(0) else { return .unavailable }
+        do {
+            return try await exchange(checking: true, timeout: .milliseconds(500)) {
+                Data(script.utf8)
+            } decode: { reply in
+                if reply == Data("+".utf8) { return .valid }
+                if reply == Data("-".utf8) { return .invalid }
+                return .unavailable
+            }
+        } catch {
+            return .unavailable
+        }
+    }
+
     static func run(_ invocation: CanvasInvocation) async throws -> CanvasFrame {
+        let timeout: Duration = invocation.event == nil ? .seconds(3) : .milliseconds(500)
+        return try await exchange(checking: false, timeout: timeout,
+                                  encode: invocation.encoded, decode: CanvasFrame.decode)
+    }
+
+    private static func exchange<Output: Sendable>(checking: Bool, timeout: Duration,
+                                                   encode: () throws -> Data,
+                                                   decode: (Data) throws -> Output) async throws -> Output {
         try Task.checkCancellation()
         try active.withLock { count in
             guard count < 4 else { throw CanvasRunnerError.limit }
             count += 1
         }
         defer { active.withLock { $0 -= 1 } }
-        let payload = try invocation.encoded()
-        let timeout: Duration = invocation.event == nil ? .seconds(3) : .milliseconds(500)
+        let payload = try encode()
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         // Keep the process watchdog off Swift's cooperative executor. The
         // nonblocking loop checks cancellation, wall time and resident size
@@ -29,20 +59,20 @@ enum CanvasRunner {
             let data: Data = try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     continuation.resume(with: Result {
-                        try calculate(payload, until: .now + timeout, cancelled: cancelled)
+                        try calculate(payload, checking: checking, until: .now + timeout, cancelled: cancelled)
                     })
                 }
             }
             try Task.checkCancellation()
-            let frame = try CanvasFrame.decode(data)
+            let output = try decode(data)
             try Task.checkCancellation()
-            return frame
+            return output
         } onCancel: {
             cancelled.withLock { $0 = true }
         }
     }
 
-    private static func calculate(_ payload: Data, until deadline: ContinuousClock.Instant,
+    private static func calculate(_ payload: Data, checking: Bool, until deadline: ContinuousClock.Instant,
                                   cancelled: OSAllocatedUnfairLock<Bool>) throws -> Data {
         guard let identity = CanvasRunnerIdentity.installed else { throw CanvasRunnerError.unavailable }
         try identity.verifyFile()
@@ -51,7 +81,7 @@ enum CanvasRunner {
         let outputFD = output.fileHandleForReading.fileDescriptor
         guard fcntl(inputFD, F_SETFL, O_NONBLOCK) == 0, fcntl(inputFD, F_SETNOSIGPIPE, 1) == 0,
               fcntl(outputFD, F_SETFL, O_NONBLOCK) == 0 else { throw CanvasRunnerError.unavailable }
-        let child = try launch(identity.path, input: feed.fileHandleForReading.fileDescriptor,
+        let child = try launch(identity.path, checking: checking, input: feed.fileHandleForReading.fileDescriptor,
                                output: output.fileHandleForWriting.fileDescriptor)
         var reaped = false
         defer {
@@ -95,7 +125,8 @@ enum CanvasRunner {
         // Only the signed helper's positive isolation handshake releases data.
         try waitReady(outputFD, POLLIN)
         var ready: UInt8 = 0
-        guard read(outputFD, &ready, 1) == 1, ready == 33 else { throw CanvasRunnerError.unavailable }
+        let expected = checking ? UInt8(ascii: "?") : UInt8(ascii: "!")
+        guard read(outputFD, &ready, 1) == 1, ready == expected else { throw CanvasRunnerError.unavailable }
         var offset = 0
         while offset < payload.count {
             try waitReady(inputFD, POLLOUT)
@@ -107,13 +138,14 @@ enum CanvasRunner {
         }
         try feed.fileHandleForWriting.close()
 
+        let outputLimit = checking ? 1 : CanvasLimits.outputBytes
         var bytes = Data(), buffer = [UInt8](repeating: 0, count: 16384)
         while true {
             try waitReady(outputFD, POLLIN)
             let n = read(outputFD, &buffer, buffer.count)
             if n == 0 { break }
             if n > 0 {
-                guard bytes.count + n <= CanvasLimits.outputBytes else { throw CanvasRunnerError.limit }
+                guard bytes.count + n <= outputLimit else { throw CanvasRunnerError.limit }
                 bytes.append(contentsOf: buffer.prefix(n))
             } else if errno != EAGAIN && errno != EINTR { throw CanvasRunnerError.failed }
         }
@@ -134,7 +166,7 @@ enum CanvasRunner {
         }
     }
 
-    private static func launch(_ path: String, input: Int32, output: Int32) throws -> pid_t {
+    private static func launch(_ path: String, checking: Bool, input: Int32, output: Int32) throws -> pid_t {
         var actions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
         guard posix_spawn_file_actions_init(&actions) == 0 else { throw CanvasRunnerError.unavailable }
@@ -151,7 +183,10 @@ enum CanvasRunner {
               posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0,
               let argument = strdup("AidesCanvasRunner") else { throw CanvasRunnerError.unavailable }
         defer { free(argument) }
-        var args = [argument, nil]
+        let mode = checking ? strdup("--check-syntax") : nil
+        guard !checking || mode != nil else { throw CanvasRunnerError.unavailable }
+        defer { free(mode) }
+        var args = [argument, mode, nil]
         var environment: [UnsafeMutablePointer<CChar>?] = [nil]
         var pid: pid_t = 0
         guard posix_spawn(&pid, path, &actions, &attributes, &args, &environment) == 0 else {
