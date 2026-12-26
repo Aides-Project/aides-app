@@ -23,13 +23,16 @@ struct GroupS09PublishTests {
         for invalid: [String: CJ] in [
             ["language": .string("zz")], ["visibility": .string("direct")], ["visibility": .string("everyone")],
             ["body": .string("@reveal@other.example@example.org")], ["authorship": .string("assisted")],
-            ["body": .string("hello\u{202e}@user")], ["warning": .string("@new")]
+            ["body": .string("hello\u{202e}@user")], ["warning": .string("@new")],
+            ["body": .string("https://posts.example.org/?q=@hidden")], ["body": .string("@name@8.8.8.8")]
         ] {
             #expect(throws: (any Error).self) { try draft(invalid) }
         }
         let direct = try draft(["body": .string("@kai @sam@elsewhere.example #AI"),
                                 "visibility": .string("direct"), "authorship": .string("assisted")])
         #expect(direct.mentions == "@kai @sam@elsewhere.example")
+        let permalink = try draft(["body": .string("Read https://posts.example.org/@name/734 @kai@users.example.org.")])
+        #expect(permalink.mentions == "@kai@users.example.org")
         let url = try draft(["body": .string("https://abc.io"), "warning": .string("CW")])
         #expect(url.count(reserved: 23) == 25)
         #expect(throws: ComponentAdapterError.limit) {
@@ -109,6 +112,27 @@ struct GroupS09PublishTests {
         await #expect(throws: ComponentAdapterError.conflict) { try await reviews.consume(token, preview: digest) }
         let expired = try await reviews.create(digest, now: Date.now.addingTimeInterval(-3601))
         await #expect(throws: ComponentAdapterError.conflict) { try await reviews.consume(expired, preview: digest) }
+        #expect(await server.plans.filter(\.mutating).count == 1)
+    }
+
+    @Test func publishingStopsOnNewRulesOrAudienceMismatch() async throws {
+        let original = Self.instance()
+        let changed = Self.instance(size: 400)
+        let wrong = R.row(["visibility": .string("public")])
+        let server = R(try [original, changed, original, wrong].map { try R.response($0) })
+        let reviews = MastodonReviews()
+        let preview = try await server.client("preview", Self.base).publish(actor: "kai", reviews: reviews, beforeWrite: {})
+        var input = Self.base
+        input["review"] = preview["items"]?.list.first?["review"]
+        input["mentions"] = .string("none")
+        let api = try server.client("post", input)
+        await #expect(throws: ComponentAdapterError.conflict) {
+            try await api.publish(actor: "kai", reviews: reviews, beforeWrite: {})
+        }
+        #expect(await server.plans.allSatisfy { !$0.mutating })
+        await #expect(throws: ComponentAdapterError.unknown) {
+            try await api.publish(actor: "kai", reviews: reviews, beforeWrite: {})
+        }
         #expect(await server.plans.filter(\.mutating).count == 1)
     }
 
