@@ -12,12 +12,13 @@ private extension CanvasTransferFile.Format {
         }
     }
 
-    var type: UTType {
-        switch self {
-        case .package: UTType(filenameExtension: rawValue, conformingTo: .data) ?? .data
-        case .csv: .commaSeparatedText
-        case .png: .png
+    var choice: ReadingExport {
+        let scope = switch self {
+        case .package: L10n.text("Editable canvas and current parameters")
+        case .png: L10n.text("Canvas image · PNG")
+        case .csv: L10n.text("Current canvas data · CSV")
         }
+        return ReadingExport(basename: "Canvas", suffix: rawValue, scope: scope)
     }
 }
 
@@ -71,16 +72,18 @@ struct ChatCanvasTransfer: View {
     }
 
     private func save(_ format: CanvasTransferFile.Format) {
-        guard pending == nil, context.isCurrent else { return }
+        guard pending == nil, context.isCurrent, let parent = NSApp.keyWindow,
+              parent.isVisible, parent.attachedSheet == nil else { return }
         pending = Task {
             defer { if !Task.isCancelled { pending = nil; panel = nil } }
             do {
-                let picker = NSSavePanel()
+                guard parent.isVisible, parent.attachedSheet == nil, context.isCurrent else { return }
+                let choice = format.choice
+                let picker = choice.panel()
                 panel = picker
-                picker.nameFieldStringValue = "Canvas." + format.rawValue
-                picker.allowedContentTypes = [format.type]
-                picker.message = L10n.text("Choose a new file on this Mac. Existing files will be kept.")
-                guard await picker.begin() == .OK, let url = picker.url, context.isCurrent else { return }
+                guard await picker.beginSheetModal(for: parent) == .OK, let url = picker.url,
+                      parent.isVisible, context.isCurrent else { return }
+                guard choice.accepts(url) else { throw ArtifactFileDestination.Failure.destination }
                 try Task.checkCancellation()
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -128,9 +131,12 @@ struct ChatCanvasImportButton: View {
     }
 
     private func choose() async {
-        guard let session = ChatSession(workspace), let id = workspace.currentWorkspaceID else { return }
+        guard let session = ChatSession(workspace), let id = workspace.currentWorkspaceID,
+              let parent = NSApp.keyWindow, parent.isVisible, parent.attachedSheet == nil else { return }
+        let host = workspace.files.board.host
         let revision = workspace.state.revision
         func current() -> Bool {
+            parent.isVisible && host == workspace.files.board.host &&
             session == ChatSession(workspace) && id == workspace.currentWorkspaceID &&
             workspace.state.revision == revision && workspace.state.chats.contains {
                 $0.id == chat.id && $0.areaID == chat.areaID && $0.projectID == chat.projectID && $0.archivedAt == nil
@@ -138,36 +144,51 @@ struct ChatCanvasImportButton: View {
         }
 
         let picker = NSOpenPanel()
-        picker.allowedContentTypes = [CanvasTransferFile.Format.package.type]
+        picker.allowedContentTypes = [CanvasTransferFile.Format.package.choice.type]
+        picker.allowsOtherFileTypes = false
+        picker.canCreateDirectories = false
         picker.allowsMultipleSelection = false
         picker.canChooseDirectories = false
         picker.resolvesAliases = false
         picker.message = L10n.text("Choose an editable Aides canvas (.aidescanvas).")
-        guard await picker.begin() == .OK, let url = picker.url else { return }
+        guard await picker.beginSheetModal(for: parent) == .OK, picker.urls.count == 1,
+              let url = picker.url else { return }
+        var submitted = false
         do {
             guard current() else { throw CancellationError() }
             let document = try await Self.read(url)
             guard current() else { throw CancellationError() }
+            guard parent.attachedSheet == nil else { return }
             let prompt = NSAlert()
             prompt.messageText = L10n.text("Add a copy to this chat?")
             prompt.informativeText = [
                 L10n.text("The workspace host will save the canvas and its parameters. It will stay paused until you choose Interact."),
-                workspace.workspaceHostLabel, chat.title, document.work.title
+                workspace.workspaceHostLabel, L10n.text("Target chat · \(chat.title)"),
+                L10n.text("Canvas name · \(document.work.title)")
             ].joined(separator: "\n")
-            prompt.addButton(withTitle: L10n.text("Cancel"))
-            prompt.addButton(withTitle: L10n.text("Import canvas"))
-            guard prompt.runModal() == .alertSecondButtonReturn else { return }
+            prompt.addButton(withTitle: L10n.text("Cancel")).keyEquivalent = "\r"
+            prompt.addButton(withTitle: L10n.text("Import canvas")).keyEquivalent = ""
+            guard await prompt.beginSheetModal(for: parent) == .alertSecondButtonReturn else { return }
             guard current() else { throw CancellationError() }
+            submitted = true
             let result = try await ChatCanvasRevision.importCopy(document, workspace: workspace, chat: chat)
             guard result.workspaceID == id, result.chatID == chat.id, result.reference.revision == 1 else {
                 throw CancellationError()
             }
         } catch {
-            guard session == ChatSession(workspace), id == workspace.currentWorkspaceID else { return }
+            guard parent.isVisible, parent.attachedSheet == nil,
+                  session == ChatSession(workspace), id == workspace.currentWorkspaceID else { return }
             let notice = NSAlert()
-            notice.messageText = L10n.text("Could not confirm canvas import")
-            notice.informativeText = L10n.text("Check this chat before retrying. Only compatible canvases without linked data can be imported.")
-            notice.runModal()
+            if submitted {
+                notice.messageText = L10n.text("Could not confirm canvas import")
+                notice.informativeText = L10n.text("Check this chat before retrying. Only compatible canvases without linked data can be imported.")
+            } else {
+                notice.messageText = L10n.text("Could not read this canvas")
+                notice.informativeText = current()
+                    ? L10n.text("Choose a compatible .aidescanvas file without linked data. Nothing was imported.")
+                    : L10n.text("The target changed. Open the chat and try again.")
+            }
+            await notice.beginSheetModal(for: parent)
         }
     }
 

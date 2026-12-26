@@ -53,10 +53,8 @@ struct ChatCanvasBlock: View {
                 ChatCanvasSurface(context: context.expanded, content: content, expanded: $expanded)
                     .environment(\.locale, L10n.locale)
                     .buttonStyle(.desktopFlat)
-                    .padding(20)
-                    .frame(minWidth: 420, idealWidth: 900, maxWidth: .infinity,
-                           minHeight: 380, idealHeight: 660, maxHeight: .infinity)
-                    .presentationSizing(.fitted)
+                    .padding(16)
+                    .managementSheetSize()
             }
         }
         .onChange(of: context.isCurrent) { _, current in if !current { clear() } }
@@ -159,18 +157,11 @@ private struct ChatCanvasSurface: View {
                     .accessibilityIdentifier("canvas-expand")
                 }
             }
-            actions
-            if player.phase == .failed {
-                CanvasFailureNotice(message: failureMessage, identifier: "canvas-run-failure")
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { failureHeight = ceil($0) }
-            } else if player.rejectedInput {
-                Label(L10n.text("Input was not applied. Check the value and try again."),
-                      systemImage: "exclamationmark.triangle")
-                    .desktopUIFont(.callout)
-            }
+            if !context.isExpanded { controls }
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if context.isExpanded { controls }
                     details
                     artwork.id(player.generation)
                 }
@@ -224,6 +215,18 @@ private struct ChatCanvasSurface: View {
             .accessibilityElement(children: .combine)
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var controls: some View {
+        actions
+        if player.phase == .failed {
+            CanvasFailureNotice(message: failureMessage, identifier: "canvas-run-failure")
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { failureHeight = ceil($0) }
+        } else if player.rejectedInput {
+            Label(L10n.text("Input was not applied. Check the value and try again."),
+                  systemImage: "exclamationmark.triangle")
+                .desktopUIFont(.callout)
+        }
     }
 
     private var actions: some View {
