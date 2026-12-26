@@ -228,6 +228,9 @@ extension EcoE07Tests {
         let result = try await api.create(.object(["name":.string("新相册")]),major:3)
         #expect(result["albumID"] == .string(created))
         await #expect(throws:ComponentAdapterError.invalid) { try await api.search(created) }
+        #expect(throws:ComponentAdapterError.invalid) { try ImmichAPI.newName(.object([:])) }
+        #expect(throws:ComponentAdapterError.invalid) { try ImmichAPI.newName(.object(["name":.bool(true)])) }
+        #expect(try ImmichAPI.newName(.object(["name":.string(String(repeating:"长",count:32))])).utf8.count == 96)
         for name in [""," album","album\n",String(repeating:"长",count:33)] {
             #expect(throws:ComponentAdapterError.invalid) { try ImmichAPI.newName(.object(["name":.string(name)])) }
         }
