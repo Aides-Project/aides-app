@@ -14,6 +14,7 @@ struct OAuthCallback: Sendable {
     private struct Slot: Sendable {
         var listener: Channel?
         var response: Response?
+        var xeroScopes: Set<String>?
         var consumed = false
         var closed = false
     }
@@ -34,7 +35,7 @@ struct OAuthCallback: Sendable {
     }
 
     init(provider: OAuthProvider, port: Int, expiry: ContinuousClock.Instant) throws {
-        guard provider.standard?.callbackType != "appLink",
+        guard provider.id != "xero", provider.standard?.callbackType != "appLink",
               (1024...65535).contains(port), (provider.standard?.fixedCallbackPort ?? port) == port
         else { throw ComponentAdapterError.invalid }
         path = provider.callbackPath
@@ -49,21 +50,29 @@ struct OAuthCallback: Sendable {
     /// A verified HTTPS return must not fall back to a port or local server.
     /// Keep the absolute URI as the parsing prefix, including the exact host.
     init(provider: OAuthProvider, appLink: Bool, expiry: ContinuousClock.Instant) throws {
-        guard appLink, let profile = provider.standard, profile.native, profile.id == "trakt",
-              profile.callbackType == "appLink", provider.registeredClientID == profile.clientID
-        else { throw ComponentAdapterError.denied }
-        try profile.validateNativeRegistration()
-        path = TraktAppLink.redirect
+        guard appLink else { throw ComponentAdapterError.denied }
+        if provider.id == "xero" {
+            guard provider.ecosystem?.family == .xero, provider.ecosystem?.current == true,
+                  let client = XeroAppLink.clientID, provider.registeredClientID == client
+            else { throw ComponentAdapterError.denied }
+            path = XeroAppLink.redirect
+        } else {
+            guard let profile = provider.standard, profile.native, profile.id == "trakt",
+                  profile.callbackType == "appLink", provider.registeredClientID == profile.clientID
+            else { throw ComponentAdapterError.denied }
+            try profile.validateNativeRegistration()
+            path = TraktAppLink.redirect
+        }
         registration = provider
         self.expiry = expiry
         slot = OSAllocatedUnfairLock(initialState:Slot())
         state = Self.random()
         listener = nil
-        redirect = TraktAppLink.redirect
+        redirect = path
     }
 
     init(provider: OAuthProvider, expiry: ContinuousClock.Instant) async throws {
-        guard provider.standard?.callbackType != "appLink" else { throw ComponentAdapterError.denied }
+        guard provider.id != "xero", provider.standard?.callbackType != "appLink" else { throw ComponentAdapterError.denied }
         let slot = OSAllocatedUnfairLock(initialState:Slot())
         let state = Self.random()
         let path = provider.callbackPath
@@ -123,11 +132,20 @@ struct OAuthCallback: Sendable {
         guard registration.sameAuthorization(as:provider) else { throw ComponentAdapterError.denied }
     }
 
+    func pinXeroScopes(_ scopes: Set<String>) throws {
+        try slot.withLock { value in
+            guard registration.id == "xero", value.xeroScopes == nil, !value.closed, !value.consumed
+            else { throw ComponentAdapterError.denied }
+            value.xeroScopes = scopes
+        }
+    }
+
     func consume(_ target: String? = nil) throws -> Response? {
         try slot.withLock { value in
             guard !value.closed, !value.consumed, ContinuousClock.now < expiry else { throw ComponentAdapterError.denied }
             if let target {
-                guard onClient, let reply = Self.parse(target,path:path,state:state,issuer:registration.issuer) else {
+                guard onClient, let reply = Self.parse(target,path:path,state:state,issuer:registration.issuer,
+                                                       xeroScopes:value.xeroScopes) else {
                     throw ComponentAdapterError.denied
                 }
                 value.response = reply
@@ -145,7 +163,8 @@ struct OAuthCallback: Sendable {
         return parse(head.uri,path:path,state:state,issuer:issuer)
     }
 
-    private static func parse(_ target: String, path: String, state: String, issuer: String?) -> Response? {
+    private static func parse(_ target: String, path: String, state: String, issuer: String?,
+                              xeroScopes: Set<String>? = nil) -> Response? {
         guard target.utf8.count <= 12_288, target.utf8.starts(with:(path + "?").utf8), !target.contains("#"),
               let parts = URLComponents(string:target.replacingOccurrences(of:"+",with:"%20"), encodingInvalidCharacters:false),
               let pairs = parts.queryItems else { return nil }
@@ -153,6 +172,22 @@ struct OAuthCallback: Sendable {
         for pair in pairs {
             guard input[pair.name] == nil, let value = pair.value else { return nil }
             input[pair.name] = value
+        }
+        if path == XeroAppLink.redirect {
+            guard let xeroScopes else { return nil }
+            if input["error"] != nil {
+                guard input.count == 2, input["error"] == "access_denied" else { return nil }
+            } else {
+                guard Set(input.keys).isSubset(of:["state","code","scope","session_state"]) else { return nil }
+                if let session = input["session_state"] {
+                    guard (1...512).contains(session.utf8.count),
+                          session.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
+                }
+                if let scope = input["scope"] {
+                    let values = scope.components(separatedBy:" ")
+                    guard values.count == xeroScopes.count, Set(values) == xeroScopes else { return nil }
+                }
+            }
         }
         if path == TraktAppLink.redirect {
             guard input.count == 2, input["code"] != nil || input["error"] == "access_denied" else { return nil }

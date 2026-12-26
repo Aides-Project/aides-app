@@ -170,7 +170,8 @@ actor OAuthCoordinator {
     private func presentation(_ provider: OAuthProvider) -> [String:CJ] {
         var row: [String:CJ] = ["id":.string(provider.id),"callbackPath":.string(provider.callbackPath)]
         if provider.isMastodon { GroupMastodonOAuth.present(&row) }
-        if provider.id == "trakt" { row["appLink"] = .bool(true) }
+        if provider.id == "trakt" || provider.id == "xero" { row["appLink"] = .bool(true) }
+        if provider.id == "xero" { row["clientID"] = provider.registeredClientID.map(CJ.string) }
         if let github = provider.github {
             row["callbackPath"] = nil
             row.merge(github.presentation) { _,v in v }
@@ -405,6 +406,12 @@ actor OAuthCoordinator {
     /// Explicit opt-in from the initiating device. Neither local workspaces
     /// nor legacy paired clients may silently downgrade to a listener.
     static func usesAppLink(_ p: CJ) throws -> Bool {
+        if p["entry"] == .string("xero") {
+            guard XeroAppLink.isEnabled, p["appLink"] == .bool(true), p["port"] == nil,
+                  p["deviceFlow"] == nil, p["declaration"] == .string("xero"),
+                  p["origin"] == .string(XeroAppLink.origin) else { throw ComponentAdapterError.denied }
+            return true
+        }
         guard p["entry"] == .string("trakt") else {
             guard p["appLink"] == nil else { throw ComponentAdapterError.denied }
             return false
@@ -436,7 +443,7 @@ actor OAuthCoordinator {
         let registration = CJ.object(fields)
         let account = try HostAccount(registration:registration,id:UUID(),generation:UUID(),owner:owner,state:state,
                                       oauth:true,authorizedBy:device)
-        guard let provider = profile(for:account,in:state), (provider.id == "trakt") == appLink,
+        guard let provider = profile(for:account,in:state), (provider.id == "trakt" || provider.id == "xero") == appLink,
               let package = state.installed?[account.installation.uuidString], let generation = package.generation
         else { throw ComponentAdapterError.denied }
         if provider.isMastodon {
@@ -445,7 +452,7 @@ actor OAuthCoordinator {
             try provider.requireCurrent(for:account,in:state)
         }
         if provider.ecosystem != nil {
-            guard account.subject == "oauth", p["port"] != nil else { throw ComponentAdapterError.denied }
+            guard account.subject == "oauth", p["port"] != nil || appLink else { throw ComponentAdapterError.denied }
             try provider.requireCurrent(for:account,in:state)
         }
         if let mcp = provider.mcp {

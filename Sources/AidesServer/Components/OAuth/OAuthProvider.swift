@@ -56,6 +56,7 @@ struct OAuthProvider: Sendable {
     private var onlineShop: Bool { id == "shopify" && ecosystem?.family == .relay }
     private var trakt: Bool { standard?.native == true && id == "trakt" }
     private var nativeRefreshLifetime: Int? {
+        if ecosystem?.family == .xero { return 60 * 86_400 }
         guard standard?.native == true else { return nil }
         switch id {
         case "airtable": return 60 * 86_400
@@ -112,6 +113,14 @@ struct OAuthProvider: Sendable {
             guard service == nil, github == nil, mcp == nil, case .registered = client,
                   ecosystem.permits(id:id,origin:origin,declaration:declaration,scopes:scopes)
             else { throw ComponentAdapterError.invalid }
+        }
+        if id == "xero" {
+            // Revocation affects every organisation. Only the separate,
+            // explicitly confirmed account retirement may dispatch it.
+            guard ecosystem?.family == .xero, case .registered(let value) = client,
+                  value == XeroAppLink.clientID, authorize == XeroAppLink.authorize,
+                  token == "https://identity.xero.com/connect/token", revoke == nil,
+                  issuer == nil, rotating, parameters.isEmpty else { throw ComponentAdapterError.invalid }
         }
         self.ecosystem = ecosystem
         self.mcp = mcp
@@ -296,6 +305,7 @@ struct OAuthProvider: Sendable {
         }
         guard github == nil, (service == nil && mcp == nil && ecosystem == nil) || account.subject == "oauth" else { throw ComponentAdapterError.denied }
         let remote = try permissions(account)
+        if id == "xero" { try callback.pinXeroScopes(remote) }
         let value: String
         var requestedScopes = remote
         var fields = parameters
