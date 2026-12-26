@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import SwiftUI
 import Testing
 @testable import AidesDesktop
 
@@ -86,5 +87,36 @@ struct ChatDistributionChartTests {
             #expect(ChatDistributionPlot(chart: chart, visibleIndices: indices) == nil)
         }
         #expect(throws: (any Error).self) { try ChatChart(kind: .scatter, title: "No x", points: [.init(y: 0)]) }
+    }
+}
+
+extension ChatDistributionChartTests {
+    @Test @MainActor func nativeSelectionChangesTheMarksInLightAndDarkMode() throws {
+        for kind in [ChatChart.Kind.histogram, .scatter, .boxPlot] {
+            let values: [Double] = [4, 6, 7, 9, 9, 10, 12, 15, 8, 12, 5, 15, 23, 18, 24, 23, 24, 25, 26, 30, 32, 30, 27, 34, 39, 51]
+            let points = values.enumerated().map { i, value in
+                ChatChart.Point(series: i < 12 ? "A" : "B", x: kind == .scatter ? Double(i) : nil, y: value)
+            }
+            let chart = try ChatChart(kind: kind, title: "Duration", unit: "min", sample: true, points: points)
+            for dark in [false, true] {
+                func pixels(_ selected: Int?) throws -> Data {
+                    let context = ChatChartContext(chart: chart, visibleIndices: Array(points.indices),
+                        selection: .constant(selected), zoom: .constant(1), resetID: 0, isExpanded: false, chinese: dark)
+                    let content = ChatDistributionChart(context: context)
+                        .frame(width: dark ? 245 : 560)
+                        .environment(\.colorScheme, dark ? .dark : .light)
+                        .environment(\.desktopTypography, DesktopTypography(ui: dark ? 20 : 13))
+                    let image = try #require(ImageRenderer(content: content).cgImage)
+                    // Exclude the changing text below the chart.
+                    let region = CGRect(x: image.width / 2, y: 0, width: image.width / 2,
+                                        height: image.height - (dark ? 85 : 60))
+                    let crop = try #require(image.cropping(to: region))
+                    return try #require(NSBitmapImageRep(cgImage: crop).representation(using: .png, properties: [:]))
+                }
+                let unselected = try pixels(nil)
+                let selected = try pixels(25)
+                #expect(selected != unselected)
+            }
+        }
     }
 }
