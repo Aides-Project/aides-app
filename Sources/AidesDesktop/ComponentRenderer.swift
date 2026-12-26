@@ -66,6 +66,7 @@ struct ComponentRenderer: View {
     var openMeteo: OpenMeteoAttribution?
     var comparison: ComponentComparison?
     var serviceLinks: ComponentServiceLinks?
+    var userEdited: ((ComponentJSON) -> Void)?
     struct Replacement {
         let action: String?
         let row, fields: ComponentJSON
@@ -136,6 +137,9 @@ struct ComponentRenderer: View {
         .onChange(of: binding) { replacement = nil }
         .onChange(of: page.content) { replacement = nil }
         .onChange(of:drive?.paging.generation) { submittedRow = nil }
+        .onChange(of: resultAction) {
+            if userEdited != nil && resultAction == nil { submittedRow = nil; replacement = nil }
+        }
         .onChange(of: result) {
             if let editor = page.editor, let resultAction, editor.fill.contains(resultAction), result != nil {
                 scroll?.scrollTo("component-editor-" + (binding?.fieldID ?? ""),anchor:.top)
@@ -202,8 +206,21 @@ struct ComponentRenderer: View {
         }
     }
 
-    private func value(_ key: String) -> Binding<String> {
-        Binding(get: { state[key]?.printable ?? "" }, set: { state = state.updating(key, .string($0)) })
+    private func userInput(_ node: ComponentJSON) -> Binding<ComponentJSON> {
+        guard let userEdited else { return inputState }
+        return Binding(get: { state }, set: { next in
+            let changed = state[node.fieldID] != next[node.fieldID]
+            inputState.wrappedValue = next
+            if changed { userEdited(node) }
+        })
+    }
+
+    private func value(_ node: ComponentJSON) -> Binding<String> {
+        let key = node.fieldID
+        return Binding(get: { state[key]?.printable ?? "" }, set: {
+            state = state.updating(key, .string($0))
+            userEdited?(node)
+        })
     }
 
     private func control(_ node: ComponentJSON, row: ComponentJSON, inForm: Bool) -> AnyView {
@@ -269,7 +286,7 @@ struct ComponentRenderer: View {
             return AnyView(EmptyView())
         }
         if kind == "search" && action.isEmpty, let refresh {
-            return AnyView(PageSearch(title:title,label:L10n.text("Search"),text:value(key),search:refresh,
+            return AnyView(PageSearch(title:title,label:L10n.text("Search"),text:value(node),search:refresh,
                                       inbox:inbox != nil && key == "keyword",
                                       directory:drive?.listing.allowsBlank(key) == true))
         }
@@ -285,7 +302,7 @@ struct ComponentRenderer: View {
             kind != "toggle" && !(["input","search"].contains(kind) && !action.isEmpty) {
             return AnyView(PresentationField(node:node,label:title,
                 choices:options(node),
-                documents:allowedDocuments,state:inputState))
+                documents:allowedDocuments,state:userInput(node)))
         }
         switch kind {
         case "map":
@@ -372,21 +389,21 @@ struct ComponentRenderer: View {
             }.padding(.trailing,12))
         case "input","search":
             if let entry = page.action(action) {
-                return AnyView(PageSearch(title:title, label:page.localize(entry.fieldName), text:value(key)) {
+                return AnyView(PageSearch(title:title, label:page.localize(entry.fieldName), text:value(node)) {
                     guard valid(action) else { return }
                     if drive != nil { submit(action,row:row) }
                     else { perform(action,row) }
                 })
             }
             if editing != nil {
-                return AnyView(PageMultilineField(title: title, text: value(key)))
+                return AnyView(PageMultilineField(title: title, text: value(node)))
             }
-            return AnyView(TextField(title,text:value(key),axis:.vertical)
+            return AnyView(TextField(title,text:value(node),axis:.vertical)
                 .lineLimit(2...8).desktopInput(.multiline).accessibilityLabel(title))
         case "toggle":
-            return AnyView(Toggle(title,isOn:Binding(get:{state.flag(key)},set:{state = state.updating(key,.bool($0))})).toggleStyle(.switch))
+            return AnyView(Toggle(title,isOn:Binding(get:{state.flag(key)},set:{state = state.updating(key,.bool($0)); userEdited?(node)})).toggleStyle(.switch))
         case "picker":
-            return AnyView(Picker(title,selection:value(key)) {
+            return AnyView(Picker(title,selection:value(node)) {
                 Text(L10n.text("None")).tag("")
                 ForEach(Array(node.strings("options").enumerated()),id:\.offset) { index, value in
                     let labels = node.strings("optionLabels")
