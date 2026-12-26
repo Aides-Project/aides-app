@@ -16,6 +16,9 @@ extension MCPAuthorization {
                     $0.profile == review.id && $0.origin == review.origin && $0.methods == ["oauth"] &&
                     !$0.scopes.isEmpty && $0.scopes.isSubset(of:review.scopes.keys)
                 }) else { return nil }
+                if review.id == HubSpotReview.id {
+                    return try? HubSpotReview.installed?.profile(for:review)
+                }
                 return try? review.profile()
             }
         }
