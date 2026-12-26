@@ -77,6 +77,17 @@ struct PresentationProposalTests {
         }
     }
 
+    @Test func anUnframedLocalModelChartIsNotAPlainTextResult() {
+        // Recorded from a small local model given synthetic practice times
+        // of 20 and 30 minutes. Its invented weekly series is not evidence.
+        let sample = #"{"kind":"line","title":"minutes","sample":true,"points":[{"x":20,"y":15,"label":"Week 1"},{"x":30,"y":15,"label":"Week 2"}],"dataPoints":[15,15]}"#
+        let proposal = PresentationProposal.parse(sample, offer: offer)
+        #expect(!proposal.isPlainAnswer)
+        #expect(!proposal.text.contains("Week 1"))
+        #expect(proposal.blocks.isEmpty)
+        #expect(PresentationProposal.parse(sample, offer: nil).text == sample)
+    }
+
     @Test func onlyHostCanMaterializeArtifactsAndReferences() throws {
         let reply = envelope(#"""
             {"kind":"markdown","text":"First"},
