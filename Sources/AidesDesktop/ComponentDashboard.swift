@@ -632,15 +632,16 @@ struct ComponentPanel: View {
                 let shown = displayData
                 if !isWidget, online, let serviceDraft,
                    serviceDraft.current(client,binding:binding,page:page,online:online),
-                   ["trello","jira"].contains(binding.text("entry")) {
+                   ProjectRowSelection.lists[binding.text("entry")] != nil {
                     let current = form
                     let submit: (String,ComponentJSON) -> Void = { performProjectAction($0,row:$1,from:current) }
                     Group {
+                        ProjectSelectionPanel(client:client,binding:binding,page:page,form:$form,lease:serviceDraft)
                         if binding.text("entry") == "trello" {
                             ProjectTrelloBoard(client:client,binding:binding,page:page,form:current,
                                                working:busy || waiting != nil || work != nil,
                                                perform:submit,reload:{ perform("cards",row:.null) })
-                        } else {
+                        } else if binding.text("entry") == "jira" {
                             JiraFieldsPanel(client:client,binding:binding,page:page,form:current,perform:submit)
                         }
                     }.disabled(busy || waiting != nil || uncertain)
@@ -1173,6 +1174,7 @@ struct ComponentPanel: View {
             }
         }
         if fields != previous, appleWrite?.blockedAction != nil { appleWrite = nil }
+        fields = ProjectRowSelection.edit(fields,previous:previous,binding:binding)
         form.fields = fields
         guard mailSources == nil, let page, let fileSources else { return }
         let changed = fileSources.changed(from:previous,to:fields)
@@ -1217,6 +1219,7 @@ struct ComponentPanel: View {
 
     private func refresh() async {
         guard !busy, !(isMetric || isRSS || isArtWidget) || canRead else { return }
+        ProjectRowSelection.reset(&form,binding:binding)
         if isMetric { clearMetric() }
         if isArtWidget || client.mailWidget(binding) != nil { data = [:] }
         clearReceived()
@@ -1635,6 +1638,7 @@ struct ComponentPanel: View {
         if let operation = client.nativeHostOperation(action,page:binding),
            let profile = operation["execution"]?["profile"]?.fieldID,
            ProjectNativeAction.reserved(profile:profile,operation:operation.fieldID) { return }
+        guard ProjectRowSelection.permits(id,binding:binding,form:&form) else { return }
         let fields = form.fields, epoch = client.epoch
         launch {
             guard client.epoch == epoch, fields == form.fields else { return }
@@ -1789,8 +1793,10 @@ struct ComponentPanel: View {
                     if let page, let action, let output = visible, let git = gitPage(page,data:data) {
                         form.fields = git.clearSelections(after:action,output:output,page:page,fields:form.fields)
                     }
+                    ProjectRowSelection.received(&form,binding:binding)
                     form.result = visible
                     comparisonApproval = form.actionID == "compare" ? approval : nil
+                    if ProjectRowSelection.preservesResult(form,binding:binding,client:client,page:page) { return }
                     // A new list request can replace the selected row and its
                     // one-shot button. Keep it after a read, refresh after a write.
                     if metPreview != nil || comparison != nil || serviceLinks?.links.readOnly == true { return }
