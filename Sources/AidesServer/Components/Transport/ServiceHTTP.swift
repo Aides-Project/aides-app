@@ -9,12 +9,15 @@ struct ServiceResponse: Sendable {
 
     var retryAfter: Int? {
         guard let value = headers["retry-after"] else { return nil }
-        if let seconds = Int(value), seconds >= 0 { return seconds }
+        if !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }) {
+            return Int(value) ?? Int.max
+        }
+        guard value.utf8.count == 29 else { return nil }
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.timeZone = TimeZone(secondsFromGMT: 0)
         format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
-        guard let date = format.date(from: value) else { return nil }
+        guard let date = format.date(from: value), format.string(from: date) == value else { return nil }
         return max(0, Int(date.timeIntervalSinceNow.rounded(.up)))
     }
 
@@ -26,9 +29,26 @@ extension ServiceTransport {
               body: Data? = nil, limit: Int = 2_097_152, timeout: Int = 30,
               drivePermit: WorkspaceMCPClient.DrivePermit? = nil,
               beforeWrite: (@Sendable () async throws -> Void)? = nil) async throws -> ServiceResponse {
-        let result = try await exchange(endpoint, url, method, headers, body, limit, timeout, beforeWrite, drivePermit:drivePermit)
+        let result: ServiceResponse
+        if let pool = ServiceReadBudget.Pool(host: endpoint.host, path: url.path(percentEncoded: true)) {
+            result = try await ServiceReadBudget.shared.perform(pool) {
+                try await exchange(endpoint, url, method, headers, body, limit, timeout, beforeWrite, drivePermit: drivePermit)
+            }
+        } else {
+            result = try await exchange(endpoint, url, method, headers, body, limit, timeout, beforeWrite, drivePermit: drivePermit)
+        }
         guard !result.redirected else { throw ServiceTransportError.redirect }
         return result
+    }
+
+    /// Return the raw well-known result to the DAV verifier only. Do not
+    /// follow Location or inherit the connection's credentials.
+    func davLookup(_ origin: ServiceEndpoint, service: String,
+                   beforeWrite: @Sendable @escaping () async throws -> Void) async throws -> ServiceResponse {
+        guard origin.scheme == "https", ["", "/"].contains(try origin.url().path(percentEncoded: true)),
+              ["caldav", "carddav"].contains(service) else { throw ServiceTransportError.request }
+        let url = try origin.url(segments: [".well-known", service])
+        return try await exchange(origin, url, "GET", [:], nil, 32 << 10, 15, beforeWrite)
     }
 
     func download(_ endpoint: ServiceEndpoint, url: URL, headers: [String: String] = [:],
@@ -73,6 +93,10 @@ extension ServiceTransport {
         guard WorkspaceMCPClient.reserves(host:endpoint.host) == (drivePermit != nil)
         else { throw ServiceTransportError.request }
         let checked = try endpoint.validate(url.absoluteString)
+        if PublicCatalog.hosts[endpoint.authority] != nil {
+            let plan = ServicePlan(method: method, headers: headers, body: body, mutating: false)
+            try PublicCatalog.check(plan, endpoint: endpoint, url: checked, limit: limit)
+        }
         let path = checked.path(percentEncoded: true)
         let uri = (path.isEmpty ? "/" : path) + (checked.query(percentEncoded: true).map { "?" + $0 } ?? "")
         let fields = try Self.fields(endpoint, url: checked, method: method, headers: headers, size: body?.count)
@@ -138,6 +162,15 @@ extension ServiceTransport {
             "range", "content-range", "prefer", "consistencylevel", "notion-version", "depth", "destination",
             "overwrite", "mcp-protocol-version", "mcp-session-id", "idempotency-key"
         ]
+        if let profile = PublicCatalog.hosts[endpoint.authority] {
+            guard endpoint.scheme == "https", !endpoint.privateNetwork else { throw ServiceTransportError.request }
+            if profile == "anilist" {
+                guard method == "POST", headers == AniListRead.headers, size != nil else { throw ServiceTransportError.request }
+            } else {
+                guard method == "GET", headers == PublicCatalog.headers, size == nil else { throw ServiceTransportError.request }
+                allowed.insert("user-agent")
+            }
+        }
         if endpoint.authority == "content.dropboxapi.com", method == "POST", !endpoint.privateNetwork,
            ["/2/files/download", "/2/files/upload"].contains(url.path) { allowed.insert("dropbox-api-arg") }
         allowed.insert("x-api-key") // Immich instance or USDA, injected only by the host.
@@ -222,7 +255,7 @@ extension ServiceTransport {
                 status = Int(head.status.code)
                 for (name, value) in head.headers {
                     let key = name.lowercased()
-                    if options && key == "allow" {
+                    if (options && key == "allow") || key == "link" {
                         fields[key] = [fields[key], value].compactMap { $0 }.joined(separator: ",")
                     } else if (trakt && TraktHTTP.pagination.contains(key)) ||
                         ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
