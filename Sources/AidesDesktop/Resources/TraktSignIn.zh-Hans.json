@@ -1,0 +1,8 @@
+{
+  "Aides uses Trakt but is not endorsed or certified by Trakt.": "Aides 使用 Trakt 服务，未获 Trakt 背书或认证。",
+  "Trakt sign-in requires an approved app and a verified link to this Mac. Once available, update Aides on this Mac and the workspace host, then reload account options.": "登录 Trakt 需要应用获批，并完成这台 Mac 的应用链接验证。条件就绪后，请更新这台 Mac 和工作区主机上的 Aides，再重新载入账户选项。",
+  "This Mac could not start secure Trakt sign-in. Update Aides and retry from the account settings on this Mac.": "这台 Mac 无法启动 Trakt 安全登录。请更新 Aides，再回到这台 Mac 的账户设置重试。",
+  "Trakt sign-in was cancelled. Choose Sign in to start again.": "已取消登录 Trakt。请选择「登录」重新开始。",
+  "Aides could not verify the Trakt reply. Start a new sign-in on this Mac. Never copy or share the callback link.": "Aides 无法验证 Trakt 的回复。请在这台 Mac 上重新登录。请勿复制或分享回调链接。",
+  "View and manage your Trakt watchlist, ratings and viewing history": "查看和管理你的 Trakt 待看清单、评分和观看历史"
+}

@@ -8,6 +8,12 @@ extension ComponentAccountAccess.Failure {
             refusal.message
         case ServerError.response(429,_):
             ExternalServiceState.rateLimited.message
+        case TraktSignIn.Failure.unavailable:
+            L10n.text("This Mac could not start secure Trakt sign-in. Update Aides and retry from the account settings on this Mac.")
+        case TraktSignIn.Failure.cancelled:
+            L10n.text("Trakt sign-in was cancelled. Choose Sign in to start again.")
+        case TraktSignIn.Failure.invalidReturn:
+            L10n.text("Aides could not verify the Trakt reply. Start a new sign-in on this Mac. Never copy or share the callback link.")
         case Self.upgrade:
             L10n.text("Update Aides on the workspace host to connect this account from here.")
         case Self.offline:

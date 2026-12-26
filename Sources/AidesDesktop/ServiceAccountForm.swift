@@ -134,6 +134,8 @@ struct ServiceAccountForm: View {
         return switch scope {
         case "schema" where draft.declaration.hasPrefix("airtable"): L10n.text("Read Airtable base structure")
         case "identity" where draft.declaration == "zoom": L10n.text("Verify your Zoom account")
+        case "public" where profile?.fieldID == "trakt":
+            L10n.text("View and manage your Trakt watchlist, ratings and viewing history")
         case "read": L10n.text("Read service data")
         case "write": L10n.text("Make changes in this service")
         case "add": L10n.text("Add new items")

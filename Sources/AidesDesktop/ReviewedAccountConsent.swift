@@ -53,6 +53,9 @@ struct ReviewedAccountConsent {
                   profile.text("authorizationURL") == (airtable ? "https://airtable.com/oauth2/v1/authorize" :
                       "https://zoom.us/oauth/authorize") else { return nil }
         }
+        if id == "trakt" {
+            guard TraktSignIn.accepts(profile) else { return nil }
+        } else if profile["appLink"] != nil { return nil }
         let mapping = declared.compactMapValues(\.stringValue)
         guard mapping.count == keys.count else { return nil }
         let separator = profile["scopeSeparator"]?.stringValue ?? " "
@@ -99,13 +102,18 @@ struct ReviewedAccountConsent {
     func verifies(profile: ComponentJSON, response: ComponentJSON, selected: ComponentJSON?,
                   query: [URLQueryItem]) -> Bool {
         let pins = ["id","scopeMap","scopeSeparator","requiredScopes","minimumCapability","native",
-                    "ecosystem","mcp","resource"]
+                    "ecosystem","mcp","resource","appLink"]
         guard pins.allSatisfy({ profile[$0] == response[$0] }),
               let selection = Self.scopes(selected), !selection.isEmpty, Set(selection).isSubset(of:map.keys),
               let receipt = Self.scopes(response["externalScopes"]) else { return false }
         let expected = required.union(selection.compactMap { map[$0] })
         let scopes = query.filter { $0.name == "scope" }
         let resources = query.filter { $0.name == "resource" }
+        if profile.fieldID == "trakt" {
+            // Trakt reports its single grant on the token. Authorization has
+            // no scope parameter. TraktSignIn checks the entire URL separately.
+            return expected == ["public"] && Set(receipt) == expected && scopes.isEmpty && resources.isEmpty
+        }
         guard Set(receipt) == expected, scopes.count == 1, let value = scopes[0].value,
               resources.count == (resource == nil ? 0 : 1), resources.first?.value == resource else { return false }
         let actual = value.components(separatedBy:separator)

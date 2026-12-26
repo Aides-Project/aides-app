@@ -21,6 +21,11 @@ final class OAuthLoopbackReceiver: Sendable {
         /// Only a reviewed native registration can reserve a fixed listener.
         /// An MCP connection is a separate provider with its own entry ID.
         static func service(_ profile: ComponentJSON?, entry: String?) throws -> Self? {
+            if entry == "trakt" || profile?.fieldID == "trakt" || profile?["appLink"] != nil {
+                guard entry == "trakt", let profile, profile.fieldID == entry,
+                      ReviewedAccountConsent(profile) != nil else { throw Failure.invalidRequest }
+                return nil
+            }
             let native = ["airtable", "zoom"]
             if native.contains(entry ?? "") || native.contains(profile?.fieldID ?? "") {
                 guard let profile, profile.fieldID == entry, profile.flag("standard"),
@@ -260,7 +265,7 @@ private extension OAuthLoopbackReceiver {
                 self.path = "/oauth/airtable"
                 self.issuer = nil
             case .component:
-                guard let path, path.hasPrefix("/oauth/"), path != "/oauth/airtable",
+                guard let path, path.hasPrefix("/oauth/"), path != "/oauth/airtable", path != TraktAppLink.path,
                       !GoogleOfficeFile.allCases.contains(where:{ $0.callback == path }),
                       !["/oauth/googledrive-picker","/oauth/googledriveagent-picker"].contains(path),
                       path.dropFirst(7).wholeMatch(of: /[a-z][a-z0-9-]{0,62}/) != nil,
