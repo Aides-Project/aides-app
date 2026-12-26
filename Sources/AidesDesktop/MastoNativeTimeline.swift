@@ -19,7 +19,7 @@ struct MastoNativeTimeline: View {
                     VStack(alignment:.leading) { actions }
                 }
                 if let result = session.result, session.operation != "post" {
-                    Text(verbatim:result.text("asOf")).desktopUIFont(.caption).foregroundStyle(.secondary)
+                    Text(verbatim:result.text("asOf")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     if ["home","bookmarks"].contains(session.operation) { pagination }
                     let items = session.rows
                     ForEach(items.indices,id:\.self) { index in
@@ -30,7 +30,7 @@ struct MastoNativeTimeline: View {
             .fixedSize(horizontal:false,vertical:true)
         } else {
             Text(words("To browse, enable Home or Bookmarks for this account in Area settings.",
-                       "如需浏览，请在领域设置中为此账号启用首页动态或收藏。")).foregroundStyle(.secondary)
+                       "如需浏览，请在领域设置中为此账号启用首页动态或收藏。")).foregroundStyle(DesktopSecondary())
         }
     }
 
@@ -76,7 +76,7 @@ struct MastoNativeTimeline: View {
             Divider()
             Text(verbatim:item.text("author") + " · #" + item.fieldID).desktopUIFont(.headline)
             Text(verbatim:[words.audience(item.text("visibility")),item.text("language"),item.text("updated")]
-                .filter { !$0.isEmpty }.joined(separator:" · ")).desktopUIFont(.caption).foregroundStyle(.secondary)
+                .filter { !$0.isEmpty }.joined(separator:" · ")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if item.flag("bookmarked") { Label(words("Bookmarked","已收藏"),systemImage:"bookmark.fill") }
             if warned {
                 Label(words("Content warning","内容警告"),systemImage:"exclamationmark.triangle")
@@ -85,7 +85,7 @@ struct MastoNativeTimeline: View {
             if !warned || session.operation == "detail" { Text(verbatim:item.text("body")) }
             if let links = session.links, let target = links.destination(column:"link",item:item,index:index) {
                 ServiceLinkButton(context:links,target:target)
-            } else { Text(verbatim:item.text("link")).desktopUIFont(.caption).foregroundStyle(.secondary) }
+            } else { Text(verbatim:item.text("link")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary()) }
             if ["home","bookmarks"].contains(session.operation) {
                 if session.access.allowed.contains("detail") {
                     Button(warned ? words("Reveal content and open details","显示正文并打开详情") : words("Open details","打开详情")) {

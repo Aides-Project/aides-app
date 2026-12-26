@@ -33,7 +33,7 @@ struct LarkNativePanel: View {
         VStack(alignment:.leading,spacing:10) {
             Text(verbatim:region).desktopUIFont(.headline)
             Text(verbatim:access.accountLabel).desktopUIFont(.callout)
-            Text(verbatim:access.resource).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim:access.resource).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             metadata
             if selection.ready {
                 if composing {
@@ -42,7 +42,7 @@ struct LarkNativePanel: View {
                 } else {
                     if filterChanged {
                         Text(label("Apply your filter or restore the original value before editing.",
-                                   "请先应用筛选条件或恢复原值，再进行编辑。")).foregroundStyle(.secondary)
+                                   "请先应用筛选条件或恢复原值，再进行编辑。")).foregroundStyle(DesktopSecondary())
                     } else {
                         pagination
                     }
@@ -84,7 +84,7 @@ struct LarkNativePanel: View {
             label("Rate limited. Retry in seconds","已限流。请在以下秒数后重试") + " · " + (result["retryAfter"]?.printable ?? "—")
         default: label("As of","更新时间")
         }
-        Text(verbatim:state + " · " + result.text("asOf")).desktopUIFont(.callout).foregroundStyle(.secondary)
+        Text(verbatim:state + " · " + result.text("asOf")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
     }
 
     @ViewBuilder private var pagination: some View {
@@ -131,7 +131,7 @@ struct LarkNativePanel: View {
             Button(title) { perform(route) }.accessibilityIdentifier("lark-" + route.operation)
         } else {
             Text(label("Enable this action for the selected account and area to continue.",
-                       "请在当前账号和领域中启用此操作后继续。")).foregroundStyle(.secondary)
+                       "请在当前账号和领域中启用此操作后继续。")).foregroundStyle(DesktopSecondary())
         }
     }
 
@@ -145,7 +145,7 @@ struct LarkNativePanel: View {
             Button(label("Append a paragraph…","追加段落…")) { composing = true }
                 .disabled(filterChanged)
         } else {
-            Text(label("Read-only document","文档只读")).foregroundStyle(.secondary)
+            Text(label("Read-only document","文档只读")).foregroundStyle(DesktopSecondary())
         }
     }
 
@@ -171,10 +171,10 @@ struct LarkNativePanel: View {
                         Button(label("Edit this cell…","修改此单元格…")) { creating = false; composing = true }
                     }
                 } else {
-                    Text(label("No editable records on this page.","本页无可修改记录。")).foregroundStyle(.secondary)
+                    Text(label("No editable records on this page.","本页无可修改记录。")).foregroundStyle(DesktopSecondary())
                 }
             } else if !column.editable {
-                Text(label("Read-only field","字段只读")).foregroundStyle(.secondary)
+                Text(label("Read-only field","字段只读")).foregroundStyle(DesktopSecondary())
             }
         } else {
             Text(label("The field or view changed. Reload the fields and select again.",

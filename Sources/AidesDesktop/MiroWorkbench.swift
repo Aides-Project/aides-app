@@ -39,7 +39,7 @@ struct MiroWorkbench: View {
 
     @ViewBuilder private var header: some View {
         Text(verbatim:board.name).desktopUIFont(.headline)
-        Text(verbatim:board.asOf).foregroundStyle(.secondary).desktopUIFont(.caption)
+        Text(verbatim:board.asOf).foregroundStyle(DesktopSecondary()).desktopUIFont(.caption)
         DesktopPicker(words("Frame","画框"), selection: Binding(
             get: { session.frame }, set: { session.choose(frame: $0) }), options: [
                 DesktopOption("", words("All frames","全部画框")),
@@ -67,16 +67,16 @@ struct MiroWorkbench: View {
             }
         }
         if visible.isEmpty {
-            Text(words("No sticky notes or shapes here.","此处没有便签或图形。")).foregroundStyle(.secondary)
+            Text(words("No sticky notes or shapes here.","此处没有便签或图形。")).foregroundStyle(DesktopSecondary())
         } else {
             Text(words("Click to toggle items or drag to select. Choose up to eight unlocked, unrotated objects per edit.",
                        "点按切换选择，或拖动框选。一次最多编辑八个未锁定且未旋转的对象。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             objects
         }
         if selected.count == 1, let item = selected.first {
             Text(verbatim:item.title).fixedSize(horizontal:false,vertical:true)
-            Text(verbatim:details(item)).foregroundStyle(.secondary).desktopUIFont(.caption)
+            Text(verbatim:details(item)).foregroundStyle(DesktopSecondary()).desktopUIFont(.caption)
             if let context = session.links, let target = context.destination(item.row.text("link")) {
                 ServiceLinkButton(context:context,target:target)
             }
@@ -228,7 +228,7 @@ struct MiroWorkbench: View {
             } else {
                 if preview.operation == "edit" {
                     Text(words("Replace text and remove rich formatting","替换文本并移除富文本格式"))
-                    Text(verbatim:board.byID[preview.input.fieldID]?.title ?? "").foregroundStyle(.secondary)
+                    Text(verbatim:board.byID[preview.input.fieldID]?.title ?? "").foregroundStyle(DesktopSecondary())
                 } else {
                     Text(verbatim:frame+" · "+coordinates(preview.input,"x","y"))
                 }

@@ -122,7 +122,7 @@ struct MastoNativePanel: View {
     private func content(_ session: MastoNativeSession) -> some View {
         VStack(alignment:.leading,spacing:12) {
             Text(verbatim:client.pagePresentation(binding).label).desktopUIFont(.headline)
-            Text(verbatim:session.access.account).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim:session.access.account).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if session.busy { ProgressView().controlSize(.small) }
             if session.unknown {
                 Text(words.notice("unknown")).foregroundStyle(DesktopWarning())

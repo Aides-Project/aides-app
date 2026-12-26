@@ -152,11 +152,11 @@ struct ProjectSelectionPanel: View {
         if profile == "asana", !form.fields.text("also").isEmpty {
             Text(label("Select a task to work in its project. Clear additional projects before listing sections or creating tasks.",
                        "选择任务后会进入它所属的项目。查看分区或新建任务前，请清空附加项目。"))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesktopSecondary())
         }
         if profile == "trello", form.fields.flag("composing"), !form.fields.text("targetSection").isEmpty {
             Text(label("After editing the title or list, load lists again before creating the card.",
-                       "修改标题或目标列表后，请重新读取列表，再创建卡片。")).foregroundStyle(.secondary)
+                       "修改标题或目标列表后，请重新读取列表，再创建卡片。")).foregroundStyle(DesktopSecondary())
         }
     }
 
@@ -165,10 +165,10 @@ struct ProjectSelectionPanel: View {
             Text(verbatim:label("Selected for editing","已选择编辑对象") + " · " + form.fields.text("previous"))
                 .desktopUIFont(.headline)
             Text(verbatim:form.fields.text("resource") + " · " + form.fields.fieldID)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesktopSecondary())
             if profile == "jira" {
                 Text(label("Read issue details to load workflow transitions.","请先查看问题详情，再读取工作流转换。"))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
             }
             Button(label("Clear selection and edits","清除选择与编辑内容")) {
                 ProjectRowSelection.reset(&form,binding:binding)
@@ -197,7 +197,7 @@ struct ProjectSelectionPanel: View {
         }
         let values = [result.text("site"),result.text("project"),result.text("resource"),visibility,result.text("asOf")]
         let info = values.filter { !$0.isEmpty }
-        Text(verbatim:info.joined(separator:" · ")).foregroundStyle(.secondary)
+        Text(verbatim:info.joined(separator:" · ")).foregroundStyle(DesktopSecondary())
         if profile == "asana", let completed = result["completed"]?.intValue, let total = result["total"]?.intValue {
             let partial = result.flag("progressPartial") ? label(" (partial count)","（部分统计）") : ""
             Text(verbatim:label("Completed","已完成") + " \(completed) / \(total)" + partial)
@@ -240,7 +240,7 @@ struct ProjectSelectionPanel: View {
             .id(response)
             if !members && !sections {
                 Text(label("Selecting a row replaces current edits. Use the form below to review changes.",
-                           "选择一行会清除原有编辑内容。请在下方表单中核对更改。")).foregroundStyle(.secondary)
+                           "选择一行会清除原有编辑内容。请在下方表单中核对更改。")).foregroundStyle(DesktopSecondary())
             }
         }
     }

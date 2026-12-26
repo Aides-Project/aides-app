@@ -35,10 +35,10 @@ struct ProjectTrelloColumns: View {
             if writable {
                 Text(text("Drag a card onto a position, or select a card and choose a position to preview. Only cards on this page are shown. The preview checks the full list.",
                       "拖动卡片到目标位置，或选中卡片再选择位置，即可预览。这里只显示本页卡片，预览时会核对完整列表。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             } else {
                 Text(text("Read only. Check permission to preview and move cards.",
-                          "当前只读。请检查预览位置与移动卡片的权限。")).foregroundStyle(.secondary)
+                          "当前只读。请检查预览位置与移动卡片的权限。")).foregroundStyle(DesktopSecondary())
             }
             ScrollView(.horizontal) {
                 // Use the tallest list, including lists initially outside the
@@ -47,7 +47,7 @@ struct ProjectTrelloColumns: View {
                     ForEach(board.lists,id:\.fieldID) { list in
                         VStack(alignment:.leading,spacing:8) {
                             Text(verbatim:list.text("title")).desktopUIFont(.headline)
-                            Text(verbatim:list.fieldID).desktopUIFont(.caption).foregroundStyle(.secondary)
+                            Text(verbatim:list.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                             if writable { gap(list,after:nil) }
                             ForEach(board.cards.filter { $0.text("section") == list.fieldID },id:\.fieldID) { item in
                                 if writable, let token = drag?.token(for:item.fieldID) {
@@ -85,7 +85,7 @@ struct ProjectTrelloColumns: View {
                 .accessibilityLabel(text("Select card ","选择卡片 ") + item.text("title") + " · " + item.fieldID)
                 .accessibilityAddTraits(chosen ? .isSelected : [])
             } else { Text(verbatim:item.text("title")).desktopUIFont(.headline) }
-            Text(verbatim:item.fieldID).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim:item.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if !item.text("labels").isEmpty { Label(item.text("labels"),systemImage:"tag") }
             if !item.text("memberName").isEmpty { Label(item.text("memberName"),systemImage:"person.2") }
             Label(due,systemImage:"calendar")

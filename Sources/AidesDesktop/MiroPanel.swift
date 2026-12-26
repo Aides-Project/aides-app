@@ -46,7 +46,7 @@ struct MiroPanel: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(verbatim:title).desktopUIFont(.title2,weight:.semibold)
-            Text(verbatim:client.pagePresentation(binding).label).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim:client.pagePresentation(binding).label).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if ChatSession(workspace) == nil {
                 Text(L10n.text("Offline"))
             } else if let session, session.current {

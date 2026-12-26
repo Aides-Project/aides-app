@@ -121,9 +121,9 @@ struct GitStatusLine: View {
                 Label(clean ? L10n.text("Working tree clean") : L10n.text("Uncommitted changes"),
                       systemImage: clean ? "checkmark.circle" : "pencil.circle")
                 Text(verbatim: head.isEmpty ? L10n.text("No commits yet") : "HEAD · " + head)
-                    .desktopCodeFont().textSelection(.enabled).foregroundStyle(.secondary)
+                    .desktopCodeFont().textSelection(.enabled).foregroundStyle(DesktopSecondary())
                 if let reason = git.restriction {
-                    Label(reason, systemImage:"lock").foregroundStyle(.secondary)
+                    Label(reason, systemImage:"lock").foregroundStyle(DesktopSecondary())
                 }
             }.fixedSize(horizontal:false,vertical:true)
                 .accessibilityIdentifier("git-repository-status")

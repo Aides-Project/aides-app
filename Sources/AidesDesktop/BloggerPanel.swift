@@ -17,7 +17,7 @@ struct BloggerPanel: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
-            Text(verbatim:access.account).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim:access.account).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if let queue = editor.queue, queue["resource"] == form.fields["resource"],
                access.allowed.contains("queue") {
                 let lower = queue.text("status") == "partial" ? " ≥ " : " "
@@ -48,18 +48,18 @@ struct BloggerPanel: View {
                         Button(text("Edit a local copy","编辑本地副本")) { editor.start(target,row:row) }
                     } else {
                         Text(text("Read only. Only your plain-text drafts can be edited here.",
-                                  "只读。这里只能编辑本人的纯文本草稿。")).foregroundStyle(.secondary)
+                                  "只读。这里只能编辑本人的纯文本草稿。")).foregroundStyle(DesktopSecondary())
                     }
                 } else {
                     Text(text("Open post details below to edit your saved draft.",
-                              "打开下方的文章详情，编辑已保存的草稿。")).foregroundStyle(.secondary)
+                              "打开下方的文章详情，编辑已保存的草稿。")).foregroundStyle(DesktopSecondary())
                 }
                 if editor.target == nil && !target.post.isEmpty {
                     Button(newDraft) { select(target.fields.updating("id",.string(""))) }
                 }
             } else {
                 Text(text("Choose a permitted blog ID below. To edit, enable Compare and the write operations you need.",
-                          "请在下方选择已授权的博客 ID。编辑需开启比较及所需的写入操作。")).foregroundStyle(.secondary)
+                          "请在下方选择已授权的博客 ID。编辑需开启比较及所需的写入操作。")).foregroundStyle(DesktopSecondary())
             }
             if editor.target != nil {
                 Button(discard,role:.destructive) { deleting = true }
@@ -118,7 +118,7 @@ struct BloggerPanel: View {
         Text(text("Local draft","本地草稿") + " · " + target.blog + (target.post.isEmpty ? "" : " / " + target.post))
             .desktopUIFont(.headline)
         Text(text("In memory only. Leaving this page or losing access clears this copy.",
-                  "本地副本仅在内存中保留，离开页面或失去授权时清除。")).foregroundStyle(.secondary)
+                  "本地副本仅在内存中保留，离开页面或失去授权时清除。")).foregroundStyle(DesktopSecondary())
         if let receipt = editor.receipt {
             Label(text("Verified in Blogger","已在 Blogger 回读核实") + " · " + receipt.text("state"),
                   systemImage:"checkmark.circle")
@@ -134,7 +134,7 @@ struct BloggerPanel: View {
         TextField(text("Labels, separated by commas","标签，用英文逗号分隔"),text:$editor.draft.labels).desktopInput()
         let sizes = "\(editor.draft.title.utf8.count)/150 · \(editor.draft.body.utf8.count)/8192 · \(editor.draft.labels.utf8.count)/200"
         Text(text("Title, text, labels in bytes","标题、正文、标签字节数") + " · " + sizes)
-            .desktopUIFont(.callout).foregroundStyle(.secondary)
+            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         if !editor.draft.empty && !editor.draft.valid {
             Text(text("Check byte limits, nonempty text, title spacing and up to 20 distinct labels. Avoid angle brackets in titles and labels.",
                       "请核对字节上限，标题和正文不能为空，标题两端不能有空格，标签不重复且最多 20 个。标题和标签不能含尖括号。"))
@@ -162,7 +162,7 @@ struct BloggerPanel: View {
                 }
                 Text(text("Changing time or zone requires another preview. Allow at least two minutes after approval.",
                           "更改时间或时区后需重新预览。请为审批后预留至少两分钟。"))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
             }
         }
     }
@@ -211,10 +211,10 @@ struct BloggerPanel: View {
                 .disabled(!editor.confirmed || (review.save == nil &&
                     (editor.timestamp == nil || (editor.scheduled && editor.date.timeIntervalSinceNow < 121))))
             Text(text("One use within five minutes. If delivery is unclear, check Blogger before any new request.",
-                      "五分钟内仅可使用一次。结果不明时，请先在 Blogger 核实再发起新请求。")).foregroundStyle(.secondary)
+                      "五分钟内仅可使用一次。结果不明时，请先在 Blogger 核实再发起新请求。")).foregroundStyle(DesktopSecondary())
         } else {
             Text(text("Enable this write in the Blogger connection and area settings.",
-                      "请在 Blogger 连接与领域设置中启用此写入操作。")).foregroundStyle(.secondary)
+                      "请在 Blogger 连接与领域设置中启用此写入操作。")).foregroundStyle(DesktopSecondary())
         }
     }
 }

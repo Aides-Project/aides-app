@@ -50,7 +50,7 @@ struct MastoNativeComposer: View {
                 ])
                 Text(words("For AI-assisted writing, include #AI separated by spaces. Do not use email addresses or @ in warnings. Direct posts need an explicit mention.",
                            "AI 辅助文字须用空格隔开 #AI。请勿使用邮箱地址或在内容警告中写 @。仅发给被提及账号时必须明确写出提及对象。"))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 Text(verbatim:words("Post","正文") + " \(session.draft.body.utf8.count)/16384 · " +
                     words("Warning","警告") + " \(session.draft.warning.utf8.count)/4096 " + words("bytes","字节"))
                     .desktopUIFont(.caption)

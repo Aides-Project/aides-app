@@ -79,7 +79,7 @@ struct BotChannelPanel: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(verbatim: alias).desktopUIFont(.title2, weight: .semibold)
             if !online {
-                Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
                 BotChannelRecovery(client: client, binding: binding, online: false)
             } else if let session, session.current {
                 BotChannelForm(workspace: workspace, session: session, show: show)
@@ -161,7 +161,7 @@ struct BotChannelForm: View {
                 ["discord","telegram"].contains($0.text("entry")) && !client.pagePresentation($0).needsReview
         }
         return VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: origin).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim: origin).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if !others.isEmpty {
                 DesktopPicker(label("Switch source", "切换来源"), selection: Binding(
                     get: { session.binding.fieldID }, set: { show(.component($0)) }),

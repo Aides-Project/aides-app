@@ -129,14 +129,14 @@ struct GitHubInspectionResult: View {
                     if section.warning {
                         Label(notice, systemImage:"exclamationmark.triangle").foregroundStyle(DesktopWarning())
                     } else {
-                        Text(verbatim:notice).foregroundStyle(.secondary)
+                        Text(verbatim:notice).foregroundStyle(DesktopSecondary())
                     }
                 }
                 ForEach(section.rows.indices,id:\.self) { index in
                     let row = section.rows[index]
                     if index > 0 { Divider() }
                     Text(verbatim:row.text("name")).desktopUIFont(.callout,weight:.medium)
-                        .foregroundStyle(.secondary).textSelection(.enabled)
+                        .foregroundStyle(DesktopSecondary()).textSelection(.enabled)
                     SelectionText(row.text("detail"),style:kind == .comments ? .content : .body)
                 }
             }

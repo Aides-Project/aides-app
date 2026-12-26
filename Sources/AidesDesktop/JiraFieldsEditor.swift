@@ -21,7 +21,7 @@ struct JiraScreenEditor: View {
                     label("Change Jira status", "转换 Jira 状态")).desktopUIFont(.headline)
             Text(verbatim: account + " · " + screen.target.site)
             Text(verbatim: screen.target.project + " · " + screen.target.resource)
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if let issue = screen.issue {
                 Text(verbatim: issue.label)
                 Text(verbatim: issue.state + " → " + screen.to + " · " + screen.choice.label)
@@ -62,7 +62,7 @@ struct JiraScreenEditor: View {
                 if input == nil {
                     Text(label("Complete required fields. Field entries including IDs must fit in 4,096 characters.",
                                "请填写必填项。字段内容连同字段 ID 合计最多 4096 个字符。"))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 Button(label("Review changes", "预览变更")) { review = input }
                     .disabled(input == nil).accessibilityIdentifier("jira-preview")
@@ -124,7 +124,7 @@ private struct JiraFieldInput: View {
                     Toggle(choice.label, isOn: selection(choice.id)).toggleStyle(.checkbox)
                 }
             case .unsupported:
-                Text(label("Only available in Jira", "仅可在 Jira 中填写")).foregroundStyle(.secondary)
+                Text(label("Only available in Jira", "仅可在 Jira 中填写")).foregroundStyle(DesktopSecondary())
             }
         }
         .accessibilityElement(children: .contain)
@@ -143,7 +143,7 @@ private struct JiraFieldInput: View {
                     .labelsHidden().accessibilityLabel(title)
                     .environment(\.timeZone, .gmt)
                     .environment(\.calendar, Calendar(identifier: .gregorian))
-                Text(verbatim: value).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(verbatim: value).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
         }
     }

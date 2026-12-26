@@ -43,7 +43,7 @@ struct LarkWriteEditor: View {
                                "仅发送此字段。核验后到保存前仍可能发生并发编辑。"))
                 }
                 Text(label("If the receipt is missing, check the original before submitting again.",
-                           "若未收到回执，重新提交前请先核对原件。")).foregroundStyle(.secondary)
+                           "若未收到回执，重新提交前请先核对原件。")).foregroundStyle(DesktopSecondary())
                 Button(label("Submit for approval","提交审批")) {
                     guard self.preview == preview, change == preview else { return }
                     self.preview = nil
