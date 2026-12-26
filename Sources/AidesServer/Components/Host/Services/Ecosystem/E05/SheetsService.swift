@@ -32,7 +32,9 @@ enum EcoE05: ServiceAdapter {
               r.operation["connection"] == .string(route.profile), r.operation["id"] == .string(route.operation),
               r.caller == (agent ? "agent" : "view"), r.localModel == (agent ? true : nil),
               r.purposeGrant?.allowed.isSuperset(of:route.uses) == true,
-              r.settings["connection"]?.uuid == account.id, r.conditional == nil else { throw ComponentAdapterError.denied }
+              r.settings["connection"]?.uuid == account.id, r.conditional == nil,
+              account.installation.uuidString == r.binding.component, let lease = r.accountLease,
+              let fields = r.input.objectValue, Set(fields.keys) == route.inputs else { throw ComponentAdapterError.denied }
         if route.operation == "create" {
             guard !agent, r.selector == nil else { throw ComponentAdapterError.denied }
             try await WorkspaceOffice.approved(r)
@@ -44,6 +46,7 @@ enum EcoE05: ServiceAdapter {
               r.settings["resources"] == .array([.string(file)]) else { throw ComponentAdapterError.denied }
         if route.operation == "export" { return try await session.workspaceExport(id:file) }
         let scope = CJ.array([.string(route.profile),.id(account.id),.id(account.generation),
+                              .id(account.workspace),.id(account.installation),.id(lease),.id(r.device),.id(r.binding.area),
                               .id(r.binding.id),.id(generation),.int(r.binding.version)])
         let api = SheetsAPI(file:file,authority:scope,input:r.input,operation:route.operation,metadata:{ editing in
             if agent { return .null } // No REST authority. The MCP service enforces editor rights at write.
@@ -96,6 +99,10 @@ enum SheetsCommand: Sendable {
             response = try await session.send(.get,path:[file],query:query)
         case .update(let file,let body):
             response = try await session.workspaceBatchUpdate(id:file,body:body)
+        }
+        if [400,401,403,404,409,412,429].contains(response.status) {
+            session.rejectSpecializedMutation()
+            if response.status == 400, case .update = self { throw ComponentAdapterError.conflict }
         }
         return try Self.decode(response)
     }

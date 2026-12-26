@@ -50,9 +50,13 @@ struct SheetsAPI: Sendable {
         if operation == "read" { return try grid.result() }
         let mode = try input.field("mode"), draft = try input.field("draft")
         let change = try SheetsChange(grid,mode:mode,draft:draft,authority:.array([authority,revision]))
-        if operation == "preview" { return try grid.result(proposal:change.proposal,proof:change.version) }
+        if operation == "preview" {
+            let ticket = try await SheetsReviews.shared.issue(change.version)
+            return try grid.result(proposal:change.proposal,proof:ticket)
+        }
         guard operation == (mode == "formula" ? "formula" : "commit") else { throw ComponentAdapterError.denied }
-        guard input["version"] == .string(change.version), try await metadata(true) == revision else {
+        try await SheetsReviews.shared.consume(input.field("version"),fingerprint:change.version)
+        guard try await metadata(true) == revision else {
             throw ComponentAdapterError.conflict
         }
         try Task.checkCancellation()
