@@ -86,8 +86,25 @@ struct GroupS08ReadTests {
             item["status"] = .string(args["status"] ?? "LIVE")
             return .object(["items":.array([.object(item)])])
         }.read()
-        #expect(result["items"] == .array([]) && result["author"] == nil)
+        let fields = try #require(result.objectValue)
+        #expect(Set(fields.keys) == ["source","status","asOf","resource","drafts","scheduled"])
         #expect(result["drafts"] == .int(1) && result["scheduled"] == .int(1))
+        #expect(result["source"] == .string("blogger") && result["resource"] == .string("14"))
+        #expect(result["status"] == .string("ok"))
+    }
+
+    @Test func zeroAndTruncatedQueuesRemainTopLevel() async throws {
+        let empty = try await api("queue") { _,_ in .object([:]) }.read()
+        #expect(empty["drafts"] == .int(0) && empty["scheduled"] == .int(0))
+        #expect(empty["status"] == .string("ok") && empty["items"] == nil)
+        let partial = try await api("queue") { _,args in
+            guard args["status"] == "DRAFT" else { return .object([:]) }
+            let next = String((Int(args["pageToken"] ?? "") ?? 0) + 1)
+            let row: CJ = .object(["blog":.object(["id":.string("14")]),"id":.string(next),"status":.string("DRAFT")])
+            return .object(["items":.array([row]),"nextPageToken":.string(next)])
+        }.read()
+        #expect(partial["drafts"] == .int(10) && partial["scheduled"] == .int(0))
+        #expect(partial["status"] == .string("partial") && partial["items"] == nil)
     }
 
     @Test func onlyLosslessOwnDraftMayChange() async throws {
