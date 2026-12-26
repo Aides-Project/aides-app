@@ -162,14 +162,22 @@ final class ChatTurnSources {
         return true
     }
 
+    static func mayReference(_ message: Message) -> Bool {
+        message.role != .system && message.privateReplyExpiry == nil && message.handoff == nil
+    }
+
+    static func availableReference(_ id: UUID?, in state: AppState) -> Bool {
+        guard let id else { return true }
+        return state.chats.contains { source in
+            source.archivedAt == nil && source.messages.contains { $0.id == id && mayReference($0) }
+        }
+    }
+
     func checked(_ selection: TurnSelection?, for target: ChatTurnTarget?, in state: AppState) -> Bool {
         guard let selection else { return true }
         guard let target, target == loaded, let options, target.accepts(selection, in: options),
               WorkspaceLookup.available(selection, from: target.area, in: state) else { return false }
-        guard let message = selection.reference else { return true }
-        return state.chats.contains { source in
-            source.archivedAt == nil && source.messages.contains { $0.id == message && $0.role != .system && $0.privateReplyExpiry == nil }
-        }
+        return Self.availableReference(selection.reference, in: state)
     }
 }
 

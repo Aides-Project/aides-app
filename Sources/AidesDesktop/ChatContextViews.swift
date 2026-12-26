@@ -1,6 +1,22 @@
 import AidesCore
 import SwiftUI
 
+/// A second window may change the staged turn while this review is open.
+/// Compare the complete wire value only when committing. No material leaves memory.
+struct ChatReviewBaseline {
+    private let value: Data?
+
+    init(_ initial: TurnSelection?) {
+        let encoder = AppJSON.encoder()
+        encoder.outputFormatting = .sortedKeys
+        value = try? encoder.encode(initial)
+    }
+
+    func matches(_ current: TurnSelection?) -> Bool {
+        value != nil && value == Self(current).value
+    }
+}
+
 struct ChatContextPicker: View {
     let workspace: Workspace
     let chat: Chat
@@ -20,34 +36,67 @@ struct ChatContextPicker: View {
     @ViewState private var expanded = Set<UUID>()
     @ViewState private var previews = [UUID: String]()
     @ViewState private var opened: ChatTurnTarget?
+    @ViewState private var baseline: ChatReviewBaseline?
+    @ViewState private var previewErrors = [UUID: String]()
+    @ViewState private var previewTasks = [UUID: Task<Void, Never>]()
+    @ViewState private var search = ""
+    @FocusState private var finding: Bool
 
     private var live: Bool {
-        guard let opened, sourceIsCurrent() else { return false }
+        guard let opened, opened == target, sourceIsCurrent(), chat.archivedAt == nil else { return false }
         return opened == ChatTurnTarget(workspace, chat: chat, model: model)
     }
 
     private var canUse: Bool {
-        guard live, let options else { return false }
-        return target.accepts(selection, in: options) &&
+        guard live, !workspace.isWorking, let options else { return false }
+        return ChatTurnSources.availableReference(selection.reference, in: workspace.state) &&
+            target.accepts(selection, in: options) &&
             WorkspaceLookup.available(selection, from: target.area, in: workspace.state)
     }
 
-    private func ordered(_ items: [TurnOption]) -> [TurnOption] {
-        guard let requested, let item = items.first(where: { $0.id == requested.id }) else { return items }
-        return [item] + items.filter { $0.id != requested.id }
+    private func commit(_ next: TurnSelection?) {
+        guard live, !workspace.isWorking else { return }
+        guard baseline?.matches(workspace.turnSelections[chat.id]) == true else {
+            error = L10n.text("This chat’s sources changed in another window. Close and review them again.")
+            options = nil
+            baseline = nil
+            return
+        }
+        workspace.turnSelections[chat.id] = next
+        if let requested, let mention = requested.mention, next?.approved.contains(requested.id) == true {
+            consume(mention)
+        }
+        dismiss()
+    }
+
+    private var searchBar: some View {
+        HStack {
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+            TextField(L10n.text("Search skills and references"), text: $search)
+                .focused($finding).accessibilityIdentifier("chat-context-search")
+            DesktopClearSearch(text: $search) { finding = true }
+        }
+        .desktopInput(.search)
+        .background {
+            Button("") { finding = true }
+                .keyboardShortcut("f").frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
+        }
     }
 
     var body: some View {
-        VStack(alignment: .leading) {
-            Text(L10n.text("Context for next message")).desktopUIFont(.headline)
-            if let origin { Text(verbatim: origin).desktopUIFont(.callout) }
-            Text(model.name + " · " + workspace.state.billingLabel(for: model)).foregroundStyle(.secondary)
-            if let error { Text(error).foregroundStyle(DesktopWarning()) }
-            if !selection.withinLimits {
-                Text(L10n.text("Use up to 8 documents and 64 approved sources.")).foregroundStyle(DesktopWarning())
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            DesktopSectionHeader(L10n.text("Context for next message"))
             if let options, live {
+                if !options.items.isEmpty { searchBar }
                 Form {
+                    Section {
+                        if let origin { Text(verbatim: origin).desktopUIFont(.body, weight: .semibold) }
+                        SettingsDetail(L10n.text("Chat"), value: chatTitle(chat))
+                        SettingsDetail(L10n.text("Model"), value: model.name + " · " + workspace.state.billingLabel(for: model))
+                        if !selection.withinLimits {
+                            Text(L10n.text("Use up to 8 documents and 64 approved sources.")).foregroundStyle(DesktopWarning())
+                        }
+                    }
                     if let sources = selection.workspaceSources {
                         Section {
                             ForEach(sources, id: \.self) { source in
@@ -74,9 +123,12 @@ struct ChatContextPicker: View {
                         }
                     }
                     Section {
-                        ForEach(ordered(options.items)) { item in
-                            optionRow(item)
+                        let visible = ChatReviewOptions.visible(options.items, search: search, requested: requested?.id,
+                                                                approved: selection.approved)
+                        if visible.isEmpty && !search.trimmed.isEmpty {
+                            Text(L10n.text("No matching sources."))
                         }
+                        ForEach(visible) { item in optionRow(item) }
                         ForEach(options.unavailableAccounts ?? []) { issue in
                             if issue.workspace == workspace.currentWorkspaceID {
                                 AccountAccessNotice(workspace:workspace,issue:issue,inSheet:true)
@@ -112,14 +164,14 @@ struct ChatContextPicker: View {
                                 Text(L10n.text("None")).tag(UUID?.none)
                                 ForEach(workspace.state.chats.filter { $0.archivedAt == nil }) { Text(chatTitle($0)).tag(Optional($0.id)) }
                             }.onChange(of: fromChat) { old, _ in if old != nil { selection.reference = nil } }.desktopSelectionControl()
-                            if let source = workspace.state.chats.first(where: { $0.id == fromChat }) {
+                            if let source = workspace.state.chats.first(where: { $0.id == fromChat && $0.archivedAt == nil }) {
                                 Picker(L10n.text("Message"), selection: $selection.reference) {
                                     Text(L10n.text("None")).tag(UUID?.none)
-                                    ForEach(source.messages.filter { $0.role != .system && $0.privateReplyExpiry == nil }) {
+                                    ForEach(source.messages.filter { ChatTurnSources.mayReference($0) }) {
                                         Text(String($0.text.prefix(60))).tag(Optional($0.id))
                                     }
                                 }.desktopSelectionControl()
-                                if let message = source.messages.first(where: { $0.id == selection.reference && $0.privateReplyExpiry == nil }) {
+                                if let message = source.messages.first(where: { $0.id == selection.reference && ChatTurnSources.mayReference($0) }) {
                                     Text(message.text).desktopContentFont().textSelection(.enabled)
                                     Text(L10n.text("The reply will be saved in the current chat. Access is limited to this turn."))
                                         .foregroundStyle(.secondary)
@@ -130,48 +182,60 @@ struct ChatContextPicker: View {
                         }
                     }
                 }.formStyle(.grouped)
+                .toggleStyle(.switch)
                 .onChange(of: selection.acceptsAnalysis(local: model.kind.isLocal)) { _, valid in
                     if !valid { selection.analysisDocuments = nil }
                 }
             } else if opened != nil && !live {
                 Text(L10n.text("Review sources after a model or permission change.")).foregroundStyle(.secondary)
                 Spacer()
-            } else { Spacer() }
-            HStack {
-                Button(L10n.text("Clear")) {
-                    guard live else { return }
-                    workspace.turnSelections[chat.id] = nil
-                    dismiss()
-                }.disabled(!live)
-                Spacer()
+            } else if let error {
+                ScrollView { Text(verbatim: error).foregroundStyle(DesktopWarning()) }
+            } else {
+                ProgressView(L10n.text("Checking selected sources")).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Divider()
+            SettingsActions(alignment: .trailing) {
+                Button(L10n.text("Clear")) { commit(nil) }
+                    .disabled(!live || workspace.isWorking || baseline == nil || workspace.turnSelections[chat.id] == nil)
                 Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(L10n.text("Use once")) {
-                    guard canUse else { return }
-                    workspace.turnSelections[chat.id] = selection.hasChoices ? selection : nil
-                    if let requested, let mention = requested.mention, selection.approved.contains(requested.id) {
-                        consume(mention)
-                    }
-                    dismiss()
+                    if canUse { commit(selection.hasChoices ? selection : nil) }
                 }
                 .disabled(!canUse)
                 .buttonStyle(.desktopFlatProminent)
+                .accessibilityIdentifier("chat-context-use-once")
             }
         }
-        .padding().managementSheetSize()
+        .desktopUIFont(.body)
+        .padding(16).managementSheetSize()
+        .privacySensitive()
+        .onDisappear {
+            opened = nil
+            for task in previewTasks.values { task.cancel() }
+            previewTasks.removeAll()
+            previews.removeAll()
+        }
         .task {
             do {
                 opened = target
+                guard live else { return }
+                let previous = workspace.turnSelections[chat.id]
+                baseline = ChatReviewBaseline(previous)
                 let payload: ContextOptions
                 if workspace.isPreview { payload = ContextOptions(revision: 0, items: []) }
                 else { payload = try await workspace.authenticated().post(["context","options"], body: OptionsRequest(chat)) }
                 guard !Task.isCancelled, live else { return }
                 selection = target.initialSelection(payload.revision)
-                if let old = workspace.turnSelections[chat.id] {
+                if let old = previous {
                     if target.accepts(old, in: payload),
+                       ChatTurnSources.availableReference(old.reference, in: workspace.state),
                        WorkspaceLookup.available(old, from: target.area, in: workspace.state) {
                         selection = old
-                    } else if old.workspaceSources != nil || old.handoffChatID != nil {
-                        error = L10n.text("Clear this workspace reference and search again.")
+                    } else {
+                        error = old.workspaceSources != nil || old.handoffChatID != nil
+                            ? L10n.text("Clear this workspace reference and search again.")
+                            : L10n.text("Clear the previous selection before choosing sources again.")
                         return
                     }
                 }
@@ -180,13 +244,22 @@ struct ChatContextPicker: View {
                     return
                 }
                 preference = workspace.state.settings.preference
-                if let reference { selection.reference = reference.id }
+                if let reference {
+                    guard model.kind.isLocal, ChatTurnSources.availableReference(reference.id, in: workspace.state) else {
+                        error = L10n.text("Review sources after a model or permission change.")
+                        return
+                    }
+                    selection.reference = reference.id
+                }
                 fromChat = workspace.state.chats.first { source in source.messages.contains { $0.id == selection.reference } }?.id
                 options = payload
                 if let requested, let item = payload.items.first(where: { $0.id == requested.id }) {
                     togglePreview(item)
                 }
-            } catch { self.error = L10n.error(error.localizedDescription) }
+            } catch {
+                guard live, !Task.isCancelled else { return }
+                self.error = L10n.error(error.localizedDescription)
+            }
         }
     }
 
@@ -238,6 +311,9 @@ struct ChatContextPicker: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("preview-" + item.id.uuidString)
+            if let failure = previewErrors[item.id] {
+                Text(verbatim: failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            }
             if expanded.contains(item.id) {
                 if let text = previews[item.id] {
                     Text(text).desktopContentFont().textSelection(.enabled)
@@ -247,19 +323,25 @@ struct ChatContextPicker: View {
     }
 
     private func togglePreview(_ item: TurnOption) {
-        if expanded.remove(item.id) != nil { return }
+        guard live else { return }
+        if expanded.remove(item.id) != nil {
+            previewTasks.removeValue(forKey: item.id)?.cancel()
+            return
+        }
         expanded.insert(item.id)
         guard previews[item.id] == nil else { return }
-        Task {
+        previewErrors[item.id] = nil
+        previewTasks[item.id] = Task {
+            defer { if !Task.isCancelled { previewTasks[item.id] = nil } }
             do {
                 let result: ContextEvidence = try await workspace.authenticated().post(
                     ["context", "preview", item.id.uuidString, String(selection.revision)], body: OptionsRequest(chat))
                 guard live, !Task.isCancelled, expanded.contains(item.id) else { return }
                 previews[item.id] = result.text
-                error = nil
             } catch {
+                guard live, !Task.isCancelled else { return }
                 expanded.remove(item.id)
-                self.error = L10n.error(error.localizedDescription)
+                previewErrors[item.id] = L10n.error(error.localizedDescription)
             }
         }
     }
@@ -288,6 +370,20 @@ struct ChatContextPicker: View {
                 if item.kind == .reference && model.kind.isLocal { selection.documents.append(item.id) }
             }
         })
+    }
+}
+
+enum ChatReviewOptions {
+    /// Keep every approved item visible during filtering so the review cannot
+    /// conceal a previously authorized source. Filtering never changes the grant.
+    static func visible(_ items: [TurnOption], search: String, requested: UUID?, approved: [UUID]) -> [TurnOption] {
+        let query = search.trimmed
+        let selected = Set(approved)
+        let matches = query.isEmpty ? items : items.filter {
+            selected.contains($0.id) || $0.displayTitle.localizedStandardContains(query)
+        }
+        guard let requested, let item = matches.first(where: { $0.id == requested }) else { return matches }
+        return [item] + matches.filter { $0.id != requested }
     }
 }
 

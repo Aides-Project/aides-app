@@ -1,4 +1,7 @@
 {
   "This preference applies to future replies in every chat on all workspace devices.": "更改后，工作区所有设备、所有对话的后续回复都会使用此偏好。",
-  "Shorten this text to at most [[1]] characters.": "请将内容缩短至最多 [[1]] 个字符。"
+  "Shorten this text to at most [[1]] characters.": "请将内容缩短至最多 [[1]] 个字符。",
+  "This chat’s sources changed in another window. Close and review them again.": "另一个窗口更改了本对话的来源。请关闭后重新核对。",
+  "Search skills and references": "搜索技能与参考资料",
+  "Clear the previous selection before choosing sources again.": "请先清除上次选择，再重新选择来源。"
 }
