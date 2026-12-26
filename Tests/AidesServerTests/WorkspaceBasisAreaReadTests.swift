@@ -159,4 +159,31 @@ struct WorkspaceBasisAreaReadTests {
         f.state.app.devices.removeAll()
         #expect(throws: (any Error).self) { try plan.validate(pin, state: f.state, registry: f.gateway.registry) }
     }
+
+    @Test func fullyTrimmedLookupStillBlocksHistoryReplayAndAutomaticSummaries() async throws {
+        var f = Fixture()
+        let sources = try await f.search()
+        let source = try #require(sources.first)
+        let pin = try f.run()
+        var dependencies = f.plan(pin)
+        dependencies.lookup = [.workspace(source)]
+        dependencies.blocks = ["R1": [.workspace(source)]]
+        var trace = ContextTrace()
+        trace.sources = [.init(id: "R1", kind: .reference, location: source.location, label: "Expense")]
+        let empty = ModelContext(applicationInstructions: "", currentMessage: .init(role: .user, text: "Trip"))
+        try dependencies.fit(empty, trace: &trace)
+        #expect(trace.sources.isEmpty && trace.restricted && trace.localReplayRevision == nil)
+        #expect(dependencies.uses == [.workspace(source)])
+        trace.completedAtRevision = 0
+        f.state.context.traces[pin.taskID] = trace
+        f.state.runs[0].status = .completed
+        let prior = f.state.runs[0]
+        let next = ContextRequest(scope: pin.scope, deviceID: pin.deviceID, taskID: UUID(), origin: UUID(),
+            modelID: pin.modelID, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: 1)
+        #expect(!f.state.canReplay(prior, for: next, local: true))
+        f.state.indexCompletedTurn(prior)
+        #expect(f.state.context.summaries[prior.id] == nil)
+        f.state.context.traces[prior.id]?.restricted = false
+        #expect(f.state.canReplay(prior, for: next, local: true))
+    }
 }
