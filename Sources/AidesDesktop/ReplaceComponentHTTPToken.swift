@@ -22,13 +22,12 @@ struct ReplaceComponentHTTPToken: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(L10n.text("Replace credential")).desktopUIFont(.title2)
             Form {
                 Section {
                     Text(verbatim: review.account.fieldName + " · " + String(review.account.fieldID.prefix(8)))
                     Text(verbatim: review.account.accountDetail)
                     Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
-                }
+                } header: { DesktopSectionHeader(L10n.text("Replace credential")) }
                 Section {
                     Text(L10n.text("Replacing this token stops the old connection and its automations in every Area. Bind the new connection and review permissions before resuming."))
                         .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
@@ -41,15 +40,23 @@ struct ReplaceComponentHTTPToken: View {
                     }
                 }
             }.formStyle(.grouped).disabled(submitting)
-            HStack {
+            SettingsActions(alignment: .trailing) {
                 Button(failed ? L10n.text("Done") : L10n.text("Cancel")) {
                     if token.isEmpty { dismiss() } else { discard = true }
                 }.keyboardShortcut(.cancelAction)
-                Spacer()
                 Button(L10n.text("Replace credential")) { submitting = true }
                     .disabled(!canSubmit || failed)
             }.disabled(submitting)
-        }.padding(20).frame(width: 520, height: 460)
+        }
+        .padding(12)
+        .accountPanel(width: 520, height: 460)
+        .managementFocusRestore(coveredBy: discard)
+        .preference(key: SettingsDraftKey.self, value: !token.isEmpty)
+        .preference(key: SettingsBusyKey.self, value: submitting || discard)
+        .onChange(of: ChatSession(workspace)) { token = ""; dismiss() }
+        .onChange(of: client.revision) {
+            if !submitting, client.revision != review.revision { token = ""; dismiss() }
+        }
         .interactiveDismissDisabled(!token.isEmpty || submitting)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $discard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}

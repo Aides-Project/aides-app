@@ -9,6 +9,9 @@ struct GitHubAccountEditor: View {
     let item: ComponentJSON
     let recovery: UUID?
     let label: String?
+    var connected: (UUID) -> Void = { _ in }
+    var finish: (() -> Void)?
+    @ViewState private var closed = false
 
     @Environment(\.dismiss) private var dismiss
     @ViewState private var access: ComponentAccountAccess?
@@ -39,6 +42,11 @@ struct GitHubAccountEditor: View {
                                 workspace:workspaceID)
     }
     private var busy: Bool { saving || client.busy || signIn != nil }
+    private var dirty: Bool {
+        let initial: Set<String> = service?.profile.strings("scopes").contains("pulls.read") == false ? [] : ["pulls.read"]
+        return name != (label ?? "") || !token.isEmpty || identity != .undecided || useToken || scopes != initial
+    }
+
     private var canSaveToken: Bool {
         useToken && recovery == nil && access != nil && workspaceID != nil &&
             !name.trimmed.isEmpty && ComponentAccountReview.validHTTPToken(token)
@@ -46,24 +54,32 @@ struct GitHubAccountEditor: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(recovery == nil ? L10n.text("Connect GitHub") : L10n.text("Sign in again")).desktopUIFont(.title2)
-            Text(verbatim:item.packageLabel + " · " + String(item.fieldID.prefix(8))).desktopUIFont(.caption)
-            Text(verbatim:workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
             if let challenge, let service, let code = challenge.visibleCode {
                 GitHubCodePanel(service:service,name:name,code:code,deadline:challenge.deadline)
             } else if signIn != nil {
                 ProgressView(L10n.text("Verifying sign-in on the workspace host…")).frame(maxHeight:.infinity)
             } else {
                 Form {
+                    Section {
+                        ComponentLabel(item: item)
+                        Text(verbatim:workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal:false, vertical:true)
+                        if let error { Text(error).desktopUIFont(.callout).foregroundStyle(DesktopWarning()) }
+                    } header: {
+                        DesktopSectionHeader(recovery == nil ? L10n.text("Connect GitHub") : L10n.text("Sign in again"))
+                    }
                     if let access {
                         options(access)
                     } else if error == nil { ProgressView(L10n.text("Checking account options…")) }
                 }.formStyle(.grouped).disabled(busy)
             }
-            if let error { Text(error).desktopUIFont(.callout).foregroundStyle(DesktopWarning()) }
             actions
         }
-        .padding(20).frame(width:540,height:605)
+        .padding(12)
+        .accountPanel(inline: finish != nil)
+        .preference(key: SettingsDraftKey.self, value: dirty)
+        .preference(key: SettingsBusyKey.self, value: busy || discard)
+        .managementFocusRestore(coveredBy: discard)
         .onAppear { if let label { name = label } }
         .task(id:reload) { await discover() }
         .task(id:challenge?.deadline) {
@@ -74,18 +90,17 @@ struct GitHubAccountEditor: View {
                 error = GitHubSignIn.Failure.expired.message
             } catch {}
         }
-        .onChange(of:workspace.workspaceResetRevision) { stop(); dismiss() }
-        .onChange(of:workspace.componentAccountChannel) { stop(); dismiss() }
-        .onChange(of:workspace.deviceID) { stop(); dismiss() }
-        .onChange(of:client.epoch) { if challenge != nil { stop(); dismiss() } }
+        .onChange(of: ChatSession(workspace)) { close() }
+        .onChange(of:workspace.componentAccountChannel) { close() }
+        .onChange(of:client.epoch) { if challenge != nil { close() } }
         .onChange(of:challenge?.current()) { _,current in
-            if current == false { stop(); dismiss() }
+            if current == false { close() }
         }
         .onDisappear { stop() }
-        .interactiveDismissDisabled(busy || !name.isEmpty || !token.isEmpty)
+        .interactiveDismissDisabled(busy || dirty)
         .alert(L10n.text("Discard unsaved changes?"),isPresented:$discard) {
             Button(L10n.text("Keep editing"),role:.cancel) {}
-            Button(L10n.text("Discard changes"),role:.destructive) { stop(); dismiss() }
+            Button(L10n.text("Discard changes"),role:.destructive) { close() }
         }
     }
 
@@ -134,13 +149,12 @@ struct GitHubAccountEditor: View {
     }
 
     private var actions: some View {
-        HStack {
+        SettingsActions(alignment: .trailing) {
             Button(L10n.text("Cancel")) {
-                if signIn != nil { stop(); dismiss() }
-                else if !name.isEmpty || !token.isEmpty { discard = true }
-                else { dismiss() }
+                if signIn != nil { stop() }
+                else if dirty { discard = true }
+                else { close() }
             }.keyboardShortcut(.cancelAction).disabled(saving)
-            Spacer()
             if signIn != nil {
                 ProgressView().controlSize(.small)
             } else if access == nil || (!useToken && service == nil) {
@@ -179,9 +193,11 @@ struct GitHubAccountEditor: View {
             defer { signIn = nil; challenge = nil }
             do {
                 let session = try ComponentOAuthSession.capture(workspace,id:workspaceID)
-                try await client.signInToGitHub(request,at:revision,session:session) { challenge = $0 }
+                let receipt = try await client.signInToGitHub(request,at:revision,session:session) { challenge = $0 }
                 try Task.checkCancellation()
-                dismiss()
+                guard !closed else { return }
+                connected(receipt)
+                close()
             } catch is ComponentSignInIdentity.Mismatch {
                 error = L10n.text("The browser account did not match your selection. Sign in with the selected account or choose Add another account.")
             } catch {
@@ -190,6 +206,13 @@ struct GitHubAccountEditor: View {
                 }
             }
         }
+    }
+
+    private func close() {
+        guard !closed else { return }
+        closed = true
+        stop()
+        if let finish { finish() } else { dismiss() }
     }
 
     private func stop() {
@@ -201,6 +224,7 @@ struct GitHubAccountEditor: View {
     private func connectToken() {
         guard !busy, canSaveToken, let workspaceID,
               let payload = GitHubSignIn.tokenRequest(name:name,token:token,item:item,workspace:workspaceID) else { return }
+        let session = ChatSession(workspace)
         saving = true
         token = ""
         error = nil
@@ -208,8 +232,13 @@ struct GitHubAccountEditor: View {
             defer { saving = false }
             do {
                 guard self.workspaceID == workspaceID else { throw CancellationError() }
-                try await client.change("connect",payload,at:revision)
-                dismiss()
+                let result = try await client.change("connect",payload,at:revision)
+                guard !closed, session == ChatSession(workspace), !Task.isCancelled else { return }
+                guard let receipt = UUID(uuidString: result.text("connection")) else {
+                    throw ComponentAccountAccess.Failure.unknownResult
+                }
+                connected(receipt)
+                close()
             } catch { self.error = ComponentAccountAccess.Failure.message(error,browser:false) }
         }
     }

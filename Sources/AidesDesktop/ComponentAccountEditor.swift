@@ -48,7 +48,7 @@ struct ReplaceComponentAccount: View {
 
 /// The form keeps the secret out of the reusable binding draft and catalog.
 /// Picking a different service discards everything specific to the former one.
-struct ComponentAccountDraft {
+struct ComponentAccountDraft: Equatable {
     var name = ""
     var origin = ""
     var declaration = ""
@@ -211,6 +211,10 @@ struct ComponentAccountEditor: View {
     var replacing: ComponentJSON?
     var reauthorizeConnection: UUID?
     var reauthorizationLabel: String?
+    var connected: (UUID) -> Void = { _ in }
+    var finish: (() -> Void)?
+    @ViewState private var original: ComponentAccountDraft?
+    @ViewState private var closed = false
     @ViewState private var selectedIdentity = ComponentSignInIdentity.Target.undecided
     @ViewState private var draft = ComponentAccountDraft()
     @ViewState private var secret = ""
@@ -251,12 +255,7 @@ struct ComponentAccountEditor: View {
         return !secret.isEmpty
     }
     private var dirty: Bool {
-        if cloudflare && replacing == nil {
-            return !secret.isEmpty || !draft.name.isEmpty || !draft.subject.isEmpty || draft.limited ||
-                draft.method != "token" || draft.scopeText != "zone.read"
-        }
-        return !secret.isEmpty || !draft.name.isEmpty || !draft.origin.isEmpty || !draft.subject.isEmpty ||
-            !draft.endpoint.isEmpty || !draft.mailServer.host.isEmpty || draft.limited || draft.scopeText != (replacing?.strings("scopes").joined(separator:", ") ?? vercelDefault ?? driveDefault ?? storage?.required ?? (notion ? NotionConnection.required : ""))
+        !secret.isEmpty || selectedIdentity != .undecided || original.map { draft != $0 } == true
     }
     private var oauthMail: MailConsent? { MailConsent(rawValue:entry.fieldID) }
     private var offered: [String] {
@@ -346,29 +345,26 @@ struct ComponentAccountEditor: View {
     }
     private var busy: Bool { client.busy || signIn != nil || saving }
     private var workspaceID: ComponentJSON? {
-        guard let channel = workspace.componentAccountChannel, let id = client.catalog?["workspaceID"],
+        guard client.revision == revision, client.installations.contains(item),
+              let channel = workspace.componentAccountChannel, let id = client.catalog?["workspaceID"],
               let uuid = UUID(uuidString:id.stringValue ?? ""),
               workspace.currentWorkspaceID == uuid || (channel == .local && workspace.currentWorkspaceID == nil),
               channel == .local || access?.pairedCallbacks == true else { return nil }
         return id
     }
-    @ViewBuilder private var deviceDescription: some View {
-        if workspace.componentAccountChannel == .local {
-            Text(L10n.text("This Mac stores credentials for the workspace."))
-        } else {
-            let origin = workspace.deviceID.map { workspace.deviceLabel($0) } ?? L10n.text("This Mac")
-            let host = workspace.files.board.host.map { workspace.deviceLabel($0) } ?? L10n.text("Workspace host")
-            VStack(alignment:.leading,spacing:4) {
-                LabeledContent(L10n.text("Initiated on"),value:origin)
-                LabeledContent(L10n.text("Credentials stored on"),value:host)
-            }
-        }
+    private func close() {
+        guard !closed else { return }
+        closed = true
+        signIn?.cancel()
+        secret = ""
+        if let finish { finish() } else { dismiss() }
     }
 
     var body: some View {
         if replacing == nil, GitHubSignIn.matches(item,entry:entry.fieldID) {
             GitHubAccountEditor(workspace:workspace,client:client,revision:revision,item:item,
-                                recovery:reauthorizeConnection,label:reauthorizationLabel)
+                                recovery:reauthorizeConnection,label:reauthorizationLabel,
+                                connected:connected,finish:finish)
         } else {
             accountForm
         }
@@ -376,12 +372,15 @@ struct ComponentAccountEditor: View {
 
     private var accountForm: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(reauthorizeConnection != nil ? L10n.text("Sign in again") :
-                 replacing == nil ? L10n.text("Connect account") : L10n.text("Replace credential")).desktopUIFont(.title2)
-            ComponentLabel(item: item).desktopUIFont(.caption).foregroundStyle(.secondary)
-            deviceDescription.desktopUIFont(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal:false,vertical:true)
             Form {
+                Section {
+                    ComponentLabel(item: item)
+                    Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } header: {
+                    DesktopSectionHeader(reauthorizeConnection != nil ? L10n.text("Sign in again") :
+                        replacing == nil ? L10n.text("Connect account") : L10n.text("Replace credential"))
+                }
                 if let reauthorizeConnection {
                     let name = (reauthorizationLabel.map { $0 + " · " } ?? "") + String(reauthorizeConnection.uuidString.prefix(8))
                     Text(L10n.text("Sign in with the account for connection \(name). Review its permissions before continuing."))
@@ -423,21 +422,17 @@ struct ComponentAccountEditor: View {
                 } else {
                     genericAccount
                 }
+                if let error { Text(error).desktopUIFont(.callout).foregroundStyle(DesktopWarning()) }
             }.formStyle(.grouped).disabled(busy)
             if signIn != nil {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text(verifying ? L10n.text("Verifying sign-in on the workspace host…") :
-                         L10n.text("Waiting for browser sign-in…")).desktopUIFont(.callout)
-                }
+                ProgressView(verifying ? L10n.text("Verifying sign-in on the workspace host…") :
+                    L10n.text("Waiting for browser sign-in…")).controlSize(.small).desktopUIFont(.callout)
             }
-            if let error { Text(error).desktopUIFont(.callout).foregroundStyle(DesktopWarning()) }
-            HStack {
+            SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel")) {
                     if let signIn { signIn.cancel(); return }
-                    if dirty { confirmDiscard = true } else { dismiss() }
+                    if dirty { confirmDiscard = true } else { close() }
                 }.keyboardShortcut(.cancelAction).disabled(busy && signIn == nil)
-                Spacer()
                 if (access == nil && error != nil) || unavailable {
                     Button(L10n.text("Reload")) {
                         secret = ""
@@ -454,14 +449,20 @@ struct ComponentAccountEditor: View {
                         .disabled(busy || workspaceID == nil || !validSecret || fields == nil)
                 }
             }
-        }.padding(20).frame(width:540,height:unavailable ? 380 :
-            (choices.isEmpty && replacing == nil ? 445 : (replacing == nil ? 620 : 570)))
+        }
+        .padding(12)
+        .accountPanel(inline: finish != nil)
+        .preference(key: SettingsDraftKey.self, value: dirty)
+        .preference(key: SettingsBusyKey.self, value: busy || confirmDiscard)
+        .managementFocusRestore(coveredBy: confirmDiscard)
         .interactiveDismissDisabled(busy || dirty)
         .alert(L10n.text("Discard unsaved changes?"), isPresented:$confirmDiscard) {
             Button(L10n.text("Keep editing"), role:.cancel) {}
-            Button(L10n.text("Discard changes"), role:.destructive) { dismiss() }
+            Button(L10n.text("Discard changes"), role:.destructive) { close() }
         }
         .onAppear {
+            guard original == nil else { return }
+            defer { original = draft }
             if reauthorizeConnection != nil, let reauthorizationLabel, draft.name.isEmpty {
                 draft.name = reauthorizationLabel
             }
@@ -489,17 +490,10 @@ struct ComponentAccountEditor: View {
             }
         }
         .task(id:reload) { await loadOptions() }
-        .onChange(of:workspace.workspaceResetRevision) { _,_ in
-            signIn?.cancel()
-            secret = ""
-            dismiss()
-        }
-        .onChange(of:workspace.componentAccountChannel) { _,_ in
-            signIn?.cancel()
-            selectedIdentity = .undecided
-            secret = ""
-            access = nil
-            reload = UUID()
+        .onChange(of: ChatSession(workspace)) { close() }
+        .onChange(of: workspace.componentAccountChannel) { close() }
+        .onChange(of: client.revision) {
+            if !busy && client.revision != revision { close() }
         }
         .onChange(of:verifiesIdentity) { _,verified in
             if verified { draft.subject = ""; secret = "" }
@@ -581,7 +575,7 @@ struct ComponentAccountEditor: View {
                 Text(L10n.text("Sign in at \(issuer). Aides uses the account name only as a label."))
                     .desktopUIFont(.callout)
             }
-            HStack {
+            VStack(alignment: .leading, spacing: 8) {
                 TextField("",text:$draft.name).desktopInput(label:L10n.text("Account name"))
                 if !choices.isEmpty && !verifiesIdentity {
                     TextField("",text:$draft.subject).desktopInput(label:L10n.text("Account ID or username"))
@@ -689,12 +683,16 @@ struct ComponentAccountEditor: View {
                 guard draft.method == "oauth", replacing == nil, let profile, let id = workspaceID,
                       var payload = fields, client.installations.contains(item) else { throw ServerError.invalidResponse }
                 payload["workspaceID"] = id
+                var receipt: UUID?
                 let authorized = try await client.signIn(payload,at:revision,
                     profile:access?.pairedCallbacks == true ? profile : nil,
                     session:try ComponentOAuthSession.capture(workspace,id:id),
-                    exchanging:{ verifying = true }) { NSWorkspace.shared.open($0) }
+                    exchanging:{ verifying = true }, connected: { receipt = $0 }) { NSWorkspace.shared.open($0) }
                 try Task.checkCancellation()
-                if authorized { dismiss() }
+                if authorized, let receipt {
+                    connected(receipt)
+                    close()
+                }
                 else { error = L10n.text("Authorization denied.") }
             } catch is ComponentSignInIdentity.Mismatch {
                 error = L10n.text("The browser account did not match your selection. Sign in with the selected account or choose Add another account.")
@@ -706,6 +704,7 @@ struct ComponentAccountEditor: View {
 
     private func connect() {
         guard !busy else { return }
+        let session = ChatSession(workspace)
         saving = true
         error = nil
         Task {
@@ -718,8 +717,14 @@ struct ComponentAccountEditor: View {
                 if access?.pairedCallbacks == true || !choices.isEmpty || replacing != nil { payload["workspaceID"] = id }
                 payload["secret"] = .string(secret)
                 secret = ""
-                try await client.change(replacing == nil ? "connect" : "rotateAccount",payload,at:revision)
-                dismiss()
+                let result = try await client.change(replacing == nil ? "connect" : "rotateAccount",payload,at:revision)
+                guard session == ChatSession(workspace), !Task.isCancelled, !closed else { return }
+                guard let receipt = UUID(uuidString: result.text("connection")),
+                      replacing.map({ $0.fieldID == receipt.uuidString }) ?? true else {
+                    throw ComponentAccountAccess.Failure.unknownResult
+                }
+                connected(receipt)
+                close()
             } catch { self.error = ComponentAccountAccess.Failure.message(error,browser:false) }
         }
     }
