@@ -51,6 +51,7 @@ struct FormatJob {
                        extensionName: request["extensionName"]?.stringValue)
         switch profile {
         case "preview": return try PreviewFormat.run(job)
+        case "chat-pdf": return try PreviewFormat.chatPage(job)
         case "ocr-raster": return try OCRRaster.run(job)
         case "text": return try TextFormat.run(job)
         case "pdf": return try PDFFormat.run(job)
