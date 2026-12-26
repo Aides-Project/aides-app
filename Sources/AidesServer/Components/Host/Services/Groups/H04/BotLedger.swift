@@ -185,14 +185,18 @@ struct BotLedger: Codable, Sendable {
         if let expires = seen[marker], expires > now {
             return BotReceipt(event: event.id, status: "duplicate", id: nil)
         }
-        guard seen.count < 16_384 else { throw ComponentAdapterError.limit }
-        seen[marker] = event.sentAt.addingTimeInterval(Self.retention)
+        // Do not let traffic from strangers occupy the replay budget. Reserve
+        // a marker only for an accepted effect. Even under load, withdrawing
+        // consent is idempotent and must not wait for inbox capacity.
+        let deadline = event.sentAt.addingTimeInterval(Self.retention)
+        let hasCapacity = seen.count < 16_384
 
         if case .bind(let code, let notify) = event.command {
-            guard code.utf8.count == 10, let index = challenges.firstIndex(where: {
+            guard hasCapacity, code.utf8.count == 10, let index = challenges.firstIndex(where: {
                 $0.scope.key == key && $0.expires > now && $0.issued.timeIntervalSince(event.sentAt) < 1 &&
                 $0.digest == key.marker(code)
             }) else { return denied }
+            seen[marker] = deadline
             let challenge = challenges.remove(at: index)
             let id = UUID()
             proposals[id] = .init(id: id, scope: challenge.scope, peer: event.peer, consent: notify, expires: challenge.expires)
@@ -207,15 +211,18 @@ struct BotLedger: Codable, Sendable {
         case .deliver(let text):
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   text.utf8.count <= 16_384, !text.contains("\0") else { return denied }
-            guard messages.count < 512 else { throw ComponentAdapterError.limit }
+            guard hasCapacity, messages.count < 512 else { return denied }
+            seen[marker] = deadline
             let id = UUID()
             messages[id] = .init(id: id, binding: binding.id, event: event.id, received: now,
                                  expires: event.sentAt.addingTimeInterval(Self.retention), text: text)
             return .init(event: event.id, status: "received", id: id, authority: binding.id)
         case .receipt(let id):
-            guard let message = messages[id], message.binding == binding.id, message.expires > now else { return denied }
+            guard hasCapacity, let message = messages[id], message.binding == binding.id, message.expires > now else { return denied }
+            seen[marker] = deadline
             return .init(event: event.id, status: "received", id: id, authority: binding.id)
         case .unsubscribe:
+            if hasCapacity { seen[marker] = deadline }
             bindings[binding.id]?.consent = false
             outbox.prune(bindings: bindings, now: now)
             return .init(event: event.id, status: "unsubscribed", id: nil, authority: binding.id)
