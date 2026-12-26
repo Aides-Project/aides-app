@@ -148,6 +148,11 @@ struct NextcloudAccountEditor: View {
                 }
                 .help(scope).accessibilityIdentifier("nextcloud-scope-" + scope)
             }
+            if entry == "nextcloud", selected.contains("dav.agent") != selected.contains("dav.local") {
+                Text(ccText("For file queries in chat, allow both metadata queries and local model access.",
+                            "如需在聊天中查询文件，请同时允许元数据查询和本地模型访问。"))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+            }
             Toggle(ccText("I confirm the instance, port, path, network and permissions.",
                           "我已核实实例、端口、路径、网络和权限。"), isOn: $confirmed)
                 .disabled(!NextcloudSignIn.valid(address.trimmed, privateNetwork: privateNetwork) ||
