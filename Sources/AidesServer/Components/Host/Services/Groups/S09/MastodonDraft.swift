@@ -46,10 +46,11 @@ struct MastodonDraft: Sendable {
         mentions = found.isEmpty ? "none" : found.joined(separator: " ")
     }
 
-    var payload: CJ {
-        .object(["status": .string(body), "visibility": .string(visibility), "language": .string(language),
-                 "spoiler_text": .string(warning), "sensitive": .bool(!warning.isEmpty),
-                 "quote_approval_policy": .string("nobody")])
+    func payload(supportsQuotePolicy: Bool) -> CJ {
+        var fields: [String: CJ] = ["status": .string(body), "visibility": .string(visibility),
+            "language": .string(language), "spoiler_text": .string(warning), "sensitive": .bool(!warning.isEmpty)]
+        if supportsQuotePolicy { fields["quote_approval_policy"] = .string("nobody") }
+        return .object(fields)
     }
 
     func count(reserved: Int) -> Int {
@@ -84,13 +85,14 @@ struct MastodonDraft: Sendable {
 
 struct MastodonPreview: Sendable {
     let draft: MastodonDraft
+    let payload: CJ
     let author, rules, digest: String
     let limit, count: Int
 
     init(_ draft: MastodonDraft, access: MastodonAccess, actor: String, instance: CJ) throws {
         guard instance["domain"] == .string(access.site.endpoint.host),
               let version = instance["version"]?.stringValue, version.utf8.count <= 128 else { throw ComponentAdapterError.denied }
-        let release = version.prefix(while: { $0.isNumber || $0 == "." }).split(separator: ".")
+        let release = version.prefix(while: { $0.isNumber || $0 == "." }).split(separator: ".", omittingEmptySubsequences: false)
         guard release.count >= 2, let major = Int(release[0]), let minor = Int(release[1]),
               major > 4 || (major == 4 && minor >= 3),
               let config = instance["configuration"]?["statuses"],
@@ -98,6 +100,7 @@ struct MastodonPreview: Sendable {
               let reserved = config["characters_reserved_per_url"]?.intValue, (1...1000).contains(reserved),
               let rules = instance["rules"]?.arrayValue, rules.count <= 128 else { throw ComponentAdapterError.denied }
         self.draft = draft
+        payload = draft.payload(supportsQuotePolicy: major > 4 || minor >= 5)
         self.limit = limit
         author = "@" + actor + "@" + access.site.endpoint.host
         count = draft.count(reserved: reserved)
@@ -108,7 +111,14 @@ struct MastodonPreview: Sendable {
         }.joined(separator: "\n")
         self.rules = try MastodonAccess.checked(text, bytes: 32_768)
         digest = try TaskBasis.fingerprint([access.identity, author, version, String(limit), String(reserved),
-            text, draft.authorship, draft.mentions, try TaskBasis.fingerprint(draft.payload)])
+            text, draft.authorship, draft.mentions, try TaskBasis.fingerprint(payload)])
+    }
+
+    func permitsQuotePolicy(_ row: CJ) -> Bool {
+        // 4.3 and 4.4 normally omit this field. On 4.5+ absence is not
+        // proof of nobody. The author may still have current_user=automatic.
+        guard let policy = row["quote_approval"] else { return payload["quote_approval_policy"] == nil }
+        return policy["automatic"] == .array([]) && policy["manual"] == .array([])
     }
 
     func item(_ token: String) -> CJ {

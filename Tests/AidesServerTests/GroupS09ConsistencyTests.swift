@@ -65,3 +65,65 @@ struct GroupS09ConsistencyTests {
         try await reviews.consume(renewed, preview: original)
     }
 }
+
+extension GroupS09ConsistencyTests {
+    private func publish(_ version: String, post: CJ, read: CJ, modern: Bool) async throws -> String {
+        let site = P.instance(version)
+        let source = CJ.object(["id": .string("856"), "text": .string("News & views"), "spoiler_text": .string("")])
+        let server = R(try [site, site, post, read, source].map { try R.response($0) })
+        let reviews = MastodonReviews()
+        var input = P.base
+        input["visibility"] = .string("public")
+        let preview = try await server.client("preview", input).publish(actor: "kai", reviews: reviews, beforeWrite: {})
+        input["review"] = preview["items"]?.list.first?["review"]
+        input["mentions"] = .string("none")
+        let api = try server.client("post", input)
+        let result: String
+        do {
+            let output = try await api.publish(actor: "kai", reviews: reviews, beforeWrite: {})
+            result = try #require(output["items"]?.list.first?["readback"]?.stringValue)
+        } catch ComponentAdapterError.unknown {
+            result = "unknown"
+        }
+        let writes = await server.plans.filter(\.mutating)
+        #expect(writes.count == 1)
+        let payload = try JSONDecoder().decode(CJ.self, from: #require(writes.first?.body))
+        #expect(payload["quote_approval_policy"] == (modern ? .string("nobody") : nil))
+        return result
+    }
+
+    @Test func quotePolicyMustExcludeAllOtherAudiences() async throws {
+        let approved = R.row(["visibility": .string("public")])
+        let verified = try await publish("4.5.0", post: approved, read: approved, modern: true)
+        #expect(verified == "verified")
+        for scope in ["public", "followers", "following", "unsupported_policy", "new_scope"] {
+            let unexpected = R.row(["visibility": .string("public"), "quote_approval": .object([
+                "automatic": .array([.string(scope)]), "manual": .array([]), "current_user": .string("automatic")
+            ])])
+            let changed = try await publish("4.5.1", post: approved, read: unexpected, modern: true)
+            #expect(changed == "unknown")
+            let both = try await publish("5.0.0", post: unexpected, read: unexpected, modern: true)
+            #expect(both == "unknown")
+        }
+        let manual = R.row(["visibility": .string("public"), "quote_approval": .object([
+            "automatic": .array([]), "manual": .array([.string("public")])
+        ])])
+        let result = try await publish("4.5.0", post: manual, read: approved, modern: true)
+        #expect(result == "unknown")
+    }
+
+    @Test func quotePolicyPresenceFollowsInstanceVersion() async throws {
+        var fields = try #require(R.row(["visibility": .string("public")]).objectValue)
+        fields["quote_approval"] = nil
+        let legacy = CJ.object(fields)
+        for version in ["4.3.0", "4.4.4"] {
+            let verified = try await publish(version, post: legacy, read: legacy, modern: false)
+            #expect(verified == "verified")
+        }
+        let result = try await publish("4.5.0", post: legacy, read: legacy, modern: true)
+        #expect(result == "unknown")
+        let malformed = R.row(["visibility": .string("public"), "quote_approval": .object(["manual": .array([])])])
+        let rejected = try await publish("4.5.0", post: malformed, read: malformed, modern: true)
+        #expect(rejected == "unknown")
+    }
+}

@@ -19,7 +19,7 @@ extension MastodonAPI {
         // including beyond the instance's one-hour deduplication window.
         let row: CJ
         do {
-            row = try Self.decode(await send(.post(draft.payload), Self.statuses, [], ["Idempotency-Key": review]))
+            row = try Self.decode(await send(.post(preview.payload), Self.statuses, [], ["Idempotency-Key": review]))
         } catch let known as MastodonRate { throw known }
         catch let failure as ComponentAdapterError where [.denied, .conflict].contains(failure) { throw failure }
         catch { throw ComponentAdapterError.unknown }
@@ -28,25 +28,27 @@ extension MastodonAPI {
               row["account"]?["id"] == .string(access.owner), row["account"]?["acct"] == .string(actor),
               row["visibility"] == .string(draft.visibility), row["language"] == .string(draft.language),
               row["spoiler_text"] == .string(draft.warning), draft.validRecipients(row, host: access.site.endpoint.host),
-              let html = row["content"]?.stringValue, !html.isEmpty,
+              preview.permitsQuotePolicy(row), let html = row["content"]?.stringValue, !html.isEmpty,
               let link = row["url"]?.stringValue,
               link == "https://" + access.site.endpoint.host + "/@" + actor + "/" + id else {
             throw ComponentAdapterError.unknown
         }
 
-        let readback = try await verifyPublished(id: id, row: row, draft: draft)
+        let readback = try await verifyPublished(id: id, row: row, preview: preview)
         return access.output([.object(["id": .string(id), "title": .string(preview.author),
             "link": .string(link), "visibility": .string(draft.visibility), "readback": .string(readback)])])
     }
 
-    private func verifyPublished(id: String, row: CJ, draft: MastodonDraft) async throws -> String {
+    private func verifyPublished(id: String, row: CJ, preview: MastodonPreview) async throws -> String {
+        let draft = preview.draft
         guard access.canRead else { return "notAuthorized" }
         let path = Self.statuses + [id]
         guard let checked = try await readPublished(path) else { return "unavailable" }
         guard ["id", "url", "visibility", "language", "spoiler_text", "content", "sensitive"].allSatisfy({
             checked[$0] == row[$0]
         }), checked["account"]?["id"] == .string(access.owner),
-        draft.validRecipients(checked, host: access.site.endpoint.host) else { throw ComponentAdapterError.unknown }
+        preview.permitsQuotePolicy(checked), draft.validRecipients(checked, host: access.site.endpoint.host)
+        else { throw ComponentAdapterError.unknown }
 
         // Two identical HTML renderings do not establish that the approved
         // text was stored. Only read this author's own source, never parse
