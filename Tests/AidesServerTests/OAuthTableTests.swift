@@ -207,3 +207,44 @@ struct OAuthTableTests {
     }
     #endif
 }
+
+extension OAuthTableTests {
+    @Test func nativeDriverPinsAndStrictBooleanParsing() throws {
+        var payload = try #require(fixture("payload").objectValue)
+        var row = try #require(payload["profiles"]?.list.first?.objectValue)
+        for key in ["id","entry","declaration","component"] { row[key] = .string("linear") }
+        row["repository"] = .string("Aides-Project/comp-linear")
+        row["callbackPath"] = .string("/oauth/linear")
+        row["native"] = .bool(true)
+        row["issuer"] = .string("https://linear.app")
+        row["origin"] = .string("https://api.linear.app")
+        row["authorizationURL"] = .string("https://linear.app/oauth/authorize")
+        row["tokenURL"] = .string("https://api.linear.app/oauth/token")
+        row["revocationURL"] = .string("https://api.linear.app/oauth/revoke")
+        row["identityPath"] = .string("/graphql")
+        row["apiRoot"] = .string("/graphql")
+        row["refreshPolicy"] = .string("rotate")
+        row["scopes"] = .object(["read":.string("read")])
+        row["actions"] = try .array([json(#"""
+            {"operation":"issues","action":"read","scopes":["read"],"callers":["view"],"uses":["display"]}
+            """#)])
+        payload["profiles"] = .array([.object(row)])
+        let bytes = try JSONEncoder().encode(payload)
+        let trusted = try OAuthServiceSnapshot(payload:bytes)
+        let service = try #require(trusted.profiles.first)
+        try service.validateNativeRegistration()
+        #expect(service.callbackIssuer == nil)
+        #expect(service.scopeSeparator == ",")
+        #expect(service.actions.first?.http == nil)
+        for (key,value) in [("tokenURL",CJ.string("https://api.linear.app/other")),
+                            ("scopes",.object(["read":.string("write")])),
+                            ("refreshPolicy",.string("retainIfOmitted"))] {
+            var changed = row
+            changed[key] = value
+            let altered = try OAuthServiceProfile(.object(changed))
+            #expect(throws:ComponentAdapterError.denied) { try altered.validateNativeRegistration() }
+        }
+        let exponent = String(decoding:bytes,as:UTF8.self).replacingOccurrences(of:#""revision":1"#,with:#""revision":1e0"#)
+        #expect(throws:StorageError.self) { try OAuthServiceSnapshot(payload:Data(exponent.utf8)) }
+    }
+}

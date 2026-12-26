@@ -21,6 +21,14 @@ struct OAuthStandardService: Sendable {
     }
 
     func identity(_ proof: OAuthProof) async throws -> String {
+        if profile.native {
+            try profile.validateNativeRegistration()
+            switch profile.id {
+            case "dropbox": return try await EcoN09.identity(proof)
+            case "linear": return try await EcoN07.identity(proof)
+            default: break
+            }
+        }
         let endpoint = try ServiceEndpoint(official:profile.origin + profile.identityPath)
         let response = try await proof.transport.send(endpoint,url:endpoint.url(),method:"GET",
             headers:["Authorization":"Bearer " + proof.access,"Accept":"application/json"],
@@ -53,11 +61,14 @@ extension OAuthProvider {
                                 installation: UUID) throws -> OAuthProvider {
         guard profile.isActive, (1...profile.revision).contains(epoch)
         else { throw ComponentAdapterError.denied }
+        try profile.validateNativeRegistration()
         let service = OAuthStandardService(profile:profile,epoch:epoch,workspace:workspace,installation:installation)
         return try OAuthProvider(id:profile.id,origin:profile.origin,declaration:profile.declaration,
             authorize:profile.authorizationURL,token:profile.tokenURL,revoke:profile.revocationURL,
-            issuer:profile.issuer,client:.registered(profile.clientID),scopes:Set(profile.scopes.keys),
-            rotating:profile.refreshPolicy != .retainIfOmitted,service:service,
+            issuer:profile.callbackIssuer,client:.registered(profile.clientID),scopes:Set(profile.scopes.keys),
+            rotating:profile.refreshPolicy != .retainIfOmitted,
+            parameters:profile.native && profile.id == "dropbox" ? ["token_access_type":"offline"] : [:],
+            service:service,
             requested:{ local in
                 guard profile.permits(local) else { throw ComponentAdapterError.denied }
                 return Set(local.compactMap { profile.scopes[$0] })
