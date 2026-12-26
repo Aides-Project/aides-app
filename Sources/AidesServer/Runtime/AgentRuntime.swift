@@ -134,10 +134,23 @@ actor AgentRuntime {
             trace.firstTextMilliseconds = firstText ?? elapsedMilliseconds
             let saved = trace
             let coverage = policy.plan.coverage
+            let checkLateCorrection = mayCorrect && issue != nil && policy.model.kind == .mlx
             try await gateway.store.update { state in
                 try policy.validate(state, verifyFiles: false)
                 state.context.finalCoverage = (policy.claim.run.id, coverage.verified, coverage.missing)
-                try state.completeReply(policy.claim, model: policy.model, result: result, trace: saved, prepared: prepared)
+                var finalTrace = saved
+                if checkLateCorrection {
+                    // The timer or the post-handoff clock check may have
+                    // discarded a known reply. Count the receipt exactly once,
+                    // never an unreturned reservation or a previous attempt.
+                    for (id, call) in state.context.calls where id != result.id &&
+                        call.taskID == policy.claim.run.id && call.attemptID == policy.claim.owner.attemptID &&
+                        call.purpose == .reply && call.modelID == policy.model.id && call.receivedAt != nil {
+                        finalTrace.calls += 1
+                        finalTrace.inputTokens += call.inputTokens ?? 0
+                    }
+                }
+                try state.completeReply(policy.claim, model: policy.model, result: result, trace: finalTrace, prepared: prepared)
             }
             await gateway.store.scheduleChatCardExpiry(policy.claim.run.id)
         } catch {
@@ -162,18 +175,21 @@ actor AgentRuntime {
         retry.lookupDeadline = deadline
         _ = try await notifications.openStream(claim.owner, previewsText: false)
         let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry, clock: clock, useLoop: useLoop)
+        let response: CallResult
         do {
-            // This race enforces the original deadline. Purpose is still
-            // .reply; the gateway reserves and checks a new reply handoff.
-            let response = try await preparation.lookup(retry, deadline: deadline)
-            return (retry, response)
+            response = try await preparation.lookup(retry, deadline: deadline)
         } catch {
             try Task.checkCancellation()
             try policy.validate(await gateway.store.snapshot())
-            // If the optional pass cannot fit or times out, commit only
-            // the original safe diagnostic, with its known token counts.
             return nil
         }
+        // A delayed timer can lose the task-group race even when the reply
+        // already missed its absolute deadline. Never inspect its content.
+        guard clock.now() < deadline else {
+            try await gateway.account(response, owner: claim.owner)
+            return nil
+        }
+        return (retry, response)
     }
 
     private var elapsedMilliseconds: Int {
