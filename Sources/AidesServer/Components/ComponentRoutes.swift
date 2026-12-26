@@ -328,6 +328,8 @@ extension OperationGateway {
             return try await manageActivation(p, device:device, service:service, state:state, scope:principal)
         case "githubRepositories":
             return try await gitHubRepositories(p,device:device,service:service)
+        case "dropboxChoices":
+            return try await dropboxChoices(p,device:device,service:service)
         case "googleDriveChoices":
             return try await googleDriveChoices(p,device:device,service:service)
         case "appleSelect", "applePoll", "appleCancel", "appleGrants":

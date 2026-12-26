@@ -65,6 +65,7 @@ struct ActivationSource {
         // A change of source must never inherit eligibility for sending its
         // data to a model. Changes to that preference use the full editor.
         guard !binding.eligible else { throw Abort(.forbidden) }
+        _ = try state.dropboxChoiceKey(source,binding:binding,device:device)
         if let id = source["connection"]?.uuid {
             guard let row = state.components.connections[id], row["entry"] == source["entry"],
                   row["installation"] == source["installation"] else { throw Abort(.forbidden) }
