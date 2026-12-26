@@ -650,6 +650,22 @@ struct ComponentPanel: View {
                         .disabled(!online || busy || waiting != nil || uncertain)
                 }
                 let shown = displayData
+                if !isWidget, online, let serviceDraft,
+                   serviceDraft.current(client,binding:binding,page:page,online:online),
+                   ProjectRowSelection.lists[binding.text("entry")] != nil {
+                    let current = form
+                    let submit: (String,ComponentJSON) -> Void = { performProjectAction($0,row:$1,from:current) }
+                    Group {
+                        ProjectSelectionPanel(client:client,binding:binding,page:page,form:$form,lease:serviceDraft)
+                        if binding.text("entry") == "trello" {
+                            ProjectTrelloBoard(client:client,binding:binding,page:page,form:current,
+                                               working:busy || waiting != nil || work != nil,
+                                               perform:submit,reload:{ perform("cards",row:.null) })
+                        } else if binding.text("entry") == "jira" {
+                            JiraFieldsPanel(client:client,binding:binding,page:page,form:current,perform:submit)
+                        }
+                    }.disabled(busy || waiting != nil || uncertain)
+                }
                 let credit = OpenMeteoAttribution(client: client, binding: binding, page: page, data: shown)
                 if let metPreview, form.actionID == "object", let result = form.result,
                    metPreview.detail == MetPreviewDetail(result), metPreview.active() {
@@ -1199,6 +1215,7 @@ struct ComponentPanel: View {
         metSelection?.edited(from: previous, to: fields)
         if fields != previous, appleWrite?.blockedAction != nil { appleWrite = nil }
         let stagedResult = form.result
+        fields = ProjectRowSelection.edit(fields,previous:previous,binding:binding)
         form.fields = fields
         if nextcloudStage != nil {
             if fields.updating("name",previous["name"]).updating("page",previous["page"]) == previous {
@@ -1248,6 +1265,7 @@ struct ComponentPanel: View {
 
     private func refresh() async {
         guard !busy, !(isMetric || isRSS || isArtWidget) || canRead else { return }
+        ProjectRowSelection.reset(&form,binding:binding)
         if isMetric { clearMetric() }
         if nextcloudStorage != nil, nextcloudStage != nil { clearReceipt() }
         if isArtWidget || client.mailWidget(binding) != nil { data = [:] }
@@ -1683,12 +1701,32 @@ struct ComponentPanel: View {
         appleWrite = AppleWriteReceipt(form,operation:operation,confirmed:true)
     }
 
+    /// Native project controls supply a typed selection. Pin the displayed
+    /// result through launch and reuse the standard approval and pickup path.
+    private func performProjectAction(_ id: String, row: ComponentJSON, from previous: ComponentActionForm) {
+        guard !uncertain, !busy, waiting == nil, online, let page, let lease = serviceDraft,
+              let action = page.action(id), let selected = ProjectNativeAction.selected(action,row:row,fields:previous.fields),
+              ProjectNativeAction.reserved(profile:binding.text("entry"),operation:id) ||
+                (binding.text("entry") == "trello" && ["sections","detail"].contains(id)) else { return }
+        launch {
+            guard lease.current(client,binding:binding,page:page,online:online),
+                  client.projectGrant(action,binding:binding,resource:row.text("resource")),
+                  previous.actionID == form.actionID, previous.fields == form.fields,
+                  previous.submittedRow == form.submittedRow, previous.result == form.result else { return }
+            await apply { try await invoke(selected,row:row,readOnly:false) }
+        }
+    }
+
     private func perform(_ id: String, row: ComponentJSON) {
         guard !uncertain, !busy, waiting == nil, row != .null || completedAppleWrite != id,
               let action = page?.action(id),
               client.cloudflareOperations(binding)?.contains(action.text("operation")) != false,
               client.vercelOperations(binding)?.contains(action.text("operation")) != false,
               (inbox ?? standaloneWriter)?.operations.contains(action.text("operation")) != false else { return }
+        if let operation = client.nativeHostOperation(action,page:binding),
+           let profile = operation["execution"]?["profile"]?.fieldID,
+           ProjectNativeAction.reserved(profile:profile,operation:operation.fieldID) { return }
+        guard ProjectRowSelection.permits(id,binding:binding,form:&form) else { return }
         let fields = form.fields, epoch = client.epoch
         launch {
             guard client.epoch == epoch, fields == form.fields else { return }
@@ -1877,6 +1915,7 @@ struct ComponentPanel: View {
                     if let page, let action, let output = visible, let git = gitPage(page,data:data) {
                         form.fields = git.clearSelections(after:action,output:output,page:page,fields:form.fields)
                     }
+                    ProjectRowSelection.received(&form,binding:binding)
                     form.result = visible
                     if binding.text("entry") == "met", let page, let action,
                        ["departments", "search", "next", "object"].contains(action.fieldID) {
@@ -1885,6 +1924,7 @@ struct ComponentPanel: View {
                         if metSelection != nil { return }
                     }
                     comparisonApproval = form.actionID == "compare" ? approval : nil
+                    if ProjectRowSelection.preservesResult(form,binding:binding,client:client,page:page) { return }
                     // A new list request can replace the selected row and its
                     // one-shot button. Keep it after a read, refresh after a write.
                     if binding.text("entry") == "carddav", form.actionID == "emails" {
