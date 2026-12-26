@@ -210,10 +210,29 @@ struct GroupHealthActivationTests {
                 areaEpoch: state.components.areaEpochs?[area], healthReview: native)
         }
         let granted = invocation(route.operation, native: true)
-        #expect(try granted.resolve(state, name: route.operation)["id"] == .string(route.operation))
+        let allowed = try granted.resolve(state, name: route.operation)
+        #expect(allowed["id"] == .string(route.operation))
+        let display = try ServiceDisplayUse(allowed, binding: connector, input: granted.input, in: state)
+        #expect(display.valid(in: state))
         #expect(throws: (any Error).self) { try invocation(route.operation, native: false).resolve(state, name: route.operation) }
         #expect(throws: (any Error).self) { try invocation(alternate.operation, native: true).resolve(state, name: alternate.operation) }
+        // Withdrawing only the local metric must also invalidate the old
+        // report, even though the account and its OAuth scope still exist.
+        var restricted = state
+        let narrower = CJ.object(["kind": .string("connector"), "entry": .string(entry), "area": .id(area),
+            "installation": .string(package.storageKey), "id": .id(connector.id), "version": .int(connector.version),
+            "connection": .id(account), "operations": requested, "resources": .array([.string(metric)]),
+            "resourcePurposes": .object([metric: .array([])])])
+        try restricted.saveBinding(narrower, registry: registry, device: reader)
+        try restricted.requireActiveConnection(account)
+        #expect(!display.valid(in: restricted))
+        #expect(throws: (any Error).self) { try granted.resolve(restricted, name: route.operation) }
+        let updated = try restricted.activeBinding(connector.id)
+        #expect(throws: (any Error).self) {
+            try ServiceDisplayUse(allowed, binding: updated, input: granted.input, in: restricted)
+        }
         state.retireAccount(account)
+        #expect(!display.valid(in: state))
         #expect(throws: (any Error).self) { try granted.resolve(state, name: route.operation) }
         #expect(throws: (any Error).self) { try tx.receipt(in: state) }
     }
