@@ -5,6 +5,7 @@ import Foundation
 package struct ServiceLinks: Sendable {
     package enum Source: Sendable { case zoom, sec, worldBank, canva, books, googleOffice, googleCalendar, outlookCalendar, toggl }
     package let source: Source
+    package let readOnly: Bool
     package let destinations: [ComponentDestination]
     private var selectedResource: String?
 
@@ -28,6 +29,7 @@ package struct ServiceLinks: Sendable {
               execution["version"]?.intValue == 1, execution["capability"] == .string("service"),
               let profile = execution["profile"]?["id"]?.stringValue,
               let action = execution["action"]?.stringValue else { return nil }
+        readOnly = action == "read"
         let raw: [String]
         switch (profile, id, action) {
         case ("googlecalendar", "open", "read"), ("outlookcalendar", "open", "read"), ("toggl", "open", "read"):

@@ -18,6 +18,17 @@ struct EcoELinkTests {
         .object(["id": .string(id), "link": .string(link)])
     }
 
+    @Test func onlyReadHandoffsKeepTheCurrentList() {
+        let read = ServiceLinks(operation: operation("toggl"),
+            result: result("42-0", "https://track.toggl.com/timer"), resources: ["42-0"])
+        let write: Value = .object(["id":.string("copy"), "execution":.object([
+            "adapter":.string("host"), "capability":.string("service"), "version":.number(1),
+            "action":.string("create"), "profile":.object(["id":.string("canva")])])])
+        let copy = ServiceLinks(operation: write, result: result("DEXAMPLE123", "https://www.canva.com/d/abc"))
+        #expect(read?.readOnly == true)
+        #expect(copy?.readOnly == false)
+    }
+
     @Test func googleBindsBothTheCalendarAndEventWithoutAliasesOrExtras() {
         let op = operation("googlecalendar")
         let calendar = "Team+Home@group.calendar.google.com"
