@@ -4,7 +4,8 @@ import AppKit
 
 extension ComponentJSON {
     var allowsCredentialReplacement: Bool {
-        ["token","appPassword"].contains(text("method")) &&
+        ComponentServiceSource.source(text("entry"))?.requiresNextcloudLogin != true &&
+            ["token","appPassword"].contains(text("method")) &&
             !ComponentOAuthService.required(entry:text("entry"),declaration:text("declaration"),origin:text("origin"))
     }
 
@@ -417,7 +418,10 @@ struct ComponentAccountEditor: View {
     }
 
     var body: some View {
-        if replacing == nil, GitHubSignIn.matches(item,entry:entry.fieldID) {
+        if replacing == nil, serviceSource?.requiresNextcloudLogin == true {
+            NextcloudAccountEditor(workspace:workspace,client:client,revision:revision,item:item,
+                                   entry:entry.fieldID,recovery:reauthorizeConnection,connected:connected,finish:finish)
+        } else if replacing == nil, GitHubSignIn.matches(item,entry:entry.fieldID) {
             GitHubAccountEditor(workspace:workspace,client:client,revision:revision,item:item,
                                 recovery:reauthorizeConnection,label:reauthorizationLabel,
                                 connected:connected,finish:finish)

@@ -30,6 +30,11 @@ struct AccountRecoveryControls: View {
         client.connections.first { $0.fieldID == connection.id.uuidString && $0.allowsCredentialReplacement }
     }
 
+    private var nextcloudRecovery: Bool {
+        account.provider == "Nextcloud" && connection.canReconnectNextcloud &&
+            !client.connections.contains { $0.fieldID == connection.id.uuidString }
+    }
+
     private var impactMessage: String {
         guard let impact else { return "" }
         let drafts = impact["drafts"]?.intValue ?? 0
@@ -61,9 +66,10 @@ struct AccountRecoveryControls: View {
             return
         }
         let target = AccountConnectTarget(item: item, entry: .object(["id": .string(connection.entry)]), revision: revision)
+        let recover = connection.canReauthorize || nextcloudRecovery
         presentEditor(.init(target: target, replacing: current,
-                            recovery: connection.canReauthorize ? connection.id : nil,
-                            label: connection.canReauthorize ? connection.name : nil))
+                            recovery: recover ? connection.id : nil,
+                            label: recover ? connection.name : nil))
     }
 
     private func checkImpact() {
@@ -86,7 +92,20 @@ struct AccountRecoveryControls: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            if connection.status == .reauthorizationRequired && connection.credentialIssue == .notConfigured {
+            if nextcloudRecovery {
+                Button(ccText("Reconnect to Nextcloud…", "重新连接 Nextcloud…")) {
+                    guard nextcloudRecovery else { return }
+                    openEditor(replacingCredential: false)
+                }
+                .accessibilityIdentifier("nextcloud-reconnect-" + connection.id.uuidString)
+                Text(ccText("Sign in with the same account and choose resources again. Previous bindings stay off.",
+                            "请使用同一账户登录并重新选择资源。原绑定保持关闭。"))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+            } else if connection.isNextcloud {
+                Text(ccText("Disconnect this connection before signing in again or changing its permissions.",
+                            "如需重新登录或更改权限，请先断开此连接。"))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+            } else if connection.status == .reauthorizationRequired && connection.credentialIssue == .notConfigured {
                 Text(ExternalServiceState.notConfigured.message)
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             } else if connection.pendingRecovery {
