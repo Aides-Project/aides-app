@@ -12,6 +12,10 @@ struct WeatherPageTests {
         let folder = try #require(ProcessInfo.processInfo.environment["AIDES_WEATHER_TEST_PACKAGE"])
         let package = URL(fileURLWithPath: folder)
         let archive = try LocalImport(at: package.appending(path: "component"))
+        // Weather 1.1 requested automatic time zones but did not expose the response field.
+        let connector = try JSONDecoder().decode(CJ.self, from: #require(archive.files["connector/forecast.json"]))
+        let forecast = try #require(connector["operations"]?.list.first { $0["id"] == .string("forecast") })
+        let requiresZone = forecast["output"]?["required"]?.strings.contains("timeZone") == true
         let sample = try Data(contentsOf: package.appending(path: "test/fixtures/apple.json"))
         let projection = try #require(try JSONDecoder().decode(CJ.self, from: sample)["forecast"])
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -72,8 +76,9 @@ struct WeatherPageTests {
             let url = try #require(request.url)
             #expect(url.host == "api.open-meteo.com" && request.httpMethod == "GET")
             #expect(url.query?.contains("latitude=10") == true && url.query?.contains("longitude=20") == true)
+            #expect(url.query?.contains("timezone=auto") == true)
             let body = #"""
-            {"current":{"temperature_2m":5,"precipitation":0,"wind_speed_10m":9,"time":"2026-06-11T13:00"},
+            {"timezone":"Africa/Ndjamena","current":{"temperature_2m":5,"precipitation":0,"wind_speed_10m":9,"time":"2026-06-11T13:00"},
              "current_units":{"temperature_2m":"°C"},"daily":{"temperature_2m_min":[0,1,2],"temperature_2m_max":[9,8,7],
              "time":["2026-06-11","2026-06-12","2026-06-13"]}}
             """#
@@ -89,11 +94,26 @@ struct WeatherPageTests {
         let profile = AppleServiceStatus(profile:"apple.weather", access:.unknown, operations:["forecast"])
         let capabilities = AppleCapabilities(os:"fixture", version:"0.8.1", session:.interactive, services:[profile])
         _ = try await bridge(.register, capabilities:capabilities)
+        if requiresZone {
+            let incomplete = ComponentDelivery(transport: { request in
+                let (body, response) = try await simulated.transport(request)
+                var fields = try JSONDecoder().decode([String:CJ].self, from: body)
+                fields["timezone"] = nil
+                return (try JSONEncoder().encode(fields), response)
+            })
+            await #expect(throws: ComponentAdapterError.failed) { try await read(pages[0], incomplete) }
+        }
         for page in pages.prefix(2) {
             let result = try await read(page, simulated)
             #expect(result["data"]?["temp"] == .int(5))
+            #expect(result["data"]?["unit"] == .string("°C"))
+            if requiresZone { #expect(result["data"]?["timeZone"] == .string("Africa/Ndjamena")) }
+            #expect(result["data"]?["cacheState"] == .string("live"))
+            let fetched = try #require(result["data"]?["fetchedAt"]?.stringValue)
+            #expect(ISO8601DateFormatter().date(from: fetched) != nil)
             #expect(result["data"]?["high2"] == .int(7))
             #expect(result["data"]?["alerts"] == nil)
+            #expect(result["data"]?["attribution"] == nil)
         }
         for page in pages.suffix(2) {
             let reading = Task { try await read(page, simulated) }
@@ -115,6 +135,9 @@ struct WeatherPageTests {
             _ = try await bridge(.complete, ticket:lease, result:.init(value:projection))
             let response = try await reading.value
             #expect(response["data"] == projection)
+            let credit = try #require(response["data"]?["attribution"])
+            #expect(credit["serviceName"] == .string("Apple Weather"))
+            #expect(credit["legalPageURL"] == .string("https://weatherkit.apple.com/legal-attribution.html"))
             #expect(try await bridge(.poll).ticket == nil)
         }
         let stored = try await service.store.snapshot().workspaceSnapshot()
