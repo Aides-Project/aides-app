@@ -79,8 +79,13 @@ struct MiroLayout {
         items.filter { frame.isEmpty || $0.id == frame || $0.frame == frame }
     }
 
-    func selection(in rect: CGRect, frame: String, tap: Bool) -> Set<String> {
-        let hits = visible(in:frame).filter { !$0.isFrame && $0.rect.intersects(rect) }
+    func selection(in rect: CGRect, frame: String, tap: Bool, preview: Preview? = nil) -> Set<String> {
+        var positions = [String:CGPoint]()
+        for row in preview?.moves ?? [] {
+            guard case .number(let x) = row["x"], case .number(let y) = row["y"] else { continue }
+            positions[row.fieldID] = .init(x:x,y:y)
+        }
+        let hits = visible(in:frame).filter { !$0.isFrame && $0.bounds(at:positions[$0.id] ?? $0.center).intersects(rect) }
         return tap ? Set(hits.suffix(1).map(\.id)) : Set(hits.map(\.id))
     }
 
