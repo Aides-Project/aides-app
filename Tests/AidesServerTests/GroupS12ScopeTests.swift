@@ -45,6 +45,26 @@ struct GroupS12ScopeTests {
         #expect(throws: ComponentAdapterError.denied) { try ShopFixture.read("products", ["resource":.string("another.myshopify.com")]) }
     }
 
+    @Test func grantCannotIncludeModelOrStorage() throws {
+        func grant(_ allowed: Set<DataPurpose>, expires: Date = .distantFuture) -> DataPurposeGrant {
+            DataPurposeGrant(source:"synthetic", expiresAt:expires, platform:allowed,
+                user:allowed, resource:allowed, selection:allowed, sensitivity:allowed)
+        }
+        let route = ShopRead.Kind.low.route
+        try GroupS12.authorize(route, grant:grant([.display]), localModel:nil)
+        for purpose in DataPurpose.allCases where purpose != .display {
+            #expect(throws: ComponentAdapterError.denied) {
+                try GroupS12.authorize(route, grant:grant([.display,purpose]), localModel:nil)
+            }
+        }
+        #expect(throws: ComponentAdapterError.denied) {
+            try GroupS12.authorize(route, grant:grant([.display],expires:.distantPast), localModel:nil)
+        }
+        #expect(throws: ComponentAdapterError.denied) {
+            try GroupS12.authorize(route, grant:grant([.display]), localModel:false)
+        }
+    }
+
     @Test func fixedShape() throws {
         for operation in ["orders", "mutation", "inventoryAdjustQuantities"] {
             #expect(throws: ComponentAdapterError.denied) { try ShopFixture.read(operation) }

@@ -29,7 +29,7 @@ private enum ShopReplay {
 
     static func run(_ read: ShopRead, with response: ServiceResponse, next: ServiceResponse? = nil) async throws -> CJ {
         let endpoint = try ServiceEndpoint(bound:"https://" + read.shop, privateNetwork:false)
-        return try await read.load(endpoint:endpoint, budget:ShopBudget()) { command in
+        return try await read.load(endpoint:endpoint, budget:ShopBudget(), check:{}) { command in
             let plan = try command.prepare(on:endpoint, path:GroupHTTP.shopPath, action:"read", headers:[:], profile:"shopify")
             let json = try JSONDecoder().decode(CJ.self, from:#require(plan.body))
             if json["variables"]?["after"] == .null { return response }
@@ -126,20 +126,39 @@ struct GroupS12CatalogTests {
         #expect(places["items"]?.arrayValue?.first?["address"] == nil)
     }
 
+    @Test func lateRevocationDiscardsResults() async throws {
+        actor Lease {
+            private var active = true
+            func check() throws { guard active else { throw ComponentAdapterError.denied } }
+            func revoke() { active = false }
+        }
+        let read = try ShopFixture.read()
+        let endpoint = try ServiceEndpoint(bound:"https://" + read.shop, privateNetwork:false)
+        for response in [Reply.page([]), ShopFixture.response("",status:429)] {
+            let lease = Lease()
+            await #expect(throws: ComponentAdapterError.denied) {
+                try await read.load(endpoint:endpoint, budget:ShopBudget(), check:{ try await lease.check() }) { _ in
+                    await lease.revoke()
+                    return response
+                }
+            }
+        }
+    }
+
     @Test func offlineRetryAndRevocation() async throws {
         let read = try ShopFixture.read()
         let endpoint = try ServiceEndpoint(bound:"https://" + read.shop, privateNetwork:false)
         let budget = ShopBudget()
         for failure in [ServiceTransportError.timeout,.connection] {
-            let result = try await read.load(endpoint:endpoint,budget:budget) { _ in throw failure }
+            let result = try await read.load(endpoint:endpoint,budget:budget, check:{}) { _ in throw failure }
             #expect(result["status"] == .string("offline"))
         }
-        let recovered = try await read.load(endpoint:endpoint,budget:budget) { _ in Reply.page([]) }
+        let recovered = try await read.load(endpoint:endpoint,budget:budget, check:{}) { _ in Reply.page([]) }
         #expect(recovered["status"] == .string("empty"))
         await #expect(throws: ComponentAdapterError.denied) {
-            try await read.load(endpoint:endpoint,budget:budget) { _ in throw ComponentAdapterError.denied }
+            try await read.load(endpoint:endpoint,budget:budget, check:{}) { _ in throw ComponentAdapterError.denied }
         }
-        let limit = try await read.load(endpoint:endpoint,budget:budget) { _ in ShopFixture.response("",status:503) }
+        let limit = try await read.load(endpoint:endpoint,budget:budget, check:{}) { _ in ShopFixture.response("",status:503) }
         #expect(limit["status"] == .string("rateLimited") && limit["retryAfter"] == .int(5))
     }
 }

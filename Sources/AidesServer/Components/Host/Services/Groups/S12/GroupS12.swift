@@ -4,9 +4,14 @@ import Foundation
 enum GroupS12: ServiceAdapter {
     static let routes = ShopRead.Kind.allCases.map(\.route)
 
+    static func authorize(_ route: ServiceRoute, grant: DataPurposeGrant?, localModel: Bool?) throws {
+        try route.requirePurposes(grant)
+        guard localModel == nil, grant?.allowed == [.display] else { throw ComponentAdapterError.denied }
+    }
+
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let request = session.request, route = session.route
-        try route.requirePurposes(request.purposeGrant)
+        try authorize(route, grant:request.purposeGrant, localModel:request.localModel)
         let account = try session.principal(), endpoint = try session.endpoint()
         guard request.conditional == nil, request.profile == "shopify", request.binding.entry == "shopify",
               request.operation["connection"] == .string("shopify"),
@@ -21,16 +26,19 @@ enum GroupS12: ServiceAdapter {
         let read = try ShopRead(operation:route.operation, caller:request.caller, input:request.input,
             selector:request.selector, settings:request.settings, endpoint:endpoint,
             subject:account.subject, scopes:account.scopes, scopeMap:review.scopeMap)
-        let result = try await read.load(endpoint:endpoint, budget:ShopBudget.shared) { command in
+        return try await read.load(endpoint:endpoint, budget:ShopBudget.shared, check: {
+            try await session.check()
+            try authorize(route, grant:request.purposeGrant, localModel:request.localModel)
+            guard review.current else { throw ComponentAdapterError.denied }
+        }) { command in
             try await session.send(command, path:GroupHTTP.shopPath, limit:512 << 10)
         }
-        try await session.check()
-        return result
     }
 }
 
 extension ShopRead {
     func load(endpoint: ServiceEndpoint, budget: ShopBudget,
+              check: @Sendable () async throws -> Void,
               send: @Sendable (ServiceCommand) async throws -> ServiceResponse) async throws -> CJ {
         guard GroupHTTP.shop(endpoint), endpoint.authority == shop else { throw ComponentAdapterError.denied }
         let url = try endpoint.url(segments:GroupHTTP.shopPath)
@@ -46,8 +54,10 @@ extension ShopRead {
         do {
             for index in 1...page {
                 guard ContinuousClock.now - started < .seconds(45) else { throw ServiceTransportError.timeout }
+                try await check()
                 let request = command(after:cursor)
                 let data = try await budget.fetch(shop:shop) { try await send(request) }
+                try await check()
                 let connection = try catalog.connection(data)
                 guard let nodes = connection["nodes"]?.arrayValue, nodes.count <= Self.size,
                       let more = connection["pageInfo"]?["hasNextPage"]?.boolValue else { throw ComponentAdapterError.invalid }
@@ -78,6 +88,7 @@ extension ShopRead {
             result["status"] = .string("offline")
         }
         try Task.checkCancellation()
+        try await check()
         result["asOf"] = .string(Date.now.ISO8601Format())
         guard try JSONEncoder().encode(result).count <= 32_000 else { throw ComponentAdapterError.limit }
         return .object(result)
