@@ -130,7 +130,7 @@ struct ServiceSession: Sendable {
             }
         }
         do {
-            let result = try await transport.send(endpoint, url: destination, method: plan.method,
+            var result = try await transport.send(endpoint, url: destination, method: plan.method,
                                                   headers: fields, body: plan.body, limit: limit,
                                                   beforeWrite: {
                 try await recheck()
@@ -141,6 +141,11 @@ struct ServiceSession: Sendable {
                 if result.status >= 500 || result.status == 408 { throw ComponentAdapterError.unknown }
             }
             try await recheck()
+            if route.profile == "toggl", account.declaration == "toggl", account.method == "token",
+               route.scopes.contains("entries.read"), result.status == 200, destination.path == "/api/v9/me" {
+                result = try TogglIdentity.project(result, method: plan.method,
+                                                   destination: destination.absoluteString, subject: account.subject)
+            }
             if reviewed {
                 let protected = credentials.withLock { $0 }
                 guard !protected.contains(where: { token in
