@@ -301,7 +301,7 @@ struct AidesService: Sendable {
             }
             if !model.kind.isLocal {
                 _ = try Self.required(text, max: 20_000)
-                guard input.approveCloud == true else {
+                guard input.approveCloud == true || input.sensitiveReply != nil else {
                     throw Abort(.forbidden, reason: "Authorize sending this message to the selected cloud provider.")
                 }
                 if let revision = input.cloudPreferenceRevision, revision != state.app.settings.preferenceRevision {
@@ -309,7 +309,7 @@ struct AidesService: Sendable {
                 }
             }
             if let consent = input.sensitiveReply {
-                guard let route = input.expectedRoute, input.approveCloud == true, input.selection == nil,
+                guard let route = input.expectedRoute, input.approveCloud == false, input.selection == nil,
                       input.cloudPreferenceRevision == nil, consent.current(),
                       consent.matches(text: text, chatID: id, route: route),
                       CloudBoundary.classify(text) == .sensitive,

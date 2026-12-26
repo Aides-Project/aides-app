@@ -106,10 +106,20 @@ import Testing
                                    localModels: service.localModels, client: client)
         let registry = ComponentRegistry(workspace: host.directory)
         @Sendable func send(_ text: String, _ consent: SensitiveReplyConsent?, to target: ChatModelRoute) async throws {
-            let input = NewMessage(text: text, modelID: target.modelID, approveCloud: true,
+            let input = NewMessage(text: text, modelID: target.modelID, approveCloud: consent == nil,
                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
                 toolkitMailAccountID: nil, expectedRoute: target, sensitiveReply: consent)
             _ = try await service.message(in: chat.id, input: input, deviceID: device)
+        }
+        // An old host ignores the optional new consent. Its remaining flag
+        // must still deny this turn, and the inverse combination also fails.
+        for permission in [false, true] {
+            let mismatch = NewMessage(text: sensitive, modelID: model.id, approveCloud: permission,
+                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+                toolkitMailAccountID: nil, expectedRoute: route, sensitiveReply: permission ? grant : nil)
+            await #expect(throws: (any Error).self) {
+                try await service.message(in: chat.id, input: mismatch, deviceID: device)
+            }
         }
         await #expect(throws: (any Error).self) { try await send(sensitive, nil, to: route) }
         await #expect(throws: (any Error).self) { try await send("password=synthetic-key", grant, to: route) }

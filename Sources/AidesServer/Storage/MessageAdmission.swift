@@ -28,7 +28,9 @@ extension ServerState {
         try requirePairedDevice(deviceID)
         guard let index = app.chats.firstIndex(where: { $0.id == id && $0.archivedAt == nil }),
               !runs.contains(where: { $0.id == replyID || $0.inputMessageID == message.id }),
-              model.kind.isLocal || input.approveCloud == true else { throw Abort(.conflict) }
+              model.kind.isLocal || input.approveCloud == true ||
+                  (handoff == nil && input.sensitiveReply != nil && input.approveCloud == false)
+        else { throw Abort(.conflict) }
         var reply = Run(chatID: id, input: message, modelID: model.id,
                         authority: .frozen(cutoff: app.revision), approvedCloud: !model.kind.isLocal,
                         id: replyID, operationSeal: try projectWork.map { try TaskBasis.fingerprint($0) })

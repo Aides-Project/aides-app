@@ -1063,7 +1063,11 @@ final class Workspace {
         guard let device = session.credential?.deviceID, let chat = state.chats.first(where: { $0.id == id }) else {
             throw ServerError.invalidResponse
         }
-        let next = try ChatSubmissionAttempt(workspace: currentWorkspaceID, device: device, chat: chat, body: input)
+        // A fresh approval changes its nonce, not the identity of a pending
+        // submission. Read back the original receipt before attempting a POST.
+        var identity = input
+        identity.sensitiveReply = nil
+        let next = try ChatSubmissionAttempt(workspace: currentWorkspaceID, device: device, chat: chat, body: identity)
         let labels = input.attachments?.map(\.label) ?? []
         func reconcile(_ attempt: ChatSubmissionAttempt) async throws -> Bool {
             let latest: AppState = try await session.get(["state"])
@@ -1130,7 +1134,9 @@ final class Workspace {
             guard route.available(in: state) else { throw ChatModelProblem.changed }
             try await submitMessage(in: chatID,
                 MessageRequest(
-                    text: message, modelID: modelID, approveCloud: approveCloud,
+                    // A legacy server ignores sensitiveReply. It must see no
+                    // general cloud permission, even after a native confirmation.
+                    text: message, modelID: modelID, approveCloud: approveCloud && consent == nil,
                     selection: turnSelections[source],
                     cloudPreferenceRevision: approveCloud && turnSelections[source]?.approvePreference == true
                         ? turnSelections[source]?.preferenceRevision : nil,
@@ -1316,7 +1322,7 @@ private struct MessageRequest: Encodable {
     let operation: ProjectIntent?
     let expectedRoute: ChatModelRoute
     let targetDevice: UUID?
-    let sensitiveReply: SensitiveReplyConsent?
+    var sensitiveReply: SensitiveReplyConsent?
     let senderDescription = DeviceDescription.current
     let componentTimeZone = TimeZone.current.identifier
     let componentLocale = Locale.current.identifier(.bcp47)
