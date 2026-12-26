@@ -20,8 +20,8 @@ private extension Policy {
         case .search_operations, .search_components, .describe_operation:
             if let target = read.target { _ = try catalog.operation(target) }
             return .metadata
-        case .read_operation, .invoke_operation:
-            // The asynchronous gateway owns component reads and their receipts.
+        case .read_operation, .invoke_operation, .search_workspace, .read_workspace:
+            // Only the asynchronous gateway can authorize these reads.
             throw invalid
         case .list_resources, .search_skills, .search_memory, .search_history:
             guard read.target == nil else { throw invalid }

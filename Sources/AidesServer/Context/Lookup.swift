@@ -6,6 +6,9 @@ struct Lookup: Codable, Sendable {
         case search_skills, load_skill, list_resources, search_resources, read_resource
         case query_records, search_history, read_history, search_memory, read_operation
         case search_components, search_operations, describe_operation, invoke_operation
+        case search_workspace, read_workspace
+
+        var workspace: Bool { self == .search_workspace || self == .read_workspace }
     }
     let op: Operation
     let handle: String?
@@ -33,6 +36,15 @@ struct Lookup: Codable, Sendable {
             let item = try JSONDecoder().decode(Self.self, from: JSONSerialization.data(withJSONObject: read))
             let keys: Set<String>
             switch item.op {
+            case .search_workspace:
+                guard let query = item.query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      !query.contains("/"), !query.contains("\\"),
+                      !query.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { throw invalid }
+                keys = ["op", "query"]
+            case .read_workspace:
+                guard let handle = item.handle, handle.utf8.count == 13, handle.first == "w",
+                      handle.dropFirst().allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw invalid }
+                keys = ["op", "handle"]
             case .search_skills, .search_history, .search_memory: keys = ["op", "query"]
             case .list_resources: keys = item.query == nil ? ["op"] : ["op", "query"]
             case .load_skill, .read_history, .read_resource: keys = ["op", "handle"]
