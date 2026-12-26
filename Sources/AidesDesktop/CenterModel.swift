@@ -35,7 +35,15 @@ final class CenterModel {
     private(set) var failure: String?
     private(set) var loading = false
     private(set) var checking = false
-    private(set) var checkFailure: String?
+    // Interrupting the first history read can trigger a full reload after a
+    // manual check. A cached read can only resolve its own failure.
+    private var manualCheckFailure: String?
+    private var historyFailure: String?
+    var checkFailure: String? {
+        guard let manualCheckFailure else { return historyFailure }
+        guard let historyFailure else { return manualCheckFailure }
+        return manualCheckFailure + " · " + historyFailure
+    }
     private(set) var checkedAt: Date?
     private var loadID = UUID()
     private var session = UUID()
@@ -226,7 +234,8 @@ final class CenterModel {
         catalog = nil
         notices = []
         failure = nil
-        checkFailure = nil
+        manualCheckFailure = nil
+        historyFailure = nil
         checkedAt = nil
         checking = false
         loading = false
@@ -256,9 +265,11 @@ final class CenterModel {
         guard ComponentUpdateHost.current(workspace) == host, connection == workspace.connectionRevision,
               !Task.isCancelled else { return }
         switch result {
-        case .checked(let rows): await refresh(fresh: rows)
-        case .unsupported: checkFailure = ccText("Update the App Server to check all components.", "请更新工作区服务器以检查全部组件。")
-        default: checkFailure = ccText("Could not check for updates. Try again.", "无法检查更新，请重试。")
+        case .checked(let rows):
+            manualCheckFailure = nil
+            await refresh(fresh: rows)
+        case .unsupported: manualCheckFailure = ccText("Update the App Server to check all components.", "请更新工作区服务器以检查全部组件。")
+        default: manualCheckFailure = ccText("Could not check for updates. Try again.", "无法检查更新，请重试。")
         }
     }
 
@@ -270,6 +281,7 @@ final class CenterModel {
         }
         guard valid() else { return }
         if let fresh {
+            historyFailure = nil
             notices = fresh
             checkedAt = Date()
             return
@@ -277,13 +289,14 @@ final class CenterModel {
         do {
             let rows = try await ComponentUpdateResult.cached(client, includeManual: true)
             guard valid() else { return }
+            historyFailure = nil
             notices = rows
             checkedAt = ComponentUpdateResult.checkedAt(rows)
         } catch {
             guard valid() else { return }
             notices = []
             checkedAt = nil
-            checkFailure = ccText("Update history unavailable.", "无法读取更新检查记录。")
+            historyFailure = ccText("Update history unavailable.", "无法读取更新检查记录。")
         }
     }
 
@@ -319,8 +332,6 @@ final class CenterModel {
             }
         }
         failure = nil
-        // A passive reread must not turn a failed manual scan into a success.
-        if !ifChanged { checkFailure = nil }
         do {
             guard client.revision != nil else { throw ServerError.invalidResponse }
             let epoch = client.epoch
