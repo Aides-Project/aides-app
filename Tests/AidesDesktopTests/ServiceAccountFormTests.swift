@@ -13,7 +13,7 @@ struct ServiceAccountFormTests {
         for id in ["zotero","toggl","wordpress","homehistory","paperless","immich","reader","readwise","raindrop",
                    "openalex","pubmed","usda","aeroapi","tmdb","googlebooks","youtubepublic"] {
             let source = try #require(ComponentServiceSource.source(id))
-            let read = ["wordpress":"posts.read","paperless":"documents.read","reader":"documents.read","readwise":"highlights.read","zotero":"library.read","raindrop":"bookmarks.read"][id] ?? "read"
+            let read = ["immich":"albums.read","wordpress":"posts.read","paperless":"documents.read","reader":"documents.read","readwise":"highlights.read","zotero":"library.read","raindrop":"bookmarks.read"][id] ?? "read"
             var draft = ComponentAccountDraft(name:"Work",scopeText:read)
             draft.prepareService(source)
             if source.needsLogin { draft.subject = id == "wordpress" ? "editor" : "42" }

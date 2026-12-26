@@ -102,7 +102,7 @@ extension ComponentInvocation {
             try WorkspaceOffice.verifyOutput(settings,binding:binding,target:state.devices?.host)
             pins += grant.sources.sorted()
         }
-        if binding.entry == "dropbox", execution["capability"] == .string("file") {
+        if ["dropbox","immich"].contains(binding.entry), execution["capability"] == .string("file") {
             guard case .page(let page) = source, page.kind == .view, !binding.eligible,
                   let selector, settings["resources"] == .array([.string(selector)]),
                   let connection = settings["connection"]?.uuid, let row = state.components.connections[connection],
@@ -113,10 +113,16 @@ extension ComponentInvocation {
             else { throw ComponentAdapterError.denied }
             try state.checkConnection(row,id:connection,operation:browse,definition:definition)
             let account = try HostAccount.decode(row)
-            guard account.installation.uuidString == binding.component, account.entry == binding.entry,
-                  EcoN09.content.isSubset(of:account.scopes), action == "list" || EcoN09.write.isSubset(of:account.scopes)
+            guard account.installation.uuidString == binding.component, account.entry == binding.entry
             else { throw ComponentAdapterError.denied }
-            _ = try DropboxRoot(selector,subject:account.subject)
+            if binding.entry == "immich" {
+                try EcoE07.localGrant(selector,action:action,account:account)
+            } else {
+                guard EcoN09.content.isSubset(of:account.scopes),
+                      action == "list" || EcoN09.write.isSubset(of:account.scopes)
+                else { throw ComponentAdapterError.denied }
+                _ = try DropboxRoot(selector,subject:account.subject)
+            }
             pins += grant.sources.sorted()
         }
         if let authority = try purposeGrant(op, in: state, selector: selector) {
@@ -307,6 +313,18 @@ extension ComponentInvocation {
         if op["execution"]?["capability"] == .string("service"),
            ["googlecalendar","googlecalendaragent"].contains(op["execution"]?["profile"]?["id"]?.stringValue ?? "") {
             return try await EcoE01a.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("immich") {
+            return try await EcoE07.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("toggl") {
+            return try await EcoE08.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           ["googledocs","googledocsagent"].contains(op["execution"]?["profile"]?["id"]?.stringValue ?? "") {
+            return try await EcoE04.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
         if op["execution"]?["capability"] == .string("service"),
            op["execution"]?["profile"]?["id"] == .string("dropbox") {
