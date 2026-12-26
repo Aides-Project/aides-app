@@ -29,7 +29,6 @@ extension EcoUIQATests {
         try await DesktopLocalization.$shared.withValue(localization) {
             for lang in [AppLanguage.english, .simplifiedChinese] {
                 localization.language = lang == .english ? .simplifiedChinese : .english
-                localization.componentLanguage = lang.rawValue
                 for (path, toggle, query) in [("todoist/views/agenda.json", "filters", "search"),
                                               ("bookmarks/views/library.json", "advanced", "query")] {
                     let fixture = try ComponentPreview.Fixture(arguments: [

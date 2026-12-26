@@ -1,33 +1,75 @@
 import AidesCore
 import AppKit
 import Foundation
+import Observation
+import Synchronization
 import SwiftUI
 import Testing
 @testable import AidesDesktop
 
 @MainActor
 struct ComponentLanguageTests {
-    @Test func appAndComponentPreferencesAreIndependent() throws {
+    #if DEBUG
+    @Test func upgradesIgnoreStaleOverridesAndKeepEachDevicesLanguageAfterRestart() throws {
         let suite = "aides-test-" + UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName:suite))
-        defer { defaults.removePersistentDomain(forName:suite) }
-        let settings = DesktopLocalization(preferences:defaults)
-        let system = ["zh-Hant-HK","fr-CA","en"]
-        settings.language = .simplifiedChinese
-        #expect(ComponentCopy.preferred(in:settings,system:system) == ["en"])
-        settings.componentLanguage = "follow"
-        #expect(ComponentCopy.preferred(in:settings,system:system) == ["zh-Hans"])
-        settings.language = .system
-        #expect(ComponentCopy.preferred(in:settings,system:system) == system)
-        settings.componentLanguage = "fr-CA"
-        settings.language = .english
-        let reopened = DesktopLocalization(preferences:defaults)
-        #expect(ComponentCopy.preferred(in:reopened,system:system) == ["fr-CA"])
-        #expect(reopened.language == .english)
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let labels = ComponentCopy(tables: [
+            "en": .object(["label": .string("Name"), "missing": .string("English"), "blank": .string("Empty")]),
+            "zh-Hans": .object(["label": .string("名称"), "blank": .string(" ")]),
+            "fr": .object(["label": .string("Nom"), "missing": .string("Français")])])
+        for old in ["en", "follow", "fr", "zh-Hans"] {
+            defaults.set(old, forKey: "aides.componentLanguage")
+            let settings = DesktopLocalization(preferences: defaults)
+            DesktopLocalization.$shared.withValue(settings) {
+                settings.language = .simplifiedChinese
+                #expect(ComponentCopy.preferred == ["zh-Hans"])
+                #expect(labels.message("label") == "名称")
+                #expect(labels.message("missing") == "English")
+                #expect(labels.message("blank") == "Empty")
+                settings.language = .system
+                #expect(ComponentCopy.preferred == [AppLanguage.system.resolved.rawValue])
+                settings.language = .english
+            }
+            let reopened = DesktopLocalization(preferences: defaults)
+            DesktopLocalization.$shared.withValue(reopened) {
+                #expect(reopened.language == .english)
+                #expect(ComponentCopy.preferred == ["en"])
+                #expect(labels.message("label") == "Name")
+            }
+            #expect(defaults.string(forKey: "aides.componentLanguage") == old)
+        }
     }
 
-    #if DEBUG
-    @Test func componentLabelsChangeIndependentlyOfHostDatesAndCurrency() throws {
+    @Test func systemChangesRefreshBothLanguageReadersWithoutChangingPreferences() throws {
+        let suite = "aides-display-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let notifications = NotificationCenter()
+        let settings = DesktopLocalization(preferences: defaults, notifications: notifications)
+        DesktopLocalization.$shared.withValue(settings) {
+            for language in AppLanguage.allCases {
+                settings.language = language
+                let changed = Mutex(0)
+                withObservationTracking {
+                    _ = L10n.text("Language")
+                } onChange: {
+                    changed.withLock { $0 += 1 }
+                }
+                withObservationTracking {
+                    _ = ComponentCopy.preferred
+                } onChange: {
+                    changed.withLock { $0 += 1 }
+                }
+                notifications.post(name: NSLocale.currentLocaleDidChangeNotification, object: nil)
+                let count = changed.withLock { $0 }
+                #expect(count == (language == .system ? 2 : 0))
+                #expect(settings.language == language)
+            }
+        }
+    }
+
+    @Test func componentLabelsFollowHostAndKeepRegionalDatesAndCurrency() throws {
         let suite = "aides-display-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -54,15 +96,12 @@ struct ComponentLanguageTests {
                 expected.locale = L10n.locale
                 expected.dateStyle = .medium
                 expected.timeStyle = .short
-                for (tag, label) in [("zh-Hans","更新日期"), ("en","Updated"), ("fr","Mis à jour")] {
-                    settings.componentLanguage = tag
-                    let date = PageColumn("updated", in: node, page: page)
-                    #expect(date.label == label)
-                    #expect(date.display(.string(raw)) == expected.string(from: stamp))
-                    let amount = PageColumn("amount", in: node, page: page)
-                    #expect(amount.display(.string("12.50")) == "AUD 12" + (L10n.locale.decimalSeparator ?? ".") + "50")
-                    #expect(amount.display(.string("12.50"), locale: Locale(identifier: "fr_FR")) == "AUD 12,50")
-                }
+                let date = PageColumn("updated", in: node, page: page)
+                #expect(date.label == (language.resolved == .simplifiedChinese ? "更新日期" : "Updated"))
+                #expect(date.display(.string(raw)) == expected.string(from: stamp))
+                let amount = PageColumn("amount", in: node, page: page)
+                #expect(amount.display(.string("12.50")) == "AUD 12" + (L10n.locale.decimalSeparator ?? ".") + "50")
+                #expect(amount.display(.string("12.50"), locale: Locale(identifier: "fr_FR")) == "AUD 12,50")
             }
         }
     }
@@ -97,8 +136,9 @@ struct ComponentLanguageTests {
         let area = UUID()
         let en = ComponentJSON.object(["view.demo.name":.string("Demo"),"widget.total.name":.string("Total")])
         let fr = ComponentJSON.object(["view.demo.name":.string("Exemple"),"widget.total.name":.string("Somme")])
-        let item = ComponentJSON.object(["id":.string("demo"),"languages":.array([.string("en"),.string("fr")]),
-            "locales":.object(["en":en,"fr":fr]),"presentations":.object(["view.demo":.number(3),"widget.total":.number(3)])])
+        let zh = ComponentJSON.object(["view.demo.name":.string("演示"),"widget.total.name":.string("合计")])
+        let item = ComponentJSON.object(["id":.string("demo"),"languages":.array([.string("en"),.string("fr"),.string("zh-Hans")]),
+            "locales":.object(["en":en,"fr":fr,"zh-Hans":zh]),"presentations":.object(["view.demo":.number(3),"widget.total":.number(3)])])
         let view = ComponentJSON.object(["id":.string("view"),"entry":.string("demo"),"kind":.string("view"),
             "area":.string(area.uuidString),"installation":.string("demo"),"enabled":.bool(true),"version":.number(1)])
         let widget = view.updating("id",.string("widget")).updating("entry",.string("total")).updating("kind",.string("widget"))
@@ -119,13 +159,45 @@ struct ComponentLanguageTests {
         #expect(b.destinations().first?.name == "Exemple")
         #expect(b.destinations("widget").first?.name == "Somme")
         #expect(a.pagePresentation(view).label == b.pagePresentation(view).label)
-        #expect(ComponentLanguagePicker.available(b.installations) == ["fr"])
+        #expect(b.installations.first?.strings("languages") == ["en", "fr", "zh-Hans"])
         let epoch = b.epoch
         var form = ComponentActionForm()
         form.fields = .object(["body":.string("@l10n:view.demo.name")])
         let input = ComponentJSON.object(["input":.object(["body":.string("$state.body")])])
         b.componentPreferences = ["en"]
         #expect(b.destinations().first?.name == "Demo")
+        #if DEBUG
+        // Return both clients to live host preferences. The same cached package
+        // must render independently, with no catalog reload or action dispatch.
+        a.componentPreferences = nil
+        b.componentPreferences = nil
+        let first = UUID().uuidString, second = UUID().uuidString
+        let firstPrefs = try #require(UserDefaults(suiteName: first))
+        let secondPrefs = try #require(UserDefaults(suiteName: second))
+        defer {
+            firstPrefs.removePersistentDomain(forName: first)
+            secondPrefs.removePersistentDomain(forName: second)
+        }
+        let local = DesktopLocalization(preferences: firstPrefs)
+        let peer = DesktopLocalization(preferences: secondPrefs)
+        local.language = .english
+        peer.language = .simplifiedChinese
+        let definition = ComponentJSON.object(["id":.string("demo")])
+        func check(_ client: ComponentClient, on device: DesktopLocalization, title: String, total: String) {
+            DesktopLocalization.$shared.withValue(device) {
+                #expect(client.destinations().first?.name == title)
+                #expect(client.destinations("widget").first?.name == total)
+                #expect(client.installations.first?.displayName("view", definition) == title)
+                #expect(client.entryTitle(view.updating("name", .string("Mine"))) == "Mine")
+            }
+        }
+        check(a, on: local, title: "Demo", total: "Total")
+        check(b, on: peer, title: "演示", total: "合计")
+        local.language = .simplifiedChinese
+        peer.language = .english
+        check(a, on: local, title: "演示", total: "合计")
+        check(b, on: peer, title: "Demo", total: "Total")
+        #endif
         #expect(b.epoch == epoch && b.bindings == a.bindings && calls == 2)
         #expect(try ComponentPage.parameters(input,state:form.fields,row:.null) == form.fields)
     }
@@ -146,7 +218,7 @@ struct ComponentLanguageTests {
         }
         await client.refresh()
         let current = client.epoch
-        #expect(ComponentLanguagePicker.available(client.installations) == ["fr"])
+        #expect(client.installations.first?.strings("languages") == ["en", "fr"])
         await client.refresh(force:true)
         #expect(client.installations.first?["locales"] != nil)
         #expect(client.epoch == current)

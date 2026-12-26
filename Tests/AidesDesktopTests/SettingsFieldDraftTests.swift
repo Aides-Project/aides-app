@@ -69,8 +69,8 @@ extension SettingsFieldDraftTests {
         }
         let local = DesktopLocalization(preferences: a)
         let peer = DesktopLocalization(preferences: b)
-        local.componentLanguage = "fr"
-        peer.componentLanguage = "follow"
+        local.language = .simplifiedChinese
+        peer.language = .english
         @MainActor final class Catalog { var revision = 1 }
         let catalog = Catalog()
         let client = ComponentClient(area: nil) { fields in
@@ -87,9 +87,11 @@ extension SettingsFieldDraftTests {
             catalog.revision = stamp
             await client.refresh(languagesOnly: true)
             #expect(client.revision == stamp)
-            let expected = stamp == 2 ? ["fr", "zh-Hans"] : []
-            #expect(ComponentLanguagePicker.available(client.installations) == expected)
-            #expect(local.componentLanguage == "fr" && peer.componentLanguage == "follow")
+            let expected = stamp == 2 ? ["en", "fr", "zh-Hans"] : []
+            #expect(client.installations.flatMap { $0.strings("languages") } == expected)
+            #expect(LanguagePicker.options(in: local.language).map(\.title) == ["跟随系统", "English", "简体中文"])
+            #expect(LanguagePicker.options(in: peer.language).map(\.title) == ["System", "English", "简体中文"])
+            #expect(local.language == .simplifiedChinese && peer.language == .english)
         }
     }
 }

@@ -253,7 +253,7 @@ import Testing
         let prefs = try #require(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
         let local = DesktopLocalization(preferences: prefs)
-        local.componentLanguage = "follow"
+        prefs.set("en", forKey: "aides.componentLanguage")
         try await DesktopLocalization.$shared.withValue(local) {
             let host = CenterFlowHost(), model = host.model()
             for language in [AppLanguage.english, .simplifiedChinese] {

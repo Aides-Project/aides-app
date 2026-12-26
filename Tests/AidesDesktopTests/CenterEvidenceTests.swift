@@ -37,7 +37,6 @@ import Testing
         let preferences = try #require(UserDefaults(suiteName: suite))
         defer { preferences.removePersistentDomain(forName: suite) }
         let local = DesktopLocalization(preferences: preferences)
-        local.componentLanguage = "follow"
         try await DesktopLocalization.$shared.withValue(local) {
             local.language = .simplifiedChinese
             let reference = try CenterEvidenceHost(snapshot: registry, feed: feed)

@@ -34,7 +34,7 @@ struct ComponentPickerLocaleTests {
     }
 
     #if DEBUG
-    @Test func switchingAppAndComponentPreferencesIndependently() throws {
+    @Test func switchingLanguageRefreshesExistingPagesAndEmptyOptions() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -42,12 +42,11 @@ struct ComponentPickerLocaleTests {
         try DesktopLocalization.$shared.withValue(settings) {
             let pages = try (2...4).map { try page($0) }
             settings.language = .simplifiedChinese
-            #expect(pages.allSatisfy { $0.copy.emptySelectionLabel == "None" && $0.title == "Filter" })
-            settings.componentLanguage = "follow"
+            defaults.set("en", forKey: "aides.componentLanguage")
             #expect(pages.allSatisfy { $0.copy.emptySelectionLabel == "无" && $0.title == "筛选" })
             settings.language = .english
             #expect(pages.allSatisfy { $0.copy.emptySelectionLabel == "None" && $0.title == "Filter" })
-            settings.componentLanguage = "zh-Hans"
+            settings.language = .simplifiedChinese
             #expect(pages.allSatisfy { $0.copy.emptySelectionLabel == "无" && $0.title == "筛选" })
         }
     }

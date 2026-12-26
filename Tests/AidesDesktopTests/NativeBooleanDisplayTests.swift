@@ -56,7 +56,7 @@ struct NativeBooleanDisplayTests {
     }
 
     #if DEBUG
-    @Test func switchingComponentLanguageKeepsLegacyRowsInAidesLanguage() throws {
+    @Test func modernAndLegacyRowsFollowAidesRegardlessOfOldOverrides() throws {
         let suite = UUID().uuidString
         let preferences = try #require(UserDefaults(suiteName:suite))
         defer { preferences.removePersistentDomain(forName:suite) }
@@ -65,14 +65,12 @@ struct NativeBooleanDisplayTests {
             let modern = try column(nil)
             let legacy = try [column(nil,version:nil),column(nil,version:2)]
             settings.language = .simplifiedChinese
-            settings.componentLanguage = "en"
-            #expect(modern.display(.bool(true)) == "Yes")
+            preferences.set("en", forKey: "aides.componentLanguage")
             #expect(legacy.allSatisfy { $0.display(.bool(true)) == "是" })
-            settings.componentLanguage = "follow"
             #expect(modern.display(.bool(true)) == "是")
             settings.language = .english
-            settings.componentLanguage = "zh-Hans"
-            #expect(modern.display(.bool(false)) == "否")
+            preferences.set("zh-Hans", forKey: "aides.componentLanguage")
+            #expect(modern.display(.bool(false)) == "No")
             #expect(legacy.allSatisfy { $0.display(.bool(false)) == "No" })
         }
     }

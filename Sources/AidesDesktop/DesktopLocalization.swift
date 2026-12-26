@@ -52,7 +52,7 @@ final class DesktopLocalization: @unchecked Sendable {
     static let shared = DesktopLocalization()
     #endif
     private static let preferenceKey = "aides.language"
-    let preferences: UserDefaults
+    private let preferences: UserDefaults
     private let notifications: NotificationCenter
     @ObservationIgnored private var localeObserver: NSObjectProtocol?
 
