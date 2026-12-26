@@ -89,6 +89,8 @@ struct AidesService: Sendable {
     }
 
     func start() async {
+        let editMaintenance = Task { await monitorProjectEditRemovals() }
+        defer { editMaintenance.cancel() }
         let artifactMaintenance = Task { await monitorArtifactRemovals() }
         defer { artifactMaintenance.cancel() }
         let updater = Task { await monitorComponentUpdates() }

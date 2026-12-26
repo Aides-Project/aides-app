@@ -9,6 +9,7 @@ func registerChatContentRoutes(_ api: RoutesBuilder, service: AidesService) {
     registerChatCardActionRoutes(api, service: service)
     registerChatCardViewRoutes(api, service: service)
     registerCanvasSessionRoutes(api, service: service)
+    registerProjectEditRoutes(api, service: service)
     chat.on(.POST, "artifacts", body: .collect(maxSize: "2kb")) { request in
         let device = try await service.authenticatedDevice(request)
         guard ChatProjection.enabled else { throw Abort(.forbidden) }
