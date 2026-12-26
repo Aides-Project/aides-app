@@ -23,6 +23,11 @@ struct ServiceResourceSelection {
             return profile
         })
         guard let profile = profiles.sorted().first else { return nil }
+        if entry == "xero" || profiles.contains("xero") {
+            guard entry == "xero", profiles == ["xero"],
+                  connector.items("connections").count == 1,
+                  connector.items("connections").first?.text("origin") == XeroAppLink.origin else { return nil }
+        }
         self.entry = entry
         self.installation = installation
         self.profile = profiles.count == 1 ? profile : entry
@@ -86,6 +91,7 @@ struct ServiceResourceSelection {
     func discoveryOnly(_ binding: ComponentJSON, account: ComponentJSON?) -> String? {
         let list: String
         switch profile {
+        case "xero": list = "organisations"
         case "ga4": list = "properties"
         case "searchconsole": list = "sites"
         default: return nil
@@ -141,6 +147,8 @@ struct ServiceResourceSelection {
         guard !id.contains("://") else { return false }
         if let fixed { return id == fixed }
         switch profile {
+        case "xero":
+            return UUID(uuidString: id)?.uuidString.lowercased() == id && id != "00000000-0000-0000-0000-000000000000"
         case "searchconsole", "searchconsoleagent": return false
         case "ga4", "ga4agent": return id.wholeMatch(of: #/[1-9][0-9]{0,18}/[1-9][0-9]{0,18}/#) != nil
         case "asana": return id.wholeMatch(of: /asana\.[1-9][0-9]{0,23}\.[1-9][0-9]{0,23}/) != nil
@@ -183,6 +191,9 @@ struct ServiceResourceSelection {
 
     var help: String {
         switch profile {
+        case "xero":
+            ccText("Copy each connected organisation’s lowercase tenant ID from Organisations. To stop using an organisation in this Area, remove its ID.",
+                   "从组织列表复制已连接组织的小写租户 ID。要在此领域停用某个组织，请移除其 ID。")
         case "ga4", "ga4agent":
             ccText("Enter the account ID and GA4 property ID separated by a slash, such as 123/456. Use the property list to find them.",
                    "请用斜杠分隔账户 ID 和 GA4 属性 ID，例如 123/456。可从属性列表中获取。")
