@@ -385,8 +385,24 @@ enum SettingsPane: String, CaseIterable {
 
     func matches(_ search: String) -> Bool {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty || titleKey.localizedCaseInsensitiveContains(query) ||
-            L10n.lookup(titleKey, language: .simplifiedChinese).localizedCaseInsensitiveContains(query)
+        func matchesKey(_ key: String) -> Bool {
+            key.localizedCaseInsensitiveContains(query) ||
+                L10n.lookup(key, language: .simplifiedChinese).localizedCaseInsensitiveContains(query)
+        }
+        if query.isEmpty || matchesKey(titleKey) { return true }
+        switch self {
+        case .general:
+            return matchesKey("Language") || AppLanguage.allCases.contains { matchesKey($0.label(in: .english)) }
+        case .appearance:
+            return ["Color mode", "Theme", "Font sizes", "Interface", "Code", "Content", "Reset font sizes"]
+                .contains(where: matchesKey) ||
+                DesktopAppearance.allCases.contains { matchesKey($0.label(in: .english)) } ||
+                DesktopTheme.allCases.contains {
+                    $0.title(in: .english).localizedCaseInsensitiveContains(query) ||
+                        $0.title(in: .simplifiedChinese).localizedCaseInsensitiveContains(query)
+                }
+        default: return false
+        }
     }
 
     func entry(connected: Bool, preview: Bool, previewHost: Bool) -> SettingsPane {
@@ -525,21 +541,23 @@ struct GeneralSettingsView: View {
     }
 }
 
-private struct AppearanceSettingsView: View {
+struct AppearanceSettingsView: View {
+    @Environment(\.desktopPalette) private var palette
     @AppStorage("aides.appearance") private var appearance = DesktopAppearance.system
+    @AppStorage(DesktopTheme.preferenceKey) private var theme = DesktopTheme.sunlitIsle
     @AppStorage(DesktopTypography.uiKey) private var uiSize = DesktopTypography.defaultUISize
     @AppStorage(DesktopTypography.codeKey) private var codeSize = DesktopTypography.defaultCodeSize
     @AppStorage(DesktopTypography.contentKey) private var contentSize = DesktopTypography.defaultContentSize
 
     var body: some View {
         Form {
-            Picker(L10n.text("Theme"), selection: $appearance) {
-                ForEach(DesktopAppearance.allCases) { appearance in
-                    Text(appearance.label).tag(appearance)
-                }
-            }.desktopSelectionControl()
-            .accessibilityValue(appearance.label)
-            .accessibilityIdentifier("settings-theme")
+            Section {
+                DesktopColorMode(selection: $appearance)
+                DesktopPicker(L10n.text("Theme"), selection: $theme, options: DesktopTheme.allCases.map {
+                    DesktopOption($0, $0.title, swatch: $0.palette(dark: palette.dark).accent.color)
+                })
+                .accessibilityIdentifier("settings-theme")
+            }
 
             Section {
                 fontSize(L10n.text("Interface"), value: $uiSize, in: DesktopTypography.uiRange)
@@ -561,6 +579,7 @@ private struct AppearanceSettingsView: View {
                     codeSize = DesktopTypography.defaultCodeSize
                     contentSize = DesktopTypography.defaultContentSize
                 }
+                .buttonStyle(.desktopFlat)
                 .accessibilityIdentifier("settings-font-reset")
                 .disabled(
                     uiSize == DesktopTypography.defaultUISize &&
@@ -571,7 +590,7 @@ private struct AppearanceSettingsView: View {
                 DesktopSectionHeader(L10n.text("Font sizes"))
             }
         }
-        .formStyle(.grouped)
+        .formStyle(.desktopSettings)
     }
 
     private func fontSize(_ title: String, value: Binding<Int>, in range: ClosedRange<Int>) -> some View {
