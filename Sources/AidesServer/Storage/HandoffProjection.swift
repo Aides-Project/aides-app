@@ -167,7 +167,7 @@ extension ServerState {
             let run = runs.first { $0.id == record.targetTaskID }
             let status = handoffStatus(record, run: run)
             let allowed = permitsHandoffLink(record, status: status)
-            let action: HandoffNotice.Action = switch record.proposal.action {
+            let action: HandoffNotice.Action? = switch record.proposal.action {
             case .shiftEvent: .shiftEvent
             case .addTravelEvent: nil
             case .rename: .rename
