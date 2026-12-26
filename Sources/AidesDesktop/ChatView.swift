@@ -472,7 +472,7 @@ struct ChatView: View {
     }
 
     private var canPickFiles: Bool {
-        selectedModel?.supportsLocalFiles == true
+        chat.archivedAt == nil && turnTarget != nil && selectedModel?.supportsLocalFiles == true
     }
 
     private var attachmentWarning: String? {
@@ -517,17 +517,18 @@ struct ChatView: View {
     }
 
     private func pickFiles() async {
-        guard canPickFiles, !isPickingFiles else { return }
+        guard canPickFiles, !isPickingFiles, let captured = turnTarget else { return }
         isPickingFiles = true
         defer { isPickingFiles = false }
         do {
             if let selected = try await ChatFilePicker.select(
                 keeping: draftAttachments, supportsImages: selectedModel?.acceptsLocalImages == true,
-                contentSize: typography.contentSize
-            ) {
+                contentSize: typography.contentSize, current: { captured == turnTarget && canPickFiles }
+            ), captured == turnTarget, canPickFiles {
                 draftAttachments = selected
             }
         } catch {
+            guard captured == turnTarget, canPickFiles else { return }
             workspace.error = error.localizedDescription
         }
     }
