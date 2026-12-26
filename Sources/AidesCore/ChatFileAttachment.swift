@@ -25,6 +25,10 @@ public struct ChatFileAttachment: Codable, Identifiable, Sendable {
     public let image: Data?
     public let entries: [String]?
     public let truncated: Bool?
+    /// Only for an explicit choice on this selection. Never infer consent from
+    /// a label, the attachment's name or a prior message.
+    package var keepSnapshot: Bool?
+    package var showImageInReply: Bool?
 
     public init(name: String, text: String) {
         id = UUID()
@@ -68,6 +72,11 @@ public struct ChatFileAttachment: Codable, Identifiable, Sendable {
         for attachment in attachments {
             guard Self.isAllowedName(attachment.name) else { throw ChatAttachmentError.invalid }
             total += attachment.name.utf8.count
+            guard attachment.showImageInReply != true || (attachment.keepSnapshot == true && attachment.image != nil),
+                  attachment.keepSnapshot != true || (attachment.kind == .file &&
+                (attachment.image != nil || attachment.text?.isEmpty == false)) else {
+                throw ChatAttachmentError.invalid
+            }
             switch attachment.kind {
             case .file:
                 if let image = attachment.image {
@@ -126,6 +135,22 @@ public enum ChatAttachmentError: LocalizedError {
         case .image: "Choose a supported image under 32 MiB."
         case .imageCount: "Attach only one image per message."
         case .totalSize: "Keep the combined text and folder attachments under 64 KiB."
+        }
+    }
+}
+
+extension MessagePresentation {
+    /// User-authored prose is never upgraded to assistant blocks. Only
+    /// independent file revisions bound to an existing label are allowed.
+    func matchesSnapshots(_ labels: [ChatAttachmentLabel]?) -> Bool {
+        guard let labels, (1...ChatFileAttachment.maximumCount).contains(labels.count),
+              Set(labels.map(\.id)).count == labels.count, revision == 1,
+              Set(blocks.compactMap { $0.artifact?.id }).count == blocks.count else { return false }
+        return blocks.allSatisfy { block in
+            guard let label = labels.first(where: { $0.id.uuidString == block.id }),
+                  label.kind == .file, (try? ChatAttachmentFiles.validate(name: label.name)) != nil else { return false }
+            return block.artifact?.revision == 1 && block.text == nil && block.payload == nil &&
+                block.fallback == label.name && block.kind == (label.isImage == true ? "gallery" : "file")
         }
     }
 }

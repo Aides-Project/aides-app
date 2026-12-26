@@ -18,6 +18,24 @@ enum ChatFilePicker {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         panel.resolvesAliases = false
+        let retention = NSPopUpButton(frame: .zero, pullsDown: false)
+        retention.addItem(withTitle: L10n.text("Keep names only after this turn"))
+        retention.addItem(withTitle: L10n.text("Keep file snapshots in this chat"))
+        if supportsImages {
+            retention.addItem(withTitle: L10n.text("Keep snapshots and show the image in the reply"))
+        }
+        retention.selectItem(at: 0)
+        retention.setAccessibilityLabel(L10n.text("Attachment history"))
+        let notice = NSTextField(wrappingLabelWithString: L10n.text("If kept, paired devices can reopen the images and text you send. Folders are excluded."))
+        notice.preferredMaxLayoutWidth = 350
+        notice.textColor = .secondaryLabelColor
+        let accessory = NSStackView(views: [retention, notice])
+        accessory.orientation = .vertical
+        accessory.alignment = .leading
+        accessory.spacing = 4
+        accessory.setFrameSize(accessory.fittingSize)
+        panel.accessoryView = accessory
+        panel.isAccessoryViewDisclosed = true
 
         let response = await withCheckedContinuation { continuation in
             panel.begin { continuation.resume(returning: $0) }
@@ -55,6 +73,14 @@ enum ChatFilePicker {
             guard alert.runModal() == .alertFirstButtonReturn else { return nil }
             result[index] = ChatFileAttachment(name: result[index].name + ".ocr.txt",
                 text: "Local OCR · text only, may contain recognition errors\n" + text)
+        }
+        if retention.indexOfSelectedItem > 0 {
+            for index in existing.count..<result.count where result[index].image != nil || result[index].text?.isEmpty == false {
+                result[index].keepSnapshot = true
+                if retention.indexOfSelectedItem == 2, result[index].image != nil {
+                    result[index].showImageInReply = true
+                }
+            }
         }
         try ChatFileAttachment.validate(result)
         return result

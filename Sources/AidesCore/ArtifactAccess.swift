@@ -40,7 +40,7 @@ public struct ArtifactAccess: Codable, Equatable, Sendable {
         } else if chat.areaID != areaID { return nil }
         if let areaID, !app.areas.contains(where: { $0.id == areaID }) { return nil }
         guard let message = chat.messages.first(where: { $0.id == messageID }),
-              message.role == .assistant, message.privateReplyExpiry == nil,
+              message.role != .system, message.privateReplyExpiry == nil,
               message.presentation?.blocks.contains(where: { $0.artifact == reference }) == true else { return nil }
         return message
     }

@@ -38,12 +38,13 @@ public struct Message: Codable, Identifiable, Equatable, Sendable {
     public var presentation: MessagePresentation? {
         get { richContent }
         set {
-            guard let newValue, role == .assistant, privateReply == nil,
+            guard let checked = newValue?.validated, privateReply == nil,
+                  role == .assistant || (role == .user && checked.matchesSnapshots(attachments)),
                   !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 richContent = nil
                 return
             }
-            richContent = newValue.validated
+            richContent = checked
         }
     }
 
@@ -92,7 +93,7 @@ public struct Message: Codable, Identifiable, Equatable, Sendable {
         privateReply = try c.decodeIfPresent(PrivateReply.self, forKey: .privateReply)
         // The optional projection must never break an older chat, workspace
         // restore, or sync page. The durable body remains authoritative.
-        if role == .assistant, privateReply == nil, c.contains(.richContent) {
+        if role != .system, privateReply == nil, c.contains(.richContent) {
             presentation = try? c.decode(MessagePresentation.self, forKey: .richContent)
         }
     }
