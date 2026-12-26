@@ -99,7 +99,9 @@ struct SyncCheckpoint: Codable, Sendable {
         ServiceSyncCursor(baseline: draft?.rebuilding == true ? nil : committed?.token, next: draft?.next)
     }
 
-    mutating func accept(_ page: ServiceSyncPage) throws {
+    mutating func accept(_ page: ServiceSyncPage, profile: String? = nil) throws {
+        try Task.checkCancellation()
+        let dav = profile == "caldav" || profile == "carddav" || profile == "nextcloud"
         var round = draft ?? Round(data: mode == .delta ? committed ?? RecordSet() : RecordSet())
         guard !round.complete, round.pages < 32 else { throw ComponentAdapterError.limit }
         switch page {
@@ -117,13 +119,14 @@ struct SyncCheckpoint: Codable, Sendable {
         case let .page(changes, next, baseline):
             guard changes.count <= 2048 else { throw ComponentAdapterError.limit }
             if let next {
-                guard baseline == nil, Self.validToken(next),
+                guard baseline == nil, Self.validToken(next, dav: dav),
+                      !dav || !Self.sameSelector(cursor.baseline, next),
                       round.seen.insert(LocalImport.digest(Data(next.utf8))).inserted else {
                     throw ComponentAdapterError.conflict
                 }
                 guard round.pages < 31 else { throw ComponentAdapterError.limit }
             } else {
-                guard (mode == .snapshot || baseline != nil), baseline.map(Self.validToken) != false else {
+                guard (mode == .snapshot || baseline != nil), baseline.map({ Self.validToken($0, dav: dav) }) != false else {
                     throw ComponentAdapterError.invalid
                 }
                 round.data.token = baseline
@@ -141,6 +144,7 @@ struct SyncCheckpoint: Codable, Sendable {
                 round = Round(data: RecordSet(), pages: round.pages, rebuilding: true)
             }
         }
+        try Task.checkCancellation()
         round.pages += 1
         draft = round
     }
@@ -160,9 +164,16 @@ struct SyncCheckpoint: Codable, Sendable {
         (1...512).contains(id.utf8.count) && !id.contains(where: { $0.isNewline || $0 == "\0" })
     }
 
-    private static func validToken(_ token: String) -> Bool {
-        (1...4096).contains(token.utf8.count) && !token.contains("://") &&
-            !token.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    private static func validToken(_ token: String, dav: Bool) -> Bool {
+        guard (1...4096).contains(token.utf8.count),
+              !token.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return false }
+        guard token.contains("://") else { return true }
+        // DAV providers issue URI-valued sync tokens. Keep the original
+        // bytes visible to checkProjection. Only used as XML character data.
+        guard dav, let parts = URLComponents(string: token, encodingInvalidCharacters: false),
+              ["http", "https"].contains(parts.scheme?.lowercased()), parts.host?.isEmpty == false,
+              parts.user == nil, parts.password == nil, parts.fragment == nil else { return false }
+        return true
     }
 }
 

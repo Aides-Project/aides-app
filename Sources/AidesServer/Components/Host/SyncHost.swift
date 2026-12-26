@@ -95,7 +95,7 @@ extension ServiceSession {
             try await budget.check()
             let page = try await fetch(work.cursor, work.cursor.baseline == nil ? [:] : work.committed?.rows ?? [:])
             try await budget.check()
-            try work.accept(page)
+            try work.accept(page, profile: route.profile)
             // The output can be just a count. Check every persisted key and
             // string, including tombstones and cursors, after JSON unescaping.
             let encoded = try EncodedSyncCheckpoint(work)

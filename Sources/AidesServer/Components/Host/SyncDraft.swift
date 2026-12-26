@@ -21,6 +21,14 @@ struct SyncDraft: Sendable {
             guard !conflict, let version else { throw ComponentAdapterError.conflict }
             return version
         }
+
+        /// DAV If-Match must carry a single strong validator, never a
+        /// wildcard, a list or a weak tag even if it compares equal.
+        func requireStrongETag() throws -> String {
+            let tag = try requireUnchanged()
+            guard WebDAVPreviewSupport.strong(tag) else { throw ComponentAdapterError.conflict }
+            return tag
+        }
     }
 
     /// The adapter must fetch by stable ID in the same authorized resource.
