@@ -9,7 +9,7 @@ extension WebDAVClient {
     /// This is an internal H1 read, never a new credential or file grant.
     private func fileRequest() throws -> HostRequest {
         let r = session.request
-        guard r.caller == "view", r.selector == "dav", r.capability == "service",
+        guard r.caller == "view", r.selector != nil, (nextcloud != nil || r.selector == "dav"), r.capability == "service",
               ["upload", "replace", "download"].contains(session.route.operation),
               session.route.scopes.contains("dav.read") else { throw ComponentAdapterError.denied }
         return HostRequest(input:.object([:]), operation:r.operation, execution:r.execution, settings:r.settings,
@@ -24,7 +24,7 @@ extension WebDAVClient {
         let limit = min(Self.limit,maximum)
         guard item.size <= limit else { throw ComponentAdapterError.limit }
         let headers = item.etag.isEmpty ? [:] : ["If-Match":item.etag]
-        let response = try await session.send(.get, path:item.path.parts, headers:headers, limit:limit)
+        let response = try await session.send(.get, path:remote(item.path), headers:headers, limit:limit)
         guard response.status == 200 else { throw try WebDAVFailure(response) }
         guard response.headers["content-range"] == nil,
               item.etag.isEmpty || response.headers["etag"] == item.etag,
@@ -78,7 +78,9 @@ extension WebDAVClient {
         guard let expected = (input["etag"] ?? .string("")).stringValue else { throw ComponentAdapterError.invalid }
         let item = try await find(path, depth:0).selfItem
         guard expected.isEmpty || expected == item.etag else { throw ComponentAdapterError.conflict }
-        let data = try await read(item)
+        let data: Data
+        if nextcloud != nil, !expected.isEmpty { data = try await pinnedBytes(item, maximum: Self.limit) }
+        else { data = try await read(item) }
         let file = try HostFile.stage(data, name:path.name)
         guard case .staged(_,let digest) = file.source else { throw ComponentAdapterError.failed }
         let scope = try await HostFiles.scope(request)
@@ -103,7 +105,7 @@ extension WebDAVClient {
 
     func vacant(_ target: WebDAVPath) async throws {
         try await checkParents(of:target)
-        let response = try await session.send(.propfind(depth:0),path:target.parts)
+        let response = try await session.send(.propfind(depth:0),path:remote(target))
         if response.status == 404 { return }
         if response.status == 207 || response.status == 200 { throw ComponentAdapterError.conflict }
         throw try WebDAVFailure(response)
@@ -143,19 +145,23 @@ extension WebDAVClient {
         var headers = ["Content-Type":"application/octet-stream"]
         if replacing {
             let current = try await existing(path)
+            if let nextcloud {
+                _ = try await nextcloud.selected(path, etag: current.etag, forUpdate: true)
+            }
             // A server may advertise entity tags while ignoring HTTP
             // preconditions. Probe without changing the file and fail closed
             // if this endpoint accepts the impossible version or lacks HEAD.
             let mismatch = "\"aides-\(UUID().uuidString)\""
-            let probe = try await session.send(.head,path:path.parts,headers:["If-Match":mismatch],limit:0)
+            let probe = try await session.send(.head,path:remote(path),headers:["If-Match":mismatch],limit:0)
             guard probe.status == 412 else { throw ComponentAdapterError.conflict }
             headers["If-Match"] = current.etag
         } else {
+            try await nextcloud?.requireParent(path)
             try await vacant(path)
         }
         let (_,bytes) = try await selected()
         let digest = ComponentAdapterHost.digest(bytes)
-        let response = try await session.send(.put(bytes),path:path.parts,headers:headers,limit:65536)
+        let response = try await session.send(.put(bytes),path:remote(path),headers:headers,limit:65536)
         try response.requireSuccess()
         guard replacing ? [200,204].contains(response.status) : response.status == 201 else {
             throw ComponentAdapterError.unknown
