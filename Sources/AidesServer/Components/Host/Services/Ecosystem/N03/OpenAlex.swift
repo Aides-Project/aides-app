@@ -17,7 +17,9 @@ struct OpenAlex: Sendable {
             break
         }
         // Avoid interpolation of OpenAlex filter separators and operators.
-        guard value.wholeMatch(of: /10\.[0-9]{4,9}\/[a-z0-9._;()\/-]{1,200}/) != nil else { throw invalid }
+        guard value.wholeMatch(of: /10\.[0-9]{4,9}\/[a-z0-9._;()\/-]{1,200}/) != nil,
+              !value.split(separator: "/", omittingEmptySubsequences: false).contains(where: { ["", ".", ".."].contains($0) })
+        else { throw invalid }
         return value
     }
 
@@ -147,10 +149,16 @@ struct OpenAlex: Sendable {
             }
             guard seen.insert(id).inserted else { shortened = true; continue }
             let item = try Self.work(row, id: id, compact: compact, widget: operation == "latest")
+            if item["title"] == nil || item["published"] == nil ||
+                (!compact && operation != "latest" && (row["doi"]?.stringValue != nil && item["doi"] == nil)) ||
+                ["title", "authors", "journal"].contains(where: { item[$0]?.stringValue?.hasSuffix("…") == true }) {
+                shortened = true
+            }
             items.append(item)
         }
         var next: String?
-        if keyed, !items.isEmpty, let value = root["meta"]?["next_cursor"]?.stringValue {
+        if keyed, !items.isEmpty, let token = root["meta"]?["next_cursor"], token != .null {
+            guard let value = token.stringValue else { throw Self.invalid }
             try Self.validateCursor(value)
             guard value != p["cursor"] else { throw ServiceTransportError.pagination }
             next = value
@@ -180,8 +188,11 @@ struct OpenAlex: Sendable {
         func clean(_ value: String?, _ maxBytes: Int) -> String? {
             guard let value, !value.isEmpty else { return nil }
             let text = value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            guard !text.isEmpty, text.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
             if text.utf8.count <= maxBytes { return text }
-            return String(decoding: text.utf8.prefix(maxBytes), as: UTF8.self) + "…"
+            var prefix = text.utf8.prefix(maxBytes - 3)
+            while !prefix.isEmpty, String(bytes: prefix, encoding: .utf8) == nil { prefix = prefix.dropLast() }
+            return String(decoding: prefix, as: UTF8.self) + "…"
         }
         let link = "https://openalex.org/" + id
         var item: Fields = ["id": .string(id), "provider": .string("OpenAlex"), "url": .string(link)]
