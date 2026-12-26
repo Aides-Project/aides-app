@@ -77,6 +77,7 @@ extension ServiceTransport {
         let uri = (path.isEmpty ? "/" : path) + (checked.query(percentEncoded: true).map { "?" + $0 } ?? "")
         let fields = try Self.fields(endpoint, url: checked, method: method, headers: headers, size: body?.count)
         let head = HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: method), uri: uri, headers: fields)
+        let mcp = drivePermit == nil && fields.first(name:"accept") == "application/json, text/event-stream"
         let budget = SyncBudget.current
         let grant = try await budget?.reserve(sending: body?.count ?? 0, timeout: timeout)
         let response: ServiceResponse
@@ -93,7 +94,7 @@ extension ServiceTransport {
                 try await beforeWrite?()
                 try Task.checkCancellation()
                 try await Self.writeRequest(head, body: body) { try await output.write(contentsOf: $0) }
-                return try await Self.receive(input, options: method == "OPTIONS",
+                return try await Self.receive(input, mcp:mcp, options: method == "OPTIONS",
                                               github: endpoint.authority == "api.github.com" && !endpoint.privateNetwork,
                                               limit: min(limit, grant?.bytes ?? limit))
             }
@@ -179,11 +180,12 @@ extension ServiceTransport {
         return fields
     }
 
-    private static func receive(_ input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
+    private static func receive(_ input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>, mcp: Bool,
                                 options: Bool, github: Bool, limit: Int) async throws -> ServiceResponse {
         var status: Int?
         var fields = [String: String]()
         var bytes = Data()
+        var events: RemoteMCPResponse?
         for try await part in input {
             try Task.checkCancellation()
             switch part {
@@ -203,8 +205,13 @@ extension ServiceTransport {
                 guard fields["content-encoding"]?.lowercased() ?? "identity" == "identity",
                       fields["transfer-encoding"]?.lowercased() ?? "chunked" == "chunked"
                 else { throw ServiceTransportError.response }
+                if mcp, status == 200, let type = fields["content-type"]?.split(separator:";").first,
+                   type.trimmingCharacters(in:.whitespaces).lowercased() == "text/event-stream" {
+                    events = try RemoteMCPResponse(mime:"text/event-stream")
+                }
             case .body(let chunk):
                 guard chunk.readableBytes <= limit - bytes.count else { throw ServiceTransportError.limit }
+                try events?.feed(Data(chunk.readableBytesView))
                 bytes.append(contentsOf: chunk.readableBytesView)
             case .end:
                 guard let status else { throw ServiceTransportError.response }
