@@ -6,6 +6,7 @@ struct SettingsOverlay: View {
     let updates: DesktopUpdates
     @Binding var pane: SettingsPane
     let lease: WorkspaceRouteLease
+    let screen: CGSize
     let localModels: LocalModelLibrary
     @Binding var setupDeparture: SettingsHistory.Departure?
     let onBack: (SettingsHistory.Departure) -> Void
@@ -21,13 +22,14 @@ struct SettingsOverlay: View {
     @ViewState private var visitToken = UUID()
 
     init(workspace: Workspace, updates: DesktopUpdates, pane: Binding<SettingsPane>,
-         lease: WorkspaceRouteLease, localModels: LocalModelLibrary,
+         lease: WorkspaceRouteLease, screen: CGSize, localModels: LocalModelLibrary,
          setupDeparture: Binding<SettingsHistory.Departure?>,
          onBack: @escaping (SettingsHistory.Departure) -> Void) {
         self.workspace = workspace
         self.updates = updates
         _pane = pane
         self.lease = lease
+        self.screen = screen
         self.localModels = localModels
         _setupDeparture = setupDeparture
         self.onBack = onBack
@@ -87,7 +89,6 @@ struct SettingsOverlay: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let screen = NSApp?.keyWindow?.screen?.visibleFrame.size ?? NSScreen.main?.visibleFrame.size ?? geometry.size
             let size = ManagementLayout.preferred(screen: screen, parent: geometry.size)
             ZStack {
                 DesktopSurface.modalBackdrop(in: colorScheme)
@@ -486,6 +487,7 @@ private struct ArchivedChatSettings: View {
                     .buttonStyle(.plain)
                 }
                 .listStyle(.plain)
+                .padding(.horizontal, 10)
                 .accessibilityIdentifier("archived-chats-list")
                 .onAppear {
                     if let anchor { reader.scrollTo(anchor, anchor: .center) }

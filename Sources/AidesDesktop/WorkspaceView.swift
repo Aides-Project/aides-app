@@ -257,7 +257,12 @@ struct WorkspaceView: View {
             }
             .onChange(of: workspace.finishedInitialRestore) {
                 installs.restored(connected: readyForInstall)
-                if installs.review != nil { showsComponents = true }
+                if let review = installs.review {
+                    if showsSettings {
+                        installs.invalidate()
+                        if setupDeparture == nil { setupDeparture = .components(review.id) }
+                    } else { showsComponents = true }
+                }
             }
             .onChange(of: readyForInstall) {
                 if !readyForInstall && workspace.finishedInitialRestore { installs.invalidate() }
@@ -384,8 +389,11 @@ struct WorkspaceView: View {
         }
         .overlay {
             if showsSettings {
+                let screen = (presentation.window?.screen ?? NSScreen.main)?.visibleFrame.size
+                    ?? CGSize(width: 1200, height: 840)
                 SettingsOverlay(workspace: workspace, updates: updates, pane: $settingsPane,
-                                lease: routeLease, localModels: localModels, setupDeparture: $setupDeparture) { target in
+                                lease: routeLease, screen: screen,
+                                localModels: localModels, setupDeparture: $setupDeparture) { target in
                     showsSettings = false
                     if case .components(let id) = target {
                         pendingNotice = nil
