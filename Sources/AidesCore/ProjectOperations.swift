@@ -167,7 +167,45 @@ public struct OperationDetail: Codable, Sendable {
     }
 }
 
+/// A read-only projection of the frozen plan and its receipt prefix. No
+/// approval fingerprints, targets, paths or command output travel with it.
+public struct OperationPlan: Codable, Equatable, Sendable {
+    public struct Step: Codable, Equatable, Sendable, Identifiable {
+        public let id: UUID
+        public let action: ProjectAction
+        /// Nil means that the host has not recorded an operation for this step.
+        public let status: OperationStatus?
+
+        package init(id: UUID, action: ProjectAction, status: OperationStatus?) {
+            self.id = id
+            self.action = action
+            self.status = status
+        }
+    }
+
+    public let workspaceID: UUID
+    public let taskID: UUID
+    public let chatID: UUID
+    public let originMessageID: UUID
+    public let attemptID: UUID?
+    public let sequence: Int
+    public let status: WorkStatus
+    public let steps: [Step]
+
+    package init(event: TaskProgress, steps: [Step]) {
+        workspaceID = event.workspaceID
+        taskID = event.taskID
+        chatID = event.chatID
+        originMessageID = event.originMessageID
+        attemptID = event.attemptID
+        sequence = event.sequence
+        status = event.status
+        self.steps = steps
+    }
+}
+
 public struct OperationDetails: Codable, Sendable {
+    public var plan: OperationPlan?
     public let entries: [OperationDetail]
     public let sequence: Int?
     public var componentReview: ComponentJSON?

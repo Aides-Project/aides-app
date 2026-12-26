@@ -34,7 +34,8 @@ extension AidesService {
             try state.requirePairedDevice(device)
             guard let run = state.runs.first(where: { $0.id == id }) else { throw Abort(.notFound) }
             let ledger = TaskLedger(tx)
-            let sequence = try ledger.summary(id)?.display.sequence
+            let event = try ledger.summary(id)?.display
+            let sequence = event?.sequence
             func details(_ row: CJ?, review: CJ? = nil) -> OperationDetails {
                 var result = OperationDetails(entries: [], sequence: sequence, componentReview: summaryOnly ? nil : review)
                 result.originDevice = row?["device"]?.uuid ?? state.context.requests[id]?.deviceID
@@ -70,9 +71,20 @@ extension AidesService {
             let grant: ProjectGrant
             do { grant = try Policy().current(pin, in: state) }
             catch { throw Abort(.forbidden, reason: "Project access changed. Cancel and send a new request.") }
+            guard let event, event.workspaceID == state.workspaceID, event.taskID == run.id,
+                  event.chatID == run.chatID, event.originMessageID == run.inputMessageID,
+                  event.status == run.status, pin.taskID == id, pin.origin == run.inputMessageID,
+                  pin.scope.chatID == run.chatID else { throw CheckpointError() }
             let book = try ledger.operations(run, in: state)
+            // The ledger verified that the receipts form a prefix of the sealed
+            // plan. Preserve absent entries as such, including after a denial.
+            let steps = plan.operations.enumerated().map { index, op in
+                OperationPlan.Step(id: op.id, action: op.action,
+                    status: book.entries.indices.contains(index) ? book.entries[index].status : nil)
+            }
             func projectDetails(_ entries: [OperationDetail]) -> OperationDetails {
                 var result = OperationDetails(entries: entries, sequence: sequence)
+                result.plan = OperationPlan(event: event, steps: steps)
                 result.originDevice = pin.deviceID
                 result.executionDevice = pin.deviceTurn?.host
                 result.approver = book.entries.last?.approver
