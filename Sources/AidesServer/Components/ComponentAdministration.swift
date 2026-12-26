@@ -41,6 +41,11 @@ extension ServerState {
         let localized = query["localeCapability"]?.intValue == NativePresentation.localizedVersion
         let packages = try (installed ?? [:]).values.sorted { $0.storageKey < $1.storageKey }.map { package -> CJ in
             var metadata = [String:CJ](), pages = [String:CJ]()
+            // The legacy pages map has no kind discriminator. Only project
+            // unique IDs there, otherwise a skill can inherit a widget form.
+            let entries = package.manifest.entries
+            let occurrences = Dictionary(grouping: entries.filter { $0.0 != .connector }, by: { $0.1.id })
+            var configurations = [String:CJ]()
             var presentation = [String:CJ]()
             var names = [String:CJ]()
             // Management sees names and form labels. Limit other page copy to
@@ -55,7 +60,7 @@ extension ServerState {
                 if let fields = data.objectValue { for value in fields.values { collect(value) } }
                 if let list = data.arrayValue { for value in list { collect(value) } }
             }
-            for (kind,entry) in package.manifest.entries {
+            for (kind,entry) in entries {
                 let identity = kind.rawValue + "." + entry.id
                 keys.insert(identity + ".name")
                 keys.insert(identity + ".description")
@@ -89,9 +94,13 @@ extension ServerState {
                     var display = body.objectValue ?? [:]
                     display["supportsDocuments"] = .bool(body["resources"]?.list.contains { $0["type"] == .string("documents") } == true)
                     metadata[entry.id] = .object(display)
-                } else if let schema = body["configuration"] { pages[entry.id] = .object(["configuration":schema]) }
+                } else if let schema = body["configuration"] {
+                    if occurrences[entry.id]?.count == 1 { pages[entry.id] = .object(["configuration":schema]) }
+                    else { configurations[identity] = schema }
+                }
             }
             var extra = [String:CJ]()
+            if !configurations.isEmpty { extra["entryConfigurations"] = .object(configurations) }
             if localized, !invalid.contains(package.storageKey), let definitions = package.definitions {
                 extra["presentations"] = .object(presentation)
                 extra["pageNames"] = .object(names)
