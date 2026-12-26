@@ -35,6 +35,8 @@ struct ComponentInvocation: Sendable {
     var sendingPageID: UUID?
     // A server-resolved picker can never follow a replaced account, package or host.
     var fileLocationGrant: String?
+    // Set by the native health report only. Never derived from client fields.
+    var healthReview = false
     var input: CJ { payload["input"] ?? .object([:]) }
 
     func resolve(_ state:ServerState, name:String, child:Bool = false) throws -> CJ {
@@ -83,6 +85,9 @@ struct ComponentInvocation: Sendable {
               let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == name }),
               OperationEligibility.permits(op,child ? "script" : source.name),
               let execution = op["execution"], let effects = op["effects"]?.strings, !effects.isEmpty else { throw invalid }
+        guard HealthPrivacy.allows(op, package: package.manifest.id, connector: binding.entry,
+                                   source: source, payload: payload, nativeReport: healthReview, child: child)
+        else { throw invalid }
         let favorite = KnowledgeFavorites.handles(op, binding: binding, state: state)
         if favorite {
             guard !child, case .page(let page) = source, payload["chatGesture"] == nil,
