@@ -189,7 +189,8 @@ struct ChatDataTable: View {
             Label(label("Filter columns", "按列筛选"),
                   systemImage: query.filters.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
         }
-        .popover(isPresented: $filterOpen) { filters }
+        .accessibilityIdentifier("table-filters")
+        .desktopPopover(isPresented: $filterOpen, width: 320) { filters }
         .help(label("Filter columns", "按列筛选"))
         .labelStyle(.iconOnly).buttonStyle(.desktopFlat)
         if query != Query() {
@@ -220,7 +221,8 @@ struct ChatDataTable: View {
         .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .disabled(busy)
         .help(selected.isEmpty ? label("Table actions", "表格操作") : L10n.text("Copy selected rows (⌘C) and other actions"))
-        .popover(isPresented: $detailOpen) { details }
+        .accessibilityIdentifier("table-actions")
+        .desktopPopover(isPresented: $detailOpen, width: 360) { details }
     }
 
     private func selectionActions(_ ids: Set<Int>) -> some View {
@@ -235,43 +237,36 @@ struct ChatDataTable: View {
 
     private var filters: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Text(label("Filter columns", "按列筛选")).desktopUIFont(.headline)
+            ForEach(table.columns.indices, id: \.self) { column in
+                Text(verbatim: table.columns[column]).desktopUIFont(.callout)
+                TextField(label("Contains", "包含"), text: Binding(
+                    get: { query.filters[column] ?? "" },
+                    set: { query.filters[column] = $0.isEmpty ? nil : String($0.prefix(256)) }
+                ))
+                .desktopInput(.search)
+                .accessibilityLabel(Text(verbatim: table.columns[column]))
+            }
+            Divider()
             HStack {
-                Text(label("Filter columns", "按列筛选")).desktopUIFont(.headline)
-                Spacer()
-                Button(label("Reset", "重置")) { reset() }
+                Button(label("Reset", "重置")) { reset() }.disabled(query == Query())
+                Spacer(minLength: 0)
                 Button(label("Done", "完成")) { filterOpen = false }.keyboardShortcut(.defaultAction)
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(table.columns.indices, id: \.self) { column in
-                        Text(verbatim: table.columns[column]).desktopUIFont(.callout)
-                        TextField(label("Contains", "包含"), text: Binding(
-                            get: { query.filters[column] ?? "" },
-                            set: { query.filters[column] = $0.isEmpty ? nil : String($0.prefix(256)) }
-                        ))
-                        .desktopInput(.search)
-                        .accessibilityLabel(Text(verbatim: table.columns[column]))
-                    }
-                }
-            }
-            .frame(height: min(320, CGFloat(table.columns.count) * (typography.uiSize * 2 + 43)))
         }
-        .padding(14).frame(width: 300)
     }
 
-    private var details: some View {
-        ScrollView {
-            if let row = chosen.first, table.rows.indices.contains(row) {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(table.columns.indices, id: \.self) { column in
-                        let value = table.rows[row][column]
-                        Text(verbatim: table.columns[column]).desktopUIFont(.headline)
-                        Text(verbatim: value == .null ? label("No value", "空值") : ChatTable.text(value))
-                            .desktopContentFont().fixedSize(horizontal: false, vertical: true)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+    @ViewBuilder private var details: some View {
+        if let row = chosen.first, table.rows.indices.contains(row) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(table.columns.indices, id: \.self) { column in
+                    let value = table.rows[row][column]
+                    Text(verbatim: table.columns[column]).desktopUIFont(.headline)
+                    Text(verbatim: value == .null ? label("No value", "空值") : ChatTable.text(value))
+                        .desktopContentFont().fixedSize(horizontal: false, vertical: true)
+                }
             }
-        }.padding(16).frame(width: 320, height: 300)
+        }
     }
 
     private func reset() {
