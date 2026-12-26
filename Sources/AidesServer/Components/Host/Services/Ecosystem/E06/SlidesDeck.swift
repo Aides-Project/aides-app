@@ -4,7 +4,7 @@ import Foundation
 /// Only genuine slide pages enter the address space. Never request notes,
 /// masters, comments, image URLs, linked objects or raw speaker content.
 struct SlidesDeck {
-    static let pageMask = ["objectId","pageType","pageElements(objectId,shape(shapeType,placeholder(type),text(textElements(textRun(content),autoText(type))),shapeProperties(shapeBackgroundFill(propertyState,solidFill(color(rgbColor,themeColor),alpha))))"]
+    static let pageMask = ["objectId","pageType","pageElements(objectId,shape(shapeType,placeholder(type),text(textElements(textRun(content),autoText(type))),shapeProperties(shapeBackgroundFill(propertyState,solidFill(color(rgbColor,themeColor),alpha)))))"]
     static let outlineMask = ["presentationId","title","revisionId","slides(objectId,pageType,pageElements(objectId,shape(placeholder(type),text(textElements(textRun(content))))))"]
     static let identityMask = ["presentationId","title","revisionId","slides(objectId,pageType)"]
     static let editMask = ["presentationId","title","revisionId","slides(" + pageMask.joined(separator:",") + ")"]
