@@ -1,0 +1,126 @@
+import AidesCore
+@testable import AidesExecution
+import Foundation
+import Synchronization
+import Testing
+@testable import AidesServer
+
+@Suite struct ModelContentBoundaryTests {
+    @Test func classifiesBeforeTruncationAndInheritsRestrictions() throws {
+        for text in ["李明周五下午两点开会", "Ana prefers tea", "Bring your passport", "How can I reset a password?"] {
+            #expect(CloudBoundary.classify(text) == .ordinary)
+            try CloudBoundary.validate(text)
+        }
+        for text in ["诊断为合成疾病", "病历明细 3", "身份证号：110101199001010011",
+                     "medical record 888", "passport number: A1234567", "SSN 123-45-6789"] {
+            #expect(CloudBoundary.classify(text) == .sensitive)
+            #expect(throws: StorageError.self) { try CloudBoundary.validate(text) }
+            try CloudBoundary.validate(text, local: true)
+        }
+        #expect(CloudBoundary.classify("routine", field: "medical_record") == .sensitive)
+        #expect(CloudBoundary.classify("derived total", inherited: .sensitive) == .sensitive)
+        #expect(CloudBoundary.classify("routine", field: "passport", inherited: .localOnly) == .localOnly)
+        #expect(CloudBoundary.classify("redacted", field: "refreshToken", inherited: .localOnly) == .credential)
+    }
+
+    @Test func rejectsCredentialsInParsedAttachmentsAndHiddenLabels() throws {
+        for value in ["token=synthetic", "ｐａｓｓｗｏｒｄ＝abc", "验证码是123456", "123456 is your verification code",
+                      "密码：示例", "to\u{200b}ken=synthetic", "-----BEGIN OPENSSH PRIVATE KEY-----",
+                      "https://user:example@invalid.example/"] {
+            let item = ModelContext(applicationInstructions: "Explain", currentMessage: .init(role: .user, text: "Meeting"))
+                .including([.init(.reference, citation: "R1", label: value, text: "safe")], localOnly: false, removalOrder: [])
+            #expect(CloudBoundary.classify(value) == .credential)
+            for local in [true, false] {
+                #expect(throws: StorageError.self) { try CloudBoundary.validate(item, local: local) }
+            }
+            #expect(throws: StorageError.self) {
+                try CloudBoundary.checkFiles([ChatFileAttachment(name: "note.txt", text: value)])
+            }
+        }
+    }
+
+    @Test func excludesRestrictedReferencesFromOtherwiseApprovedMessage() throws {
+        let raw = "诊断为合成疾病"
+        let base = ModelContext(applicationInstructions: "Answer", currentMessage: .init(role: .user, text: raw))
+        try CloudBoundary.validate(base, local: false, approvedMessage: true)
+        for value in ["private", raw, "password=fixture"] {
+            let context = base.including([.init(.reference, citation: "R1", label: "Other", text: value)],
+                                         localOnly: false, removalOrder: [])
+            #expect(throws: StorageError.self) {
+                try CloudBoundary.validate(context, local: false, approvedMessage: true)
+            }
+        }
+        for message in [ModelMessage(role: .user, text: "private", localOnly: true),
+                        ModelMessage(role: .assistant, text: "病历明细")] {
+            let context = ModelContext(applicationInstructions: "Answer", history: [message],
+                                       currentMessage: .init(role: .user, text: "safe"))
+            #expect(throws: StorageError.self) { try CloudBoundary.validate(context, local: false) }
+            try CloudBoundary.validate(context, local: true)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func capturesOnlyTheExplicitlyApprovedReply() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try Host(environment: ["AIDES_DATA_DIR": root.path])
+        let service = try await AidesService(host: host, cloudCatalog: { _, _ in
+            [.init(id: "gpt-test", name: "Fixture"), .init(id: "gpt-second", name: "Other")]
+        })
+        let device = try await service.pair(code: host.createInvite(), name: "Owner").deviceID
+        let saved = try await service.saveCloudKey(.init(apiKey: "fixture-key", replace: false), method: .openAIKey, deviceID: device)
+        let id = try #require(saved.cloudConnections?.first?.id)
+        let enabled = try await service.enableCloudConnection(id, deviceID: device)
+        let model = try #require(enabled.chatModels.first)
+        let other = try #require(enabled.chatModels.first { $0.id != model.id })
+        let route = try #require(ChatModelRoute(model, in: enabled))
+        let second = try #require(ChatModelRoute(other, in: enabled))
+        let chat = Chat(title: "Synthetic", role: .task, awaitsAutomaticTitle: true)
+        try await service.store.update { $0.app.chats = [chat] }
+        let sensitive = "病历明细 synthetic-medical-marker"
+        let grant = SensitiveReplyConsent(text: sensitive, chatID: chat.id, route: route)
+        let expired = SensitiveReplyConsent(text: sensitive, chatID: chat.id, route: route,
+                                            now: Date().addingTimeInterval(-600))
+        let bodies = Mutex<[String]>([])
+        let client = ModelClient(exchange: { request in
+            let data = try #require(request.httpBody)
+            bodies.withLock { $0.append(String(decoding: data, as: UTF8.self)) }
+            return HTTPPayload(statusCode: 200, body: Data(#"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Synthetic answer"}]}]}"#.utf8))
+        }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
+        let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: client)
+        let registry = ComponentRegistry(workspace: host.directory)
+        @Sendable func send(_ text: String, _ consent: SensitiveReplyConsent?, to target: ChatModelRoute) async throws {
+            let input = NewMessage(text: text, modelID: target.modelID, approveCloud: true,
+                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+                toolkitMailAccountID: nil, expectedRoute: target, sensitiveReply: consent)
+            _ = try await service.message(in: chat.id, input: input, deviceID: device)
+        }
+        await #expect(throws: (any Error).self) { try await send(sensitive, nil, to: route) }
+        await #expect(throws: (any Error).self) { try await send("password=synthetic-key", grant, to: route) }
+        await #expect(throws: (any Error).self) { try await send(sensitive + " extra", grant, to: route) }
+        await #expect(throws: (any Error).self) { try await send(sensitive, grant, to: second) }
+        await #expect(throws: (any Error).self) { try await send(sensitive, expired, to: route) }
+        #expect(await service.store.snapshot().app.chats[0].messages.isEmpty)
+        try await send(sensitive, grant, to: route)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let agent = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(), registry: registry)
+        try #require(await agent.run() == .completed)
+        await #expect(throws: (any Error).self) { try await send(sensitive, grant, to: route) }
+        let state = await service.store.snapshot()
+        #expect(state.context.traces[claim.run.id]?.restricted == true)
+        #expect(state.context.summaries[claim.run.id] == nil)
+        let first = try #require(state.app.chats.first?.messages.first)
+        let title = ContextPlan(purpose: .title, input: ChatTitleGeneration.context(for: first), trace: .init())
+        let policy = DispatchPolicy(claim: claim, model: model, plan: title, registry: registry)
+        await #expect(throws: ApprovalExpired.self) { try await gateway.invoke(policy) }
+        try await send("Meet Anna on Friday", nil, to: route)
+        let next = try #require(try await service.store.claimQueuedReply())
+        let follow = AgentRuntime(next, gateway: gateway, notifications: ReplyNotifications(), registry: registry)
+        try #require(await follow.run() == .completed)
+        let captured = bodies.withLock { $0 }
+        try #require(captured.count == 2)
+        #expect(captured[0].contains("synthetic-medical-marker"))
+        #expect(!captured[1].contains("synthetic-medical-marker") && captured[1].contains("Meet Anna on Friday"))
+        #expect(captured.allSatisfy { !$0.contains("synthetic-key") && !$0.contains("fixture-key") })
+    }
+}
