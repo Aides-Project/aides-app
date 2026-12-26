@@ -632,13 +632,18 @@ struct ComponentPanel: View {
                 let shown = displayData
                 if !isWidget, online, let serviceDraft,
                    serviceDraft.current(client,binding:binding,page:page,online:online),
-                   binding.text("entry") == "trello" {
+                   ["trello","jira"].contains(binding.text("entry")) {
                     let current = form
-                    ProjectTrelloBoard(client:client,binding:binding,page:page,form:current,
-                                       working:busy || waiting != nil || work != nil,
-                                       perform:{ performProjectAction($0,row:$1,from:current) },
-                                       reload:{ perform("cards",row:.null) })
-                        .disabled(busy || waiting != nil || uncertain)
+                    let submit: (String,ComponentJSON) -> Void = { performProjectAction($0,row:$1,from:current) }
+                    Group {
+                        if binding.text("entry") == "trello" {
+                            ProjectTrelloBoard(client:client,binding:binding,page:page,form:current,
+                                               working:busy || waiting != nil || work != nil,
+                                               perform:submit,reload:{ perform("cards",row:.null) })
+                        } else {
+                            JiraFieldsPanel(client:client,binding:binding,page:page,form:current,perform:submit)
+                        }
+                    }.disabled(busy || waiting != nil || uncertain)
                 }
                 let credit = OpenMeteoAttribution(client: client, binding: binding, page: page, data: shown)
                 if let metPreview, form.actionID == "object", let result = form.result,
