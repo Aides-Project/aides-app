@@ -10,6 +10,7 @@ struct AreaDashboard: View {
     let openChat: (UUID) -> Void
     let openSettings: () -> Void
     @ViewState private var stripeFocus = StripeTileFocus()
+    @ViewState private var analyticsFocus = AnalyticsTileFocus()
     @ViewState private var xeroFocus = XeroTileFocus()
     @ViewState private var miroFocus = MiroWidgetFocus()
     @ViewState private var projectFocus = ProjectWidgetFocus()
@@ -102,6 +103,7 @@ struct AreaDashboard: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("area-dashboard")
         .environment(\.stripeTileFocus,stripeFocus)
+        .environment(\.analyticsTileFocus,analyticsFocus)
         .environment(\.xeroTileFocus,xeroFocus)
         .environment(\.miroFocus,miroFocus)
         .environment(\.projectWidgetFocus,projectFocus)
@@ -109,6 +111,7 @@ struct AreaDashboard: View {
         .environment(\.hubSpotTileFocus,hubSpotFocus)
         .onChange(of:selection) {
             stripeFocus.keepOnly(selection)
+            analyticsFocus.keepOnly(selection)
             xeroFocus.keepOnly(selection)
             projectFocus.keepOnly(selection)
             shopFocus.keepOnly(selection)
@@ -118,6 +121,7 @@ struct AreaDashboard: View {
         .onChange(of:client.epoch) {
             daySelection = nil
             stripeFocus.keepOnly(nil)
+            analyticsFocus.keepOnly(nil)
             projectFocus.keepOnly(nil)
             shopFocus.keepOnly(nil)
             hubSpotFocus.keepOnly(nil)
@@ -272,7 +276,10 @@ struct BoundComponentPanel: View {
             show(.component(id))
             return true
         }
-        if let issue = client.accountIssue(for:item) {
+        if AnalyticsTileFocus.applies(item,client:client) {
+            AnalyticsTile(workspace:workspace,client:client,binding:item,title:client.entryTitle(item),navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+        } else if let issue = client.accountIssue(for:item) {
             VStack(alignment:.leading,spacing:10) {
                 Text(verbatim:title).desktopUIFont(.title3,weight:.semibold)
                 AccountAccessNotice(workspace:workspace,issue:issue)
@@ -280,6 +287,9 @@ struct BoundComponentPanel: View {
                     online: workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition,
                     unavailableAccount: true)
             }
+        } else if AnalyticsNativePanel.applies(item,client:client) {
+            AnalyticsNativePanel(workspace:workspace,client:client,binding:item,title:title)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if client.noteSource(for: item) != nil {
             ComponentNotesPanel(workspace: workspace, client: client, binding: item, alias: title)
                 .environment(\.selectionSource, item)
@@ -1844,6 +1854,10 @@ struct ComponentPanel: View {
             guard isStripeView, !readOnly, row == .null, let page, page.action(action.fieldID) == action,
                   stripeAccess(page)?.allowed.contains(action.fieldID) == true else { throw ComponentPage.Invalid.unsupported }
         }
+        // Website reports require an explicit native read, including when a
+        // presentation declares a dataSource for the paired report sheet.
+        if let profile = client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID,
+           AnalyticsNativeSource(rawValue:profile) != nil { throw ComponentPage.Invalid.unsupported }
         if readOnly, !isWidget,
            client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID == "confluence" {
             throw ComponentPage.Invalid.unsupported
