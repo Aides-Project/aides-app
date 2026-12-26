@@ -47,7 +47,13 @@ enum EcoN01: ServiceAdapter {
         let lease = try TaskBasis.fingerprint([account.id.uuidString,account.generation.uuidString,
             account.workspace.uuidString,account.installation.uuidString,try TaskBasis.fingerprint(request.binding),
             try TaskBasis.fingerprint(request.settings)])
-        let api = try HomeAssist(room:HomeRoom(selected),resource:selected,instance:account.name,lease:lease) { tool,args in
+        let controls = Set(routes.filter {
+            request.caller == "view" && $0.profile == route.profile && $0.action == "update" &&
+            $0.scopes.isSubset(of:account.scopes) &&
+            request.settings["operations"]?.arrayValue?.contains(.string($0.operation)) == true
+        }.map(\.operation))
+        let api = try HomeAssist(room:HomeRoom(selected),resource:selected,instance:account.name,
+                                 lease:lease,controls:controls) { tool,args in
             let response = try await session.remoteMCP(path:["api","mcp","assist"],tool:tool.rawValue,
                                                        schemaDigest:tool.pin,arguments:args,readOnly:tool == .live)
             return try HomeTool.payload(response)
