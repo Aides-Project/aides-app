@@ -91,7 +91,6 @@ struct AccountsPane: View {
             }
         }
         .formStyle(.grouped)
-        .componentArtwork(client: client, workspace: workspace)
         .buttonStyle(.desktopFlat)
         .disabled(client.busy || loading)
         .task(id: refresh) { await load() }
@@ -120,6 +119,8 @@ struct AccountsPane: View {
                 }
             }
         }
+        // Include editor sheets in the same scope as the account list.
+        .componentArtwork(client: client, workspace: workspace)
         .alert(pause?.title ?? "Aides", isPresented: Binding(get: { pause != nil },
             set: { if !$0 { pause = nil } }), presenting: pause) { review in
             Button(review.button) {
