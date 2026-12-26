@@ -72,7 +72,8 @@ struct OAuthServiceProfile: Equatable, Sendable {
     let nameZh: String?
     let revision, minimumCapability, repositoryID, ownerID: Int
     let component, repository, entry, declaration, origin: String
-    let clientType, clientID, issuer, authorizationURL, tokenURL, revocationURL: String
+    let clientType, clientID, issuer, authorizationURL, tokenURL: String
+    let revocationURL: String?
     let callbackType, callbackPath, identityPath, identityField, apiRoot: String
     let scopes: [String: String]
     enum RefreshPolicy: String, Sendable { case rotate, retainIfOmitted }
@@ -131,11 +132,18 @@ struct OAuthServiceProfile: Equatable, Sendable {
         callbackPath = try text("callbackPath")
         authorizationURL = try text("authorizationURL")
         tokenURL = try text("tokenURL")
-        revocationURL = try text("revocationURL")
+        // Airtable has no programmatic withdrawal endpoint. Pin an explicit
+        // absence in the signed document, never a human-facing account URL.
+        if table, native, id == "airtable" {
+            guard object["revocationURL"] == .null else { throw invalidProfile }
+            revocationURL = nil
+        } else {
+            revocationURL = try text("revocationURL")
+        }
         guard Self.validOrigin(origin), Self.validOrigin(issuer), clientType == "public",
               clientID.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._~-]{0,255}/) != nil,
               callbackType == "loopback", callbackPath == "/oauth/" + id else { throw invalidProfile }
-        let endpoints = [authorizationURL, tokenURL, revocationURL]
+        let endpoints = [authorizationURL, tokenURL] + (revocationURL.map { [$0] } ?? [])
         for (index, endpoint) in endpoints.enumerated() {
             let base = table && index > 0 && endpoint.hasPrefix(origin + "/") ? origin : issuer
             guard endpoint.hasPrefix(base + "/"), Self.validPath(String(endpoint.dropFirst(base.count)))
@@ -148,7 +156,7 @@ struct OAuthServiceProfile: Equatable, Sendable {
         guard Self.validPath(apiRoot), Self.validField(identityField), Self.validPath(identityPath),
               identityPath.hasPrefix(apiRoot + "/") ||
                   (native && id == "linear" && apiRoot == "/graphql" && identityPath == apiRoot),
-              Set(endpoints + [origin + identityPath]).count == 4
+              Set(endpoints + [origin + identityPath]).count == endpoints.count + 1
         else { throw invalidProfile }
         if table {
             guard minimumCapability == 2, id.count <= 55, !native || Self.requiresNative(id),

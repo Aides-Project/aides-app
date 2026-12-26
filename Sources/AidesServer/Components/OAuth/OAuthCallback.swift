@@ -33,7 +33,8 @@ struct OAuthCallback: Sendable {
     }
 
     init(provider: OAuthProvider, port: Int, expiry: ContinuousClock.Instant) throws {
-        guard (1024...65535).contains(port) else { throw ComponentAdapterError.invalid }
+        guard (1024...65535).contains(port), (provider.standard?.fixedCallbackPort ?? port) == port
+        else { throw ComponentAdapterError.invalid }
         path = provider.callbackPath
         registration = provider
         self.expiry = expiry
@@ -70,7 +71,7 @@ struct OAuthCallback: Sendable {
                     channel.eventLoop.scheduleTask(in:.seconds(4)) { channel.close(promise:nil) }
                 }
             }
-        let listener = try await server.bind(host:"127.0.0.1",port:0).get()
+        let listener = try await server.bind(host:"127.0.0.1",port:provider.standard?.fixedCallbackPort ?? 0).get()
         guard let port = listener.localAddress?.port else {
             listener.close(promise:nil)
             throw ComponentAdapterError.unavailable
