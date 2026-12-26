@@ -1,0 +1,184 @@
+import AidesCore
+@testable import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct ChatCardTests {
+    private func json(_ text: String) throws -> CJ {
+        try JSONDecoder().decode(CJ.self, from: Data(text.utf8))
+    }
+
+    @Test func boundedRowsAndIndependentArrayPaths() throws {
+        let schema = try json(#"""
+            {"type":"object","properties":{
+              "groups":{"type":"array","items":{"type":"object","properties":{
+                  "label":{"type":"string"},"amount":{"type":"string","format":"decimal"}}}},
+              "other":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"}}}}
+            }}
+            """#)
+        let input = try json(#"""
+            {"groups":[{"label":"A","amount":"-0.10","secret":"redact"},{"label":"B"}],
+             "other":[{"text":"separate"}],"extra":"hidden"}
+            """#)
+        let projection = try ChatCardProjection(input, fields: ["groups.label","groups.amount","other.text"], schema: schema)
+        #expect(projection.rows == [["groups.label": .string("A"), "groups.amount": .string("-0.10")],
+                                    ["groups.label": .string("B")], ["other.text": .string("separate")]])
+        #expect(!projection.partial)
+        let many = Array(repeating: CJ.object(["label":.string("row")]), count: 51)
+        let limit = try ChatCardProjection(.object(["groups":.array(many)]), fields: ["groups.label"], schema: schema)
+        #expect(limit.rows.count == 48)
+        #expect(limit.partial)
+        let empty = try ChatCardProjection(.object(["groups":.array([])]), fields: ["groups.label"], schema: schema)
+        #expect(empty.rows.isEmpty)
+        #expect(!empty.partial)
+        #expect(throws: (any Error).self) { try ChatCardProjection(input, fields: ["groups.secret"], schema: schema) }
+        #expect(throws: (any Error).self) { try ChatCardProjection(input, fields: ["groups"], schema: schema) }
+    }
+
+    @Test func unsafeLeavesAndMalformedLocatorsFailClosed() throws {
+        let schema = try json(#"""
+            {"type":"object","properties":{"token":{"type":"string"},"key":{"type":"string","format":"credential"},
+             "text":{"type":"string"}}}
+            """#)
+        let input = try json(#"{"token":"secret","key":"hidden","text":"Bearer sensitive"}"#)
+        for field in ["token","key","bad.key","text.text"] {
+            #expect(throws: (any Error).self) { try ChatCardProjection(input, fields: [field], schema: schema) }
+        }
+        let blocked = try ChatCardProjection(input, fields: ["text"], schema: schema)
+        #expect(blocked.partial && blocked.rows.isEmpty)
+        let block = MessageBlock.componentChat(UUID())
+        let forged = MessageBlock(id: block.id, kind: block.kind, fallback: "owned",
+            payload: .object(["card":try #require(block.payload?["card"]), "rows":input]))
+        #expect(forged.componentChatID == nil)
+        #expect(MessageBlock(id: block.id, kind: "component", fallback: "fake",
+                             payload: .object(["card":.id(UUID())])).componentChatID == nil)
+    }
+
+    #if DEBUG
+    private func archive(temporary: Bool) throws -> LocalImport {
+        let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Fixtures/ComponentContract/chat-summary.json")
+        let contracts = try JSONDecoder().decode([CJ].self, from: Data(contentsOf: path))
+        let row = try #require(contracts.first { $0["name"] == .string("storage-list-inferred-row") })
+        var files = try #require(row["files"]?.objectValue)
+        if temporary {
+            var page = try #require(files["views/panel.json"]?.objectValue)
+            var item = try #require(page["chat"]?.list.first?.objectValue)
+            item["mode"] = .string("temporary")
+            page["chat"] = .array([.object(item)])
+            files["views/panel.json"] = .object(page)
+        }
+        return LocalImport(source: "fixture", files: try files.mapValues { try JSONEncoder().encode($0) })
+    }
+
+    @Test(arguments: [true, false]) func gatewayAndReplyLifecycle(_ temporary: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let registry = ComponentRegistry(workspace: service.host.directory)
+        let area = try #require(f.chat.areaID)
+        let package = try archive(temporary: temporary)
+        let (binding, dataset, page) = try await service.store.update { state -> (UUID, UUID, UUID) in
+            try registry.install(package, state: &state)
+            let installed = try #require(state.installed?.values.first)
+            let key = CJ.string(installed.storageKey)
+            state.components.areaMembers = [area: [installed.storageKey]]
+            state.contextRevision = state.contextRevision ?? 0
+            _ = try state.editDataset(.object(["action":.string("createDataset"),"installation":key,
+                "area":.id(area),"entry":.string("local"),"name":.string("List A")]), in: registry)
+            let id = try #require(state.components.datasets.keys.first)
+            state.components.datasets[id]?.records["rows"] = [
+                .object(["id":.string("opaque-row-id"),"title":.string("Synthetic title"),"version":.int(1)])
+            ]
+            try state.saveBinding(.object(["installation":key, "area":.id(area), "entry":.string("local"),
+                "kind":.string("connector"), "operations":.array([.string("list")]), "dataset":.id(id)]),
+                registry: registry, device: f.owner)
+            let binding = try #require(state.bindings?.last?.id)
+            try state.saveBinding(.object(["installation":key, "area":.id(area), "entry":.string("panel"),
+                "kind":.string("view"), "connector":.id(binding)]), registry: registry, device: f.owner)
+            return (binding, id, try #require(state.bindings?.last?.id))
+        }
+        let latest: @Sendable () async -> ServerState = { await service.store.snapshot() }
+        var choice = TurnSelection(revision: await latest().contextRevision ?? 0)
+        choice.lookup = true
+        choice.modelID = f.model.id
+        choice.approved = [binding]
+        let input = NewMessage(text: "Read the local list in Demo", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice)
+        _ = try await service.message(in: f.chat.id, input: input, deviceID: f.owner)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let task = claim.run.id
+        let initial = await latest()
+        let pin = try #require(initial.context.requests[task])
+        let context = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model, registry: registry,
+            base: context, componentStore: service.store, componentHost: service.host)
+        let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        let operation = try #require(turn.catalog.operations.first { $0.binding.id == binding && $0.id == "list" })
+        let range = try #require(prompt.range(of: operation.handle + "-[0-9A-Fa-f]{8}", options: .regularExpression))
+        let command = #"{"requests":[{"op":"invoke_operation","handle":"\#(prompt[range])","input":{}}]}"#
+        let observation = try await turn.evaluate(command, latest: latest)
+        #expect(observation.verified == 1)
+        let plan = try turn.plan(.reply, model: f.model)
+        var withoutSource = await latest()
+        #expect(withoutSource.prepareChatCards(task: task, trace: ContextTrace()).isEmpty)
+        #expect(withoutSource.context.chatCards[task] == nil)
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: registry)
+        let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+            localModels: service.localModels, client: ModelClient())
+        let answer = try await gateway.invoke(policy)
+        try await service.store.update { state in
+            try state.completeReply(policy.claim, model: f.model, result: answer, trace: plan.trace)
+        }
+        let state = await latest()
+        #expect(state.context.pendingChatCards[task] == nil)
+        let original = try #require(state.app.chats.first?.messages.first { $0.id == task })
+        let projected = state.projectChatCards(original, device: f.owner)
+        let block = try #require(projected.presentation?.blocks.first { $0.kind == "component" })
+        let id = try #require(block.componentChatID)
+        let bytes = String(decoding: try AppJSON.encoder().encode(block), as: UTF8.self)
+        #expect(!bytes.contains("Synthetic title") && !bytes.contains("opaque-row-id"))
+        let card = try state.chatCard(task: task, id: id, device: f.owner)
+        #expect(card.rows == [["items.title":.string("Synthetic title")]])
+        #expect(card.page == (temporary ? nil : page))
+        #expect((card.expires != nil) == temporary)
+        #expect(throws: (any Error).self) { try state.chatCard(task: UUID(), id: id, device: f.owner) }
+        #expect(throws: (any Error).self) { try state.chatCard(task: task, id: id, device: UUID()) }
+        let rows = try state.workspaceRows()
+        #expect((rows["cards:" + task.uuidString] == nil) == temporary)
+        if temporary {
+            #expect(original.presentation == nil)
+            #expect(try state.temporaryChatCardIDs(task: task, device: f.owner) == [id])
+            #expect(try state.temporaryChatCardIDs(task: task, device: f.peer).isEmpty)
+            #expect(throws: (any Error).self) { try state.chatCard(task: task, id: id, device: f.peer) }
+            var expired = state
+            expired.pruneChatCards(now: .distantFuture)
+            #expect(expired.context.chatCards[task] == nil)
+        } else {
+            #expect(try state.chatCard(task: task, id: id, device: f.peer).rows == card.rows)
+            let reopened = try await AidesService(host: service.host)
+            let restored = await reopened.store.snapshot()
+            #expect(try restored.chatCard(task: task, id: id, device: f.owner).rows == card.rows)
+        }
+        for change in ["workspace", "device", "page", "connector", "epoch", "dataset", "package", "grant", "scope"] {
+            var changed = state
+            switch change {
+            case "workspace": changed.workspaceID = UUID()
+            case "device": changed.app.devices.removeAll { $0.id == f.owner }
+            case "page": changed.bindings?.removeAll { $0.id == page }
+            case "connector": changed.bindings?.removeAll { $0.id == binding }
+            case "epoch": changed.components.areaEpochs = [area:UUID()]
+            case "dataset": changed.components.datasets[dataset]?.revision += 1
+            case "package": changed.installed?[card.installation.uuidString]?.generation = UUID()
+            case "grant": changed.components.settings[binding] = .object(["operations":.array([])])
+            default: changed.app.projects[0].areaID = UUID()
+            }
+            #expect(throws: (any Error).self) { try changed.chatCard(task: task, id: id, device: f.owner) }
+            let hidden = changed.projectChatCards(original, device: f.owner)
+            #expect(hidden.presentation?.blocks.contains(where: { $0.kind == "component" }) != true, "\(change)")
+        }
+    }
+    #endif
+}
