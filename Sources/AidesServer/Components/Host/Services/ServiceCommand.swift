@@ -18,6 +18,7 @@ enum ServiceCommand: Sendable {
     case dropboxDownload(CJ), dropboxUpload(CJ, data: Data)
     case post(CJ), patch(CJ), put(Data), delete, mkcol
     case googleBooksVolume
+    case oneNoteCreate(title: String, text: String), oneNotePatch(target: String, text: String)
     case wordpressUpload(name: String, mime: String, data: Data, alt: String)
     case move(to: [String]), copy(to: [String])
     case traktUndo(Int64)
@@ -130,6 +131,11 @@ enum ServiceCommand: Sendable {
                   path[2].wholeMatch(of: /0|[1-9][0-9]{0,9}/) != nil,
                   ["addVolume", "removeVolume"].contains(path[3]) else { throw denied }
             return try plan("POST", body: Data(), writes: ["update"])
+        case .oneNoteCreate, .oneNotePatch:
+            guard profile == "onenote", headers.isEmpty, try endpoint.url().absoluteString == OneNoteWire.base else {
+                throw denied
+            }
+            return try OneNoteWire.plan(self, path: path, action: action)
         case .wordpressUpload(let name, let mime, let data, let alt):
             guard profile == "wordpress", action == "create", endpoint.scheme == "https",
                   path == ["wp-json", "wp", "v2", "media"], headers.isEmpty else { throw denied }
