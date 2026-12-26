@@ -103,6 +103,11 @@ struct ComponentAccountAccess {
         guard let url = URL(string:response.text("authorization"),encodingInvalidCharacters:false),
               url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
               url.fragment == nil else { throw Failure.invalidService }
+        if url.host?.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:".")) == "auth.trakt.tv" ||
+            response["appLink"] != nil || profile?.fieldID == "trakt" {
+            guard let profile, TraktSignIn.accepts(profile), response.flag("appLink")
+            else { throw Failure.invalidService }
+        }
         guard let profile else { return url } // Local pre-callback server.
         var endpoint = URLComponents(url:url,resolvingAgainstBaseURL:false)
         if let purpose = GoogleDrivePurpose(rawValue:profile.fieldID) {

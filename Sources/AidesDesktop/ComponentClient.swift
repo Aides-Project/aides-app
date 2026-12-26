@@ -258,7 +258,7 @@ final class ComponentClient {
         guard !busy, revision == expected, let workspace = catalog?["workspaceID"],
               fields["workspaceID"] == workspace, fields["method"] == .string("oauth"),
               fields["secret"] == nil, fields["port"] == nil, fields["response"] == nil,
-              fields["deviceFlow"] == nil, profile?.flag("deviceFlow") != true
+              fields["appLink"] == nil, fields["deviceFlow"] == nil, profile?.flag("deviceFlow") != true
         else { throw ServerError.invalidResponse }
         if let profile {
             guard profile["origin"] == fields["origin"], profile["declaration"] == fields["declaration"],
@@ -267,6 +267,12 @@ final class ComponentClient {
         busy = true
         defer { busy = false }
         let kind = try OAuthLoopbackReceiver.Kind.service(profile,entry:fields["entry"]?.stringValue)
+        let appLink = profile?.flag("appLink") == true
+        if appLink {
+            guard session != nil, fields["subject"] == .string("oauth") else {
+                throw ComponentAccountAccess.Failure.invalidService
+            }
+        }
         let listener: OAuthLoopbackReceiver?
         if let kind { listener = try await OAuthLoopbackReceiver(kind,timeout:.seconds(300)) }
         else { listener = nil }
@@ -277,6 +283,7 @@ final class ComponentClient {
             input["profileEpoch"] = profile["profileEpoch"]
             input["semanticDigest"] = profile["semanticDigest"]
         }
+        if appLink { input["appLink"] = .bool(true) }
         if let listener { input["port"] = .number(Double(listener.port)) }
         try Task.checkCancellation()
         // Keep the receipt of an in-flight begin even if the sheet is dismissed,
@@ -310,12 +317,20 @@ final class ComponentClient {
             try listener?.arm(authorizationURL:url,callbackPath:profile?.text("callbackPath"),
                               issuer:profile?["issuer"]?.stringValue,
                               reviewedMCP:profile?.flag("mcp") == true ? profile?.text("resource") : nil)
-            guard open(url) else { throw ComponentAccountAccess.Failure.browser }
             let deadline = ContinuousClock.now + .seconds(300)
             var status: ComponentJSON?
-            if let listener {
-                let target = try await waitForResponse(listener,lookup:lookup,session:session)
-                listener.close()
+            let target: String?
+            if appLink {
+                let signIn = try TraktSignIn(url:url)
+                target = try await waitForResponse(lookup:lookup,session:session) { try await signIn.receive() }
+            } else {
+                guard open(url) else { throw ComponentAccountAccess.Failure.browser }
+                if let listener {
+                    target = try await waitForResponse(lookup:lookup,session:session) { try await listener.receive().rawTarget }
+                    listener.close()
+                } else { target = nil }
+            }
+            if let target {
                 try Task.checkCancellation()
                 try session?.check()
                 exchanging()
@@ -367,10 +382,10 @@ final class ComponentClient {
 
     /// While the browser is open the workspace can withdraw the grant, revoke
     /// the device, change providers or restart. Stop listening in each case.
-    private func waitForResponse(_ listener: OAuthLoopbackReceiver, lookup: Payload,
-                                 session: ComponentOAuthSession?) async throws -> String {
+    private func waitForResponse(lookup: Payload, session: ComponentOAuthSession?,
+                                 receive: @escaping @Sendable () async throws -> String) async throws -> String {
         try await withThrowingTaskGroup(of:String.self) { group in
-            group.addTask { try await listener.receive().rawTarget }
+            group.addTask(operation:receive)
             group.addTask { [self] in
                 while true {
                     try await Task.sleep(for:.seconds(1))
