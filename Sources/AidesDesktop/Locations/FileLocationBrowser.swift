@@ -1,6 +1,25 @@
 import AidesCore
 import SwiftUI
 
+struct LocationSortPicker: View {
+    @Binding var sort: LocationSort
+    var filesOnly = false
+
+    static func options(filesOnly: Bool) -> [DesktopOption<LocationSort>] {
+        var items = [DesktopOption(LocationSort.name, L10n.text("Name"))]
+        if !filesOnly { items.append(DesktopOption(.kind, L10n.text("Kind"))) }
+        items.append(DesktopOption(.size, L10n.text("Size")))
+        return items
+    }
+
+    var body: some View {
+        DesktopPicker(L10n.text("Sort by"), selection: $sort, options: Self.options(filesOnly: filesOnly),
+                      showsLabel: false)
+            .accessibilityIdentifier("location-sort")
+            .help(L10n.text("Sort by"))
+    }
+}
+
 struct FileLocationBrowser: View {
     let workspace: Workspace
     @Bindable var model: FileLocationSession
@@ -101,14 +120,7 @@ struct FileLocationBrowser: View {
                 Label(L10n.text("Search this folder"),systemImage:"arrow.right.circle")
             }
             .keyboardShortcut("f",modifiers:[.command,.option]).help(L10n.text("Search this folder"))
-            Menu {
-                Picker(L10n.text("Sort by"),selection:$model.sort) {
-                    Text(L10n.text("Name")).tag(LocationSort.name)
-                    Text(L10n.text("Kind")).tag(LocationSort.kind)
-                    Text(L10n.text("Size")).tag(LocationSort.size)
-                }
-            } label: { Label(L10n.text("Sort by"),systemImage:"arrow.up.arrow.down") }
-                .fixedSize().desktopSelectionControl().help(L10n.text("Sort by"))
+            LocationSortPicker(sort: $model.sort)
             if canCreateDirectory {
                 Button { model.draft = ""; model.editing = .mkdir } label: {
                     Label(L10n.text("New folder"),systemImage:"folder.badge.plus")

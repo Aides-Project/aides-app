@@ -178,15 +178,17 @@ private struct WorkspaceLookupBrowser: View {
                 } else { Button(L10n.text("Cancel")) { reset() } }
             }
             HStack {
-                Picker(L10n.text("Area"), selection: $area) {
-                    Text(L10n.text("All Areas")).tag(UUID?.none)
-                    ForEach(workspace.state.areas) { Text(verbatim: $0.name).tag(Optional($0.id)) }
-                }.accessibilityIdentifier("workspace-search-area")
-                Picker(L10n.text("Source type"), selection: $kind) {
-                    Text(L10n.text("All sources")).tag(WorkspaceSourceKind?.none)
-                    ForEach(WorkspaceSourceKind.allCases, id: \.self) { Text($0.lookupTitle).tag(Optional($0)) }
-                }.accessibilityIdentifier("workspace-search-kind")
-            }.labelsHidden().desktopSelectionControl()
+                DesktopPicker(L10n.text("Area"), selection: $area, options:
+                    [DesktopOption<UUID?>(nil, L10n.text("All Areas"))] + workspace.state.areas.map {
+                        DesktopOption<UUID?>($0.id, $0.name)
+                    }, showsLabel: false)
+                .accessibilityIdentifier("workspace-search-area")
+                DesktopPicker(L10n.text("Source type"), selection: $kind, options:
+                    [DesktopOption<WorkspaceSourceKind?>(nil, L10n.text("All sources"))] + WorkspaceSourceKind.allCases.map {
+                        DesktopOption<WorkspaceSourceKind?>($0, $0.lookupTitle)
+                    }, showsLabel: false)
+                .accessibilityIdentifier("workspace-search-kind")
+            }
         }
     }
 

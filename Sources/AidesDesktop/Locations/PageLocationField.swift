@@ -192,13 +192,7 @@ struct PageLocationSheet: View {
                     .onChange(of:model.search) { choice = nil }
                 DesktopClearSearch(text:$model.search) { searching = true }
             }.desktopInput(.search)
-            Menu {
-                Picker(L10n.text("Sort by"),selection:$model.sort) {
-                    Text(L10n.text("Name")).tag(LocationSort.name)
-                    Text(L10n.text("Size")).tag(LocationSort.size)
-                }
-            } label: { Label(L10n.text("Sort by"),systemImage:"arrow.up.arrow.down") }
-                .labelStyle(.iconOnly).desktopSelectionControl().help(L10n.text("Sort by"))
+            LocationSortPicker(sort: $model.sort, filesOnly: true)
         }.disabled(model.busy)
     }
 

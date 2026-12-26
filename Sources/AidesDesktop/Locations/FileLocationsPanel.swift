@@ -19,7 +19,7 @@ struct FileLocationsPanel<Organizer: View>: View {
                     Text(L10n.text("Locations")).tag(false)
                     Text(L10n.text("Organize files")).tag(true)
                 }
-                .pickerStyle(.segmented).labelsHidden().desktopSelectionControl().fixedSize()
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
             }
             if organizing && page == .organizer {
                 organizer()
@@ -270,13 +270,13 @@ struct LocationButton: View {
                     Text(verbatim:name).desktopUIFont(.body,weight:selected ? .semibold : .regular)
                         .lineLimit(2).truncationMode(.middle)
                     Text(verbatim:caption).desktopUIFont(.caption)
-                        .foregroundStyle(selected ? palette.selection.foreground : Color.secondary)
+                        .foregroundStyle(selected ? palette.selection.foreground : palette.secondary.color)
                 }
                 .frame(maxWidth:.infinity,alignment:.leading).multilineTextAlignment(.leading)
                 if selected { Image(systemName:"checkmark").accessibilityHidden(true) }
             }
             .padding(8)
-            .foregroundStyle(selected ? palette.selection.foreground : Color.primary)
+            .foregroundStyle(selected ? palette.selection.foreground : palette.text.color)
             .background(selected ? palette.selection.background : .clear,in:.rect(cornerRadius:DesktopSurface.rowRadius))
             .contentShape(.rect)
         }
