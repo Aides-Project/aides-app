@@ -1415,9 +1415,7 @@ struct ComponentPanel: View {
 
     private func refresh(cardSave: CardDAVPage.Receipt? = nil) async {
         guard !busy, !(isMetric || isRSS || isArtWidget) || canRead else { return }
-        if isBlogger { blogger.invalidate(); form.clearSubmission() }
         let xeroLocation = xeroFocus?.take(binding)
-        if isXeroView { form.clearSubmission() }
         let projectLocation = projectFocus?.take(binding)
         let shopLocation = shopFocus?.take(binding)
         let requests = [projectLocation != nil, shopLocation != nil, xeroLocation != nil].filter { $0 }.count
@@ -1427,7 +1425,8 @@ struct ComponentPanel: View {
             guard page == nil, form.fields == .object([:]), form.edited.isEmpty,
                   form.actionID == nil, form.result == nil, waiting == nil, !uncertain else { return }
         }
-        if confluenceView || isShopView { form.clearSubmission(); serviceLinks = nil }
+        if isBlogger { blogger.invalidate(); form.clearSubmission() }
+        if confluenceView || isShopView || isXeroView { form.clearSubmission(); serviceLinks = nil }
         ProjectRowSelection.reset(&form,binding:binding)
         if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil { form.clearSubmission() }
         if binding.text("entry") == "carddav" {
