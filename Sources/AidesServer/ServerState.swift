@@ -19,6 +19,8 @@ struct ServerState: Codable, Sendable {
     var legacy = LegacyArchive()
     var workspaceID: UUID?
     // Host-only. Neither the signing key nor the delivery ledger belongs in AppState.
+    // Digest pins the private row in the same transaction. Old workspaces need no rewrite.
+    var botInboxDigest: Data?
     var workspaceSourceKey: Data? = WorkspaceSourceAuth.newKey()
     var handoffs: AreaHandoffStore?
     var oauthDelivery = OAuthDelivery()
@@ -64,7 +66,7 @@ struct ServerState: Codable, Sendable {
             !context.isEmpty || !app.areas.isEmpty || app.chats.contains { !isEmptySecretary($0) } ||
             !app.projects.isEmpty || !runs.isEmpty ||
             !app.models.isEmpty || app.chatGPTAccount != nil || app.cloudConnections?.isEmpty == false ||
-            legacy.hasContent || handoffs != nil ||
+            legacy.hasContent || handoffs != nil || botInboxDigest != nil ||
             app.settings.defaultModelID != nil || app.settings.reviewModelID != nil ||
             !app.settings.preference.isEmpty || app.settings.preferenceRevision != 0 || app.metrics.requests != 0
         let hasPairingsOrActivity = app.devices.contains { $0.id != deviceID } ||
@@ -197,15 +199,7 @@ struct ServerState: Codable, Sendable {
         if !context.mail.isEmpty { pruneMail() }
         if !context.modelApprovals.isEmpty { pruneModelReviews() }
         if !context.appleReviews.isEmpty { pruneAppleReviews() }
-        for (key, permit) in context.serviceLinks where permit.expires <= .now || components.receipts[key] == nil {
-            context.serviceLinks[key] = nil
-        }
-        for (key, permit) in context.comparisonExports where permit.expires <= .now || components.receipts[key] == nil {
-            context.comparisonExports[key] = nil
-        }
-        for (key, result) in context.pageResults where result.expires <= .now || result.serviceView?.valid(in: self) == false {
-            context.pageResults[key] = nil
-        }
+        pruneServicePreviews()
         app.revision += 1
     }
 }

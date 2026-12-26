@@ -1,4 +1,5 @@
 import AidesCore
+import CryptoKit
 import Foundation
 
 // Codable synthesis omits these rows from the legacy one-row snapshot.
@@ -20,6 +21,8 @@ extension KeyedEncodingContainer {
 }
 
 struct ContextRows: Sendable {
+    var sealedBotInbox: Data?
+    var botSchedule: BotSchedule?
     // Ephemeral coverage markers. These are never encoded as context rows.
     let commandOutputs = CommandOutputCache()
     var gitPreviews = [UUID:[String:GitChatPreview]]()
@@ -89,6 +92,7 @@ extension ServerState: WorkspaceRows {
             result["dataset:" + id.uuidString] = try set.recordRow
         }
         if let workspaceID { result["catalog:" + workspaceID.uuidString] = try $installed.split()?.bytes }
+        if let workspaceID { result["botInbox:" + workspaceID.uuidString] = context.sealedBotInbox }
         try put("artifact", artifacts)
         try put("cards", context.chatCards.mapValues { $0.filter { $0.expires == nil } }.filter { !$0.value.isEmpty })
         try put("request", context.requests)
@@ -106,6 +110,12 @@ extension ServerState: WorkspaceRows {
             let parts = key.split(separator: ":")
             guard parts.count == 2, let id = UUID(uuidString: String(parts[1])) else { throw StorageError("Invalid context row") }
             switch parts[0] {
+            case "botInbox":
+                guard id == workspaceID, key == "botInbox:" + id.uuidString, context.sealedBotInbox == nil,
+                      botInboxDigest == Data(SHA256.hash(data: data)) else {
+                    throw StorageError("Mismatched bot inbox row.")
+                }
+                context.sealedBotInbox = data
             case "cards":
                 context.chatCards[id] = (try? decoder.decode([ChatCardRecord].self, from: data))?.filter {
                     $0.expires == nil && $0.task == id
@@ -156,6 +166,7 @@ extension ServerState: WorkspaceRows {
             default: throw StorageError("Unsupported context schema")
             }
         }
+        guard botInboxDigest == nil || context.sealedBotInbox != nil else { throw StorageError("Missing bot inbox row.") }
         guard externalCatalog == nil else { throw StorageError("Missing component catalog.") }
         guard !components.datasets.values.contains(where: { $0.externalRecords != nil }) else { throw StorageError("Missing dataset row.") }
         try validateAccounts()
