@@ -133,24 +133,36 @@ struct HealthStatistics {
         return Sample(day: day, start: start, end: end, revision: revision, value: value, detail: .object(detail))
     }
 
-    private func period(_ dates: ArraySlice<String>) -> CJ {
-        let byDay = Dictionary(grouping: samples.values, by: \.day)
+    /// Run after revision resolution and before separating either calendar
+    /// period. A long interval may contain several shorter disjoint ones.
+    /// Endpoints are half-open: waking as another interval starts is valid.
+    private func overlappingSleepDays(_ sorted: [Sample]) -> Set<String> {
+        guard query.metric == .sleep else { return [] }
+        var days = Set<String>()
+        var furthest: (end: Date, day: String)?
+        for sample in sorted {
+            guard let end = sample.end else { continue }
+            if let prior = furthest, prior.end > sample.start {
+                days.insert(prior.day)
+                days.insert(sample.day)
+                if prior.end >= end { continue }
+            }
+            furthest = (end, sample.day)
+        }
+        return days
+    }
+
+    private func period(_ dates: ArraySlice<String>, byDay: [String: [Sample]], overlaps: Set<String>) -> CJ {
         var values = [Double]()
         var unknown = 0
         let rows: [CJ] = dates.map { day in
-            let records = (byDay[day] ?? []).sorted {
-                if $0.start == $1.start { return ($0.detail["id"]?.text ?? "") < ($1.detail["id"]?.text ?? "") }
-                return $0.start < $1.start
-            }
+            let records = byDay[day] ?? []
             var result: [String: CJ] = ["date": .string(day), "items": .array(records.map(\.detail))]
             let measurements = records.compactMap(\.value)
             // Reconciled sleep intervals can still overlap or lack stages.
             // Neither the clock span nor a known subset is a full night's sleep.
-            let overlap = query.metric == .sleep && zip(records, records.dropFirst()).contains {
-                ($0.0.end ?? $0.0.start) > $0.1.start
-            }
             if !records.isEmpty {
-                if overlap || measurements.count != records.count {
+                if overlaps.contains(day) || measurements.count != records.count {
                     result["unknown"] = .bool(true)
                     unknown += 1
                 } else {
@@ -189,10 +201,16 @@ struct HealthStatistics {
         let partial = incomplete || seen < window.ranges.count
         result["status"] = .string(partial ? "partial" : samples.isEmpty ? "empty" : "ok")
         result["fetched"] = .int(fetched)
-        let current = period(window.dates[window.days..<(2 * window.days)])
+        let sorted = samples.values.sorted {
+            if $0.start == $1.start { return ($0.detail["id"]?.text ?? "") < ($1.detail["id"]?.text ?? "") }
+            return $0.start < $1.start
+        }
+        let overlaps = overlappingSleepDays(sorted)
+        let byDay = Dictionary(grouping: sorted, by: \.day)
+        let current = period(window.dates[window.days..<(2 * window.days)], byDay: byDay, overlaps: overlaps)
         result["current"] = current
         if window.compare {
-            let previous = period(window.dates[..<window.days])
+            let previous = period(window.dates[..<window.days], byDay: byDay, overlaps: overlaps)
             result["previous"] = previous
             if !partial, case let .number(before) = previous["mean"], case let .number(now) = current["mean"] {
                 result["delta"] = .number(now - before)

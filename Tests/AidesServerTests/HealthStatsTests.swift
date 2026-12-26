@@ -189,3 +189,65 @@ extension HealthStatsTests {
         }
     }
 }
+
+extension HealthStatsTests {
+    private func wearableSleep(_ id: String, _ start: String, _ end: String, seconds: Int = 7200) -> CJ {
+        .object(["id": .string(id), "start": .string(start), "end": .string(end),
+                 "device": .string("Fitbit"), "spanSeconds": .int(seconds), "asleepSeconds": .int(seconds)])
+    }
+
+    @Test func sleepOverlapSpanningWakeDatesExcludesBothDays() throws {
+        let q = try #require(HealthReviewQuery(request()))
+        var stats = HealthStatistics(query: q, choice: q.choices[1])
+        let first = wearableSleep("first", "2024-03-07T21:30:00Z", "2024-03-07T23:30:00Z")
+        let second = wearableSleep("second", "2024-03-07T23:00:00Z", "2024-03-08T01:00:00Z")
+        _ = try stats.consume(reply(stats, rows: [second, first]))
+        let current = try #require(stats.column["current"])
+        #expect(current["mean"] == nil && current["total"] == nil)
+        #expect(current["valid"] == .int(0) && current["unknown"] == .int(2))
+        let days = try #require(current["days"]?.list.filter { $0["unknown"] == .bool(true) })
+        #expect(days.map { $0["date"]?.text } == ["2024-03-07", "2024-03-08"])
+        #expect(days.flatMap { $0["items"]?.list ?? [] }.map { $0["id"]?.text } == ["first", "second"])
+    }
+
+    @Test func overlapSpansPeriodAndRequestBoundaries() throws {
+        for count in [7, 46] {
+            let q = try #require(HealthReviewQuery(request(["days": .int(count), "through": .string(count == 7 ? "2024-03-12" : "2024-04-20")])))
+            #expect(q.window.start == "2024-03-06")
+            var stats = HealthStatistics(query: q, choice: q.choices[1])
+            let before = wearableSleep("before", "2024-03-05T21:30:00Z", "2024-03-05T23:30:00Z")
+            let after = wearableSleep("after", "2024-03-06T00:00:00+01:00", "2024-03-06T02:00:00+01:00")
+            if q.window.ranges.count == 2 {
+                _ = try stats.consume(reply(stats, rows: [after]))
+                _ = try stats.consume(reply(stats, rows: [before], window: 1))
+            } else {
+                _ = try stats.consume(reply(stats, rows: [before, after]))
+            }
+            let result = stats.column
+            for period in ["current", "previous"] {
+                #expect(result[period]?["unknown"] == .int(1))
+                #expect(result[period]?["mean"] == nil)
+            }
+            #expect(result["delta"] == nil)
+        }
+    }
+
+    @Test func nestedSleepAndAdjacentAndIndependentSources() throws {
+        let q = try #require(HealthReviewQuery(request()))
+        var stats = HealthStatistics(query: q, choice: q.choices[1])
+        let outer = wearableSleep("outer", "2024-03-07T21:00:00Z", "2024-03-08T08:00:00Z", seconds: 39600)
+        let inner = wearableSleep("inner", "2024-03-07T21:30:00Z", "2024-03-07T23:30:00Z")
+        let nested = wearableSleep("nested", "2024-03-08T04:00:00Z", "2024-03-08T06:00:00Z")
+        let adjacent = wearableSleep("adjacent", "2024-03-08T08:00:00Z", "2024-03-08T10:00:00Z")
+        _ = try stats.consume(reply(stats, rows: [nested, adjacent, outer, inner]))
+        #expect(stats.column["current"]?["unknown"] == .int(2))
+
+        var independent = HealthStatistics(query: q, choice: q.choices[0])
+        _ = try independent.consume(reply(independent, rows: [sleep(8, hours: 7)]))
+        #expect(independent.column["current"]?["mean"] == .int(25200))
+        var touching = HealthStatistics(query: q, choice: q.choices[1])
+        _ = try touching.consume(reply(touching, rows: [adjacent, outer]))
+        #expect(touching.column["current"]?["unknown"] == .int(0))
+        #expect(touching.column["current"]?["mean"] == .int(46800))
+    }
+}
