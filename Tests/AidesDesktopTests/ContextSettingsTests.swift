@@ -189,3 +189,111 @@ extension ContextSettingsTests {
     }
 }
 #endif
+
+#if DEBUG
+extension ContextSettingsTests {
+    /// Exercise real SwiftUI controls through this process's accessibility tree.
+    /// The nonactivating panel is never shown to the user or sent physical input.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_CONTEXT_SETTINGS_EVIDENCE"] != nil))
+    func nativeSettingsNavigationAndProjectChecks() async throws {
+        let output = try #require(ProcessInfo.processInfo.environment["AIDES_CONTEXT_SETTINGS_EVIDENCE"])
+        let folder = URL(fileURLWithPath: output, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let suite = "context-navigation." + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let local = DesktopLocalization(preferences: preferences)
+        let workspace = Workspace(preview: true)
+        let project = Project(name: "Planning · 计划", areaID: area.id)
+        workspace.state.areas = [area]
+        workspace.state.projects = [project]
+        workspace.deviceID = UUID()
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
+        try await DesktopLocalization.$shared.withValue(local) {
+            for narrow in [false, true] {
+                let size = NSSize(width: narrow ? 550 : 980, height: 560)
+                local.language = narrow ? .simplifiedChinese : .english
+                let type = DesktopTypography(ui: narrow ? 18 : 13)
+                let projectID = narrow ? project.id : nil
+                let client = directory([item], bindings: [grant()], project: projectID)
+                await client.refresh()
+                let root = ContextManagement(workspace: workspace, areaID: area.id, projectID: projectID,
+                                             installation: nil, initialComponents: false, browse: nil, directory: client)
+                    .frame(width: size.width, height: size.height).defaultAppStorage(preferences)
+                    .environment(\.desktopTypography, type)
+                    .environment(\.colorScheme, narrow ? .dark : .light)
+                    .desktopUIFont(.body).buttonStyle(.desktopFlat)
+                let window = NSPanel(contentRect: .init(origin: .zero, size: size),
+                                     styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+                window.appearance = NSAppearance(named: narrow ? .darkAqua : .aqua)
+                window.isReleasedWhenClosed = false
+                window.ignoresMouseEvents = true
+                window.alphaValue = 0
+                let host = NSHostingView(rootView: root)
+                window.contentView = host
+                window.orderBack(nil)
+                defer { window.close() }
+
+                @MainActor func control(_ id: String) async throws -> AnyObject {
+                    let end = ContinuousClock.now + .seconds(3)
+                    var found = Set<String>()
+                    repeat {
+                        try await Task.sleep(for: .milliseconds(90))
+                        host.layoutSubtreeIfNeeded()
+                        _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+                        _ = host.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
+                        var seen = Set<ObjectIdentifier>()
+                        var nodes: [AnyObject] = [host]
+                        while let node = nodes.popLast(), seen.count < 800 {
+                            guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+                            if let key = node.accessibilityIdentifier?() {
+                                if key == id { return node }
+                                found.insert(key)
+                            }
+                            nodes += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+                        }
+                    } while ContinuousClock.now < end
+                    Issue.record("Missing \(id) among \(found.sorted())")
+                    throw ServerError.invalidResponse
+                }
+                @MainActor func press(_ id: String) async throws {
+                    let button = try await control(id)
+                    try #require(button.accessibilityPerformPress?() == true)
+                    try await Task.sleep(for: .milliseconds(150))
+                }
+                @MainActor func capture(_ name: String) throws {
+                    host.layoutSubtreeIfNeeded()
+                    let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                    host.cacheDisplay(in: host.bounds, to: image)
+                    let data = try #require(image.representation(using: .png, properties: [:]))
+                    try data.write(to: folder.appending(path: name + ".png"))
+                }
+                if narrow {
+                    _ = try await control("project-area-settings")
+                    try capture("project-550-zh-Hans-dark")
+                    try await press("context-settings-sidebar.left")
+                    try await press("context-settings-checklist")
+                    _ = try await control("context-project-checks")
+                    try capture("project-checks-550-zh-Hans-dark")
+                    try await press("context-settings-arrow.left")
+                    _ = try await control("project-area-settings")
+                } else {
+                    try await press("context-settings-square.stack.3d.up")
+                    try await press("area-component-management")
+                    _ = try await control("context-area-members")
+                    try capture("manage-980-en-light")
+                    try await press("context-settings-arrow.left")
+                    _ = try await control("area-component-management")
+                    try await press("context-settings-arrow.right")
+                    _ = try await control("context-area-members")
+                }
+                #expect(window.attachedSheet == nil)
+            }
+        }
+    }
+}
+#endif

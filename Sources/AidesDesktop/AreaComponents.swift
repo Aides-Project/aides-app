@@ -47,8 +47,6 @@ struct AreaComponentsSection: View {
                 Task { await client.refresh(force: true) }
             }
             .disabled(client.busy)
-        } header: {
-            DesktopSectionHeader(L10n.text("Components"))
         }
         .disabled(changing)
         .preference(key: SettingsBusyKey.self, value: changing || client.busy)
@@ -152,6 +150,8 @@ struct AreaComponentsManager: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .componentArtwork(client: client)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("context-area-members")
         .preference(key: SettingsBusyKey.self, value: pending != nil || removing != nil || client.busy)
         .alert(L10n.text("Remove from Area?"), isPresented: Binding(get: { removing != nil },
             set: { if !$0 { removing = nil } }), presenting: removing) { item in

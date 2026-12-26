@@ -233,6 +233,7 @@ private struct CreationEditor<Content: View>: View {
                     if changed { closing = true } else { dismiss() }
                 }
                 .keyboardShortcut(.cancelAction)
+                .buttonStyle(.desktopFlat).desktopUIFont(.body)
                 .disabled(submitting)
                 Button(L10n.text("Create"), action: create)
                     .buttonStyle(.desktopFlatProminent)

@@ -147,6 +147,7 @@ private struct ProjectFolderForm: View {
                 Divider()
                 SettingsActions(alignment: .trailing) {
                     Button(L10n.text("Cancel")) { draft = ProjectCheckDraft(previous: binding?.id) }
+                        .buttonStyle(.desktopFlat).desktopUIFont(.body)
                     Button(L10n.text("Use this folder"), action: save)
                         .buttonStyle(.desktopFlatProminent)
                         .disabled(!ready || !draft.permitsSelection || conflict || !online)
@@ -154,6 +155,8 @@ private struct ProjectFolderForm: View {
             }
         }
         .background { WorkspaceWindowAnchor(owner: owner).allowsHitTesting(false) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("context-project-checks")
         .disabled(working || choosing)
         .preference(key: SettingsDraftKey.self, value: draft.dirty)
         .preference(key: SettingsBusyKey.self, value: working || choosing || removing != nil)

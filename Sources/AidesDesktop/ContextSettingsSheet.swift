@@ -134,10 +134,14 @@ struct ContextManagement: View {
         self.areaID = areaID
         self.projectID = projectID
         self.browse = browse
-        let reader = directory ?? ComponentClient(workspace: workspace, area: areaID)
+        let reader = directory.flatMap { $0.area == areaID && $0.project == nil ? $0 : nil }
+            ?? ComponentClient(workspace: workspace, area: areaID)
         reader.includeLegacyIcons = true
         _client = ViewState(initialValue: reader)
-        _projectClient = ViewState(initialValue: projectID.map { ComponentClient(workspace: workspace, area: areaID, project: $0) })
+        _projectClient = ViewState(initialValue: projectID.map { project in
+            directory.flatMap { $0.area == areaID && $0.project == project ? $0 : nil }
+                ?? ComponentClient(workspace: workspace, area: areaID, project: project)
+        })
         _history = ViewState(initialValue: History(entry: .entry(project: projectID, initialComponents: initialComponents,
                                                                 installation: installation)))
     }
@@ -238,6 +242,7 @@ struct ContextManagement: View {
             requestedFocus = false
         }
         .onDisappear { client.invalidate(); projectClient?.invalidate() }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("context-settings")
     }
 
@@ -543,8 +548,7 @@ private struct ContextCollections: View {
     @ViewState private var performing = false
 
     var body: some View {
-        Form {
-            if let error { Text(verbatim: error).foregroundStyle(DesktopWarning()) }
+        Group {
             if let revision = client.revision {
                 if rules {
                     ComponentRules(workspace: workspace, client: client, revision: revision,
@@ -555,7 +559,6 @@ private struct ContextCollections: View {
                 }
             } else { ContextLoading(client: client) }
         }
-        .formStyle(.grouped)
         .disabled(client.busy || performing)
         .preference(key: SettingsBusyKey.self, value: client.busy || performing || confirmation != nil)
         .onChange(of: client.revision) { confirmation = nil }

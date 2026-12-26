@@ -56,6 +56,7 @@ struct AreaSettingsView: View {
             Divider()
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel")) { form = Fields(area) }
+                    .buttonStyle(.desktopFlat).desktopUIFont(.body)
                     .disabled(!form.dirty || submitting)
                 Button(L10n.text("Save"), action: save)
                     .buttonStyle(.desktopFlatProminent)
