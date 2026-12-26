@@ -1,0 +1,160 @@
+import AidesCore
+import Foundation
+
+/// Host-owned output of a typed renderer. Files are never allocated from
+/// client paths, model-supplied UUIDs or arbitrary model-provided MIME types.
+struct ReplyAttachment: Sendable {
+    let data: Data
+    let format: ArtifactFormat
+    let source: ArtifactSource
+    let expiresAt: Date?
+    let replacing: ArtifactRecord?
+
+    init(data: Data, format: ArtifactFormat, source: ArtifactSource, expiresAt: Date? = nil,
+         replacing: ArtifactRecord? = nil) {
+        self.data = data
+        self.format = format
+        self.source = source
+        self.expiresAt = expiresAt
+        self.replacing = replacing
+    }
+
+    private static func exampleCanvas(_ payload: ComponentJSON) -> Self? {
+        guard let work = try? CanvasWork.proposal(payload) else { return nil }
+        let snapshot = CanvasSnapshot(basis: .example, scope: "Example", capturedAt: .now, input: .object([:]))
+        let document = CanvasDocument(work: work, snapshot: snapshot)
+        guard let data = try? document.encoded(validators: .standard) else { return nil }
+        return .init(data: data, format: .canvas, source: .generated)
+    }
+
+    fileprivate static func resolve(_ block: PresentationProposal.Block, plan: ContextPlan,
+                                    projection: TrustedReplyProjection) -> Self? {
+        if block.source != nil {
+            guard block.kind == "file" || block.kind == "chart" else { return nil }
+            return projection.attachment(block)
+        }
+        // A restricted turn cannot launder sensitive source data into an
+        // unrestricted generated file by omitting the proposed source.
+        guard !plan.trace.restricted, let payload = block.payload else { return nil }
+        switch block.kind {
+        case "chart": return .exampleChart(payload)
+        case "canvas": return .exampleCanvas(payload)
+        default: return nil
+        }
+    }
+}
+
+/// Kept alive through the state store's commit so a concurrent collector
+/// cannot remove a staged file while SQLite is publishing its reference.
+struct PreparedReply: Sendable {
+    fileprivate let owner: AttemptToken
+    fileprivate let callID: UUID
+    fileprivate let original: String
+    let text: String
+    fileprivate let projection: TrustedReplyProjection?
+    fileprivate let blocks: [MessageBlock]
+    fileprivate let objects: [PreparedArtifact]
+
+    func matches(_ claim: ClaimedReply, _ result: CallResult) -> Bool {
+        owner == claim.owner && callID == result.id && original.utf8.elementsEqual(result.output.text.utf8)
+    }
+}
+
+extension ServerState {
+    /// Invoked outside StateStore.update, after final model fitting and source
+    /// checks. A rendering failure never invalidates an executed operation.
+    func prepareReply(claim: ClaimedReply, result: CallResult, plan: ContextPlan, workspace: URL) -> PreparedReply {
+        let id = claim.run.id
+        let eligible = plan.purpose == .reply && !plan.dependencies.mail && context.mail[id] == nil &&
+            pendingChatAttachments?[id] == nil && plan.input.attachments.isEmpty &&
+            plan.trace.attachmentLabels?.isEmpty != false && !Task.isCancelled
+        let proposal = PresentationProposal.parse(result.output.text, offer: eligible ? plan.presentationOffer : nil)
+        func prepared(_ projection: TrustedReplyProjection? = nil, _ blocks: [MessageBlock] = [],
+                      _ files: [PreparedArtifact] = []) -> PreparedReply {
+            .init(owner: claim.owner, callID: result.id, original: result.output.text, text: proposal.text,
+                  projection: projection, blocks: blocks, objects: files)
+        }
+        guard eligible, (try? claim.index(in: self)) != nil,
+              let chat = app.chats.first(where: { $0.id == claim.chatID && $0.archivedAt == nil }),
+              let scope = try? resolve(chat) else { return prepared() }
+
+        let projection = TrustedReplyProjection(claim: claim, plan: plan, state: self)
+        let files = ArtifactFiles(directory: workspace)
+        var objects: [PreparedArtifact] = []
+        var remaining = MessagePresentationLimits.maxFileBytes
+        let presentation = proposal.materialize { block in
+            guard !Task.isCancelled else { return nil }
+            switch block.kind {
+            case "table": return MessageBlock.proposedTable(block)
+            case "chart", "file", "canvas":
+                guard objects.count < 8,
+                      let attachment = ReplyAttachment.resolve(block, plan: plan, projection: projection),
+                      attachment.data.count <= remaining,
+                      let fallback = block.source == nil ? block.fallback : projection.fallback(block),
+                      let staged = try? files.prepare(data: attachment.data, format: attachment.format,
+                          workspaceID: scope.workspaceID, chatID: scope.chatID, messageID: id,
+                          areaID: scope.areaID, projectID: scope.projectID, source: attachment.source,
+                          expiresAt: attachment.expiresAt, replacing: attachment.replacing) else { return nil }
+                remaining -= attachment.data.count
+                objects.append(staged)
+                return MessageBlock(id: block.id, kind: block.kind, fallback: fallback, artifact: staged.record.ref)
+            default: return projection.resolve(block)
+            }
+        }
+        let blocks = presentation?.blocks ?? []
+        let citations = projection.remaining(excluding: blocks)
+        guard !blocks.isEmpty || !citations.isEmpty else { return prepared() }
+        let rich = blocks.isEmpty ? [Self.summaryBlock(proposal.text)] : blocks
+        let extra = citations.prefix(max(0, MessagePresentationLimits.maxBlocks - rich.count))
+        let combined = MessagePresentation(blocks: rich + extra).validated ?? presentation
+        guard let combined else { return prepared() }
+        let references = combined.blocks.compactMap(\.artifact)
+        return prepared(projection, combined.blocks, objects.filter { references.contains($0.record.ref) })
+    }
+
+    private static func summaryBlock(_ text: String) -> MessageBlock {
+        MessageBlock(id: "summary", kind: "markdown", fallback: text, text: text)
+    }
+
+    /// Recheck current grants and object ownership before changing the index.
+    /// Use a copy for the complete batch so a conflict cannot expose a subset.
+    mutating func adoptPresentation(_ prepared: PreparedReply?, claim: ClaimedReply, trace: ContextTrace,
+                                    text: String, cards: [MessageBlock]) -> MessagePresentation? {
+        let id = claim.run.id
+        var adoptedCards = false
+        defer {
+            if !cards.isEmpty && !adoptedCards {
+                context.chatCards[id]?.removeAll { $0.expires == nil }
+            }
+        }
+        guard context.mail[id] == nil, pendingChatAttachments?[id] == nil,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let current = prepared?.projection?.isCurrent(claim: claim, trace: trace, state: self) == true
+        let blocks = current ? prepared?.blocks ?? [] : []
+        guard !blocks.isEmpty || !cards.isEmpty else { return nil }
+        let body = blocks.isEmpty ? [Self.summaryBlock(text)] : blocks
+        let withCards = cards.isEmpty ? nil : MessagePresentation(blocks: body + cards).validated
+        guard let presentation = withCards ?? MessagePresentation(blocks: body).validated else { return nil }
+
+        let refs = presentation.blocks.compactMap(\.artifact)
+        if !refs.isEmpty {
+            guard let prepared, current, refs.count == prepared.objects.count,
+                  let chat = app.chats.first(where: { $0.id == claim.chatID }),
+                  let scope = try? resolve(chat) else { return nil }
+            var index = artifacts
+            do {
+                for object in prepared.objects {
+                    let record = object.record
+                    guard refs.contains(record.ref), record.workspaceID == scope.workspaceID,
+                          record.chatID == scope.chatID, record.messageID == id,
+                          record.areaID == scope.areaID, record.projectID == scope.projectID else { return nil }
+                    try record.checkLifetime()
+                    try object.insert(into: &index)
+                }
+            } catch { return nil }
+            artifacts = index
+        }
+        adoptedCards = withCards != nil
+        return presentation
+    }
+}

@@ -124,12 +124,13 @@ extension ServerState {
     }
 
     mutating func completeReply(_ claim: ClaimedReply, model: ModelProfile, result: CallResult,
-                                trace: ContextTrace) throws {
+                                trace: ContextTrace, prepared: PreparedReply? = nil) throws {
         try Task.checkCancellation()
         try claim.validate(in: self, model: model)
         let index = try claim.index(in: self)
         let id = claim.run.id
-        guard let chat = app.chats.firstIndex(where: { $0.id == claim.chatID }),
+        guard prepared?.matches(claim, result) != false,
+              let chat = app.chats.firstIndex(where: { $0.id == claim.chatID }),
               let message = app.chats[chat].messages.firstIndex(where: { $0.id == claim.origin }),
               !app.chats[chat].messages.contains(where: { $0.id == id }),
               context.calls[result.id]?.purpose == .reply, context.calls[result.id]?.modelID == model.id,
@@ -139,10 +140,12 @@ extension ServerState {
         if components.receipts.values.contains(where: { $0["task"]?.uuid == id && $0["mail"] == .bool(true) }) {
             guard context.mail[id]?.active(id,in:self) == true else { throw ObsoleteAttempt() }
         }
+        var text = prepared?.text ?? PresentationProposal.parse(result.output.text, offer: nil).text
+        let cards = prepareChatCards(task: id, trace: trace)
+        let presentation = adoptPresentation(prepared, claim: claim, trace: trace, text: text, cards: cards)
         transitionRun(at: index, to: .completed)
         runs[index].updatedAt = .now
         var saved = trace
-        var text = result.output.text
         if context.mail[id] != nil {
             context.mail[id]?.reply = text
             // Source locations include content digests. Omission text and
@@ -160,7 +163,8 @@ extension ServerState {
             saved.restricted = true
             saved.localReplayRevision = nil
         }
-        app.chats[chat].messages.insert(Message(text, role: .assistant, id: id), at: message + 1)
+        app.chats[chat].messages.insert(Message(text, role: .assistant, id: id, presentation: presentation),
+                                        at: message + 1)
         saved.inputTokens += result.output.inputTokens ?? 0
         saved.completedAtRevision = app.revision + 1
         saved.restricted = saved.restricted || pendingChatAttachments?[id] != nil
