@@ -45,7 +45,7 @@ public struct ProjectEditChoice: Codable, Equatable, Sendable {
     package static let totalLimit = 256 << 10
     package static let ticketLimit = 2 << 20
     package static let lifetime: TimeInterval = 120
-    package static let directory = "Projects/ProjectEditChoices"
+    package static let directory = "Projects/.aides-edit-choices"
 
     package func validate() throws {
         guard (1...16).contains(items.count), Set(items.map(\.id)).count == items.count else {
@@ -82,20 +82,51 @@ public struct ProjectEditChoice: Codable, Equatable, Sendable {
         package let issued: Date
     }
 
-    package static func prune(in workspace: URL) throws {
-        let tickets = workspace.appending(path: Self.directory)
-        try ChatAttachmentFiles.withDirectory(in: tickets) { fd in
-            var info = stat()
-            guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else { return }
-            // A cancelled request may never reach the server. Bound the
-            // lifetime of any abandoned proposal on the next local use.
-            for name in try ChatAttachmentFiles.list(in: tickets) where UUID(uuidString: name) != nil {
-                var file = stat()
-                if fstatat(fd, name, &file, AT_SYMLINK_NOFOLLOW) == 0, file.st_mode & S_IFMT == S_IFREG,
-                   file.st_uid == geteuid(), file.st_nlink == 1,
-                   Date.now.timeIntervalSince1970 - Double(file.st_mtimespec.tv_sec) > Self.lifetime {
-                    _ = unlinkat(fd, name, 0)
+    /// The private handoff folder cannot be opened through attachment,
+    /// indexing or component APIs. Only descend from the verified host root.
+    package static func withTickets<T>(in workspace: URL, create: Bool = false,
+                                       _ body: (Int32) throws -> T) throws -> T {
+        try ChatAttachmentFiles.withDirectory(in: workspace) { root in
+            var parent = fcntl(root, F_DUPFD_CLOEXEC, 0)
+            guard parent >= 0 else { throw ChatAttachmentFileError.io }
+            defer { close(parent) }
+            var rootInfo = stat()
+            guard fstat(root, &rootInfo) == 0, rootInfo.st_uid == geteuid(), rootInfo.st_mode & 0o022 == 0
+            else { throw ChatAttachmentFileError.invalidPath }
+            for name in directory.components(separatedBy: "/") {
+                if create, mkdirat(parent, name, 0o700) != 0, errno != EEXIST { throw ChatAttachmentFileError.io }
+                let child = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                guard child >= 0 else { throw ChatAttachmentFileError.invalidPath }
+                close(parent)
+                parent = child
+                var info = stat()
+                guard fstat(parent, &info) == 0, info.st_dev == rootInfo.st_dev,
+                      info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
+                    throw ChatAttachmentFileError.invalidPath
                 }
+            }
+            return try body(parent)
+        }
+    }
+
+    package static func prune(in workspace: URL) throws {
+        try withTickets(in: workspace, prune)
+    }
+
+    private static func prune(_ fd: Int32) throws {
+        let copy = openat(fd, ".", O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
+        guard copy >= 0 else { throw ChatAttachmentFileError.io }
+        guard let stream = fdopendir(copy) else { close(copy); throw ChatAttachmentFileError.io }
+        defer { closedir(stream) }
+        while let item = readdir(stream) {
+            let length = Int(item.pointee.d_namlen)
+            let name = withUnsafeBytes(of: item.pointee.d_name) { String(decoding: $0.prefix(length), as: UTF8.self) }
+            guard UUID(uuidString: name)?.uuidString == name else { continue }
+            var file = stat()
+            if fstatat(fd, name, &file, AT_SYMLINK_NOFOLLOW) == 0, file.st_mode & S_IFMT == S_IFREG,
+               file.st_uid == geteuid(), file.st_nlink == 1, file.st_mode & 0o077 == 0,
+               Date.now.timeIntervalSince1970 - Double(file.st_mtimespec.tv_sec) > Self.lifetime {
+                _ = unlinkat(fd, name, 0)
             }
         }
     }
@@ -113,15 +144,9 @@ public struct ProjectEditChoice: Codable, Equatable, Sendable {
         let selection = Selection(choice: self, root: root, pins: pins, issued: .now)
         let data = try AppJSON.encoder().encode(selection)
         guard data.count <= Self.ticketLimit else { throw ChatAttachmentFileError.tooLarge }
-        let tickets = workspace.appending(path: Self.directory)
-        try LocalImport.makeDirectory(tickets)
-        try Self.prune(in: workspace)
         let id = UUID()
-        try ChatAttachmentFiles.withDirectory(in: tickets) { fd in
-            var info = stat()
-            guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
-                throw ChatAttachmentFileError.invalidPath
-            }
+        try Self.withTickets(in: workspace, create: true) { fd in
+            try Self.prune(fd)
             let file = openat(fd, id.uuidString, O_CLOEXEC | O_NOFOLLOW | O_CREAT | O_EXCL | O_WRONLY, 0o600)
             guard file >= 0 else { throw ChatAttachmentFileError.io }
             let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)

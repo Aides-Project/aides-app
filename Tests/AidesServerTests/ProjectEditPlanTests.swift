@@ -62,6 +62,11 @@ struct ProjectEditPlanTests {
         let choice = ProjectEditChoice(run: run, binding: binding, device: f.owner, folder: f.folder,
                                        items: [.init(kind: .create, name: "new.txt", text: "preview")])
         let ticket = try choice.stage(in: f.service.host.directory)
+        let ticketURL = f.service.host.directory.appending(path: ProjectEditChoice.directory)
+            .appending(path: ticket.uuidString)
+        #expect(FileManager.default.fileExists(atPath: ticketURL.path))
+        #expect(throws: (any Error).self) { try ComponentFilePin.choose(ticketURL, directory: false) }
+        #expect(throws: (any Error).self) { try LocalImport.read(ticketURL, limit: 2 << 20) }
         func preview(_ task: UUID, _ device: UUID) throws -> ProjectEditRecord {
             try gateway.prepareEdits(run: task, request: .init(ticket: ticket), device: device, state: state)
         }

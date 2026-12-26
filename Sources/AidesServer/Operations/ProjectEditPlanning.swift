@@ -7,13 +7,8 @@ private extension ProjectEditChoice.Selection {
     /// the selection even if it learns the opaque ticket.
     static func consume(_ request: ProjectEditRequest, run: UUID, device: UUID,
                         workspace: URL, scope: ProjectEditScope) throws -> Self {
-        let directory = workspace.appending(path: ProjectEditChoice.directory)
         let key = request.ticket.uuidString
-        return try ChatAttachmentFiles.withDirectory(in: directory) { parent in
-            var dir = stat()
-            guard fstat(parent, &dir) == 0, dir.st_uid == geteuid(), dir.st_mode & 0o077 == 0 else {
-                throw ProjectIO.changed
-            }
+        return try ProjectEditChoice.withTickets(in: workspace) { parent in
             let file = openat(parent, key, O_NOFOLLOW | O_RDONLY | O_CLOEXEC | O_NONBLOCK)
             guard file >= 0 else { throw ProjectIO.missing }
             let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
