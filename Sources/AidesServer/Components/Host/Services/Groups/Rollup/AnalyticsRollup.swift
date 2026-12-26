@@ -47,12 +47,13 @@ extension OperationGateway {
             return .object(["status": .string("unavailable"), "columns": .object(summary.columns)])
         }
         let report = try ServiceDisplayReport(uses, in: live, project: query.project)
-        let expiry = min(report.grant.expiresAt, Date.now.addingTimeInterval(300))
-        guard report.valid(in: live), expiry > .now else { throw ComponentAdapterError.denied }
         try Task.checkCancellation()
+        guard report.valid(in: live),
+              let expiry = summary.displayExpiry(grant: report.grant.expiresAt, settings: live.components.settings)
+        else { throw ComponentAdapterError.denied }
         return .object(["status": .string(summary.coverage), "columns": .object(summary.columns),
                         "domain": .string(summary.domain),
-                        "expires": .int(Int(expiry.timeIntervalSince1970))])
+                        "expires": .int(expiry)])
     }
 }
 
