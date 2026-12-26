@@ -70,6 +70,7 @@ struct ComparisonPanel: View {
     let title: String
     let chinese: Bool
     @Environment(\.componentMessages) private var messages
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var chart = true
     @ViewState private var selected: Int?
 
@@ -182,7 +183,7 @@ struct ComparisonPanel: View {
                             let value = cell(row, key)
                             Button { selected = index } label: {
                                 Text(verbatim: value).monospacedDigit()
-                                    .foregroundStyle(index == selected ? Color.accentColor : Color.primary)
+                                    .foregroundStyle(index == selected ? palette.link : palette.text.color)
                                     .underline(index == selected)
                                     .lineLimit(3)
                                     .frame(maxWidth: ["description", "tags"].contains(key) ? 260 : nil, alignment: .leading)
