@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 
 extension OAuthServiceProfile {
@@ -9,7 +10,7 @@ extension OAuthServiceProfile {
     }
 
     var fixedCallbackPort: Int? {
-        native && id == "airtable" ? 43827 : nil
+        native && id == "airtable" ? AirtableOAuth.callbackPort : nil
     }
 
     /// Narrow exceptions for signed native clients. The signature alone cannot
