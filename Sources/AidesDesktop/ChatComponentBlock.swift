@@ -244,9 +244,9 @@ private struct ChatCardSummary: View {
         VStack(alignment:.leading,spacing:9) {
             let title = labels["title"]?.stringValue.map { labels.componentCopy.resolve($0) } ?? card.component
             Text(verbatim:title).desktopUIFont(.headline,weight:.medium).accessibilityAddTraits(.isHeader)
-            Text(verbatim:card.component + " · " + card.source + " · " +
+            Text(verbatim:card.sourceLabel(metadata:labels) + " · " +
                  card.createdAt.formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale)))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             if let notice = card.resultNotice { Text(notice.message).foregroundStyle(DesktopWarning()) }
             if let expires = card.expires {
                 Text(L10n.text("Visible on this device until \(expires.formatted(.dateTime.hour().minute().second().locale(L10n.locale)))"))

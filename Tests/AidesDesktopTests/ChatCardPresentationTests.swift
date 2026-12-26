@@ -43,6 +43,22 @@ struct ChatCardPresentationTests {
         #expect(ChatCardSeries.resolve(card:missing,metadata:metadata,columns:columns,order:[0]).isEmpty)
     }
 
+    @Test func sourceKeepsItsBindingAndUsesOnlyMatchingStaticLabels() {
+        let result = card([])
+        let copy: ComponentJSON = .object(["component.name":.string("Ledger"), "op.weekly":.string("Week"),
+                                           "op.save":.string("Save")])
+        let labels: ComponentJSON = .object(["component":.string("@l10n:component.name"),
+                                             "operation":.string("@l10n:op.weekly"),
+                                             "locales":.object(["en":copy])])
+        #expect(result.sourceLabel(metadata:labels) == "Ledger · Test · Week")
+        #expect(result.sourceLabel(metadata:.null) == "Demo · Test")
+        let other = labels.updating("operation",.string("@l10n:op.save"))
+        #expect(result.sourceLabel(metadata:other) == "Ledger · Test")
+        let duplicate = labels.updating("locales",.object(["en":copy.updating("op.weekly",.string("Test"))]))
+        #expect(result.sourceLabel(metadata:duplicate) == "Ledger · Test")
+        #expect(result.source == "Test")
+    }
+
     @Test func serviceFailuresNeverMasqueradeAsEmptySearchOrLeakProviderText() {
         #expect(card([]).showsEmptyState)
         #expect(!card([],partial:true).showsEmptyState)
