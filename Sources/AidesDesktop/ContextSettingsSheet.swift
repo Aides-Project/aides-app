@@ -256,7 +256,7 @@ struct ContextManagement: View {
                 .desktopUIFont(.body, weight: .semibold).lineLimit(2).help(scopeName)
                 .padding(.horizontal, 8).padding(.top, 12)
             HStack(spacing: 5) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                 TextField(L10n.text("Find settings"), text: $filter)
                     .focused($searching).accessibilityIdentifier("context-settings-search")
                 DesktopClearSearch(text: $filter) { searching = true }
@@ -282,14 +282,14 @@ struct ContextManagement: View {
                     }
                     if !members.isEmpty {
                         Text(L10n.text("Added to this Area")).desktopUIFont(.sidebarGroup, weight: .semibold)
-                            .foregroundStyle(.secondary).padding(.top, 12).padding(.horizontal, 8)
+                            .foregroundStyle(DesktopSecondary()).padding(.top, 12).padding(.horizontal, 8)
                         ForEach(members, id: \.fieldID) { item in
                             row(.installation(.init(item)), title: item.componentName, item: item)
                                 .accessibilityIdentifier("context-installation-" + item.fieldID)
                         }
                     }
                     if options.isEmpty && members.isEmpty {
-                        Text(L10n.text("No results")).foregroundStyle(.secondary).padding(8)
+                        Text(L10n.text("No results")).foregroundStyle(DesktopSecondary()).padding(8)
                     }
                 }
             }.scrollBounceBehavior(.basedOnSize)
@@ -325,7 +325,7 @@ struct ContextManagement: View {
             .desktopUIFont(.sidebar, weight: selected ? .medium : .regular)
             .padding(.horizontal, 8).padding(.vertical, 6)
             .frame(maxWidth: .infinity, minHeight: 31, alignment: .leading)
-            .foregroundStyle(selected ? palette.selection.foreground : Color.primary)
+            .foregroundStyle(selected ? palette.selection.foreground : palette.text.color)
             .background(selected ? palette.selection.background : .clear, in: .rect(cornerRadius: DesktopSurface.rowRadius))
             .contentShape(.rect)
         }
@@ -374,7 +374,7 @@ struct ContextManagement: View {
                 if client.revision == nil {
                     if client.message == nil { ProgressView() }
                 } else if client.members.isEmpty {
-                    Text(L10n.text("Choose Manage components to add your first component.")).foregroundStyle(.secondary)
+                    Text(L10n.text("Choose Manage components to add your first component.")).foregroundStyle(DesktopSecondary())
                 } else {
                     ForEach(client.members, id: \.fieldID) { item in
                         Button { leave(.page(.installation(.init(item)))) } label: {
@@ -384,7 +384,7 @@ struct ContextManagement: View {
                         .accessibilityIdentifier("context-component-" + item.fieldID)
                     }
                 }
-            }.formStyle(.grouped)
+            }.formStyle(.desktopSettings)
                 .scrollPosition($componentPosition)
         case .manage:
             AreaComponentsManager(client: client, area: area, browse: browse == nil ? nil : { leave(.page(.catalog)) },
@@ -501,13 +501,13 @@ struct ComponentStatusRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: item.componentName)
                 if client.members.filter({ $0.componentName == item.componentName }).count > 1 {
-                    Text(verbatim: item.sourceLabel).desktopUIFont(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: item.sourceLabel).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
-                Text(verbatim: summary).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(verbatim: summary).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
-            if client.project == nil { Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true) }
+            if client.project == nil { Image(systemName: "chevron.right").foregroundStyle(DesktopSecondary()).accessibilityHidden(true) }
         }
         .padding(.vertical, 4)
         .contentShape(.rect)
@@ -523,20 +523,22 @@ private struct ProjectComponents: View {
     var body: some View {
         Form {
             Section {
-                SettingsDetail(L10n.text("Uses this Area’s access"), value: area.name)
-                Button(L10n.text("Open Area Settings"), action: showArea)
-                    .accessibilityIdentifier("project-area-settings")
+                VStack(alignment: .leading, spacing: 6) {
+                    SettingsDetail(L10n.text("Uses this Area’s access"), value: area.name)
+                    Button(L10n.text("Open Area Settings"), action: showArea)
+                        .accessibilityIdentifier("project-area-settings")
+                }
             }
             if client.revision == nil {
                 ContextLoading(client: client)
             } else if client.members.isEmpty {
-                Text(L10n.text("No components added")).foregroundStyle(.secondary)
+                Text(L10n.text("No components added")).foregroundStyle(DesktopSecondary())
             } else {
                 ForEach(client.members, id: \.fieldID) { item in
                     ComponentStatusRow(item: item, client: client)
                 }
             }
-        }.formStyle(.grouped)
+        }.formStyle(.desktopSettings)
     }
 }
 

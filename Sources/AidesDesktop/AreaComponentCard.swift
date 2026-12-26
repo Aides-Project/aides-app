@@ -129,7 +129,7 @@ struct AreaComponentCard: View {
                 }
             }
             if !compact {
-                Text(verbatim: detail).desktopUIFont(.callout).foregroundStyle(.secondary).lineLimit(2)
+                Text(verbatim: detail).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).lineLimit(2)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)

@@ -49,13 +49,13 @@ struct ProjectNeedsArea: View {
                     if workspace.state.areas.isEmpty {
                         Text(L10n.text("Create an Area and reopen project settings."))
                     } else {
-                        Menu(L10n.text("Choose an Area")) {
-                            ForEach(workspace.state.areas.sorted { $0.sortOrder < $1.sortOrder }) { area in
-                                Button { destination = area } label: {
-                                    Label(area.name, systemImage: area.icon.displaySymbol)
-                                }
-                            }
-                        }.disabled(submitting || workspace.isWorking || ChatSession(workspace) == nil)
+                        let areas = workspace.state.areas.sorted { $0.sortOrder < $1.sortOrder }
+                        DesktopPicker(L10n.text("Choose an Area"), selection: Binding(
+                            get: { destination?.id },
+                            set: { id in destination = areas.first { $0.id == id } }
+                        ), options: areas.map { DesktopOption(Optional($0.id), $0.name, systemImage: $0.icon.displaySymbol) },
+                           showsLabel: false)
+                        .disabled(submitting || workspace.isWorking || ChatSession(workspace) == nil)
                     }
                     if let error = workspace.error { Text(L10n.error(error)).foregroundStyle(DesktopWarning()) }
                 }
@@ -173,12 +173,14 @@ private struct ProjectFolderForm: View {
                 Section {
                     ResourceDevices(workspace: workspace, requester: workspace.deviceID)
                     if let binding {
-                        Text(L10n.text(binding.platform.label))
-                        if binding.platform == .linux && !draft.dirty { LinuxPreparationNote() }
-                        if binding.canReport { Text(L10n.text("New reports allowed")) }
-                        if !workspace.isPreview {
-                            Button(L10n.text("Remove folder access"), role: .destructive) { removing = binding.id }
-                                .disabled(draft.dirty || !online)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L10n.text(binding.platform.label))
+                            if binding.platform == .linux && !draft.dirty { LinuxPreparationNote() }
+                            if binding.canReport { Text(L10n.text("New reports allowed")) }
+                            if !workspace.isPreview {
+                                Button(L10n.text("Remove folder access"), role: .destructive) { removing = binding.id }
+                                    .disabled(draft.dirty || !online)
+                            }
                         }
                     }
                 } header: { DesktopSectionHeader(project.name) }
@@ -191,7 +193,7 @@ private struct ProjectFolderForm: View {
                 }
                 if let error = workspace.error { Text(L10n.error(error)).foregroundStyle(DesktopWarning()) }
             }
-            .formStyle(.grouped)
+            .formStyle(.desktopSettings)
             if draft.dirty {
                 Divider()
                 SettingsActions(alignment: .trailing) {
@@ -231,35 +233,36 @@ private struct ProjectFolderForm: View {
 
     private var options: some View {
         Section {
-            Text(L10n.text("Select the folder containing the check.sh file you reviewed. Only that script and optional new reports in this folder can be used."))
-            if workspace.isLocalMode {
-                Button(L10n.text("Choose folder…")) { choose() }
-                    .accessibilityIdentifier("project-check-folder")
-                if let folder = draft.folder { Text(verbatim: folder.path).textSelection(.enabled) }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.text("Select the folder containing the check.sh file you reviewed. Only that script and optional new reports in this folder can be used."))
+                if workspace.isLocalMode {
+                    Button(L10n.text("Choose folder…")) { choose() }
+                        .accessibilityIdentifier("project-check-folder")
+                    if let folder = draft.folder { Text(verbatim: folder.path).textSelection(.enabled) }
+                }
             }
-            SettingsField(L10n.text("Execution")) {
-                Picker(L10n.text("Execution"), selection: Binding(get: { draft.platform },
-                    set: { draft.changePlatform($0) })) {
-                    ForEach(ProjectPlatform.allCases, id: \.self) { value in
-                        Text(L10n.text(value.label)).tag(value)
-                    }
-                }.labelsHidden().desktopSelectionControl()
+            VStack(alignment: .leading, spacing: 6) {
+                DesktopPicker(L10n.text("Execution"), selection: Binding(
+                    get: { draft.platform }, set: { draft.changePlatform($0) }
+                ), options: ProjectPlatform.allCases.map { DesktopOption($0, L10n.text($0.label)) })
+                if draft.platform == .linux { LinuxPreparationNote() }
             }
-            if draft.platform == .linux { LinuxPreparationNote() }
             if draft.platform != .untrustedMac {
                 Toggle(L10n.text("Allow new Markdown reports here without overwriting files"),
                        isOn: Binding(get: { draft.canReport }, set: { draft.report($0) })).toggleStyle(.switch)
             }
             if !workspace.isLocalMode {
-                ResourceChoiceButton(workspace: workspace, title: L10n.text("Choose folder…"), scope: scope) { selected in
-                    guard matches, workspace.files.board.host == selected.scope.target,
-                          scope(selected.scope.target) == selected.scope, selected.requester == workspace.deviceID
-                    else { workspace.discardResource(selected); return }
-                    draft.trusted = false
-                    draft.selected = selected
-                }
-                if let selected = draft.selected, ready {
-                    Text(verbatim: selected.name).textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 6) {
+                    ResourceChoiceButton(workspace: workspace, title: L10n.text("Choose folder…"), scope: scope) { selected in
+                        guard matches, workspace.files.board.host == selected.scope.target,
+                              scope(selected.scope.target) == selected.scope, selected.requester == workspace.deviceID
+                        else { workspace.discardResource(selected); return }
+                        draft.trusted = false
+                        draft.selected = selected
+                    }
+                    if let selected = draft.selected, ready {
+                        Text(verbatim: selected.name).textSelection(.enabled)
+                    }
                 }
             }
             if ready && draft.platform == .trustedMac {
