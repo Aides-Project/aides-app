@@ -4,6 +4,25 @@ import Testing
 @testable import AidesDesktop
 
 struct ChatChartDataTests {
+    @Test func onlyStrictChartArtifactsCanBackTheView() async throws {
+        let chart = try ChatChart(kind: .bar, title: "Prices", points: [.init(label: "A", y: -11)])
+        let json = try JSONEncoder().encode(chart)
+        let access = ArtifactAccess(workspaceID: UUID(), areaID: nil, chatID: UUID(), messageID: UUID(),
+                                    reference: .init(id: UUID(), revision: 1), purpose: .display)
+        func file(_ format: ArtifactFormat) -> ArtifactDownload {
+            let descriptor = ArtifactDescriptor(access: access, format: format, byteCount: json.count,
+                                                sha256: ArtifactFormat.digest(json), expiresAt: nil)
+            return ArtifactDownload(descriptor: descriptor, data: json)
+        }
+        let valid = try await ChatChartData.load(file(.chart))
+        #expect(valid.chart == chart)
+        #expect(valid.sha256 == ArtifactFormat.digest(json))
+        do {
+            _ = try await ChatChartData.load(file(.json))
+            Issue.record("A JSON artifact cannot act as a chart.")
+        } catch is CancellationError {}
+    }
+
     @Test func seriesIdentityAndOriginalOffsets() throws {
         let chart = try ChatChart(kind: .line, title: "Three", points: [
             .init(label: "A", series: "Tea", y: 1), .init(label: "A", y: 22),

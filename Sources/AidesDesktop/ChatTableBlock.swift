@@ -21,6 +21,10 @@ struct ChatTableBlock: View {
 struct ChatDataTable: View {
     let table: ChatTable
     let context: ChatBlockContext
+    // A chart may expose one selected point. Table IDs remain stable across
+    // sorting and filtering. Multi-row selections stay local to the table.
+    var chartSelection: Binding<Int?>? = nil
+    var chartDigest: String? = nil
     @Environment(\.desktopTypography) private var typography
     @Environment(\.selectionContext) private var selection
     @ViewState private var selected: Set<Int> = []
@@ -85,7 +89,24 @@ struct ChatDataTable: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if projection?.request.table == table {
-                data
+                if let chartSelection {
+                    ScrollViewReader { reader in
+                        data
+                            .onChange(of: chartSelection.wrappedValue, initial: true) { _, id in
+                                if let id, rows.contains(where: { $0.id == id }) {
+                                    selected = [id]
+                                    reader.scrollTo(id, anchor: .center)
+                                } else if selected.count == 1 {
+                                    selected = []
+                                }
+                            }
+                            .onChange(of: selected) { _, ids in
+                                chartSelection.wrappedValue = ids.count == 1 ? ids.first : nil
+                            }
+                    }
+                } else {
+                    data
+                }
             } else {
                 Color.clear.frame(height: tableHeight)
             }
@@ -284,7 +305,12 @@ struct ChatDataTable: View {
             do {
                 let text = await Self.prepare(table, indices: indices, export: purpose == .export)
                 try Task.checkCancellation()
-                if context.block.artifact != nil { _ = try await context.artifact(for: purpose) }
+                if context.block.artifact != nil {
+                    let checked = try await context.artifact(for: purpose)
+                    if let chartDigest, checked.format != .chart || checked.sha256 != chartDigest {
+                        throw CancellationError()
+                    }
+                }
                 try Task.checkCancellation()
                 guard context.isCurrent else { throw CancellationError() }
                 try action(text)
