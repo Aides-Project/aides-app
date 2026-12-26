@@ -9,7 +9,7 @@ struct EcoTraktLinkChannelTests {
         #expect(!TraktAppLink.isEnabled)
         #expect(throws: (any Error).self) { try OAuthCoordinator.usesAppLink(.object(fields)) }
         #if DEBUG
-        try TraktAppLink.$fixtureClientID.withValue("fixture") {
+        try TraktAppLink.$fixtureClientID.withValue("fixture") { () throws -> Void in
             #expect(try OAuthCoordinator.usesAppLink(.object(fields)))
             let invalid: [(String,CJ?)] = [
                 ("entry", .string("todoist")), ("appLink", nil), ("appLink", .bool(false)),
