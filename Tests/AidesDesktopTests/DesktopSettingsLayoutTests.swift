@@ -77,6 +77,74 @@ struct DesktopSettingsLayoutTests {
         #expect(height(of: pair, width: 380, size: 13) > 60)
     }
 
+    @Test func changingVisibilityAndWidthPreservesTheLiveControl() async throws {
+        let probe = ControlProbe()
+        func form(extra: Bool, width: CGFloat, theme: DesktopTheme = .sunlitIsle) -> some View {
+            Form {
+                if extra { Section("Earlier") { Text("Temporary") } }
+                Section("Stable") {
+                    if extra { Text("Temporary") }
+                    SettingsField("Target of an existing connection") {
+                        probe.frame(width: 148, height: 32)
+                    }
+                    ForEach(0..<16, id: \.self) { Text(verbatim: String($0)) }
+                }
+            }
+            .formStyle(.desktopSettings)
+            .frame(width: width, height: 200)
+            .environment(\.desktopAccent, DesktopAccent(theme: theme))
+        }
+        let host = NSHostingView(rootView: form(extra: false, width: 520))
+        host.frame = CGRect(x: 0, y: 0, width: 520, height: 200)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        let original = try #require(probe.reference.control)
+        #expect(probe.reference.creations == 1)
+        host.rootView = form(extra: true, width: 280)
+        host.setFrameSize(CGSize(width: 280, height: 200))
+        host.layoutSubtreeIfNeeded()
+        #expect(probe.reference.control === original)
+        #expect(probe.reference.creations == 1)
+        #expect(original.isDescendant(of: host))
+        #expect(original.frame.width == 148)
+        let scroll = try #require(original.enclosingScrollView)
+        let document = try #require(scroll.documentView)
+        for _ in 0..<30 where document.bounds.height == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+            host.layoutSubtreeIfNeeded()
+        }
+        #expect(document.bounds.height > scroll.contentSize.height)
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: 60))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let offset = scroll.documentVisibleRect.minY
+        try #require(offset > 0)
+        host.rootView = form(extra: true, width: 280, theme: .study)
+        host.layoutSubtreeIfNeeded()
+        #expect(scroll.documentVisibleRect.minY == offset)
+        #expect(probe.reference.control === original)
+    }
+
+    private struct ControlProbe: NSViewRepresentable {
+        final class Reference {
+            weak var control: NSView?
+            var creations = 0
+        }
+
+        let reference = Reference()
+
+        func makeNSView(context: Context) -> NSView {
+            let control = NSView()
+            reference.control = control
+            reference.creations += 1
+            return control
+        }
+
+        func updateNSView(_ nsView: NSView, context: Context) {}
+    }
+
     /// Render the actual Form, including its ScrollView, offscreen. The right
     /// quarter of these fixtures contains only the paper and divider strokes.
     private func separators(in content: some View) throws -> [CGFloat] {
