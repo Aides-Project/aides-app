@@ -420,6 +420,12 @@ struct ComponentPanel: View {
     var requestedDay: String? = nil
     @ViewState private var page: ComponentPage?
     @ViewState private var form = ComponentActionForm()
+    @ViewState private var serviceDraft: ComponentServiceDraft?
+    private var draftExpired: Bool {
+        guard let serviceDraft, let page else { return false }
+        return !serviceDraft.current(client,binding:binding,page:page,online:online)
+    }
+
     @ViewState private var comparisonApproval: ComponentJSON?
 
     private var comparison: ComponentComparison? {
@@ -626,7 +632,8 @@ struct ComponentPanel: View {
                                   vercelOperations:client.vercelOperations(binding),
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
                                     ? form.stagedMailRow(page) : nil, locationContext:locationContext, openMeteo:credit,
-                                  comparison: comparison, serviceLinks: serviceLinks)
+                                  comparison: comparison, serviceLinks: serviceLinks,
+                                  userEdited: serviceDraft == nil ? nil : { form.userEdited($0) })
                     .disabled(busy || waiting != nil || uncertain)
                 if let credit { credit }
                 if let output = form.result, !page.rendersResult {
@@ -656,9 +663,13 @@ struct ComponentPanel: View {
                     .task {
                         guard let result = await client.pickup(approval, binding: binding, visible: {
                             waiting == approval && online && client.bindings.contains(binding)
+                        }, accessLost: {
+                            if serviceDraft != nil { discardPage() }
                         }), waiting == approval else { return }
                         waiting = nil
-                        if let notice = result.pickupNotice {
+                        if serviceDraft != nil && result.text("status") == "denied" {
+                            if !rejectServiceAction(result) { discardPage() }
+                        } else if let notice = result.pickupNotice {
                             checkTemplateAccess(result)
                             message = notice
                             if result.text("status") == "ok" { rememberAppleWrite() }
@@ -723,7 +734,19 @@ struct ComponentPanel: View {
             fileCopy = nil
             if !online && (driveListing != nil || client.serviceDocuments(binding) != nil) { clearDriveAccess() }
         }
+        .onChange(of:draftExpired) {
+            if draftExpired { work?.cancel(); discardPage() }
+        }
+        .task(id:serviceDraft?.deadline(in:client)) {
+            guard let deadline = serviceDraft?.deadline(in:client) else { return }
+            do { try await Task.sleep(for:.seconds(max(0,deadline.timeIntervalSinceNow))) } catch { return }
+            if !Task.isCancelled, deadline == serviceDraft?.deadline(in:client) {
+                work?.cancel()
+                discardPage()
+            }
+        }
         .onChange(of:ChatSession(workspace)) {
+            if serviceDraft != nil { work?.cancel(); discardPage() }
             clearLocationPicks()
             filePreview = nil
             contentPreview = nil
@@ -1014,6 +1037,9 @@ struct ComponentPanel: View {
     }
 
     private func clearDriveAccess() {
+        serviceDraft = nil
+        comparisonApproval = nil
+        serviceLinks = nil
         drivePaging = ComponentDrivePaging()
         stopReading()
         work?.cancel()
@@ -1161,6 +1187,9 @@ struct ComponentPanel: View {
                 guard (editor.keys + [editor.show]).allSatisfy({ binding["configuration"]?[$0] == nil })
                 else { throw ComponentPage.Invalid.unsupported }
             }
+            if let serviceDraft, !serviceDraft.current(client,binding:binding,page:loaded,online:online) {
+                discardPage()
+            }
             fileSources = files
             let opening = page == nil ? continuedMail : nil
             if let continuedMail {
@@ -1212,6 +1241,7 @@ struct ComponentPanel: View {
             let actions = client.driveActions(binding)
             if actions?.canBrowse == false { throw ServerError.response(status:403,message:L10n.text("Permission denied.")) }
             let generation = drivePaging.generation
+            let draft = ComponentServiceDraft(client,binding:binding,page:loaded)
             var batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
                 only:sources?.initial(on:loaded,fields:form.fields,continuing:opening != nil) ?? client.storageSources(loaded,binding:binding),
                 drive:listing, driveActions:actions, accountBound:accountBound, invoke: { source in
@@ -1267,6 +1297,11 @@ struct ComponentPanel: View {
                 }
                 form.fields = fields
             }
+            guard !draftExpired, draft?.current(client,binding:binding,page:loaded,online:online) != false else {
+                discardPage()
+                return
+            }
+            serviceDraft = draft
             data = batch.data
             if opening != nil, let identity = data.removeValue(forKey:"identities") {
                 // Reuse the exact identity verified above. A second read can rotate its token.
@@ -1323,6 +1358,17 @@ struct ComponentPanel: View {
     }
 
     private func revoke() async {
+        discardPage()
+        await client.refresh(force:true)
+    }
+
+    private func discardPage() {
+        serviceDraft = nil
+        serviceLinks = nil
+        comparisonApproval = nil
+        fileSources = nil
+        highlight = nil
+        templateChoice = IWorkTemplateChoice()
         drivePaging = ComponentDrivePaging()
         review = nil
         clearReceived(revoke:true)
@@ -1340,7 +1386,28 @@ struct ComponentPanel: View {
         page = nil
         waiting = nil
         message = L10n.text("Permission denied.")
-        await client.refresh(force:true)
+    }
+
+    // Only called for a negative decision from this sheet or the matching
+    // paired pickup. A policy refusal during invoke/allow still revokes.
+    private func rejectServiceAction(_ response: ComponentJSON) -> Bool {
+        guard let page, let serviceDraft,
+              serviceDraft.rejecting(response,client:client,binding:binding,page:page,online:online,
+                                     form:&form,data:&data) else { return false }
+        stopReading()
+        clearReceived(revoke:true)
+        comparisonApproval = nil
+        serviceLinks = nil
+        offers = [:]
+        fileReceipt = nil
+        filePreview = nil
+        fileCopy = nil
+        contentPreview = nil
+        appleWrite = nil
+        highlight = nil
+        waiting = nil
+        message = L10n.text("Permission denied.")
+        return true
     }
 
     private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool,
@@ -1568,6 +1635,7 @@ struct ComponentPanel: View {
                 if !["waiting","ok","success","empty"].contains(response.text("status")) { clearReceived() }
             }
             if response.text("status") == "denied" {
+                if rejected && rejectServiceAction(response) { return }
                 if rejected && (review != nil || page?.editor != nil || page.flatMap({ gitPage($0,data:data) }) != nil) {
                     message = L10n.text("Permission denied.")
                     return
@@ -1681,6 +1749,10 @@ struct ComponentPanel: View {
             clearReceived()
             form.result = nil
             guard !Task.isCancelled else { return }
+            if serviceDraft != nil && (rejected || draftExpired) {
+                await revoke()
+                return
+            }
             if case let ServerError.response(status, _) = error, [401, 403, 404].contains(status) {
                 await revoke()
                 return

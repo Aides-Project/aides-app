@@ -5,7 +5,7 @@ extension ComponentClient {
     /// Only the initiating device, while still displaying the same request,
     /// can collect its result. This never sends an allow/deny or invokes again.
     func pickup(_ pending: ComponentJSON, binding: ComponentJSON, visible: () -> Bool,
-                interval: Duration = .seconds(2)) async -> ComponentJSON? {
+                interval: Duration = .seconds(2), accessLost: () -> Void = {}) async -> ComponentJSON? {
         guard pending.flag("pickup"), let id = pending["approval"],
               UUID(uuidString: id.stringValue ?? "") != nil else { return nil }
         let start = epoch
@@ -25,7 +25,12 @@ extension ComponentClient {
                 default: throw ServerError.invalidResponse
                 }
             }
-        } catch {}
+        } catch {
+            if case let ServerError.response(status, _) = error, [401,403,404,409].contains(status),
+               visible(), start == epoch, !Task.isCancelled {
+                accessLost()
+            }
+        }
         guard visible(), start == epoch, !Task.isCancelled else { return nil }
         activityChanged()
         return .object(["status": .string("unknown")])
