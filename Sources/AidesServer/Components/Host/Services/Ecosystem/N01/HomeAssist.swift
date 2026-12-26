@@ -32,6 +32,7 @@ enum HomeTool: String, CaseIterable, Sendable {
 struct HomeAssist: Sendable {
     let room: HomeRoom
     let resource, instance, lease: String
+    var controls: Set<String> = []
     let call: @Sendable (HomeTool,[String:CJ]) async throws -> CJ
 
     func live(id: String? = nil) async throws -> (rows:[CJ], version:String) {
@@ -55,9 +56,16 @@ struct HomeAssist: Sendable {
     }
 
     func result(_ rows:[CJ], status:String, version:String) -> CJ {
-        .object(["source":.string(instance),"room":.string(room.name),"resource":.string(resource),
+        let projected: [CJ] = rows.map { row in
+            var object = row.objectValue ?? [:]
+            object["canLight"] = .bool(controls.contains("light") && row["kind"] == .string("light") &&
+                (row["state"] == .string("on") || row["state"] == .string("off")))
+            object["canScene"] = .bool(controls.contains("scene") && row["kind"] == .string("preset"))
+            return .object(object)
+        }
+        return .object(["source":.string(instance),"room":.string(room.name),"resource":.string(resource),
                  "asOf":.string(Date.now.ISO8601Format()),"status":.string(status),
-                 "version":.string(version),"items":.array(rows)])
+                 "version":.string(version),"items":.array(projected)])
     }
 
     func perform(operation:String, input:CJ) async throws -> CJ {
