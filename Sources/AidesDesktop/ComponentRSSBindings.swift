@@ -62,14 +62,19 @@ struct RSSRemoval: Identifiable {
     let fields: ComponentClient.Payload
     let erase: ComponentJSON?
     let datasetName: String?
+    let area: UUID
+    let label: String
 
     @MainActor init?(client: ComponentClient, connector: ComponentJSON, datasetRevision: Int? = nil) {
         guard let revision = client.revision, let workspace = client.catalog?["workspaceID"],
-              client.project == nil, client.bindings.contains(connector), connector.text("kind") == "connector",
+              let area = client.area, client.project == nil, client.areaEnabled,
+              client.bindings.contains(connector), connector.text("kind") == "connector",
               let item = client.installations.first(where: { $0["id"] == connector["installation"] }),
               RSSBinding.matches(item["connectors"]?[connector.text("entry")]),
               let generation = item["generation"], let version = connector["version"],
               let source = RSSBinding.source(connector) else { return nil }
+        self.area = area
+        self.label = item.trustedPackageLabel
         self.revision = revision
         self.source = source
         fields = ["workspaceID":workspace, "area":.string(connector.text("area")),
@@ -90,6 +95,12 @@ struct RSSRemoval: Identifiable {
     }
 
     @MainActor func commit(_ client: ComponentClient, delete: Bool) async throws {
+        guard !client.busy, client.area == area, client.revision == revision,
+              let row = client.bindings.first(where: { $0["id"] == fields["binding"] }),
+              let latest = Self(client: client, connector: row, datasetRevision: erase?["revision"]?.intValue),
+              latest.fields == fields, !delete || latest.erase == erase else {
+            throw ServerError.response(status: 409, message: L10n.text("Reload before saving."))
+        }
         var payload = fields
         if delete {
             guard let erase else { throw ServerError.invalidResponse }
@@ -107,32 +118,36 @@ struct RSSUnsubscribe: View {
     @Binding var error: String?
     @ViewState private var choice: RSSRemoval?
     @ViewState private var destructive: RSSRemoval?
+    @ViewState private var performing = false
 
     var body: some View {
         Button(L10n.text("Unsubscribe…")) {
             choice = RSSRemoval(client:client,connector:connector,datasetRevision:datasetRevision)
             if choice == nil { error = L10n.text("Reload before saving.") }
         }.accessibilityIdentifier("rss-unsubscribe")
+        .disabled(client.busy || performing)
+        .preference(key: SettingsBusyKey.self, value: performing || choice != nil || destructive != nil)
+        .onChange(of: client.epoch) { choice = nil; destructive = nil }
         .alert(L10n.text("Unsubscribe from this feed?"),isPresented:presenting($choice),presenting:choice) { request in
             Button(L10n.text("Unsubscribe and keep history")) { perform(request,delete:false) }
             if request.erase != nil {
                 Button(L10n.text("Delete history too…"),role:.destructive) { destructive = request }
             }
-            Button(L10n.text("Cancel"),role:.cancel) {}
+            Button(L10n.text("Cancel"),role:.cancel) {}.keyboardShortcut(.defaultAction)
         } message: { request in
             Text(verbatim:summary(request))
         }
         .alert(L10n.text("Permanently delete this feed’s history?"),
             isPresented:presenting($destructive),presenting:destructive) { request in
             Button(L10n.text("Unsubscribe and delete history"),role:.destructive) { perform(request,delete:true) }
-            Button(L10n.text("Cancel"),role:.cancel) {}
+            Button(L10n.text("Cancel"),role:.cancel) {}.keyboardShortcut(.defaultAction)
         } message: { request in
-            Text(verbatim:[request.source,request.datasetName ?? "",L10n.text("This removes this feed’s group, reading history and favorites from the selected dataset. You cannot undo this.")].joined(separator:"\n"))
+            Text(verbatim:[request.label,request.source,request.datasetName ?? "",L10n.text("This removes this feed’s group, reading history and favorites from the selected dataset. You cannot undo this.")].joined(separator:"\n"))
         }
     }
 
     private func summary(_ request: RSSRemoval) -> String {
-        var lines = [request.source, L10n.text("This revokes the connector and removes its refresh schedules. Other feeds stay connected.")]
+        var lines = [request.label, request.source, L10n.text("This revokes the connector and removes its refresh schedules. Other feeds stay connected.")]
         if request.erase == nil {
             lines.append(L10n.text("History is retained. Deletion needs an active, unshared feed with both delete permissions and managed writes."))
         } else if let retainHistory {
@@ -147,7 +162,10 @@ struct RSSUnsubscribe: View {
     }
 
     private func perform(_ request: RSSRemoval, delete: Bool) {
+        guard !performing, !client.busy else { return }
+        performing = true
         Task {
+            defer { performing = false }
             do { try await request.commit(client,delete:delete) }
             catch { self.error = L10n.error(error.localizedDescription) }
         }

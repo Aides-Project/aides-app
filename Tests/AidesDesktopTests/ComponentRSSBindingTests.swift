@@ -66,6 +66,15 @@ struct ComponentRSSBindingTests {
         try await chosen.commit(client,delete:true)
         #expect(calls.last?["erase"]?["revision"] == .number(12))
         #expect(calls.last?["erase"]?["confirmed"] == .bool(true))
+        // Even when revision numbers coincide, a stale destructive prompt
+        // must not follow a host change or a newly shared dataset.
+        fresh.value = catalog.updating("workspaceID", .string("different"))
+        await client.refresh(force: true)
+        await #expect(throws: (any Error).self) { try await chosen.commit(client, delete: false) }
+        fresh.value = catalog.updating("bindings", .array([link, link.updating("id", .string("other"))]))
+        await client.refresh(force: true)
+        await #expect(throws: (any Error).self) { try await chosen.commit(client, delete: true) }
+        #expect(calls.count == 2)
         fresh.value = catalog.updating("bindings",.array([link,link.updating("id",.string("duplicate"))]))
             .updating("revision",.number(6))
         await client.refresh(force:true)
