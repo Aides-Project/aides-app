@@ -38,7 +38,7 @@ enum EcoN01: ServiceAdapter {
                 if response.status == 404 { return (404,.null) }
                 if response.status == 413 { throw ComponentAdapterError.limit }
                 try response.requireSuccess()
-                return (response.status,try ComponentJSONDocument.decode(response.body,path:"history",maxDepth:16))
+                return (response.status,try HomeHistory.decode(response.body))
             }
             return try await feed.trend(hours:hours)
         }
