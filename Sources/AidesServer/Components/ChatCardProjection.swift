@@ -11,6 +11,23 @@ struct ChatCardProjection {
     private(set) var rows = [[String:CJ]]()
     private(set) var records = [ChatCardRecord.Row?]()
     private(set) var partial: Bool
+    let serviceStatus: String?
+
+    /// Read the result envelope only. Nested status fields (e.g. a task's
+    /// workflow state) and opaque page tokens are never service messages.
+    private static func notice(_ status: String?) -> String? {
+        switch status {
+        case "restricted", "rateLimited", "unavailable", "unsupported", "offline",
+             "signInRequired", "expired", "paused", "disconnected", "credentialUnavailable",
+             "noResources", "insufficientPermissions", "notConfigured", "notApproved":
+            return status
+        case "denied", "forbidden": return "restricted"
+        case "unauthorized", "reauthorizationRequired": return "signInRequired"
+        case "failed", "error", "timeout": return "unavailable"
+        default: return nil
+        }
+    }
+
     private var remaining = maxBytes
     private var groups = [String:Int]()
     private var visited = 0
@@ -19,9 +36,16 @@ struct ChatCardProjection {
         guard (1...12).contains(fields.count), fields.count == Set(fields).count else {
             throw ComponentAdapterError.invalid
         }
-        partial = ["partial","truncated","hasMore","more"].contains { result[$0] == .bool(true) }
+        let status = result["status"]?.stringValue
+        serviceStatus = Self.notice(status)
+        // Contacts returns its final numeric offset even on the last page.
+        // Calendar and several other native adapters omit it on the last page.
+        let cursor = result["next"]
+        let nextPage = cursor?.stringValue?.isEmpty == false ||
+            ((cursor?.intValue ?? 0) > 0 && result["hasMore"] != .bool(false) && result["more"] != .bool(false))
+        partial = status == "partial" || serviceStatus != nil || nextPage
+            || ["partial","truncated","hasMore","more","stale"].contains { result[$0] == .bool(true) }
             || (result["total"]?.intValue ?? 0) > (result["items"]?.arrayValue?.count ?? Int.max)
-            || result["next"]?.stringValue?.isEmpty == false
         var output = schema
         if let collection, var object = schema.objectValue, schema["type"] == .string("object"),
            schema["properties"]?["items"] == nil, schema["additionalProperties"] != .bool(false) {

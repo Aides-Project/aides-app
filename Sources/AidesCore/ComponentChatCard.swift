@@ -15,6 +15,9 @@ package struct ComponentChatCard: Codable, Equatable, Identifiable, Sendable {
     package let fields: [String]
     package let rows: [[String: ComponentJSON]]
     package let partial: Bool
+    /// A host-recognized result code. Never a provider message, URL or reason.
+    /// Omitted on success and by earlier projection versions.
+    package let serviceStatus: String?
     package let createdAt: Date
     package let expires: Date?
     package let action: String?
@@ -22,7 +25,7 @@ package struct ComponentChatCard: Codable, Equatable, Identifiable, Sendable {
     package init(id: UUID, task: UUID, installation: UUID, binding: UUID, page: UUID?,
                  component: String, operation: String, source: String, layout: String,
                  fields: [String], rows: [[String: ComponentJSON]], partial: Bool,
-                 createdAt: Date, expires: Date?, action: String?) {
+                 createdAt: Date, expires: Date?, action: String?, serviceStatus: String? = nil) {
         self.id = id
         self.task = task
         self.installation = installation
@@ -34,7 +37,8 @@ package struct ComponentChatCard: Codable, Equatable, Identifiable, Sendable {
         self.layout = layout
         self.fields = fields
         self.rows = rows
-        self.partial = partial
+        self.partial = partial || serviceStatus != nil
+        self.serviceStatus = serviceStatus
         self.createdAt = createdAt
         self.expires = expires
         self.action = action

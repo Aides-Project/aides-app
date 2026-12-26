@@ -196,7 +196,8 @@ struct ChatCardRecord: Codable, Sendable {
         let card = ComponentChatCard(id: UUID(), task: request.taskID, installation: installation,
             binding: source.id, page: page, component: grant.package.manifest.name, operation: operation,
             source: String(grant.operation.choiceTitle.prefix(160)), layout: layout, fields: match.summary.fields,
-            rows: projection.rows, partial: partial || projection.partial, createdAt: now, expires: expiry, action: action)
+            rows: projection.rows, partial: partial || projection.partial, createdAt: now, expires: expiry, action: action,
+            serviceStatus: projection.serviceStatus)
         self.card = card
         self.attempt = attempt
         self.source = source

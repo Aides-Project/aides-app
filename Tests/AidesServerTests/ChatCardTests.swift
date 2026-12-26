@@ -36,6 +36,61 @@ struct ChatCardTests {
         #expect(throws: (any Error).self) { try ChatCardProjection(input, fields: ["groups"], schema: schema) }
     }
 
+    @Test func serviceRefusalsNeverCountAsAnEmptySearch() throws {
+        let schema = try json(#"""
+            {"type":"object","properties":{"status":{"type":"string"},
+             "items":{"type":"array","items":{"type":"object","properties":{"subject":{"type":"string"}}}}}}
+            """#)
+        for code in ["restricted","unavailable","rateLimited","unsupported","offline","signInRequired","expired"] {
+            // Mail searches have no status field in the declared row projection.
+            let value = CJ.object(["items":.array([]), "status":.string(code), "reason":.string("private")])
+            let card = try ChatCardProjection(value, fields: ["items.subject"], schema: schema)
+            #expect(card.serviceStatus == code)
+            #expect(card.partial)
+            #expect(card.rows.isEmpty)
+        }
+        let empty = try ChatCardProjection(.object(["status":.string("empty"), "items":.array([])]),
+                                           fields: ["items.subject"], schema: schema)
+        #expect(!empty.partial && empty.serviceStatus == nil && empty.rows.isEmpty)
+        let failed = try ChatCardProjection(.object(["status":.string("failed"), "items":.array([])]),
+                                            fields: ["items.subject"], schema: schema)
+        #expect(failed.partial && failed.serviceStatus == "unavailable")
+    }
+
+    @Test func partialWithoutCursorAndDifferentNativePaginationConventions() throws {
+        let schema = try json(#"""
+            {"type":"object","properties":{"status":{"type":"string"},
+             "items":{"type":"array","items":{"type":"object","properties":{
+              "status":{"type":"string"},"title":{"type":"string"},"subject":{"type":"string"}}}}}}
+            """#)
+        let drive = try json(#"{"status":"partial","items":[{"title":"One","id":"hidden"}]}"#)
+        let files = try ChatCardProjection(drive, fields: ["status","items.title"], schema: schema)
+        #expect(files.partial && files.serviceStatus == nil)
+        #expect(files.rows.last == ["items.title":.string("One")])
+        let mail = try json(#"{"status":"partial","items":[{"subject":"Two","version":"hidden"}]}"#)
+        let search = try ChatCardProjection(mail, fields: ["items.subject"], schema: schema)
+        #expect(search.partial && search.serviceStatus == nil)
+        #expect(search.rows == [["items.subject":.string("Two")]])
+        let values: [(String,Bool)] = [
+            (#"{"status":"partial","items":[]}"#, true),
+            (#"{"status":"ok","items":[],"next":50}"#, true),
+            (#"{"next":5,"hasMore":false}"#, false),
+            (#"{"next":5,"hasMore":true}"#, true),
+            (#"{"next":0}"#, false),
+            (#"{"next":"opaque"}"#, true),
+            (#"{"next":""}"#, false),
+            (#"{"stale":true}"#, true),
+            (#"{"more":true}"#, true),
+            (#"{"items":[{"status":"restricted"}]}"#, false),
+            (#"{"status":200}"#, false)
+        ]
+        for (raw, expected) in values {
+            let card = try ChatCardProjection(json(raw), fields: ["items.status"], schema: schema)
+            #expect(card.partial == expected, "\(raw)")
+            #expect(card.serviceStatus == nil)
+        }
+    }
+
     @Test func unsafeLeavesAndMalformedLocatorsFailClosed() throws {
         let schema = try json(#"""
             {"type":"object","properties":{"token":{"type":"string"},"key":{"type":"string","format":"credential"},
