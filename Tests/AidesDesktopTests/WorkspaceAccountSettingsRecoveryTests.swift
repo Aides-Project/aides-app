@@ -192,9 +192,9 @@ extension WorkspaceAccountSettingsRecoveryTests {
                 var seen = Set<ObjectIdentifier>()
                 while let item = pending.popLast(), seen.count < 500 {
                     guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
-                    if item.accessibilityIdentifier?() == identifier,
-                       item.accessibilityRole?() == .button || item.accessibilityRole?() == .checkBox {
-                        try #require(item.accessibilityPerformPress?() == true)
+                    // Native switches and SwiftUI buttons expose different roles.
+                    // A non-actionable wrapper may share a child's identifier.
+                    if item.accessibilityIdentifier?() == identifier, item.accessibilityPerformPress?() == true {
                         return
                     }
                     pending += (item.accessibilityChildren?() ?? []).map { $0 as AnyObject }
