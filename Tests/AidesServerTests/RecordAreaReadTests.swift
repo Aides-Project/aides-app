@@ -155,7 +155,8 @@ struct RecordAreaReadTests {
                 kind: .record, frozen: try adapter.freeze(in: current))
             return try await adapter.search("Review", access: access).hits
         }
-        let titles = ["Review ordinary", "Review 病历", "Review " + String(repeating:"x", count: 500) + " 密码: synthetic"]
+        let titles = ["Review ordinary", "Review 病历", "Review /private/synthetic", "Review /Users/synthetic",
+                      "Review file:///tmp/test", "Review Bearer x", "Review " + String(repeating:"x", count: 500) + " 密码: synthetic"]
         state.components.datasets[f.dataset]?.records["records"] = titles.enumerated().map { index, title in
             .object(["id": .string("r\(index)"), "title": .string(title), "version": .int(1)])
         }
@@ -163,7 +164,8 @@ struct RecordAreaReadTests {
         #expect(try await visible(state, local: false).isEmpty)
         state.bindings?[0].eligible = true
         let local = try await visible(state, local: true)
-        #expect(local.count == 2)
+        #expect(local.map(\.title) == ["Review ordinary", "Review 病历"])
+        #expect(local.map(\.source.localOnly) == [false, true])
         let cloud = try await visible(state, local: false)
         #expect(cloud.map(\.title) == ["Review ordinary"])
         let ordinary = try #require(cloud.first?.source)
@@ -173,14 +175,19 @@ struct RecordAreaReadTests {
         #expect(throws: (any Error).self) { try adapter.validate(ordinary, in: state) }
         state.components.settings[f.binding.id] = nil
         #expect(try await visible(state, local: false).isEmpty)
-        #expect(try await visible(state, local: true).count == 2)
+        let retained = try await visible(state, local: true)
+        #expect(retained.map(\.title) == ["Review ordinary", "Review 病历"])
+        #expect(retained.allSatisfy { $0.source.localOnly })
     }
 
     @Test func automationSummariesNeverExposeInputOrPrivateResultsEvenToCreator() async throws {
         let f = try await AutomationAuthorizationTests.Fixture()
         defer { f.dispose() }
         var state = await f.service.store.snapshot()
-        try state.editAutomation(.object(f.request), device: f.creator.id)
+        var create = f.request
+        create["name"] = .string("Test 病历")
+        state.bindings?[0].eligible = true
+        try state.editAutomation(.object(create), device: f.creator.id)
         let id = try #require(state.components.rules.keys.first)
         var rule = try state.automation(try #require(state.components.rules[id]))
         rule.result = .object(["value": .string("private-rule-output")])
@@ -193,6 +200,7 @@ struct RecordAreaReadTests {
             let page = try await gateway.searchWorkspace(request, caller: caller, in: state)
             let hit = try #require(page.hits.first)
             #expect(hit.title == rule.name && hit.source.area == f.binding.area && hit.source.binding == f.binding.id)
+            #expect(hit.source.localOnly)
             let body = try await gateway.readWorkspace(hit.source, caller: caller, in: state)
             #expect(body.contains("ready") && !body.contains("private-rule-output") && !body.contains(rule.lock))
             var detached = state

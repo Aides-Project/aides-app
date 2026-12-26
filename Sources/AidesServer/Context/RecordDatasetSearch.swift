@@ -98,9 +98,7 @@ struct RecordDatasetSearch {
     }
 
     private static func safe(_ text: String) -> Bool {
-        guard !text.lowercased().contains("file://"), !text.hasPrefix("/"),
-              (try? AgentProjection.publicResult(.string(text))) == .string(text) else { return false }
-        return true
+        !text.lowercased().contains("file://") && !text.hasPrefix("/") && AgentProjection.displayable(text)
     }
 
     private struct Row {

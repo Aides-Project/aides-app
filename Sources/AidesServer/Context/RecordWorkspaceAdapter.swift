@@ -17,7 +17,7 @@ struct RecordWorkspaceAdapter: WorkspaceSearchAdapter {
               binding.projects.isEmpty, binding.area == rule.area, binding.version == rule.bindingVersion,
               let projection = state.automationProjection(raw), let status = projection["status"]?.stringValue,
               status != "revoked", projection["name"] == .string(rule.name),
-              (try? AgentProjection.publicResult(.string(rule.name))) == .string(rule.name),
+              AgentProjection.displayable(rule.name),
               !rule.name.hasPrefix("/"), !rule.name.lowercased().contains("file://") else { return nil }
         let level = CloudBoundary.classify(rule.name, inherited: binding.eligible ? .ordinary : .localOnly)
         guard level != .credential else { return nil }
