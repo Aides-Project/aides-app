@@ -229,6 +229,13 @@ extension OperationGateway {
         }
     }
 
+    /// A dependency recheck verifies the original bytes without parsing or
+    /// returning the body of the selected document.
+    func verifyWorkspaceCopy(_ doc: LibraryDocument, reader: UUID, in state: ServerState) throws {
+        let (bound, _) = try policy.indexTarget(doc, in: state, reader: reader, permission: "read")
+        _ = try ComponentRead(.document(bound), registry: registry, until: .now + .seconds(12)).verified(doc)
+    }
+
     func workspacePassages(_ doc: LibraryDocument, reader: UUID, in state: ServerState) throws -> [Passage] {
         let (bound, _) = try policy.indexTarget(doc, in: state, reader: reader, permission: "read")
         return try ComponentRead(.document(bound), registry: registry, until: .now + .seconds(12)).passages(doc)
