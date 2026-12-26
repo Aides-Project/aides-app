@@ -420,7 +420,7 @@ struct ComponentInvocation: Sendable {
                 current.recordOutcome(confirmation, id:id)
                 if case .agent(let request) = source, request.handoffDigest != nil {
                     guard let record = current.handoff(forTargetTask: request.taskID),
-                          case .shiftEvent = record.proposal.action, record.receipt == id,
+                          record.proposal.action.calendar, record.receipt == id,
                           record.proposal.source.id == set.id, result["changed"] == .int(1),
                           result["revision"] == .int(record.proposal.source.version + 1) else {
                         throw ComponentAdapterError.conflict

@@ -23,6 +23,13 @@ struct EcoN15dCalendarTests {
         #expect(event.record["id"] == .string(event.eventID))
         #expect(event.record["title"] == .string("Travel"))
         #expect(event.record.objectValue?.count == 5)
+        let proposal = CalendarHandoff(departure: event, revision: 2)
+        try proposal.check(operation: "commit", input: proposal.commit)
+        #expect(throws: (any Error).self) { try proposal.check(operation: "schedule", input: proposal.schedule) }
+        #expect(throws: (any Error).self) { try proposal.check(operation: "list", input: proposal.lookup) }
+        #expect(throws: (any Error).self) {
+            try proposal.check(operation: "commit", input: CalendarHandoff(departure: event, revision: 3).commit)
+        }
         for chinese in [true, false] {
             let command = event.command(area: destination.name, chinese: chinese)
             #expect(!command.contains("Private"))

@@ -158,7 +158,7 @@ private extension ServerState {
                   (try? MailHandoff.authorize(record, request: request, in: candidate)) != nil
             else { return .needsAuthorization }
         }
-        if case .shiftEvent = record.proposal.action {
+        if record.proposal.action.calendar {
             guard let id = source.binding, let binding = bindings?.first(where: { $0.id == id }),
                   let package = installed?[binding.component], let basis = candidate.context.requests[record.targetTaskID]?.basis,
                   basis.allows(binding, package: package),

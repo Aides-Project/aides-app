@@ -5,13 +5,22 @@ import Foundation
 /// name, query, search result, or model-generated parameters into the journal.
 enum AreaHandoffAction: Codable, Equatable, Sendable {
     case shiftEvent(minutes: Int)
+    case addTravelEvent(reference: String)
+
     case markRead
     case rename(nameDigest: String)
     case pauseRule
 
+    var calendar: Bool {
+        switch self {
+        case .shiftEvent, .addTravelEvent: true
+        default: false
+        }
+    }
+
     var kind: WorkspaceSourceKind {
         switch self {
-        case .shiftEvent: .record
+        case .shiftEvent, .addTravelEvent: .record
         case .markRead: .external
         case .rename: .file
         case .pauseRule: .rule
@@ -106,6 +115,13 @@ struct AreaHandoffIntent: Equatable, Sendable {
         }
         text = text.replacingOccurrences(of: #"^(?:请(?:帮我)?|帮我|please +)"#, with: "",
                                          options: [.regularExpression,.caseInsensitive])
+        let travel = #"([a-f0-9]{20}) ([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9]{2}:[0-9]{2}) ([A-Za-z0-9_+/-]{1,80})"#
+        if let parts = captures("^Add travel event " + travel + " to (.+?) calendar$", in: text)
+            ?? captures("^将行程 " + travel + " 添加到「(.+?)」日历$", in: text) {
+            let owners = areas.filter { $0.name == parts[4] }
+            guard owners.count == 1, let owner = owners.first else { throw Issue.ambiguous }
+            return .init(action: .addTravelEvent(reference: parts[0]), query: parts.prefix(4).joined(separator: " "), area: owner.id)
+        }
         var noun: String
         let action: AreaHandoffAction
         var newName: String?
@@ -139,6 +155,7 @@ struct AreaHandoffIntent: Equatable, Sendable {
         var weekday: Int?
         var time: String?
         switch action {
+        case .addTravelEvent: throw Issue.incomplete
         case .shiftEvent:
             if let day = captures(#"^(?:周|星期)([日天一二三四五六])的?(.+)$"#, in: noun) {
                 weekday = ["日":1,"天":1,"一":2,"二":3,"三":4,"四":5,"五":6,"六":7][day[0]]

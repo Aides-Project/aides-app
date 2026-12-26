@@ -50,7 +50,7 @@ extension OperationGateway {
             // flow. Never send the phrase to other accounts for discovery.
             switch intent.action {
             case .markRead, .rename: return nil
-            case .shiftEvent, .pauseRule: break
+            case .shiftEvent, .pauseRule, .addTravelEvent: break
             }
         }
         guard pin.basis?.workspaceRead != nil, pin.deviceTurn?.clarify != true,
@@ -59,7 +59,10 @@ extension OperationGateway {
         }
         try CloudBoundary.validate(input.text, local: pin.basis?.target.provider.isLocal == true)
         let source: WorkspaceSource
-        if intent.deictic {
+        if case .addTravelEvent = intent.action {
+            guard selected.isEmpty, intent.area == area else { throw Issue.target }
+            source = try TravelCalendarHandoff(intent: intent, request: pin, state: state).source
+        } else if intent.deictic {
             guard let explicit = selected.first else { throw Issue.incomplete }
             source = explicit
         } else {
