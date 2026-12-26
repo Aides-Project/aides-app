@@ -129,7 +129,8 @@ struct CenterSidebar: View {
                     Text(model.connected ? ccText("Connected", "工作区已连接") : ccText("Disconnected", "工作区未连接"))
                         .desktopUIFont(.caption)
                         .foregroundStyle(palette.secondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
