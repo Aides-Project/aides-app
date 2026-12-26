@@ -42,10 +42,16 @@ struct ChatAppearanceTests {
                                                         typography: .init(), scheme: scheme, accent: accent))
             for data in [diagram, plot] {
                 let bitmap = try #require(NSBitmapImageRep(data: data))
-                let pixel = try #require(bitmap.colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB))
-                #expect(abs(pixel.redComponent - paper.r) < 0.01)
-                #expect(abs(pixel.greenComponent - paper.g) < 0.01)
-                #expect(abs(pixel.blueComponent - paper.b) < 0.01)
+                // Avoid NSBitmapImageRep.colorAt's device-dependent color conversion.
+                let patch = try #require(bitmap.cgImage?.cropping(to: CGRect(x: 2, y: 2, width: 1, height: 1)))
+                let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+                let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                                     space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(patch, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                let pixel = try #require(context.data?.assumingMemoryBound(to: UInt8.self))
+                for (index, channel) in [paper.r, paper.g, paper.b].enumerated() {
+                    #expect(abs(Double(pixel[index]) / 255 - channel) < 0.01)
+                }
             }
         }
     }
