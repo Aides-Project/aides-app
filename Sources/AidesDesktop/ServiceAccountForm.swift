@@ -41,6 +41,7 @@ extension ComponentAccountDraft {
             required = Set(scopes).isDisjoint(with:["create","update","cancel"]) ? ["identity"] : ["identity","read"]
         case "zoomagent": required = ["search"]
         case "todoist","linear": required = ["read"]
+        case "xero": required = ["invoices.read"]
         case "immich": required = ["albums.read"]
         case "dropbox": required = ["account_info.read","files.metadata.read"]
         case "raindrop": required = ["bookmarks.read"]
@@ -145,6 +146,7 @@ struct ServiceAccountForm: View {
 
     private func label(_ scope: String) -> String? {
         if let label = GroupSourceConsent.label(scope, entry: draft.declaration) { return label }
+        if profile?.fieldID == "xero" { return XeroConsent.permission(scope) }
         if source?.id == "immich" { return ImmichSelection.label(scope) }
         if source?.id == "paperless" {
             switch scope {
@@ -200,6 +202,11 @@ struct ServiceAccountForm: View {
                 let issuer = profile["issuer"]?.stringValue ?? URL(string:profile.text("authorizationURL"))?.host ?? ""
                 Text(L10n.text("Sign in at \(issuer). Aides uses the account name only as a label."))
                     .desktopUIFont(.callout)
+                if profile.fieldID == "xero" {
+                    Text(XeroConsent.purpose).desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
+                    Text(XeroConsent.revocation).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                        .fixedSize(horizontal:false,vertical:true)
+                }
                 if profile.fieldID == "airtable" {
                     Text(L10n.text("To revoke access later, open your Airtable profile menu, choose Integrations → Third-party integrations, select this integration and choose Revoke access."))
                         .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)

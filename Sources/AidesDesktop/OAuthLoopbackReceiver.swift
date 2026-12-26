@@ -21,6 +21,11 @@ final class OAuthLoopbackReceiver: Sendable {
         /// Only a reviewed native registration can reserve a fixed listener.
         /// An MCP connection is a separate provider with its own entry ID.
         static func service(_ profile: ComponentJSON?, entry: String?) throws -> Self? {
+            if entry == "xero" || profile?.fieldID == "xero" || profile?.text("origin") == XeroAppLink.origin {
+                guard entry == "xero", let profile, profile.fieldID == entry,
+                      ReviewedAccountConsent(profile) != nil else { throw Failure.invalidRequest }
+                return nil
+            }
             if entry == "trakt" || profile?.fieldID == "trakt" || profile?["appLink"] != nil {
                 guard entry == "trakt", let profile, profile.fieldID == entry,
                       ReviewedAccountConsent(profile) != nil else { throw Failure.invalidRequest }

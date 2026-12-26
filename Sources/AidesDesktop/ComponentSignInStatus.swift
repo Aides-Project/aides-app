@@ -8,6 +8,15 @@ extension ComponentAccountAccess.Failure {
             refusal.message
         case ServerError.response(429,_):
             ExternalServiceState.rateLimited.message
+        case XeroSignIn.Failure.unavailable:
+            ccText("Could not open secure Xero sign-in. Retry from account settings on this Mac.",
+                   "无法打开 Xero 安全登录。请在本机账户设置中重试。")
+        case XeroSignIn.Failure.cancelled:
+            ccText("Xero sign-in was cancelled. Sign in again to continue.",
+                   "已取消 Xero 登录。如需继续，请重新登录。")
+        case XeroSignIn.Failure.invalidReturn:
+            ccText("Could not verify the Xero reply. Start a new sign-in and keep the callback link private.",
+                   "无法核验 Xero 回复。请重新发起登录，切勿分享回调链接。")
         case TraktSignIn.Failure.unavailable:
             L10n.text("This Mac could not start secure Trakt sign-in. Update Aides and retry from the account settings on this Mac.")
         case TraktSignIn.Failure.cancelled:

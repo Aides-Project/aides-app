@@ -354,7 +354,10 @@ final class ComponentClient {
             let deadline = ContinuousClock.now + .seconds(300)
             var status: ComponentJSON?
             let target: String?
-            if appLink {
+            if appLink, profile?.fieldID == "xero" {
+                let signIn = try XeroSignIn(url: url, selected: fields["scopes"])
+                target = try await waitForResponse(lookup:lookup,session:session) { try await signIn.receive() }
+            } else if appLink {
                 let signIn = try TraktSignIn(url:url)
                 target = try await waitForResponse(lookup:lookup,session:session) { try await signIn.receive() }
             } else {

@@ -65,6 +65,7 @@ struct ComponentAccountAccess {
             guard pairedCallbacks, availability == "available", purpose.validProfile(profile) else { return nil }
         }
         let reviewed = ReviewedAccountConsent.applies(profile)
+        if entry == "xero" && !reviewed { return nil }
         if reviewed {
             guard pairedCallbacks, availability == "available", profile.fieldID == entry,
                   choice.fieldID == entry, ReviewedAccountConsent(profile) != nil else { return nil }
@@ -103,8 +104,12 @@ struct ComponentAccountAccess {
         guard let url = URL(string:response.text("authorization"),encodingInvalidCharacters:false),
               url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
               url.fragment == nil else { throw Failure.invalidService }
-        if url.host?.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:".")) == "auth.trakt.tv" ||
-            response["appLink"] != nil || profile?.fieldID == "trakt" {
+        let host = url.host?.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:"."))
+        if host == "login.xero.com" || profile?.fieldID == "xero" || response.fieldID == "xero" {
+            guard let profile, XeroSignIn.accepts(profile), response.flag("appLink")
+            else { throw Failure.invalidService }
+            _ = try XeroSignIn(url: url, selected: selected)
+        } else if host == "auth.trakt.tv" || response["appLink"] != nil || profile?.fieldID == "trakt" {
             guard let profile, TraktSignIn.accepts(profile), response.flag("appLink")
             else { throw Failure.invalidService }
         }
