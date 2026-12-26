@@ -189,7 +189,7 @@ struct CenterBrowse: View {
     }
 
     private var retry: some View {
-        Button(ccText("Reload", "重新加载")) { Task { await model.load() } }
+        Button(ccText("Reload", "重新加载")) { Task { await model.load(force: true) } }
             .buttonStyle(.desktopFlat)
             .disabled(model.loading)
     }

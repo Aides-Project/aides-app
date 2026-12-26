@@ -143,6 +143,9 @@ actor ComponentUpdateCoordinator {
                             }
                         } else { status = "withdrawn" }
                     }
+                    // Bind the displayed result to the post-update package, including
+                    // automatic replacements that preserve their installation ID.
+                    fields["generation"] = target.generation.map(CJ.id)
                     fields["status"] = .string(status)
                     fields["checkedAt"] = .string(checkedAt)
                     rows[Key(target)] = .object(fields)

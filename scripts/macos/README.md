@@ -6,7 +6,12 @@ as a GitHub Actions artifact. Drag Aides into Applications and open it. Aides
 opens the workspace, starts the bundled App Server, and pairs this Mac
 automatically.
 
-Build on Apple silicon with Swift 6.2 or later and the Xcode Metal Toolchain.
+Build on Apple silicon with Swift 6.2 or later, the Xcode Metal Toolchain and
+Node.js 22 or later (CI uses 24). Preview and distribution builds verify the
+[component artwork](artwork-seed.md) offline before building and check the
+copied bundle against the same lock before signing. Restore the matching
+tracked seed and lock from the checkout if either is missing. Rebuild stale
+products from source. Never patch a signed application.
 The DMG ships the MLX runtime, Metal library, and tokenizer resources for the
 App Server. From the repository root, run the package checks.
 

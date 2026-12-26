@@ -8,6 +8,7 @@ struct WorkspaceComponents: View {
     let workspace: Workspace
     @Binding var review: OfficialInstallRequest?
     @Environment(DesktopUpdates.self) private var updates: DesktopUpdates?
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.dismiss) private var dismiss
     @Environment(\.componentSetupNavigation) private var navigation
     @ViewState private var model: CenterModel
@@ -48,7 +49,13 @@ struct WorkspaceComponents: View {
         else { dismiss() }
     }
 
+    private var awaitingCatalog: Bool {
+        model.catalog == nil && (loadedGeneration == nil || model.loading)
+    }
+
     var body: some View {
+        let icons = model.catalog != nil && model.connected
+            ? model.media.listingIcons(scale: displayScale > 1 ? 2 : 1) : []
         ManagementShell(drawer: $overlay, onEscape: escape, onFind: { focusToken += 1 }) { width in
             CenterSidebar(width: width, focusToken: focusToken, closeOverlay: closeOverlay, escape: escape)
         } toolbar: { layout in
@@ -72,6 +79,8 @@ struct WorkspaceComponents: View {
         .managementSheetSize(preferred)
         .onChange(of: overlay) { if !overlay { focusToken = 0 } }
         .environment(model).environment(model.media)
+        .environment(\.componentArtworkPending, awaitingCatalog)
+        .onChange(of: displayScale, initial: true) { model.artworkScale = displayScale > 1 ? 2 : 1 }
         .onAppear {
             model.presentReview = { target in if review == nil { review = target } }
             model.draft = draft
@@ -82,25 +91,18 @@ struct WorkspaceComponents: View {
             model.draft = nil
             model.reset()
         }
-        .componentRefresh(workspace, client: model.client, blocked: review != nil || model.checking,
-                          generation: refresh) {
-            if loadedGeneration == nil && model.catalog != nil { loadedGeneration = refresh; return }
-            let generation = refresh
-            await model.load(ifChanged: loadedGeneration == generation)
-            guard !Task.isCancelled else { return }
-            loadedGeneration = generation
-            guard let id = installedID else { return }
-            installedID = nil
-            if let row = model.installed.first(where: { $0.installation?.fieldID == id }) {
-                model.open(row, tab: .manage)
-            } else { model.navigate(.installed) }
+        .task(id: icons, priority: .utility) {
+            await model.media.warmListingIcons(icons)
         }
+        .componentRefresh(workspace, client: model.client, blocked: review != nil || model.checking,
+                          generation: refresh, read: refreshContent)
         .onChange(of: updates?.noticeStamp) { refresh += 1 }
         .onChange(of: model.locale) { refresh += 1 }
         .onChange(of: workspace.connectionRevision) {
             installedID = nil
             review = nil
             model.reset()
+            loadedGeneration = nil
             refresh += 1
         }
         .onChange(of: ComponentUpdateHost.current(workspace)) { _, latest in
@@ -109,6 +111,7 @@ struct WorkspaceComponents: View {
             review = nil
             closeOverlay()
             model.reset()
+            loadedGeneration = nil
             refresh += 1
         }
         .sheet(item: $review, onDismiss: { model.resume(); refresh += 1 }) { target in
@@ -120,12 +123,31 @@ struct WorkspaceComponents: View {
         .accessibilityIdentifier("workspace-component-manager")
     }
 
+    private func refreshContent() async {
+        let generation = refresh
+        if loadedGeneration == nil && model.catalog != nil { loadedGeneration = generation; return }
+        model.artworkScale = displayScale > 1 ? 2 : 1
+        await model.load(ifChanged: loadedGeneration == generation, onCatalog: revealInstallation)
+        guard !Task.isCancelled else { return }
+        loadedGeneration = generation
+        // Index failure still permits returning to the local installation.
+        if model.catalog == nil { revealInstallation() }
+    }
+
+    private func revealInstallation() {
+        guard !Task.isCancelled, let id = installedID else { return }
+        installedID = nil
+        if let row = model.installed.first(where: { $0.installation?.fieldID == id }) {
+            model.open(row, tab: .manage)
+        } else { model.navigate(.installed) }
+    }
+
     @ViewBuilder private func pages(_ layout: CenterLayout) -> some View {
         if let current = model.current {
             CenterDetail(item: current, width: layout.bodyWidth).id(current.id)
         } else if [.installed, .updates, .sources].contains(model.page) {
             CenterWorkspacePages(width: layout.bodyWidth)
-        } else if model.loading && model.catalog == nil {
+        } else if awaitingCatalog {
             ProgressView().frame(maxWidth: .infinity, minHeight: 160)
         } else {
             CenterBrowse(width: layout.bodyWidth, windowWidth: layout.width)

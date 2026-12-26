@@ -19,6 +19,7 @@ struct CenterDetail: View {
     @Environment(CenterMedia.self) private var media
     @Environment(\.desktopTypography) private var type
     @Environment(\.desktopPalette) private var palette
+    @ViewState private var bannerReserved: Bool?
     @ViewState private var loaded: (Request, ComponentJSON?)?
     @FocusState private var focused: String?
 
@@ -27,13 +28,13 @@ struct CenterDetail: View {
 
     private struct Request: Equatable {
         let id, locale, workspace, digest, detailHash: String
-        let epoch: UUID
+        let epoch, retryID: UUID
     }
 
     private var request: Request {
         Request(id: item.id, locale: model.locale, workspace: model.client.catalog?.text("workspaceID") ?? "",
                 digest: item.entry?.text("digest") ?? "", detailHash: item.copy?["detail"]?.text("sha256") ?? "",
-                epoch: model.client.epoch)
+                epoch: model.client.epoch, retryID: media.retryID)
     }
 
     private var selected: CenterTab {
@@ -41,6 +42,8 @@ struct CenterDetail: View {
     }
 
     var body: some View {
+        // Freeze placement even if the first descriptor itself arrives late.
+        let reserve = bannerReserved ?? media.hasArt(for: model.artworkEntry(for: item), kind: "banner")
         let key = request
         let detail = loaded?.0 == key ? loaded?.1 : nil
         VStack(alignment: .leading, spacing: 20) {
@@ -48,7 +51,7 @@ struct CenterDetail: View {
             tabs
             switch selected {
             case .overview:
-                CenterDetailOverview(item: item, width: width, detail: detail)
+                CenterDetailOverview(item: item, width: width, detail: detail, reserve: reserve)
             case .permissions:
                 CenterDetailPermissions(item: item, width: width)
             case .history:
@@ -62,6 +65,7 @@ struct CenterDetail: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear { if bannerReserved == nil { bannerReserved = reserve } }
         .onChange(of: model.navigationID, initial: true) {
             if let target = model.focus, target == actionFocus || target == tabFocus(selected) {
                 focused = target
@@ -82,7 +86,7 @@ struct CenterDetail: View {
         VStack(alignment: .leading, spacing: 10) {
             let stacked = width < 20 * type.uiSize + 84
             HStack(spacing: 16) {
-                CenterArt(entry: item.entry, kind: "color", size: 68, fallback: item.symbol)
+                CenterArt(entry: model.artworkEntry(for: item), kind: "color", size: 68, fallback: item.symbol)
                     .frame(width: 68, height: 68).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: item.name).font(.system(size: type.pointSize(for: .title2) + 2, weight: .semibold))
@@ -98,7 +102,7 @@ struct CenterDetail: View {
                 HStack {
                     Text(verbatim: blockedReason).desktopUIFont(.callout).foregroundStyle(CenterDetailSecondary())
                         .fixedSize(horizontal: false, vertical: true)
-                    Button(ccText("Reload", "重新载入")) { Task { await model.load() } }
+                    Button(ccText("Reload", "重新载入")) { Task { await model.load(force: true) } }
                         .disabled(model.loading || !model.connected)
                 }
             }

@@ -149,7 +149,6 @@ struct AreaComponentsManager: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .componentArtwork(client: client)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("context-area-members")
         .preference(key: SettingsBusyKey.self, value: pending != nil || removing != nil || client.busy)

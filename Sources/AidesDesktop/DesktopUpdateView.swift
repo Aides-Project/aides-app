@@ -23,6 +23,8 @@ struct DesktopUpdateView: View {
     var workspace: Workspace?
     let check: () -> Void
     @ViewState private var media = CenterMedia()
+    @ViewState private var boundNotice: UUID?
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
@@ -62,25 +64,68 @@ struct DesktopUpdateView: View {
             }
             .padding()
         }
-        .environment(media)
+        .environment(boundNotice == updates.noticeStamp ? media : nil)
+        .environment(\.componentArtworkPending, boundNotice != updates.noticeStamp)
         .task(id: updates.noticeStamp) {
+            let stamp = updates.noticeStamp
             guard !Task.isCancelled else { return }
-            media.reset()
             guard let workspace, let host, case .checked(let rows) = updates.componentResult(for: host),
-                  !rows.isEmpty, host == ComponentUpdateHost.current(workspace) else { return }
+                  rows.contains(where: { ComponentUpdateArtwork($0) != nil }),
+                  host == ComponentUpdateHost.current(workspace) else {
+                media.reset()
+                boundNotice = stamp
+                return
+            }
             let client = ComponentClient(workspace: workspace, area: nil)
-            guard let signed = try? await client.request("index"), host == ComponentUpdateHost.current(workspace),
-                  signed.text("deviceID") == host.device.uuidString, let id = host.workspace,
-                  signed.text("workspaceID") == id.uuidString else { return }
-            let locale = DesktopLocalization.shared.language.resolved == .simplifiedChinese ? "zh" : "en"
-            await media.load(client: client, catalog: signed, locale: locale)
+            let scale = displayScale > 1 ? 2 : 1
+            let locale = ccText("en", "zh")
+            async let prepared: Void = media.prepare(locale: locale, scale: scale)
+            let signed = try? await client.request("index")
+            await prepared
+            guard !Task.isCancelled, updates.noticeStamp == stamp,
+                  host == ComponentUpdateHost.current(workspace) else { return }
+            guard let signed, signed.text("deviceID") == host.device.uuidString, let id = host.workspace,
+                  signed.text("workspaceID") == id.uuidString else {
+                media.reset()
+                boundNotice = stamp
+                return
+            }
+            await media.bind(client: client, catalog: signed, locale: locale, scale: scale, preloadDiscovery: false)
+            guard !Task.isCancelled, updates.noticeStamp == stamp,
+                  host == ComponentUpdateHost.current(workspace) else { return }
+            boundNotice = stamp
+            await media.refresh()
         }
-        .onChange(of: host) { media.reset(); updates.hostChanged(to: host) }
-        .onDisappear { media.reset() }
+        .onChange(of: host) { boundNotice = nil; media.reset(); updates.hostChanged(to: host) }
+        .onDisappear { boundNotice = nil; media.reset() }
         .frame(minWidth: 320, minHeight: 300)
     }
 
     private var spinner: some View { ProgressView().controlSize(.small) }
+}
+
+/// A manual result can outlive the installation it describes. Older hosts
+/// omit the generation and retain the normal symbol and all status text.
+struct ComponentUpdateArtwork {
+    let installation, generation, version, digest: String
+
+    init?(_ notice: ComponentJSON) {
+        guard ["current", "installed"].contains(notice.text("status")),
+              UUID(uuidString: notice.installationKey) != nil,
+              UUID(uuidString: notice.text("generation")) != nil,
+              !notice.text("version").isEmpty,
+              notice.text("digest").wholeMatch(of: /[0-9a-f]{64}/) != nil else { return nil }
+        installation = notice.installationKey
+        generation = notice.text("generation")
+        version = notice.text("version")
+        digest = notice.text("digest")
+    }
+
+    @MainActor func entry(in media: CenterMedia?) -> ComponentJSON? {
+        guard let entry = media?.entry(forInstallation: installation, generation: generation),
+              entry.text("version") == version, entry.text("digest") == digest else { return nil }
+        return entry
+    }
 }
 
 struct ComponentUpdateRows: View {
@@ -108,7 +153,7 @@ struct ComponentUpdateRows: View {
             if rows.isEmpty { Text(L10n.text("No official components installed.")) }
             ForEach(rows, id: \.installationKey) { row in
                 HStack(spacing: 10) {
-                    CenterArt(entry: media?.entry(forInstallation: row.installationKey),
+                    CenterArt(entry: ComponentUpdateArtwork(row)?.entry(in: media),
                               kind: "mono", size: 18, fallback: row.componentSymbol)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(row.text("name").isEmpty ? row.installationKey : row.text("name"))

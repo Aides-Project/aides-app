@@ -105,6 +105,14 @@ extension CenterModel {
             return a.shortID < b.shortID
         }
     }
+    /// Catalog rows describe the offer. Installed and update rows describe
+    /// an actual generation and must never borrow the current offer's image.
+    func artworkEntry(for item: CenterItem) -> ComponentJSON? {
+        guard page == .installed || page == .updates else { return item.entry }
+        guard let installation = item.installation else { return nil }
+        return media.entry(for: installation)
+    }
+
     var updates: [CenterItem] { installed.filter(\.needsUpdate) }
 
     var categories: [String] {
@@ -113,17 +121,21 @@ extension CenterModel {
     }
 
     private var discoverable: [CenterItem] {
-        entries.filter { $0.copy != nil && !["blocked", "incompatible", "unavailable"].contains($0.status) }
+        guard let layout = media.layout else { return [] }
+        let ids = Set(layout.items("entries").map(\.fieldID))
+        return entries.filter {
+            ids.contains($0.shortID) && $0.copy != nil && !["blocked", "incompatible", "unavailable"].contains($0.status)
+        }
     }
 
     var feature: ComponentJSON? {
         let ids = Set(discoverable.map(\.shortID))
-        return media.index?.items("features").first { ids.contains($0.fieldID) }
+        return media.layout?.items("features").first { ids.contains($0.fieldID) }
     }
 
     var topics: [ComponentJSON] {
         let ids = Set(discoverable.map(\.shortID))
-        return (media.index?.items("topics") ?? []).compactMap { topic in
+        return (media.layout?.items("topics") ?? []).compactMap { topic in
             var seen = Set<String>()
             let members = topic.strings("members").filter { ids.contains($0) && seen.insert($0).inserted }
             guard !members.isEmpty else { return nil }
@@ -134,9 +146,16 @@ extension CenterModel {
 
     var daily: [CenterItem] {
         let choices = discoverable
-        guard !choices.isEmpty else { return Array(entries.prefix(6)) }
+        guard !choices.isEmpty else {
+            // Until the next Discover visit, retain even the original row text
+            // and heights. Current artwork may still arrive in its fixed slot.
+            return entries.prefix(6).map {
+                CenterItem(entry: $0.entry, installation: $0.installation, copy: nil,
+                           update: $0.update, status: $0.status, memberNames: $0.memberNames)
+            }
+        }
         var seen = Set<String>()
-        let order = (media.index?.strings("daily") ?? []) + choices.map(\.shortID)
+        let order = (media.layout?.strings("daily") ?? []) + choices.map(\.shortID)
         return Array(order.compactMap { id -> CenterItem? in
             guard seen.insert(id).inserted else { return nil }
             return choices.first { $0.shortID == id }

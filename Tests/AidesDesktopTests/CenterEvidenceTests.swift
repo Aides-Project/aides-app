@@ -69,8 +69,12 @@ import Testing
                 let host = try CenterEvidenceHost(snapshot: registry, feed: feed, mode: scene.mode)
                 let client = host.client()
                 let output = folder.appending(path: scene.name + ".png")
-                let model = CenterModel(workspace: host.workspace, client: client)
+                let media = scene.mode == .missingImages
+                    ? CenterMedia(pipeline: ImagePipeline(store: ImageStore(directory: nil)), useSeed: false)
+                    : CenterMedia()
+                let model = CenterModel(workspace: host.workspace, client: client, media: media)
                 await model.load()
+                if scene.mode == .missingImages { media.resumeLayout() }
                 if scene.review {
                     let item = try #require(model.entries.first { $0.shortID == (scene.component ?? "weather") })
                     var target: OfficialInstallRequest?
@@ -90,8 +94,11 @@ import Testing
                                                  client: client, model: model)
                     .environment(\.centerAreaClient, CenterAreaClientProvider { host.client(area: $0) })
                 try await render(center, scene: scene, to: output)
-                if feed != nil && scene.name == "discover" {
-                    let banners = host.requests.filter { $0["asset"] == .string("banner") }
+                if host.artwork != nil && scene.name == "discover" {
+                    #expect(host.imageRequests.isEmpty)
+                }
+                if feed != nil && scene.mode == .missingImages {
+                    let banners = host.imageRequests.filter { $0["asset"] == .string("banner") }
                     #expect(!banners.isEmpty)
                     #expect(banners.allSatisfy { $0["component"] == .string("weather") })
                 }

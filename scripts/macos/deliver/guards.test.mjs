@@ -9,6 +9,9 @@ import { sha } from './artifacts.mjs'
 
 const mac = { skip: process.platform !== 'darwin' }
 const scripts = resolve(import.meta.dirname,'..')
+const desktop = resolve(scripts,'../../Sources/AidesDesktop')
+const seed = 'ComponentArtworkSeed'
+const bundled = 'Resources/Aides_AidesDesktop.bundle/Contents/Resources'
 
 // Exercise the shipped /bin/bash. Bash 3.2's set -e can ignore a failed standalone [[ ... ]].
 function fixture(t) {
@@ -19,8 +22,9 @@ function fixture(t) {
     writeFileSync(join(dir,file),text,{mode})
   }
   const stub = (name,script=':') => write('bin/'+name,'#!/bin/bash\nset -eu\n'+script+'\n',0o755)
+  stub('node','exec "$FIXTURE_NODE" "$@"')
   const run = (file,args,env={}) => spawnSync('/bin/bash',[join(scripts,file),...args],{
-    cwd:dir,encoding:'utf8',env:{PATH:dir+'/bin:/usr/bin:/bin:/usr/sbin:/sbin',TMPDIR:dir,HOME:dir,...env}
+    cwd:dir,encoding:'utf8',env:{FIXTURE_NODE:process.execPath,PATH:dir+'/bin:/usr/bin:/bin:/usr/sbin:/sbin',TMPDIR:dir,HOME:dir,...env}
   })
   return { dir,write,stub,run }
 }
@@ -51,12 +55,13 @@ test('only stalled test images retry, with a new output path and a strict limit'
 
 const canvas = '#!/bin/bash\necho OK\n'
 
-function desktopResources(resources) {
-  const source=resolve(scripts,'../../Sources/AidesDesktop/Resources')
+function copyDesktop(resources) {
+  const source=join(desktop,'Resources')
   mkdirSync(resources,{recursive:true})
   for (const entry of readdirSync(source,{recursive:true,withFileTypes:true})) {
     if (entry.isFile()) cpSync(join(entry.parentPath,entry.name),join(resources,entry.name))
   }
+  cpSync(join(desktop,seed),join(resources,seed),{recursive:true})
 }
 
 function image(t) {
@@ -83,21 +88,23 @@ function image(t) {
     'Frameworks/Sparkle.framework/stub','Resources/mlx.metallib','Resources/swift-transformers_Hub.bundle/stub']) {
     write(contents+'/'+file)
   }
-  desktopResources(join(dir,contents,'Resources/Aides_AidesDesktop.bundle/Contents/Resources'))
+  copyDesktop(join(dir,contents,bundled))
   return {...scratch,contents}
 }
 
 test('both desktop bundle layouts require every translation in the active resource directory',mac,t=>{
   const {dir,run} = fixture(t)
-  const source = resolve(scripts,'../../Sources/AidesDesktop/Resources')
+  const source = join(desktop,'Resources')
   const name = 'AccountMetadata.zh-Hans.json'
   for (const nested of [false,true]) {
     const bundle = join(dir,nested ? 'mac.bundle' : 'flat.bundle')
     const resources = nested ? join(bundle,'Contents/Resources') : bundle
-    desktopResources(resources)
+    copyDesktop(resources)
     if (nested) cpSync(join(source,name),join(bundle,name))
     const verify = () => run('verify-desktop-resources.sh',[bundle])
-    assert.equal(verify().status,0)
+    const valid = verify()
+    assert.equal(valid.status,0,valid.stderr)
+    assert.match(valid.stdout,/Verified artwork seed/)
     writeFileSync(join(resources,name),'{}')
     assert.equal(verify().status,1)
     rmSync(join(resources,name))
@@ -105,11 +112,52 @@ test('both desktop bundle layouts require every translation in the active resour
   }
 })
 
+test('both layouts reject extra, missing, mismatched and linked artwork before signing',mac,t=>{
+  const {dir,run} = fixture(t)
+  for (const nested of [false,true]) {
+    const bundle = join(dir,nested ? 'mac.bundle' : 'flat.bundle')
+    const resources = nested ? join(bundle,'Contents/Resources') : bundle
+    copyDesktop(resources)
+    const reject = () => {
+      const result = run('verify-desktop-resources.sh',[bundle])
+      assert.equal(result.status,1,result.stderr)
+    }
+    const root = join(resources,seed)
+    const extra = join(root,'.unexpected')
+    writeFileSync(extra,'')
+    reject()
+    rmSync(extra)
+    const name = readdirSync(join(root,'assets')).find(name=>name.endsWith('.png'))
+    // A fully withdrawn catalog still has required indexes, but no images.
+    const relative = name ? join('assets',name) : 'en.json'
+    const file = join(root,relative)
+    const data = readFileSync(file)
+    data[name ? 19 : 0] ^= 1 // IHDR width or JSON, same file length
+    writeFileSync(file,data)
+    reject()
+    rmSync(file)
+    reject()
+    symlinkSync(join(desktop,seed,relative),file)
+    reject()
+    rmSync(root,{recursive:true})
+    symlinkSync(join(desktop,seed),root)
+    reject()
+    rmSync(root)
+    if (nested) {
+      cpSync(join(desktop,seed),root,{recursive:true})
+      assert.equal(run('verify-desktop-resources.sh',[bundle]).status,0)
+      cpSync(join(desktop,seed),join(bundle,seed),{recursive:true})
+      reject()
+    }
+  }
+})
+
 test('release verification stops before recording any mismatched mounted inputs',mac,t=>{
   const {dir,write,stub,run,contents} = image(t)
   for (const tool of ['xcrun','spctl']) stub(tool)
   stub('python3','if [[ "$2" != */privacy.py ]]; then exec /usr/bin/python3 "$@"; fi')
-  stub('node','echo recorded')
+  stub('node',`if [[ "$1" == */deliver/record.mjs ]]; then echo recorded
+    else exec "$FIXTURE_NODE" "$@"; fi`)
   const resources = contents+'/Resources/'
   for (const file of ['Aides.txt','AidesOffice/OpenXML-LICENSE.txt','AidesOffice/LICENSE.TXT',
     'quickjs/LICENSE','mlx-swift-lm/LICENSE','Sparkle/LICENSE']) write(resources+'Licenses/'+file)
@@ -142,6 +190,10 @@ test('release verification stops before recording any mismatched mounted inputs'
     reject(verify({[key]:typeof value==='boolean' ? !value : 'wrong'}),key)
   }
   for (const env of [{TEAM:'INVALID'},{ARCH:'x86_64'},{VERSION:'0.8.0'}]) reject(verify({},env),JSON.stringify(env))
+  const index = join(dir,contents,bundled,seed,'zh.json')
+  writeFileSync(index,'{}')
+  reject(verify(),'mismatched mounted artwork')
+  cpSync(join(desktop,seed,'zh.json'),index)
   write(resources+'mlx.metallib','')
   reject(verify(),'empty Metal library')
   write(resources+'mlx.metallib')
@@ -220,10 +272,14 @@ test('CI restore requests a rebuild instead of reusing mismatched or stale produ
   rmSync(join(dir,helper))
   reject()
   write(helper,canvas,0o755)
-  const extra=join(dir,contents,'Resources/Aides_AidesDesktop.bundle/Contents/Resources/Unexpected.js')
+  const extra=join(dir,contents,bundled,'Unexpected.js')
   writeFileSync(extra,'unexpected')
   reject()
   rmSync(extra)
+  const mapping = join(dir,contents,bundled,seed,'artwork.json')
+  writeFileSync(mapping,'{}')
+  reject()
+  cpSync(join(desktop,seed,'artwork.json'),mapping)
   const valid = restore()
   assert.equal(valid.status,0,valid.stderr)
   assert.equal(existsSync(join(destination,'AidesServer')),true)
@@ -298,8 +354,11 @@ test('renderer code and licenses must match this checkout with no shadow or exte
     write('Sources/AidesDesktop/Resources/Canvas/'+name)
     write('test.bundle/Contents/Resources/'+name)
   }
+  symlinkSync(join(scripts,'artwork-seed.mjs'),join(dir,'scripts/macos/artwork-seed.mjs'))
+  cpSync(join(desktop,seed),join(bundle,'Contents/Resources',seed),{recursive:true})
   const valid=verify()
   assert.equal(valid.status,0,valid.stderr)
+  assert.match(valid.stdout,/Verified artwork seed/)
   for (const name of ['Draw.js','Canvas.wasm','Three-License.txt']) {
     const path=join(bundle,'Contents/Resources',name)
     writeFileSync(path,'changed')

@@ -102,7 +102,7 @@ struct ComponentSettings: View {
                 }.background(.bar)
             }
         }
-        .componentArtwork(client: client)
+        .componentArtwork(client: client, workspace: workspace)
         .componentRefresh(workspace, client: client)
         .background { Color.clear.preference(key: SettingsBusyKey.self, value: client.busy || performing || confirmation != nil) }
         .onChange(of: current, initial: true) { _, value in

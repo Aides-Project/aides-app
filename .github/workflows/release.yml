@@ -46,7 +46,13 @@ jobs:
           fi
           git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH"
           git diff --exit-code -- Package.resolved
-          node --test scripts/macos/deliver/*.test.mjs
+          node --test scripts/macos/artwork-{seed,audit}.test.mjs scripts/macos/deliver/*.test.mjs
+      - name: Verify bundled component artwork offline
+        run: node scripts/macos/artwork-seed.mjs verify-full
+      - name: Compare public component artwork in isolation
+        continue-on-error: true
+        timeout-minutes: 5
+        run: node scripts/macos/artwork-audit.mjs
       - name: Verify old clients and allocate a monotonically increasing build
         id: plan
         env:

@@ -123,4 +123,6 @@ open the upgraded database. Test rollback on a separate copy of the
 pre-upgrade backup. Reconnect retained documents from quarantined prototype
 components explicitly with a compatible package.
 
+For new desktop icons, illustrations, banners, covers, previews and thumbnails, follow the [shared image guide](scripts/macos/desktop-images.md) and [contribution checklist](CONTRIBUTING.md). Use `ArtworkView` with an approved source. It checks decoded memory first, then permitted local files, then the authorized transport. Private and temporary images default to session memory only. Run `node --test scripts/macos/deliver/artwork-routing.test.mjs` to check the entry points.
+
 See [macOS packaging](scripts/macos/README.md), [workspace compatibility tests](Tests/Fixtures/RunsV1/README.md) and the [optional offline Linux helper](Helpers/LinuxVM/README.md).

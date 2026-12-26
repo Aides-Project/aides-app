@@ -11,6 +11,22 @@ struct CenterDetailTests {
         "minAidesVersion": .string("0.8.0"), "version": .string("1.0.10")
     ])
 
+    @MainActor @Test func aMissingBannerStillOccupiesItsReservedSlot() throws {
+        let model = CenterModel(workspace: Workspace(preview: true),
+                                client: ComponentClient(area: nil) { _ in throw CancellationError() })
+        let item = CenterItem(entry: entry, installation: nil, copy: nil, update: nil,
+                              status: "installable", memberNames: [])
+        for width: CGFloat in [350, 700] {
+            func height(reserve: Bool) throws -> Int {
+                let view = CenterDetailOverview(item: item, width: width, detail: nil, reserve: reserve)
+                    .environment(model).environment(model.media).frame(width: width)
+                return try #require(ImageRenderer(content: view).cgImage).height
+            }
+            let delta = try height(reserve: true) - height(reserve: false)
+            #expect(delta == Int(width * 2 / 7) + 20)
+        }
+    }
+
     private let release = "https://github.com/Aides-Project/comp-example/releases/tag/v1.0.10"
 
     private func record(_ version: String, url: String = "") -> ComponentJSON {

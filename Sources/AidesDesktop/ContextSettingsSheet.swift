@@ -230,7 +230,7 @@ struct ContextManagement: View {
         .componentRefresh(workspace, client: area != nil && !page.isProject ? client : nil,
                           blocked: (page == .data || page == .rules) && (history.dirty || history.blocked))
         .componentRefresh(workspace, client: area != nil && page == .projectComponents ? projectClient : nil)
-        .componentArtwork(client: client)
+        .componentArtwork(client: client, workspace: workspace)
         .environment(\.accountNavigation, AccountNavigation { workspaceID, connection in
             guard workspaceID == workspace.currentWorkspaceID else { return }
             leave(.page(.accounts(connection.map { AccountLocation(workspace: workspaceID, destination: .connection($0)) })))
