@@ -214,14 +214,18 @@ struct FastmailReader: Sendable {
             let version = try refs.version(item)
             if thread != nil, input["id"] == .string(try refs.issue("email", id)),
                input["version"] != .string(version) { throw ComponentAdapterError.conflict }
-            items.append(.object([
+            let message = CJ.object([
                 "id":.string(try refs.issue("email", id)), "version":.string(version),
                 "thread":.string(try refs.issue("thread", threadID)), "account":.string(Self.display(account.name)),
                 "subject":.string(Self.display(item["subject"]?.stringValue, limit: 2048)),
                 "sender":.string(Self.display(from?["email"]?.stringValue ?? from?["name"]?.stringValue, limit: 1024)),
                 "date":.string(date), "folder":.string(try names(item, boxes: boxes)),
                 "unread":.bool(item["keywords"]?["$seen"] == nil), "starred":.bool(item["keywords"]?["$flagged"] != nil)
+            ])
+            try WorkspaceMailIndex.current?.record(row: message, object: id, revision: TaskBasis.fingerprint([
+                item["threadId"], item["keywords"], item["mailboxIds"]
             ]))
+            items.append(message)
         }
         var result: [String:CJ] = ["status":.string(partial || items.count != ids.count ? "partial" : "ok"),
                                   "items":.array(items)]

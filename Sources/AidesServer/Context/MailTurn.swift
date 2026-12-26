@@ -19,6 +19,7 @@ struct MailTurn: Sendable {
     var evidence = [UUID:CJ]()
     var reply: String?
     var drive = DriveAgentReferences()
+    let workspaceMail = WorkspaceMailIndex()
 
     init(_ binding: ComponentBinding, request: ContextRequest, state: ServerState, log: Bool = false) throws {
         self.log = log

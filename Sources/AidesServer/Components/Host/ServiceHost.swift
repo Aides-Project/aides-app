@@ -90,7 +90,14 @@ enum ServiceHost {
         }
         let session = try await route.authorize(request, transport: transport)
         do {
-            let result = try await adapter.execute(session)
+            let result: CJ
+            if let index = await WorkspaceMailIndex.target(request) {
+                result = try await WorkspaceMailIndex.$current.withValue(index) {
+                    try await adapter.execute(session)
+                }
+            } else {
+                result = try await adapter.execute(session)
+            }
             try await session.check()
             return result
         } catch {

@@ -14,11 +14,14 @@ extension GmailMail {
         guard let payload = row["payload"], let seconds = Double(try row.field("internalDate")),
               (0...253402300799000).contains(seconds) else { throw ComponentAdapterError.invalid }
         let time = ISO8601DateFormatter().string(from:Date(timeIntervalSince1970:seconds / 1000))
-        return try .object(["id":.string(issue("message",Self.remote(row))),"version":.string(version(row)),
+        let message = try CJ.object(["id":.string(issue("message",Self.remote(row))),"version":.string(version(row)),
             "account":.string(Self.display(account.name)),"thread":.string(issue("thread",Self.remote(row,"threadId"))),
             "sender":.string(Self.display(Self.header(payload,"From"))),"date":.string(time),
             "subject":.string(Self.display(Self.header(payload,"Subject"))),"folder":.string(Self.folder(labels)),
             "unread":.bool(labels.contains("UNREAD")),"starred":.bool(labels.contains("STARRED"))])
+        try WorkspaceMailIndex.current?.record(row: message, object: Self.remote(row),
+                                               revision: Self.remote(row, "historyId"))
+        return message
     }
 
     func thread() async throws -> CJ {

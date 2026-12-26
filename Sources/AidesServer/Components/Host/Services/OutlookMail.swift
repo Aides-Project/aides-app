@@ -235,10 +235,14 @@ struct OutlookMail: Sendable {
                   fraction.date(from:date) != nil || ISO8601DateFormatter().date(from:date) != nil
             else { throw ComponentAdapterError.conflict }
             let sender = row["from"]?["emailAddress"]?["address"]?.stringValue
-            return try .object(["id":.string(issue("message",id)), "version":.string(version(row)),
+            let message = try CJ.object(["id":.string(issue("message",id)), "version":.string(version(row)),
                 "thread":.string(issue("thread",conversation)), "subject":.string(Self.display(row["subject"]?.stringValue)),
                 "account":.string(Self.display(account.name)), "folder":.string(Self.display(name)), "date":.string(date),
                 "sender":.string(Self.display(sender)), "unread":.bool(!read), "starred":.bool(flag == "flagged")])
+            try WorkspaceMailIndex.current?.record(row: message, object: id, revision: TaskBasis.fingerprint([
+                folder, row.field("changeKey"), String(row["isDraft"] == .bool(true))
+            ]))
+            return message
         }
         var result: [String:CJ] = ["status":.string(items.isEmpty ? "empty" : "ok"),"items":.array(items)]
         if page["@odata.nextLink"] != nil {

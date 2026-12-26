@@ -126,6 +126,8 @@ struct IMAPReader: Sendable {
         let items = try messages.map { message -> CJ in
             let head = try MailHeaders(message.headers)
             var row = try pin(message)
+            try WorkspaceMailIndex.current?.record(row: .object(row), object: TaskBasis.fingerprint(message.ref),
+                                                   revision: message.version)
             row["account"] = .string(FastmailReader.display(try session.principal().name))
             row["date"] = .string(ISO8601DateFormatter().string(from:message.date))
             row["sender"] = .string(FastmailReader.display(MailHeaders.decoded(head["from"]),limit:agent ? 128:512))
