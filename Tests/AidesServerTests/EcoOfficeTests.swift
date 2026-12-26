@@ -86,7 +86,7 @@ struct EcoOfficeTests {
     }
 
     @Test func onlyCreateOnTheBoundHostAndSelectedFile() throws {
-        let url = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString,isDirectory:true)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:url,withIntermediateDirectories:false)
         defer { try? FileManager.default.removeItem(at:url) }
         let pin = try ComponentFilePin.choose(url.resolvingSymlinksInPath(),directory:true)
@@ -94,7 +94,7 @@ struct EcoOfficeTests {
         func verify(entry: String = "googlesheets", id: String = "Sheet", target: UUID? = nil,
                     role: String = "output", actions: Set<String> = ["create"]) throws {
             let b = ComponentBinding(area:UUID(),component:UUID().uuidString,kind:.connector,entry:entry)
-            let grant = ComponentFileGrant(pin:pin,actions:actions,resource:id,installation:b.component,
+            let grant: ComponentFileGrant = ComponentFileGrant(pin:pin,actions:actions,resource:id,installation:b.component,
                 area:b.area,entry:entry,binding:b.id,target:target ?? host)
             let settings = try CJ.object(["fileGrants":CJ.encoding([role:grant]),"resources":.array([.string("Sheet")]),
                                           "operations":.array([.string("list"),.string("export")])])
