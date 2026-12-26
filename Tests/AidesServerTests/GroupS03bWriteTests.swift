@@ -20,7 +20,34 @@ private actor TrelloRemote {
 
     nonisolated func api(_ scope: TrelloScope) -> TrelloAPI {
         TrelloAPI(scope:scope,now:F.now) { command,path,query in
-            try await self.handle(command,path,query)
+            // Replay through the same command encoder, H02 credential injector
+            // and strict response decoder, with no connection to a live board.
+            let endpoint = try ServiceEndpoint(official:TrelloScope.origin)
+            let route = try #require(TrelloScope.routes.first { $0.operation == scope.operation })
+            let plan = try command.prepare(on:endpoint,path:path,action:route.action,headers:[:],profile:route.profile)
+            var url = try endpoint.url(segments:path,query:query), headers = plan.headers
+            let account = try HostAccount.decode(.object([
+                "id":.id(UUID()),"generation":.id(UUID()),"workspace":.id(UUID()),"owner":.id(UUID()),
+                "installation":.id(UUID()),"entry":.string("trello"),"declaration":.string("trello"),
+                "origin":.string(TrelloScope.origin),"name":.string("Fixture"),"subject":.string(F.id(3)),
+                "method":.string("token"),"privateNetwork":.bool(false),"permissions":.array([.string("read"),.string("write")])
+            ]))
+            try ServiceCredentials.apply("fixture-key:fixture-token",account:account,endpoint:endpoint,
+                                         url:&url,headers:&headers,method:plan.method)
+            #expect(headers["Authorization"] == #"OAuth oauth_consumer_key="fixture-key", oauth_token="fixture-token""#)
+            #expect(url.host == "api.trello.com" && !url.absoluteString.contains("fixture-"))
+            let received: ServiceCommand
+            if plan.method == "GET" {
+                #expect(plan.body == nil && !plan.mutating)
+                received = .get
+            } else {
+                #expect(plan.mutating && headers["content-type"] == "application/json")
+                let body = try ComponentJSONDocument.decode(#require(plan.body),path:"fixture")
+                received = plan.method == "POST" ? .post(body) : .replace(body)
+            }
+            let reply = try await self.handle(received,path,query)
+            return try GroupS03b.decode(ServiceResponse(status:200,headers:["content-type":"application/json"],
+                body:JSONEncoder().encode(reply)))
         }
     }
 
