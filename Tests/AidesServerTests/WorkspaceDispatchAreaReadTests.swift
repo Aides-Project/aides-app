@@ -185,3 +185,73 @@ struct WorkspaceDispatchAreaReadTests {
         #expect(try gateway.trace(task, device: c.deviceID, in: changed).sources.allSatisfy { $0.location.workspaceSource == nil })
     }
 }
+
+extension WorkspaceDispatchAreaReadTests {
+    @Test func oneSearchCombinesTheRetainedLedgerWithWorkChatAndMemoryWithoutAuthorizingWrites() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let gateway = OperationGateway(registry: .init(workspace: root))
+        let origin = PairedDevice(name: "Same Mac")
+        let peer = PairedDevice(name: "Same Mac")
+        let work = Area(name: "工作", icon: .book, sortOrder: 0)
+        let travel = Area(name: "旅行", icon: .book, sortOrder: 1)
+        let project = Project(name: "同名项目", areaID: work.id)
+        let twin = Project(name: "同名项目", areaID: travel.id)
+        let question = Message("还有哪些报销没交？", role: .user)
+        var sourceChat = Chat(title: "财务", role: .task, projectID: project.id)
+        var completed = Run(chatID: sourceChat.id, input: question, modelID: UUID())
+        completed.status = .completed
+        sourceChat.messages = [question, Message("报销截止时间是周五", role: .assistant, id: completed.id),
+                               Message("报销草稿", role: .user)]
+        var trace = ContextTrace()
+        trace.completedAtRevision = 8
+        let note = ContextNote(scope: .project(project.id), value: "报销需要原始发票")
+        let schema: CJ = .object(["type": .string("object"), "properties": .object([
+            "id": .object(["type": .string("string")]), "title": .object(["type": .string("string")])
+        ])])
+        let definition: CJ = .object(["id": .string("finance"), "collections": .array([
+            .object(["id": .string("expenses"), "schema": schema])
+        ])])
+        var ledger = ComponentDataset(area: work.id, name: "账本", definition: definition, revision: 4)
+        ledger.records["expenses"] = [.object(["id": .string("ticket"), "version": .int(1),
+                                                "title": .string("车票报销 · 未提交")])]
+        let workspace = UUID()
+        var state = ServerState()
+        state.workspaceID = workspace
+        state.app.devices = [origin, peer]
+        state.app.revision = 9
+        state.app.areas = [work, travel]
+        state.app.projects = [project, twin]
+        state.app.chats = [sourceChat]
+        state.runs = [completed]
+        state.context.traces[completed.id] = trace
+        state.context.notes[note.id] = note
+        state.components.datasets[ledger.id] = ledger
+        for chat in [Chat(title: "Home", role: .task), Chat(title: "旅行", role: .task, projectID: twin.id)] {
+            let draft = OptionsRequest(chat)
+            let query = WorkspaceSearchRequest(workspace: workspace, draft: draft, query: "报销", area: work.id)
+            let hits = try await gateway.searchWorkspace(query, caller: .page(device: origin.id, draft: draft), in: state)
+            #expect(hits.total == 4)
+            #expect(Set(hits.hits.map(\.source.kind)) == [.memory, .message, .record])
+            let caller = WorkspaceCaller.page(device: peer.id, draft: draft)
+            for hit in hits.hits {
+                #expect(hit.source.area == work.id && hit.source.localOnly)
+                let text = try await gateway.readWorkspace(hit.source, caller: caller, in: state)
+                #expect(text.contains("报销") && !text.contains("草稿"))
+                if hit.source.kind == .record {
+                    #expect(hit.source.binding == nil && hit.source.id == ledger.id && text.contains("未提交"))
+                } else {
+                    #expect(hit.source.project == project.id)
+                }
+                var changed = state
+                changed.app.projects[0].areaID = travel.id
+                changed.components.datasets[ledger.id]?.revision += 1
+                await #expect(throws: (any Error).self) {
+                    try await gateway.readWorkspace(hit.source, caller: caller, in: changed)
+                }
+            }
+        }
+        #expect(state.components.datasets[ledger.id]?.records == ledger.records)
+        #expect(state.components.shares?.isEmpty != false && state.bindings?.isEmpty != false)
+    }
+}
