@@ -38,3 +38,41 @@ struct GroupH04CorePageTests {
         #expect(!outbox.valid(in: access))
     }
 }
+
+extension GroupH04CorePageTests {
+    @Test(arguments: ["discord", "telegram"])
+    func replacedCodesAndRetiredBindingsCannotBeCollected(_ profile: String) throws {
+        let connector = UUID(), now = Date.now
+        var scope = GroupH04CoreTests().scope(profile)
+        scope.connector = connector
+        var ledger = BotLedger(), access = BotPageAccess()
+        let first = try ledger.view("bindcode", scope: scope, input: .null, now: now)
+        access.retire(from: BotLedger(), to: ledger)
+        #expect(access.permits(first, operation: "bindcode", connector: connector, now: now))
+        #expect(!access.permits(first, operation: "bindcode", connector: UUID(), now: now))
+        #expect(!access.permits(first, operation: "bindcode", connector: connector, now: now.addingTimeInterval(300)))
+        let previous = ledger
+        let second = try ledger.view("bindcode", scope: scope, input: .null, now: now)
+        access.retire(from: previous, to: ledger)
+        #expect(!access.permits(first, operation: "bindcode", connector: connector, now: now))
+        #expect(access.permits(second, operation: "bindcode", connector: connector, now: now))
+        let issued = ledger
+        let peer = BotPeer(sender: "71", chat: "71", guild: nil)
+        let incoming = BotEvent(id: "1", peer: peer, sentAt: now,
+                                command: .bind(code: try second.field("code"), notify: true))
+        _ = try ledger.accept(incoming, key: scope.key, now: now)
+        access.retire(from: issued, to: ledger)
+        #expect(!access.permits(second, operation: "bindcode", connector: connector, now: now))
+        let proposed = ledger
+        let proposal = try #require(ledger.proposals.keys.first)
+        let id = try ledger.confirm(proposal, scope: scope, peer: peer, consent: true, now: now)
+        let receipt = CJ.object(["binding": .id(id), "status": .string("bound")])
+        access.retire(from: proposed, to: ledger)
+        #expect(access.permits(receipt, operation: "confirm", connector: connector, now: now))
+        #expect(!access.permits(receipt, operation: "confirm", connector: UUID(), now: now))
+        let bound = ledger
+        _ = try ledger.view("unbind", scope: scope, input: receipt, now: now)
+        access.retire(from: bound, to: ledger)
+        #expect(!access.permits(receipt, operation: "confirm", connector: connector, now: now))
+    }
+}

@@ -122,7 +122,7 @@ extension ServerState {
         context.pageResults = context.pageResults.filter { $0.value.expires > .now }
         guard context.pageResults.count < 16 else { return }
         guard (row["serviceView"] == .bool(true)) == (serviceView != nil) else { return }
-        if let serviceView, !serviceView.valid(in: self) { return }
+        if let serviceView, !serviceView.validResult(result, in: self) { return }
         let ephemeral = serviceView != nil || row["driveView"] == .bool(true) || row["gmailView"] == .bool(true)
         let digest = ephemeral ? CJ.string(LocalImport.digest(bytes)) : nil
         let expiry = min(Date.now.addingTimeInterval(300), serviceView?.pageDeadline(result) ?? .distantFuture)
@@ -146,7 +146,7 @@ extension AidesService {
             guard latest == receipt, let actor = latest["approver"]?.uuid else { throw Abort(.conflict) }
             try state.requirePairedDevice(actor)
             guard let result = state.context.pageResults.removeValue(forKey:key),
-                  result.device == device, result.expires > .now, result.serviceView?.valid(in: state) != false,
+                  result.device == device, result.expires > .now, result.serviceView?.validResult(result.data, in: state) != false,
                   try result.matches(latest)
             else { return .object(["status":status]) }
             if let offer = state.context.contactOffers[key] {

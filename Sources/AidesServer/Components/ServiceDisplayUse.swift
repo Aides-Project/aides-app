@@ -22,6 +22,14 @@ struct ServiceDisplayUse: Sendable {
         grant = live.restricted(to: [.display])
     }
 
+    func validResult(_ result: CJ, in state: ServerState) -> Bool {
+        guard valid(in: state) else { return false }
+        guard let profile = operation["execution"]?["profile"]?["id"]?.stringValue,
+              profile == "telegram" || profile == "discord" else { return true }
+        return state.context.botPages.permits(result, operation: operation["id"]?.text ?? "",
+                                              connector: bindingID, now: .now)
+    }
+
     func valid(in state: ServerState) -> Bool {
         guard botPin?.valid(in: state.context.botPages) != false,
               let binding = try? state.activeBinding(bindingID),
@@ -96,7 +104,7 @@ extension ServerState {
             context.comparisonExports[key] = nil
         }
         for (key, result) in context.pageResults where result.expires <= .now ||
-            result.serviceView?.valid(in: self) == false ||
+            result.serviceView?.validResult(result.data, in: self) == false ||
             (result.serviceView != nil && components.receipts[key] == nil) {
             context.pageResults[key] = nil
         }
