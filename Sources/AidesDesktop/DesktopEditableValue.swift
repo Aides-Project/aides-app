@@ -114,6 +114,7 @@ struct DesktopEditableValue<Editor: View>: View {
                             // the button before the new input can request it.
                             await Task.yield()
                             guard !Task.isCancelled, self.session === session, enabled else { return }
+                            session.requestedFocus = true
                             editing = true
                         }
                         .onSubmit { finish() }
@@ -151,7 +152,9 @@ struct DesktopEditableValue<Editor: View>: View {
         .desktopUIFont(.body, weight: .regular)
         .foregroundStyle(palette.text.color)
         .onChange(of: editing) { _, focused in
-            guard !focused, let session else { return }
+            // After Return, SwiftUI may deliver the old field's blur only
+            // when the pencil is pressed again. It cannot close a new session.
+            guard !focused, let session, session.requestedFocus else { return }
             if session.trackingClick {
                 session.afterClick = { [weak session] in
                     if self.session === session && !editing { finish() }
@@ -186,6 +189,7 @@ struct DesktopEditableValue<Editor: View>: View {
 @MainActor
 final class DesktopEditSession {
     let revert: () -> Void
+    var requestedFocus = false
     var trackingClick = false
     var afterClick: (() -> Void)?
 

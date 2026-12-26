@@ -223,6 +223,11 @@ struct DesktopEditableValueTests {
             submit.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             try await panel.settle()
             #expect(draft.saves == 1 && !panel.hasEditor())
+            // Blur from the submitted editor can arrive with the next click.
+            try await panel.click(y: 316)
+            try #require(panel.hasEditor())
+            let reopened = try #require(panel.firstResponder as? NSTextView)
+            #expect(reopened.string == "未保存" && draft.saves == 1)
         }
     }
 
