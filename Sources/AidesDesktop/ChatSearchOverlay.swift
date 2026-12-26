@@ -20,6 +20,7 @@ struct ChatSearchButton: View {
 }
 
 struct ChatSearchOverlay: View {
+    @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
     let chat: Chat?
     let area: UUID?
@@ -49,7 +50,11 @@ struct ChatSearchOverlay: View {
                 VStack(spacing: 0) {
                     HStack {
                         if compact {
-                            scopePicker.pickerStyle(.menu)
+                            DesktopPicker(L10n.text("Search scope"), selection: $entireWorkspace, options: [
+                                .init(false, L10n.text("Chats")), .init(true, L10n.text("Entire workspace"))
+                            ], showsLabel: false)
+                            .accessibilityIdentifier("chat-search-scope")
+                            Spacer(minLength: 0)
                         } else {
                             scopePicker.pickerStyle(.segmented)
                         }
@@ -133,7 +138,7 @@ struct ChatSearchOverlay: View {
                 Text(verbatim: scope).lineLimit(1).help(scope).desktopUIFont(.callout, weight: .medium)
                     .frame(minWidth: compact ? nil : 62, maxWidth: compact ? nil : 156, alignment: .leading)
                     .foregroundStyle(.secondary).padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(.primary.opacity(0.06), in: .capsule)
+                    .background(palette.shade.color, in: .capsule)
             }
             .desktopUIFont(.title3)
             .padding(compact ? 10 : 16)

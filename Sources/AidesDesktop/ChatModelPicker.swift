@@ -287,7 +287,7 @@ struct ChatModelPicker: View {
     private var seriesList: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(text("Model series"))
-                .desktopUIFont(.sidebarGroup, weight: .medium).foregroundStyle(.secondary)
+                .desktopUIFont(.sidebarGroup, weight: .regular).foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, 18).padding(.top, 20)
             ScrollViewReader { proxy in
@@ -303,13 +303,15 @@ struct ChatModelPicker: View {
                                     if case .cloud(let provider) = item { CloudSeriesLogo(provider: provider, size: 25) }
                                     else { Image(systemName: "desktopcomputer").frame(width: 25, height: 25) }
                                     Text(item.title(in: language))
-                                        .desktopUIFont(.sidebar, weight: series == item ? .medium : .regular)
+                                        .desktopUIFont(.sidebar, weight: .regular).fontWeight(.regular)
                                         .lineLimit(2).multilineTextAlignment(.leading)
                                         .fixedSize(horizontal: false, vertical: true)
                                     Spacer(minLength: 0)
+                                    Image(systemName: "checkmark").foregroundStyle(palette.focus)
+                                        .opacity(series == item ? 1 : 0).accessibilityHidden(true)
                                 }
                                 .padding(.horizontal, 8).padding(.vertical, 4)
-                                .foregroundStyle(series == item ? palette.selection.foreground : Color.primary)
+                                .foregroundStyle(series == item ? palette.selection.foreground : palette.text.color)
                                 .background(series == item ? palette.selection.background : .clear, in: .rect(cornerRadius: 8))
                                 .overlay { rowFocus(series == item && focus == .series) }
                                 .contentShape(.rect)
@@ -440,7 +442,7 @@ struct ChatModelPicker: View {
     @ViewBuilder private func rowFocus(_ visible: Bool) -> some View {
         if visible {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(palette.focus, lineWidth: 1.5)
+                .strokeBorder(palette.focus, lineWidth: 1)
                 .allowsHitTesting(false)
         }
     }
@@ -450,21 +452,22 @@ struct ChatModelPicker: View {
         let active = highlighted == row.id && (focus == .models || searchActive)
         return Button { confirm(row) } label: {
             HStack(spacing: 8) {
-                Image(systemName: "checkmark").foregroundStyle(palette.focus)
-                    .fontWeight(.semibold).opacity(current == row.id ? 1 : 0)
-                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: row.name).desktopUIFont(.body, weight: .medium)
+                    Text(verbatim: row.name).desktopUIFont(.body, weight: .regular).fontWeight(.regular)
                     if !details.isEmpty {
-                        Text(verbatim: details).desktopUIFont(.callout).foregroundStyle(.secondary)
+                        Text(verbatim: details).desktopUIFont(.callout, weight: .regular).foregroundStyle(palette.secondary.color)
                     }
                 }
                 .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
+                Image(systemName: "checkmark").foregroundStyle(palette.focus)
+                    .fontWeight(.regular).opacity(current == row.id ? 1 : 0)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 9).padding(.vertical, 10)
-            .background(active ? palette.selection.background : Color.primary.opacity(hovered == row.id ? 0.06 : 0),
-                        in: .rect(cornerRadius: 8))
+            .foregroundStyle(palette.text.color)
+            .background(current == row.id ? palette.selection.background :
+                        active || hovered == row.id ? palette.hover.background : .clear, in: .rect(cornerRadius: 8))
             .overlay { rowFocus(active && focus == .models) }
             .contentShape(.rect)
         }

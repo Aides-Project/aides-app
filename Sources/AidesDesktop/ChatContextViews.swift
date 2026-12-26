@@ -160,28 +160,30 @@ struct ChatContextPicker: View {
                     }
                     if model.kind.isLocal && selection.canvasSummary == nil {
                         Section {
-                            Picker(L10n.text("Chat"), selection: $fromChat) {
-                                Text(L10n.text("None")).tag(UUID?.none)
-                                ForEach(workspace.state.chats.filter { $0.archivedAt == nil }) { Text(chatTitle($0)).tag(Optional($0.id)) }
-                            }.onChange(of: fromChat) { old, _ in if old != nil { selection.reference = nil } }.desktopSelectionControl()
+                            let none = DesktopOption<UUID?>(nil, L10n.text("None"))
+                            let chats = workspace.state.chats.filter { $0.archivedAt == nil }
+                            DesktopPicker(L10n.text("Chat"), selection: $fromChat, options: [none] + chats.map {
+                                DesktopOption(Optional($0.id), chatTitle($0))
+                            })
+                            .onChange(of: fromChat) { old, _ in if old != nil { selection.reference = nil } }
                             if let source = workspace.state.chats.first(where: { $0.id == fromChat && $0.archivedAt == nil }) {
-                                Picker(L10n.text("Message"), selection: $selection.reference) {
-                                    Text(L10n.text("None")).tag(UUID?.none)
-                                    ForEach(source.messages.filter { ChatTurnSources.mayReference($0) }) {
-                                        Text(String($0.text.prefix(60))).tag(Optional($0.id))
+                                let messages = source.messages.filter { ChatTurnSources.mayReference($0) }
+                                VStack(alignment: .leading, spacing: 6) {
+                                    DesktopPicker(L10n.text("Message"), selection: $selection.reference, options: [none] + messages.map {
+                                        DesktopOption(Optional($0.id), String($0.text.prefix(60)))
+                                    })
+                                    if let message = messages.first(where: { $0.id == selection.reference }) {
+                                        Text(message.text).desktopContentFont().textSelection(.enabled)
+                                        Text(L10n.text("The reply will be saved in the current chat. Access is limited to this turn."))
+                                            .foregroundStyle(.secondary)
                                     }
-                                }.desktopSelectionControl()
-                                if let message = source.messages.first(where: { $0.id == selection.reference && ChatTurnSources.mayReference($0) }) {
-                                    Text(message.text).desktopContentFont().textSelection(.enabled)
-                                    Text(L10n.text("The reply will be saved in the current chat. Access is limited to this turn."))
-                                        .foregroundStyle(.secondary)
                                 }
                             }
                         } header: {
                             DesktopSectionHeader(L10n.text("Reference one message"))
                         }
                     }
-                }.formStyle(.grouped)
+                }.formStyle(.desktopSettings)
                 .toggleStyle(.switch)
                 .onChange(of: selection.acceptsAnalysis(local: model.kind.isLocal)) { _, valid in
                     if !valid { selection.analysisDocuments = nil }

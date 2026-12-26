@@ -51,6 +51,8 @@ struct ApprovalMenu: View {
     let workspace: Workspace
     let chat: Chat
     let model: ModelProfile?
+    @Environment(\.desktopPalette) private var palette
+    @ViewState private var hovered: ApprovalMode?
     @ViewState private var choosing = false
     @ViewState private var prompt: ApprovalModeTarget?
     @ViewState private var proposal: ProjectCheckReview?
@@ -82,17 +84,24 @@ struct ApprovalMenu: View {
                         }
                     } label: {
                         HStack(alignment: .firstTextBaseline) {
-                            Image(systemName: "checkmark").opacity(mode == option ? 1 : 0).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(L10n.text(option.label))
                                 Text(L10n.text(option.explanation)).desktopUIFont(.caption).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 0)
+                            Image(systemName: "checkmark").foregroundStyle(palette.focus)
+                                .opacity(mode == option ? 1 : 0).accessibilityHidden(true)
                         }
                         .fixedSize(horizontal: false, vertical: true)
+                        .padding(6)
+                        .background(mode == option ? palette.selection.background :
+                                    hovered == option ? palette.hover.background : .clear, in: .rect(cornerRadius: 8))
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .onHover { inside in
+                        if inside { hovered = option } else if hovered == option { hovered = nil }
+                    }
                     .accessibilityAddTraits(mode == option ? .isSelected : [])
                 }
                 if chat.projectID != nil {
@@ -109,6 +118,9 @@ struct ApprovalMenu: View {
                     }
                 }
             }
+            .desktopUIFont(.body, weight: .regular)
+            .fontWeight(.regular)
+            .onDisappear { hovered = nil }
         }
         .onChange(of: chat.id) { choosing = false }
         .onChange(of: workspace.connectionRevision) { choosing = false }
@@ -246,7 +258,7 @@ private struct ProjectCheckForm: View {
                     if binding.canReport {
                         Toggle(L10n.text("Create and verify a Markdown report"), isOn: $write).toggleStyle(.switch)
                         if write {
-                            TextField("", text: $report).desktopInput(label: L10n.text("Filename"))
+                            DesktopEditableField(L10n.text("Filename"), text: $report)
                                 .accessibilityIdentifier("project-check-report-name")
                             Text(L10n.text("Use 1–77 letters (A–Z, a–z), digits, underscores or hyphens, starting with a letter or digit. End with .md. Existing files stay unchanged."))
                                 .desktopUIFont(.caption).foregroundStyle(.secondary)

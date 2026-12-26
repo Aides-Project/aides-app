@@ -46,6 +46,7 @@ struct ChatComposerInput: NSViewRepresentable {
         let field = ComposerTextView(usingTextLayoutManager: false)
         focus?.field = field
         field.isRichText = false
+        field.focusRingType = .none
         field.isAutomaticQuoteSubstitutionEnabled = false
         field.isAutomaticDashSubstitutionEnabled = false
         field.allowsUndo = true
@@ -64,6 +65,8 @@ struct ChatComposerInput: NSViewRepresentable {
 
         let scroll = NSScrollView()
         scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.focusRingType = .none
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.documentView = field
@@ -80,6 +83,7 @@ struct ChatComposerInput: NSViewRepresentable {
             field.string = text
         }
         field.applyFontSize(fontSize)
+        field.applyPalette(context.environment.desktopPalette)
         field.setInputEnabled(enabled, focus: focus)
     }
 
@@ -250,6 +254,29 @@ final class ComposerTextView: NSTextView {
         needsDisplay = true
     }
 
+    // Changing attributes under a marked range can terminate composition.
+    // Carry the newest appearance through the same deferral as type size.
+    private var pendingPalette: DesktopPalette?
+    private var placeholderColor = NSColor.placeholderTextColor
+
+    func applyPalette(_ palette: DesktopPalette) {
+        if hasMarkedText() {
+            pendingPalette = palette
+            return
+        }
+        pendingPalette = nil
+        let ink = NSColor(palette.text.color)
+        let placeholder = NSColor(palette.secondary.color)
+        let caret = NSColor(palette.focus)
+        guard textColor != ink || typingAttributes[.foregroundColor] as? NSColor != ink ||
+            insertionPointColor != caret || placeholderColor != placeholder else { return }
+        textColor = ink
+        typingAttributes[.foregroundColor] = ink
+        insertionPointColor = caret
+        placeholderColor = placeholder
+        needsDisplay = true
+    }
+
     var placeholder = "" {
         didSet {
             if oldValue != placeholder { needsDisplay = true }
@@ -272,7 +299,7 @@ final class ComposerTextView: NSTextView {
         (placeholder as NSString).draw(
             with: line,
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-            attributes: [.font: font, .foregroundColor: NSColor.placeholderTextColor, .paragraphStyle: paragraph]
+            attributes: [.font: font, .foregroundColor: placeholderColor, .paragraphStyle: paragraph]
         )
     }
 
@@ -284,12 +311,14 @@ final class ComposerTextView: NSTextView {
     override func unmarkText() {
         super.unmarkText()
         if let pendingFontSize { applyFontSize(pendingFontSize) }
+        if let pendingPalette { applyPalette(pendingPalette) }
         needsDisplay = true
     }
 
     override func didChangeText() {
         super.didChangeText()
         if let pendingFontSize { applyFontSize(pendingFontSize) }
+        if let pendingPalette { applyPalette(pendingPalette) }
         needsDisplay = true
     }
 }

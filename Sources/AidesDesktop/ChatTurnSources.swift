@@ -296,12 +296,13 @@ struct ChatTurnBar: View {
                                 Button { choose(item) } label: {
                                     HStack(spacing: 8) {
                                         Image(systemName: item.kind == .skill ? "sparkles" : "doc.text")
-                                        Text(item.displayTitle).lineLimit(1)
+                                        Text(item.displayTitle).desktopUIFont(.body, weight: .regular).lineLimit(1)
                                         Spacer()
                                         if target?.route.kind.isLocal == false {
                                             Text(L10n.text("Review content")).desktopUIFont(.caption)
                                         }
                                     }
+                                    .fontWeight(.regular)
                                     .padding(.horizontal, 8).frame(height: 32)
                                     .background(sources.focusedID == item.id ? palette.selection.background : .clear,
                                                 in: .rect(cornerRadius: 7))
@@ -379,7 +380,7 @@ struct ChatTurnBar: View {
         }
         .buttonStyle(.plain)
         .padding(.vertical, 4).padding(.leading, 9).padding(.trailing, 5)
-        .background(.primary.opacity(0.065), in: .rect(cornerRadius: 8))
+        .background(palette.shade.color, in: .rect(cornerRadius: 8))
     }
 
     private func load(_ requested: Scope?) async {

@@ -48,7 +48,8 @@ struct ChatToolbarSelector: View {
     var body: some View {
         Button(action: action) {
             Text(verbatim: title)
-                .desktopUIFont(.body)
+                .desktopUIFont(.body, weight: .regular)
+                .fontWeight(.regular)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .padding(.horizontal, 6)
@@ -65,23 +66,24 @@ struct ChatToolbarButtonStyle: ButtonStyle {
     var focused = false
     @Environment(\.desktopPalette) private var palette
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.appearsActive) private var active
     @ViewState private var hovered = false
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         let fill: Color = if enabled && configuration.isPressed {
             palette.selection.background
-        } else if enabled && hovered {
+        } else if enabled && active && hovered {
             palette.hover.background
         } else {
             .clear
         }
         configuration.label
-            .foregroundStyle(!enabled ? Color.secondary : warning ? palette.warning : Color.primary)
+            .foregroundStyle(!enabled ? palette.secondary.color : warning ? palette.warning : palette.text.color)
             .background(fill, in: shape)
             .overlay {
-                if enabled && focused {
-                    shape.strokeBorder(palette.focus, lineWidth: 1.5).allowsHitTesting(false)
+                if enabled && active && focused {
+                    shape.strokeBorder(palette.focus, lineWidth: 1).allowsHitTesting(false)
                 }
             }
             .contentShape(shape)
@@ -92,10 +94,11 @@ struct ChatToolbarButtonStyle: ButtonStyle {
 struct ChatSendButtonStyle: ButtonStyle {
     @Environment(\.desktopPalette) private var palette
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.appearsActive) private var active
     @ViewState private var hovered = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let pair = palette.action(hovered: hovered, pressed: configuration.isPressed, enabled: enabled)
+        let pair = palette.action(hovered: active && hovered, pressed: configuration.isPressed, enabled: enabled)
         configuration.label
             .foregroundStyle(pair.foreground)
             .frame(width: 32, height: 32)
