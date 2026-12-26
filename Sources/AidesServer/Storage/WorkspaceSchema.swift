@@ -79,7 +79,8 @@ extension ServerState: WorkspaceMigration {
 
     static func migrate(_ payload: Data, rows: [String: Data]) throws -> Data? {
         let old: Data
-        if let version = try AppJSON.decoder().decode(Header.self, from: payload).schemaVersion {
+        let version = try AppJSON.decoder().decode(Header.self, from: payload).schemaVersion
+        if let version {
             if version == Self.currentSchema { return nil }
             guard (2...4).contains(version) else { throw StorageError("Unsupported Aides workspace version.") }
             old = payload
@@ -89,10 +90,11 @@ extension ServerState: WorkspaceMigration {
         guard !rows.keys.contains(where: { $0.hasPrefix("artifact:") || $0.hasPrefix("cards:") }) else {
             throw StorageError("Unexpected presentation data in a legacy workspace.")
         }
-        if try AppJSON.decoder().decode(Header.self, from: old).schemaVersion == 4 {
-            var state = try AppJSON.decoder().decode(Self.self, from: old)
+        let decoder = AppJSON.decoder()
+        decoder.userInfo[.legacyChatProjection] = true
+        if version == 4 {
+            var state = try decoder.decode(Self.self, from: old)
             state.schemaVersion = currentSchema
-            state.discardLegacyPresentations()
             return try AppJSON.encoder().encode(state)
         }
         guard var root = try JSONSerialization.jsonObject(with:old) as? [String:Any],
@@ -105,21 +107,12 @@ extension ServerState: WorkspaceMigration {
             root["components"] = try JSONSerialization.jsonObject(with:AppJSON.encoder().encode(ComponentWorkspace()))
         }
         root["accounts"] = try JSONSerialization.jsonObject(with:AppJSON.encoder().encode(WorkspaceAccounts()))
-        var result = try AppJSON.decoder().decode(ServerState.self,from:JSONSerialization.data(withJSONObject:root))
+        var result = try decoder.decode(ServerState.self,from:JSONSerialization.data(withJSONObject:root))
         if prototype { try result.quarantinePrototype() }
-        result.discardLegacyPresentations()
         // Older hosts reject the new version before writing any rows.
         result.indexLegacyMailScopes()
         try result.migrateAccounts()
         return try AppJSON.encoder().encode(result)
-    }
-
-    private mutating func discardLegacyPresentations() {
-        for i in app.chats.indices {
-            for j in app.chats[i].messages.indices where app.chats[i].messages[j].presentation != nil {
-                app.chats[i].messages[j].presentation = nil
-            }
-        }
     }
 
     func validateRuns() throws {
