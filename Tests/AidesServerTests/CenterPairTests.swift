@@ -110,7 +110,7 @@ struct CenterPairTests {
                 let revoked = try await first.send("devices/" + id.uuidString,method:"DELETE")
                 try #require(revoked["status"] == .int(200))
             }
-            _ = try await send(second,"center",queries[1],status:400)
+            _ = try await send(second,"center",queries[1],status:401)
             _ = try await send(second,"center",zh,status:401)
             _ = try await send(second,"center",modern,status:401)
             #expect(try await send(first,"center",modern)["cached"] == .bool(true))
