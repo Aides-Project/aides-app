@@ -109,14 +109,14 @@ struct PresentationSelection {
         guard let text = intent(in: question),
               !text.matches(#"\b(?:pdf|xlsx|docx|json|html|png|svg|pptx)\b|不(?:用|必|需要)?导出|禁止导出|无需导出|\b(?:without|no) (?:an? )?(?:export|file|download)"#)
         else { return false }
-        return text.matches(#"导出|可(?:下载|保存)的?(?:结果|文件|表格|数据|csv)|下载(?:为|成)?csv|\b(?:export|downloadable (?:file|spreadsheet|csv)|download (?:a )?csv)\b"#)
+        return text.matches(#"导出|可(?:下载|保存)的?(?:结果|文件|表格|数据|csv)|下载(?:为|成)?csv|\b(?:export|downloadable (?:file|spreadsheet|csv)|download (?:a )?csv|(?:file|result|csv) i can save)\b"#)
     }
 
     static func requestsCanvas(_ question: String) -> Bool {
         guard let text = intent(in: question),
               text.matches(#"制作|生成|构建|做|创建|设计|搭建|改成|开发|运行|演示|给我|\b(?:make|build|create|generate|design|run|simulate|turn .{0,80} into)\b"#)
         else { return false }
-        return text.matches(#"画布|网页原型|交互(?:式)?(?:作品|原型|网页|模拟|看板|界面|应用)|调(?:整)?参数|滑块|模拟器|动画|计算器|数据看板|调参|可筛选看板|模拟|可视化演示|3d场景|webgl|three\.js|\b(?:canvas|interactive (?:work|page|demo|prototype|simulation|dashboard|calculator|app)|web prototype|slider|simulator|simulation|animation|calculator|dashboard|webgl|three\.js)\b"#)
+        return text.matches(#"画布|网页原型|交互(?:式)?(?:作品|原型|网页|模拟|看板|界面|应用)|调(?:整)?参数|滑块|模拟器|动画|计算器|数据看板|调参|可筛选看板|模拟(?:场景|动画|[。！？]|$)|可视化演示|3d场景|webgl|three\.js|\b(?:canvas|interactive (?:work|page|demo|prototype|simulation|dashboard|calculator|app)|web prototype|slider|simulator|simulation|animation|calculator|dashboard|webgl|three\.js)\b"#)
     }
 }
 

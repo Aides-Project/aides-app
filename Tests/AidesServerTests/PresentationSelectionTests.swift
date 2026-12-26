@@ -61,6 +61,15 @@ struct PresentationSelectionTests {
         #expect(plan("把这份允许使用的汇总做成可以调参数的模拟", sources: true).presentationOffer == nil)
     }
 
+    @Test func downloadRequestsDoNotSelectADeviceOrSupersedeAnExplicitSave() {
+        let download = "查询这个账本并显示本周支出，给我图和可保存的结果"
+        #expect(FileAction.intent(download) == nil)
+        #expect(PresentationSelection.requestsFile(download))
+        #expect(FileAction.intent(download + "，另将报告保存到主机") == .save)
+        #expect(FileAction.intent("Prepare a CSV I can save .") == nil)
+        #expect(FileAction.intent("Prepare a CSV I can save and save the report to this Mac") == .save)
+    }
+
     @Test func onlyRequestRelevantFormats() {
         #expect(plan("Create an interactive calculator").presentationOffer?.kinds == ["markdown", "canvas"])
         #expect(!plan("Create an interactive calculator").input.applicationInstructions.contains("Three.js"))

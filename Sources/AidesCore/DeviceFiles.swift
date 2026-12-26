@@ -7,7 +7,14 @@ package enum FileAction: String, Codable, Sendable, CaseIterable {
         if q.contains("整理") || q.contains("organize") { return .organize }
         if q.contains("重命名") || q.contains("rename") { return .rename }
         if q.contains("新建文件夹") || q.contains("create folder") { return .folder }
-        if q.contains("保存") || q.contains("save ") { return .save }
+        if q.contains("保存") || q.contains("save ") {
+            // A downloadable result is not a request to write to a device.
+            // Keep any separate explicit save instruction in the same message.
+            let actions = q.replacingOccurrences(
+                of: #"可保存的(?:结果|文件|表格|数据|csv)|\b(?:file|result|csv) i can save(?=\s*(?:[.,!?;]|$))"#,
+                with: "", options: .regularExpression)
+            if actions.contains("保存") || actions.contains("save ") { return .save }
+        }
         if q.contains("读取文件") || q.contains("read file") { return .read }
         if q.contains("列出文件") || q.contains("list files") { return .list }
         return nil
