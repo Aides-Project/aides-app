@@ -662,6 +662,11 @@ struct TurnSession: Sendable {
         let scope = FilePlanning.Scope(binding: target.id, version: target.version, resource: input["resource"]?.stringValue)
         let value: CJ
         let resolved: CJ
+        var invocation = delivery
+        if GitChatPin.covers(operation.descriptor["execution"]) {
+            guard local else { throw ComponentAdapterError.denied }
+            invocation.gitCapture = GitChatCapture()
+        }
         do {
             if let execution = operation.fileExecution {
                 guard local else { throw ComponentAdapterError.denied }
@@ -669,7 +674,7 @@ struct TurnSession: Sendable {
             } else { resolved = input }
             value = try await access.gateway.invokeAgent(store:componentStore, request:request,
                 binding:operation.binding, operation:operation.id, input:resolved,
-                host:componentHost, delivery:delivery, requestKey:key)
+                host:componentHost, delivery:invocation, requestKey:key)
         } catch is CancellationError { throw CancellationError() }
         catch is ApprovalWait { throw ApprovalWait() }
         catch is UnconfirmedEffect { throw UnconfirmedEffect() }
@@ -703,7 +708,7 @@ struct TurnSession: Sendable {
         if let execution = operation.descriptor["execution"], ContentUse.privateTurn(execution) {
             throw ComponentAdapterError.denied // Only approved, resumed receipts may supply private excerpts.
         }
-        if !operation.mutatingAction, projection != nil || input != .object([:]) || operation.effects.contains("outbound") {
+        if !operation.mutatingAction, invocation.gitCapture == nil, projection != nil || input != .object([:]) || operation.effects.contains("outbound") {
             let pin = request
             let id = try OperationGateway.operationID(TaskBasis.fingerprint([pin.taskID.uuidString, key, "preview"]))
             let preview = String(decoding: bytes.prefix(8192),as:UTF8.self)
@@ -723,9 +728,14 @@ struct TurnSession: Sendable {
         // Ordinary, non-mutating reads may not have an approval journal.
         // Capture this exact Gateway output while its attempt is live. Only
         // fitted sources can be promoted by the reply transaction.
+        if let capture = invocation.gitCapture, let gitPin = await capture.pin {
+            try await gitPin.savePreview(excerpt, request: request, binding: operation.binding,
+                                         key: key, location: location, store: componentStore)
+        }
         if !operation.mutatingAction,
            let card = try? ChatCardRecord(state: await latest(), request: request,
-                source: location, operation: operation.id, result: result, partial: partial) {
+                source: location, operation: operation.id, result: result, partial: partial,
+                gitPin: await invocation.gitCapture?.pin) {
             let pin = request
             try await componentStore.update { state in
                 _ = try access.gateway.policy.scope(for: pin, in: state)
@@ -917,6 +927,19 @@ extension TurnSession {
                 }
                 restored.reads += 1
                 if read.operation == .read_operation {
+                    if let target = read.target, GitChatPin.covers(try current.catalog.operation(target).descriptor["execution"]) {
+                        let action = try current.catalog.operation(target)
+                        guard let point = read.points.first, local,
+                              let preview = state.context.gitPreviews[request.taskID]?[read.fingerprint],
+                              preview.location == point.location else { throw CheckpointError() }
+                        try preview.validate(request: request, operation: action, state: await latest())
+                        let text = preview.excerpt + (read.outcome == .partial ? " [partial result]" : "")
+                        guard Point(point.location, text) == point else { throw CheckpointError() }
+                        restored.consulted.insert(action.dependency)
+                        restored.add(.reference, point.location, action.title, text, use: action.dependency, score: 50)
+                        restored.checked.append(read)
+                        continue
+                    }
                     // Older snapshots could include a raw dictionary preview.
                     // Neither replay it nor silently rerun a lookup.
                     if let target = read.target,

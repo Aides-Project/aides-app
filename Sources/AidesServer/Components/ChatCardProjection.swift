@@ -28,12 +28,15 @@ struct ChatCardProjection {
         }
     }
 
+    private let gitPin: GitChatPin?
     private let dictionary: Bool
     private var remaining = maxBytes
     private var groups = [String:Int]()
     private var visited = 0
 
-    init(_ result: CJ, fields: [String], schema: CJ, collection: CJ? = nil, dictionary: Bool = false) throws {
+    init(_ result: CJ, fields: [String], schema: CJ, collection: CJ? = nil, dictionary: Bool = false,
+         gitPin: GitChatPin? = nil) throws {
+        self.gitPin = gitPin
         self.dictionary = dictionary
         guard (1...12).contains(fields.count), fields.count == Set(fields).count else {
             throw ComponentAdapterError.invalid
@@ -89,7 +92,11 @@ struct ChatCardProjection {
             guard let child = value[key] else { return }
             // Credential-bearing keys are suppressed even for local inference.
             let probe = CJ.object([key:.bool(true)])
-            guard try AgentProjection.publicResult(probe) == probe else { throw ComponentAdapterError.denied }
+            if key == "path", path.count == 1, let gitPin {
+                try gitPin.checkPath(child, field: field)
+            } else {
+                guard try AgentProjection.publicResult(probe) == probe else { throw ComponentAdapterError.denied }
+            }
             try collect(child, schema: property, path: path.dropFirst(), field: field,
                         group: group, row: row, depth: depth + 1)
             return

@@ -4,7 +4,7 @@ import Foundation
 enum CommandHost {
     static func execute(_ request: HostRequest) async throws -> CJ {
         let context = try GitContext(request)
-        guard context.query.action.write else { return try await context.read() }
+        guard context.query.action.write else { return try await context.read(capture: request.gitCapture) }
         let plan = try await context.plan()
         defer { plan.repo.snapshot.remove() }
         try await GitReviews.shared.consume(request.id, plan.fingerprint)
@@ -56,7 +56,7 @@ struct GitContext: Sendable {
         }
     }
 
-    func read() async throws -> CJ {
+    func read(capture: GitChatCapture? = nil) async throws -> CJ {
         guard !query.action.write else { throw ComponentAdapterError.denied }
         let snapshot = try await GitSnapshot.capture(folder, identity: identity, check: check)
         defer { snapshot.remove() }
@@ -64,6 +64,9 @@ struct GitContext: Sendable {
         let result = try await repository.read(query)
         try await check()
         guard try ComponentAdapterHost.directoryID(folder) == identity else { throw ComponentAdapterError.conflict }
+        if let capture, query.action == .status || query.action == .diff {
+            await capture.record(repository, action: query.action, result: result)
+        }
         return result
     }
 }

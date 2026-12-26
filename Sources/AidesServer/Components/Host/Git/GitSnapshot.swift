@@ -133,6 +133,10 @@ struct GitSnapshot: Sendable {
         }
     }
 
+    static func metadataStamp(_ s: stat) -> String {
+        "\(s.st_dev):\(s.st_ino):\(s.st_gen):\(s.st_mode):\(s.st_ctimespec.tv_sec):\(s.st_ctimespec.tv_nsec)"
+    }
+
     static func contents(_ fd: Int32) throws -> (Data, String) {
         func version() throws -> (Int, String) {
             var s = stat()
@@ -140,7 +144,7 @@ struct GitSnapshot: Sendable {
                 throw ComponentAdapterError.denied
             }
             guard s.st_size >= 0, s.st_size <= 64 << 20 else { throw ComponentAdapterError.limit }
-            let stamp = "\(s.st_dev):\(s.st_ino):\(s.st_gen):\(s.st_mode):\(s.st_ctimespec.tv_sec):\(s.st_ctimespec.tv_nsec)"
+            let stamp = metadataStamp(s)
             return (Int(s.st_size), stamp)
         }
         let before = try version()

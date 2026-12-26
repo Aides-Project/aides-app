@@ -5,6 +5,7 @@ import Foundation
 /// deserializes this type. The production transport never follows a redirect.
 struct ComponentDelivery: Sendable {
     var conditional: ConditionalRead?
+    var gitCapture: GitChatCapture?
     var transport: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse) = ComponentNetwork.deliver
     #if DEBUG
     var testRunnerURL: URL?

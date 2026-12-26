@@ -25,6 +25,7 @@ struct HostRequest: Sendable {
     let check: @Sendable () async throws -> Void
     let credential: @Sendable () async throws -> String?
 
+    var gitCapture: GitChatCapture?
     var apple: AppleHost?
     var mailBasis: TaskBasis?
     var modelGateway: ModelGateway?
@@ -190,6 +191,7 @@ extension ComponentInvocation {
             (name == "localdraft" && ContentUse.mail(execution) && payload["selectionSource"] != nil) {
             request.mailInvocation = self
         }
+        request.gitCapture = delivery.gitCapture
         request.accountLease = try settings["connection"]?.uuid.map { try state.connectionEpoch($0) }
         return request
     }

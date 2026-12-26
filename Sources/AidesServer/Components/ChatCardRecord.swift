@@ -27,6 +27,7 @@ struct ChatCardRecord: Codable, Sendable {
     let targetGrant: String?
     let receipt: UUID?
     let authorizedBy: [UUID]
+    let gitPin: GitChatPin?
     let seal: String
 
     var expires: Date? { card.expires }
@@ -155,7 +156,7 @@ struct ChatCardRecord: Codable, Sendable {
 
     init(state: ServerState, request: ContextRequest, source: SourceLocation, operation: String,
          result: CJ, partial: Bool, receipt: UUID? = nil, reviewers: [UUID] = [], now: Date = .now,
-         dictionaryActionKey: String? = nil) throws {
+         dictionaryActionKey: String? = nil, gitPin: GitChatPin? = nil) throws {
         let denied = ComponentAdapterError.denied
         let grant = try Authority(state: state, request: request, source: source, operation: operation)
         let match = try grant.match(in: state, request: request)
@@ -172,8 +173,14 @@ struct ChatCardRecord: Codable, Sendable {
             let position = "operation/" + operation + "/" + String(grant.operation.revision ?? -1) + "/" + digest
             guard source.position == position else { throw denied }
         }
+        if GitChatPin.matches(grant.execution) {
+            guard let gitPin, receipt == nil else { throw denied }
+            try gitPin.validate(request: request, operation: grant.operation, state: state)
+            try gitPin.check(result, declaration: match.summary)
+        } else if gitPin != nil { throw denied }
+        self.gitPin = gitPin
         let projection = try ChatCardProjection(result, fields: match.summary.fields, schema: output,
-                                                collection: grant.collection, dictionary: dictionary)
+                                                collection: grant.collection, dictionary: dictionary, gitPin: gitPin)
         let execution = grant.execution
         let lease = state.context.mail[request.taskID]
         if ContentUse.privateTurn(execution) {
@@ -227,12 +234,14 @@ struct ChatCardRecord: Codable, Sendable {
         self.stamp = grant.stamp
         self.receipt = receipt
         self.authorizedBy = reviewers
-        self.seal = try Self.seal(card, rows: rows, stamp: grant.stamp, source: source)
+        self.seal = try Self.seal(card, rows: rows, stamp: grant.stamp, source: source, gitPin: gitPin)
     }
 
-    private static func seal(_ card: ComponentChatCard, rows: [Row?], stamp: String, source: SourceLocation) throws -> String {
-        try TaskBasis.fingerprint([TaskBasis.fingerprint(card), TaskBasis.fingerprint(rows),
-                                   stamp, TaskBasis.fingerprint(source)])
+    private static func seal(_ card: ComponentChatCard, rows: [Row?], stamp: String, source: SourceLocation,
+                             gitPin: GitChatPin?) throws -> String {
+        var parts = try [TaskBasis.fingerprint(card), TaskBasis.fingerprint(rows), stamp, TaskBasis.fingerprint(source)]
+        if let gitPin { parts.append(try TaskBasis.fingerprint(gitPin)) }
+        return try TaskBasis.fingerprint(parts)
     }
 
     /// An immutable collection revision is necessary but never substitutes
@@ -267,7 +276,7 @@ struct ChatCardRecord: Codable, Sendable {
         let denied = ComponentAdapterError.denied
         guard task == request.taskID, card.binding == source.id, records.count == card.rows.count,
               expires == nil || (device == request.deviceID && (expires ?? .distantPast) > now),
-              seal == (try Self.seal(card, rows: records, stamp: stamp, source: source)) else { throw denied }
+              seal == (try Self.seal(card, rows: records, stamp: stamp, source: source, gitPin: gitPin)) else { throw denied }
         let grant = try Authority(state: state, request: request, source: source, operation: card.operation)
         if DictionaryChat.matches(grant.execution) {
             guard device == request.deviceID, expires != nil, receipt == nil,
@@ -282,6 +291,11 @@ struct ChatCardRecord: Codable, Sendable {
               targetGrant == (try target.map { try state.pageGrant($0, grant.binding) }),
               card.page == target?.id,
               card.action == nil || card.action == match.summary.action else { throw denied }
+        if GitChatPin.matches(grant.execution) {
+            guard let gitPin, expires != nil, device == request.deviceID, receipt == nil,
+                  card.action == nil else { throw denied }
+            try gitPin.validate(request: request, operation: grant.operation, state: state)
+        } else if gitPin != nil { throw denied }
         try checkRecords(in: state, grant: grant)
         for reviewer in authorizedBy { try state.requirePairedDevice(reviewer) }
         if ContentUse.privateTurn(grant.execution) {

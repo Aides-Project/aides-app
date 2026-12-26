@@ -19,6 +19,7 @@ extension ServerState {
     }
 
     mutating func finishAgentReceipts(_ taskID: UUID) {
+        context.gitPreviews[taskID] = nil
         for (id, row) in agentReceipts(taskID) {
             // Only this expiring native result may outlive successful inference.
             if context.appleReviews[id]?.fields["map"] == nil ||
