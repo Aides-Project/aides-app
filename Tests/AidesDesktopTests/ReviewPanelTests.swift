@@ -26,6 +26,16 @@ struct ReviewPanelTests {
         #expect(L10n.lookup(close, language: .simplifiedChinese).contains("等待审批"))
     }
 
+    @Test func reviewMetadataContrastsWithEitherSurface() {
+        for dark in [false, true] {
+            for increased in [false, true] {
+                let palette = DesktopPalette(accent: .init(0.2, 0.4, 0.8), dark: dark, increased: increased)
+                let ink = ReviewSecondary.ink(palette)
+                #expect(ink.contrast(with: palette.surface) >= (increased ? 8 : 6.5))
+            }
+        }
+    }
+
     @Test func smallerParentAndLargerDisplayDoNotForceWideSheets() {
         let sizes: [CGSize] = [.init(width: 320, height: 300), .init(width: 550, height: 498),
                                .init(width: 1160, height: 780)]

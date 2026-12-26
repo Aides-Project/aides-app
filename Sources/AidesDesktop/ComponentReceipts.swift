@@ -256,7 +256,7 @@ struct ComponentApprovalSheet: View {
                         reviewField("Account", fields.account)
                         if !fields.account.isEmpty && !devices.isEmpty {
                             Text(L10n.text("Connected account credentials stay on the workspace host."))
-                                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                .desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
                         }
                         reviewField("Resources", fields.resources.joined(separator: "\n"))
                         reviewField("Content", fields.arguments == "{}" ? L10n.text("No additional parameters") : fields.arguments)
@@ -275,7 +275,7 @@ struct ComponentApprovalSheet: View {
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 Text(L10n.text(cancelEffect.notice)).desktopUIFont(.callout)
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(ReviewSecondary()).fixedSize(horizontal: false, vertical: true)
                 ViewThatFits(in: .horizontal) {
                     HStack { cancel; Spacer(); decisions }
                     VStack(alignment: .trailing, spacing: 6) {
@@ -345,7 +345,7 @@ struct ComponentReceipts: View {
             if let message = inbox?.message {
                 Text(message).foregroundStyle(DesktopWarning()).textSelection(.enabled)
             } else if rows.isEmpty && feed.rows.isEmpty && history.isEmpty && rules.isEmpty && inbox?.busy != true {
-                Text(L10n.text("No activity to show.")).foregroundStyle(.secondary)
+                Text(L10n.text("No activity to show.")).foregroundStyle(ReviewSecondary())
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
@@ -368,11 +368,11 @@ struct ComponentReceipts: View {
                                 }
                             }
                             DecisionLabels(lines: row.devices.labels(in: workspace))
-                            Text(row.source).desktopUIFont(.caption).foregroundStyle(.secondary)
+                            Text(row.source).desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
                             Text(row.summary).textSelection(.enabled).lineLimit(row.status == .waiting ? 4 : nil)
                             if row.status == .unknown && !row.modelRunning {
                                 Text(L10n.text("Check the destination before taking further action. Aides will not send this again."))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(ReviewSecondary())
                             }
                         }.padding(16).background(.primary.opacity(0.045), in: .rect(cornerRadius: 12))
                     }
@@ -404,7 +404,7 @@ struct ComponentReceipts: View {
                                     Spacer()
                                     if let time = row["timestamp"]?.intValue {
                                         Text(Date(timeIntervalSince1970: Double(time)), format: .dateTime.month().day().hour().minute())
-                                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                            .desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
                                     }
                                     Text(row.appleGatewayNotice ?? (row.text("status") == "ok" ? L10n.text("Completed") : L10n.lookup(row.text("status").capitalized)))
                                 }

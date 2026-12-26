@@ -82,7 +82,7 @@ struct OfficialInstallSheet: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: heading).desktopUIFont(.title3, weight: .semibold).accessibilityAddTraits(.isHeader)
-                            Text(L10n.text("Official catalog")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                            Text(L10n.text("Official catalog")).desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
                         }
                     }
                     if let error { Text(error).foregroundStyle(DesktopWarning()) }
@@ -185,7 +185,7 @@ struct OfficialInstallSheet: View {
                 .foregroundStyle(DesktopWarning())
         }
         Label(ccText("Installation alone grants no access. Choose an Area and review permissions before enabling.", "仅安装不会授予访问权。请选择领域，核对权限后再启用。"), systemImage: "lock")
-            .desktopUIFont(.callout).foregroundStyle(.secondary)
+            .desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
         if installed == nil, let previous {
             updateWarnings(previous, capabilities: capabilities)
         }
@@ -206,7 +206,7 @@ struct OfficialInstallSheet: View {
                 let scope = op.strings("resources") + ["connection", "destination", "program"].compactMap { op[$0]?.stringValue }
                 if !scope.isEmpty { Text(verbatim: scope.joined(separator: " · ")) }
                 Text(verbatim: op.text("adapter") + " · " + op.strings("availability").joined(separator: ", "))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ReviewSecondary())
             }.desktopUIFont(.callout)
         }
         technicalDetails(item, in: review)

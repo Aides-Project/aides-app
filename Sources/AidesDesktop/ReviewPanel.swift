@@ -17,6 +17,19 @@ extension View {
     }
 }
 
+/// Native secondary text can fall below 4.5:1 on light sheets. Device,
+/// destination and cancellation labels all carry decision-critical context.
+struct ReviewSecondary: ShapeStyle {
+    static func ink(_ palette: DesktopPalette) -> DesktopPalette.RGB {
+        palette.readable(palette.surface, on: palette.surface,
+                         target: palette.increased ? 8 : 6.5, minimumMix: 0)
+    }
+
+    func resolve(in environment: EnvironmentValues) -> Color {
+        Self.ink(environment.desktopPalette).color
+    }
+}
+
 /// Untrusted content must wrap, remain literal and have a separate host label.
 struct ReviewField: View {
     let title: String
@@ -38,7 +51,7 @@ struct ReviewField: View {
     }
 
     private var label: some View {
-        Text(verbatim: title).desktopUIFont(.callout, weight: .medium).foregroundStyle(.secondary)
+        Text(verbatim: title).desktopUIFont(.callout, weight: .medium).foregroundStyle(ReviewSecondary())
             .fixedSize(horizontal: false, vertical: true)
     }
 

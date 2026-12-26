@@ -56,7 +56,7 @@ struct DecisionLabels: View {
                 .desktopUIFont(.callout)
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(ReviewSecondary())
                 .accessibilityElement(children: .combine)
         }
     }

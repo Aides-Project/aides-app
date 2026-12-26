@@ -39,7 +39,7 @@ struct ChatProjectEditReview: View {
                         Text(L10n.text("Decide by \(formatted(plan.expires)). Unchecked files will be rejected."))
                     }
                     Text(L10n.text("Recovery ends \(formatted(plan.recoveryExpires))."))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(ReviewSecondary())
                     if ready {
                         Text(total).desktopUIFont(.headline)
                         if diffs.values.contains(where: \.replacedRange) {
@@ -123,7 +123,7 @@ struct ChatProjectEditReview: View {
                 Text(item.operation).fontWeight(.medium)
             }
             Spacer(minLength: 4)
-            Text(item.reviewStatus).foregroundStyle(.secondary)
+            Text(item.reviewStatus).foregroundStyle(ReviewSecondary())
         }
         if let reason = item.reviewReason {
             Text(reason).foregroundStyle(DesktopWarning())
@@ -139,7 +139,7 @@ struct ChatProjectEditReview: View {
             }
             if item.before == "" || item.after == "" {
                 Text(item.after == "" ? L10n.text("Empty result file") : L10n.text("Empty original file"))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ReviewSecondary())
             }
             ForEach(diff.rows.lazy.filter(\.changed).prefix(3).map { $0 }) { line in
                 ProjectEditLine(line: line).lineLimit(2)
@@ -155,7 +155,7 @@ struct ChatProjectEditReview: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if let scope = context?.scope { Text(verbatim: scope).foregroundStyle(.secondary) }
+                    if let scope = context?.scope { Text(verbatim: scope).foregroundStyle(ReviewSecondary()) }
                     Text(L10n.text("Execution device · \(device)"))
                     if !bound.selected.isEmpty {
                         Text(L10n.text("Files are applied one at a time. A failure can leave earlier changes in place. Deletions go to protected recovery."))
@@ -236,7 +236,7 @@ private struct ProjectEditLine: View {
             Text(verbatim: "\(old) \(new) \(line.sign)").fixedSize()
             Text(verbatim: line.text).textSelection(.enabled)
             Spacer(minLength: 0)
-            Text(ending).foregroundStyle(.secondary)
+            Text(ending).foregroundStyle(ReviewSecondary())
         }
         .desktopCodeFont().padding(3)
         .background(line.changed ? (line.old == nil ? Color.green : Color.red).opacity(0.11) : Color.clear)
@@ -282,7 +282,7 @@ private struct ProjectEditDifference: View {
                             NSPasteboard.general.setString(text, forType: .string)
                         }
                     }
-                    Text(L10n.text("Old · New · Change · Text · Line ending")).foregroundStyle(.secondary)
+                    Text(L10n.text("Old · New · Change · Text · Line ending")).foregroundStyle(ReviewSecondary())
                     ScrollView(.horizontal) {
                         VStack(alignment: .leading, spacing: 1) {
                             if diff.rows.isEmpty {
@@ -318,6 +318,6 @@ private struct ProjectEditDifference: View {
     }
 
     private func folded(_ count: Int) -> some View {
-        Text(L10n.text("\(count) unchanged lines folded")).desktopUIFont(.caption).foregroundStyle(.secondary)
+        Text(L10n.text("\(count) unchanged lines folded")).desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
     }
 }

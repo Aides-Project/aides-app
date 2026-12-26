@@ -14,7 +14,7 @@ struct CalendarReminderHandoff: View {
         Group {
             if submitted {
                 Text(L10n.text("Check Activity before copying this event again."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
             } else if !targets.isEmpty {
                 Menu {
                     ForEach(targets) { target in
@@ -84,7 +84,7 @@ struct CalendarReminderSheet: View {
                                 ReviewField(title: L10n.text("Destination"), value: destination)
                                 Text(verbatim: delivery.selection.title).desktopContentFont()
                                 Text(verbatim: L10n.text("Starts at") + " · " + delivery.selection.start)
-                                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                                    .desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
                                 if let message = delivery.message {
                                     if delivery.saved {
                                         Label(message, systemImage: "checkmark.circle")

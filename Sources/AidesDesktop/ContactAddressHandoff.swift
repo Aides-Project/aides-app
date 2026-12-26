@@ -13,7 +13,7 @@ struct ContactAddressHandoff: View {
         Group {
             if choices.isEmpty {
                 Text(L10n.text("In this Area, connect an Email view with local draft access or an Apple Calendar view with permission to add events."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 Menu {
@@ -181,7 +181,7 @@ struct ContactDeliverySheet: View {
                 DatePicker(L10n.text("Ends at"), selection: $end).labelsHidden()
                     .desktopSelectionControl().environment(\.timeZone, zone)
             }
-            Text(verbatim: zone.identifier).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim: zone.identifier).desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
             if end <= start { Text(L10n.text("Choose an end time after the start.")).foregroundStyle(DesktopWarning()) }
         } else {
             Text(L10n.text("Message")).desktopUIFont(.callout)
@@ -200,7 +200,7 @@ struct ContactDeliverySheet: View {
             Text(verbatim: address).desktopContentFont()
             Text(start, format: .dateTime.year().month().day().hour().minute()).environment(\.timeZone, zone)
             Text(end, format: .dateTime.year().month().day().hour().minute()).environment(\.timeZone, zone)
-            Text(verbatim: zone.identifier).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim: zone.identifier).desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
             Text(L10n.text("Preview only on this Mac. Nothing will be written to Calendar. No attendees will be added or invited."))
         case .saved:
             Label(L10n.text("Draft saved on the workspace host. Nothing was sent."), systemImage: "checkmark.circle")

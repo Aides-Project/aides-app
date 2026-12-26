@@ -330,13 +330,13 @@ struct ProjectEditContext: View {
     let chains: [ProjectEditChain]
 
     var body: some View {
-        if let scope { Text(verbatim: scope).foregroundStyle(.secondary) }
+        if let scope { Text(verbatim: scope).foregroundStyle(ReviewSecondary()) }
         if let warning { Text(warning).foregroundStyle(DesktopWarning()) }
         if !chains.isEmpty {
             DisclosureGroup(L10n.text("Verified file histories · \(chains.count)")) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L10n.text("Only verified consecutive changes are combined. Unproven links appear separately."))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(ReviewSecondary())
                     ForEach(chains) { chain in
                         Text(verbatim: ProjectLineDiff.visible(chain.name) +
                              "   +\(chain.additions)  −\(chain.deletions)")

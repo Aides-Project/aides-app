@@ -126,7 +126,7 @@ struct ServiceApprovalSheet: View {
                     }
                     if !devices.isEmpty {
                         Text(L10n.text("Connected account credentials stay on the workspace host."))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
                     }
                     Text(L10n.text(prompt.gmailReview?.notice ?? "Aides uses this data only for this task. Aides approval is still required."))
                         .desktopUIFont(.callout)
@@ -174,7 +174,7 @@ struct ServiceApprovalSheet: View {
             HStack {
                 Text(L10n.text("Expires at \(prompt.expiresAt.formatted(.dateTime.hour().minute().second().locale(L10n.locale)))"))
                     .desktopUIFont(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ReviewSecondary())
                 Spacer()
                 Button(L10n.text("Cancel"), role: .cancel) { submit(nil) }
                     .accessibilityIdentifier("service-approval-cancel")

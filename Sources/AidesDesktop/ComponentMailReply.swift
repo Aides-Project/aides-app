@@ -156,7 +156,7 @@ struct MailReplyMenu: View {
         VStack(alignment:.leading,spacing:6) {
             if senders.isEmpty {
                 Text(L10n.text("Connect a sending account for this mailbox in Area Settings."))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ReviewSecondary())
             } else {
                 Menu {
                     ForEach(senders) { sender in
@@ -170,7 +170,7 @@ struct MailReplyMenu: View {
                 }.fixedSize(horizontal:false,vertical:true)
                  .accessibilityIdentifier("component-continue-to-smtp")
                 Text(L10n.text("Choose the same mailbox. Select attachments again in the sending account."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
             }
         }.fixedSize(horizontal:false,vertical:true)
         .sheet(item:$draft) { item in
@@ -205,7 +205,7 @@ private struct MailReplySheet: View {
                     ScrollView {
                         ReviewField(title: L10n.text("Account"), value: draft.sender.label)
                         Text(L10n.text("You can review the recipients and attachments again before sending. Closing this draft does not send it."))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 10)
                         ComponentPanel(workspace:workspace,client:client,binding:draft.sender.binding,
                             alias:client.entryTitle(draft.sender.binding),label:client.pagePresentation(draft.sender.binding).label,
