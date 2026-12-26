@@ -257,39 +257,55 @@ struct ChatContextPicker: View {
 struct UsedContext: View {
     let workspace: Workspace
     let messageID: UUID
+    @ViewState private var expanded = false
+    @ViewState private var hasContext = false
     @ViewState private var trace: ContextTrace?
-    @ViewState private var evidence: String?
+    @ViewState private var loaded: ChatSourceScope?
+
+    private struct Request: Equatable {
+        let message: UUID
+        let session: ChatSession?
+        let expandedScope: ChatSourceScope?
+    }
 
     var body: some View {
+        let scope = ChatSourceScope(workspace, messageID)
+        let request = Request(message: messageID, session: scope.session, expandedScope: expanded ? scope : nil)
+        let chinese = DesktopLocalization.shared.language.resolved == .simplifiedChinese
         Group {
-            if let trace, !trace.sources.isEmpty || !trace.omissions.isEmpty || trace.calls > 1 || trace.attachmentLabels?.isEmpty == false {
-                DisclosureGroup(L10n.text("Context used")) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(trace.attachmentLabels ?? [], id: \.self) { Text($0) }
-                        ForEach(trace.sources.filter { $0.kind != .progress }) { source in
-                            Button("[\(source.id)] " + source.label) {
-                                Task {
-                                    do {
-                                        let result: ContextEvidence = try await workspace.authenticated()
-                                            .get(["context","source",messageID.uuidString,source.id])
-                                        evidence = result.text
-                                    } catch { evidence = L10n.text("This source is no longer available.") }
+            if hasContext, scope.session != nil {
+                DisclosureGroup(L10n.text("Context used"), isExpanded: $expanded) {
+                    if loaded == scope, let trace {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(trace.attachmentLabels ?? [], id: \.self) { Text(verbatim: $0) }
+                            ForEach(trace.sources.filter { $0.kind != .progress }) { source in
+                                ChatSourceButton(workspace: workspace, messageID: messageID, key: source.id, source: source) {
+                                    Text(verbatim: "[" + source.id + "] " + ChatCitation.caption(source, chinese: chinese))
                                 }
-                            }.desktopLink()
-                        }
-                        ForEach(Array(trace.omissions.enumerated()), id: \.offset) { Text(L10n.lookup($0.element)) }
-                        if let evidence {
-                            Text(evidence).desktopContentFont().textSelection(.enabled)
-                            Button(L10n.text("Close")) { self.evidence = nil }
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            ForEach(Array(trace.omissions.enumerated()), id: \.offset) { Text(L10n.lookup($0.element)) }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }.desktopUIFont(.callout).foregroundStyle(.secondary)
             } else { Color.clear.frame(height: 0) }
         }
-        .task(id: messageID) {
-            guard !workspace.isPreview else { return }
-            trace = try? await workspace.authenticated().get(["context","trace",messageID.uuidString])
+        .task(id: request) {
+            // Collapsed rows retain only the presence bit. In particular a
+            // revision change must not refetch the trace for every old reply.
+            trace = nil
+            loaded = nil
+            guard !workspace.isPreview, request.session != nil else { hasContext = false; return }
+            let value: ContextTrace? = try? await workspace.authenticated().get(["context","trace",messageID.uuidString])
+            guard !Task.isCancelled, request.session == ChatSession(workspace) else { return }
+            guard let value else { hasContext = false; expanded = false; return }
+            hasContext = !value.sources.isEmpty || !value.omissions.isEmpty || value.calls > 1 ||
+                value.attachmentLabels?.isEmpty == false
+            if request.expandedScope == ChatSourceScope(workspace, messageID) {
+                loaded = scope
+                trace = value
+            }
         }
+        .onDisappear { trace = nil; loaded = nil; expanded = false }
     }
 }
 
