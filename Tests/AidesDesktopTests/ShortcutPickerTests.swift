@@ -23,6 +23,7 @@ import Testing
             for language in [AppLanguage.english, .simplifiedChinese] {
                 strings.language = language
                 let isDark = language == .simplifiedChinese
+                preferences.set((isDark ? DesktopAppearance.dark : .light).rawValue, forKey: "aides.appearance")
                 let content = ShortcutSelection(catalog: catalog, actions: ShortcutScope.allowed,
                                                 inspect: { _ in Issue.record("Unexpected inspection") },
                                                 finish: { _ in Issue.record("Unexpected choice") })
