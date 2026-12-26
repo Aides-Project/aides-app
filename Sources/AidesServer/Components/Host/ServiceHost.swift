@@ -48,6 +48,9 @@ struct ServiceRoute: Sendable {
         let account = try await request.account()
         guard account.origin == origin, !account.expired, methods.contains(account.method),
               !scopes.isEmpty, scopes.isSubset(of: account.scopes) else { throw denied }
+        if ComponentServiceSource.source(profile) != nil || ComponentServiceSource.source(account.declaration) != nil {
+            guard profile == account.declaration, profile == account.entry else { throw denied }
+        }
         try ContentUse.authorize(request, account: account)
         let target: ServiceEndpoint?
         switch endpoint {
@@ -56,8 +59,12 @@ struct ServiceRoute: Sendable {
                   base == origin || base.hasPrefix(origin + "/") else { throw denied }
             target = try ServiceEndpoint(official: base)
         case .bound:
-            guard let base = account.endpoint else { throw denied }
-            target = try ServiceEndpoint(bound: base, privateNetwork: account.privateNetwork)
+            if ComponentServiceSource.source(profile) != nil {
+                target = try ServiceEndpoint.selfHosted(account)
+            } else {
+                guard let base = account.endpoint else { throw denied }
+                target = try ServiceEndpoint(bound: base, privateNetwork: account.privateNetwork)
+            }
         case .specialized: target = nil
         case .anonymous, .publicAPI: throw denied
         }
@@ -106,6 +113,7 @@ enum ServiceHost {
                 result = try await adapter.execute(session)
             }
             try await session.check()
+            try session.checkProjection(result)
             return result
         } catch {
             if session.possibleMutation { throw ComponentAdapterError.unknown }

@@ -94,7 +94,6 @@ extension ServiceTransport {
                 try Task.checkCancellation()
                 try await Self.writeRequest(head, body: body) { try await output.write(contentsOf: $0) }
                 return try await Self.receive(input, options: method == "OPTIONS",
-                                              github: endpoint.authority == "api.github.com" && !endpoint.privateNetwork,
                                               limit: min(limit, grant?.bytes ?? limit))
             }
         } catch let error as ComponentAdapterError { throw error }
@@ -137,6 +136,11 @@ extension ServiceTransport {
             "range", "content-range", "prefer", "consistencylevel", "notion-version", "depth", "destination",
             "overwrite", "mcp-protocol-version", "mcp-session-id", "idempotency-key"
         ]
+        allowed.insert("x-api-key") // Immich instance or USDA, injected only by the host.
+        if endpoint.authority == "aeroapi.flightaware.com" { allowed.insert("x-apikey") }
+        if endpoint.authority == "api.zotero.org" {
+            allowed.formUnion(["zotero-api-key", "zotero-write-token", "if-unmodified-since-version"])
+        }
         if ["data.sec.gov", "www.sec.gov"].contains(endpoint.authority), method == "GET", !endpoint.privateNetwork {
             allowed.insert("user-agent")
         }
@@ -164,6 +168,8 @@ extension ServiceTransport {
         if endpoint.authority == "api.github.com", !endpoint.privateNetwork {
             fields.add(name: "User-Agent", value: "Aides")
             fields.add(name: "X-GitHub-Api-Version", value: "2026-03-10")
+        } else if endpoint.authority == "api.zotero.org", !endpoint.privateNetwork {
+            fields.add(name: "Zotero-API-Version", value: "3")
         } else if method == "POST", !endpoint.privateNetwork,
                   ["https://github.com/login/device/code", "https://github.com/login/oauth/access_token"]
                     .contains(url.absoluteString) {
@@ -183,7 +189,7 @@ extension ServiceTransport {
     }
 
     private static func receive(_ input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
-                                options: Bool, github: Bool, limit: Int) async throws -> ServiceResponse {
+                                options: Bool, limit: Int) async throws -> ServiceResponse {
         var status: Int?
         var fields = [String: String]()
         var bytes = Data()
@@ -199,7 +205,8 @@ extension ServiceTransport {
                         fields[key] = [fields[key], value].compactMap { $0 }.joined(separator: ",")
                     } else if ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
                         "transfer-encoding", "content-type", "mcp-session-id", "www-authenticate"].contains(key) ||
-                        (github && key == "x-ratelimit-remaining") {
+                        ["last-modified-version", "backoff", "total-results", "x-ratelimit-remaining",
+                         "x-wp-totalpages", "x-api-version", "x-version", "dropbox-api-result"].contains(key) {
                         guard fields.updateValue(value, forKey: key) == nil else { throw ServiceTransportError.response }
                     }
                 }
