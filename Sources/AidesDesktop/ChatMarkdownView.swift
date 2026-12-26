@@ -38,7 +38,11 @@ struct ChatMarkdownView: View {
         case .block(let block):
             MarkdownIndent(depth: block.listDepth, quoteDepth: block.quoteDepth, bodySize: bodySize) {
                 HStack(alignment: .top, spacing: 8) {
-                    if block.isListItem {
+                    if let done = block.checked {
+                        Image(systemName: done ? "checkmark.square" : "square")
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(done ? L10n.text("Completed task") : L10n.text("Incomplete task"))
+                    } else if block.isListItem {
                         Text(block.listMarker ?? " ")
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -82,29 +86,8 @@ struct ChatMarkdownView: View {
             inlineText(block.text,headingSize:size)
                 .font(.system(size: size, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
-        case .codeBlock:
-            let code = String(block.text.characters)
-            HStack(alignment: .top, spacing: 4) {
-                ScrollView(.horizontal) {
-                    let value = code.hasSuffix("\n") ? String(code.dropLast()) : code
-                    Group {
-                        if selection != nil && !streaming { SelectionText(value,style:.code) }
-                        else { Text(verbatim:value) }
-                    }
-                        .desktopCodeFont()
-                        .lineSpacing(codeSize * 0.24)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.leading, 14)
-                        .padding(.trailing, 6)
-                        .padding(.vertical, 12)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                ChatCopyButton(value: code, label: L10n.text("Copy code"))
-                    .disabled(streaming)
-                    .padding(5)
-            }
-            .background(.primary.opacity(0.055))
-            .clipShape(.rect(cornerRadius: 10))
+        case .codeBlock(let language):
+            ChatCodeView(source: String(block.text.characters), syntax: ChatCodeSyntax(language), streaming: streaming)
         case .thematicBreak:
             Rectangle().fill(.quaternary).frame(height: 1).accessibilityHidden(true)
         default:
@@ -123,7 +106,9 @@ struct ChatMarkdownView: View {
     private func inlineText(_ source: AttributedString, headingSize: CGFloat? = nil, bold: Bool = false) -> some View {
         let codeRuns = source.runs.filter { $0.inlinePresentationIntent?.contains(.code) == true }
         return Group {
-            if selection != nil && !streaming {
+            if ChatMathText.containsMath(source) {
+                ChatMathText(source: source, headingSize: headingSize, bold: bold, streaming: streaming)
+            } else if selection != nil && !streaming {
                 SelectionText(rich:source,headingSize:headingSize,bold:bold)
             } else if codeRuns.isEmpty {
                 Text(source)
@@ -297,6 +282,7 @@ struct ChatMarkdownDocument {
         let components: [PresentationIntent.IntentType]
         var text = AttributedString()
         var listMarker: String?
+        var checked: Bool?
 
         var kind: PresentationIntent.Kind { components.first?.kind ?? .paragraph }
         var listDepth: Int {
@@ -337,13 +323,16 @@ struct ChatMarkdownDocument {
     var sections: [Section] = []
 
     init(_ source: String) {
-        let options = AttributedString.MarkdownParsingOptions(
+        let math = ChatMathMarkdown(source)
+        var options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible
         )
-        guard let parsed = try? AttributedString(markdown: source, options: options) else {
+        options.appliesSourcePositionAttributes = source.contains("[") || source.utf8.contains(13)
+        guard let raw = try? AttributedString(markdown: math.markdown, options: options) else {
             sections = [.block(Block(components: [], text: AttributedString(source)))]
             return
         }
+        let parsed = math.restore(raw)
         var blocks: [Block] = []
         for run in parsed.runs {
             let components = run.presentationIntent?.components ?? []
@@ -353,8 +342,26 @@ struct ChatMarkdownDocument {
             if let url = run.link, !["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
                 content.link = nil
             }
+            if let image = run.imageURL {
+                // Never load an image during Markdown layout. An explicit
+                // external link is distinct from a host-issued gallery.
+                let alt = String(content.characters).replacing("\u{fffc}", with: "")
+                if let host = image.host, !host.isEmpty, image.user == nil, image.password == nil,
+                   ["http", "https"].contains(image.scheme?.lowercased() ?? "") {
+                    content = AttributedString(alt.isEmpty ? host : "\(alt) (\(host))")
+                    content.link = image
+                } else {
+                    content = AttributedString(alt)
+                }
+            }
             if blocks.last?.components.first?.identity != components.first?.identity || blocks.isEmpty {
                 blocks.append(Block(components: components))
+            }
+            if case .codeBlock = components.first?.kind,
+               let position = run.markdownSourcePosition, let range = Range(position, in: math.markdown) {
+                let normalized = String(content.characters)
+                let original = Self.fencedSource(math.markdown[range], matching: normalized)
+                content = AttributedString(original)
             }
             blocks[blocks.count - 1].text.append(content)
         }
@@ -372,9 +379,32 @@ struct ChatMarkdownDocument {
                seenListItems.insert(block.components[index].identity).inserted {
                 let list = block.components.dropFirst(index + 1).first
                 block.listMarker = list?.kind == .orderedList ? "\(number)." : "•"
+                // Confirm the marker in the unparsed source. Escaped brackets,
+                // inline code, links and later paragraphs are not checkboxes.
+                if case .paragraph = block.kind, let first = block.text.runs.first,
+                   first.inlinePresentationIntent == nil, first.link == nil,
+                   let position = first.markdownSourcePosition, let range = Range(position, in: math.markdown) {
+                    let marker = String(math.markdown[range].prefix(4))
+                    if ["[ ] ", "[x] ", "[X] "].contains(marker), block.text.characters.starts(with: marker) {
+                        block.checked = marker != "[ ] "
+                        block.text.removeSubrange(block.text.startIndex..<block.text.characters.index(block.text.startIndex, offsetBy: 4))
+                    }
+                }
             }
             sections.append(.block(block))
         }
+    }
+
+    /// Foundation normalizes CRLF in code blocks. Restore the original
+    /// line endings only if the exact fenced body agrees with the parser.
+    /// Nested quote/list markers must never leak into the copied code.
+    private static func fencedSource(_ raw: Substring, matching value: String) -> String {
+        guard raw.first == "`" || raw.first == "~",
+              let start = raw.firstIndex(where: \.isNewline),
+              let end = raw.lastIndex(where: \.isNewline), start < end else { return value }
+        let body = String(raw[raw.index(after: start)...end])
+        return body.replacing("\r\n", with: "\n").replacing("\r", with: "\n").utf8.elementsEqual(value.utf8)
+            ? body : value
     }
 
     private struct TableCell {
@@ -411,14 +441,23 @@ struct ChatMarkdownDocument {
 }
 
 struct ChatCopyButton: View {
-    let value: String
+    let value: () -> String
     let label: String
+    let canCopy: @MainActor () -> Bool
     @ViewState private var copied = false
+
+    init(value: @autoclosure @escaping () -> String, label: String, canCopy: @escaping @MainActor () -> Bool = { true }) {
+        self.value = value
+        self.label = label
+        self.canCopy = canCopy
+    }
 
     var body: some View {
         Button {
+            guard canCopy() else { return }
+            let text = value()
             NSPasteboard.general.clearContents()
-            copied = NSPasteboard.general.setString(value, forType: .string)
+            copied = NSPasteboard.general.setString(text, forType: .string)
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .desktopUIFont(.callout)
