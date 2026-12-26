@@ -128,6 +128,7 @@ function generate(folder, registry, digest, output, lock) {
   const {digest:expected,...fields} = record
   assert.equal(expected, sha(JSON.stringify(fields)), 'Invalid publication digest')
   assert(!record.registryExpired)
+  if (Object.hasOwn(record, 'artwork')) hash(record.artwork)
   const {commit,center,artwork = null,registryV2} = record
   const publication = {sha256:digest, commit, center, artwork, registryV2}
   validateSource(publication)
@@ -158,7 +159,9 @@ function generate(folder, registry, digest, output, lock) {
   const derived = join(folder, 'component-artwork/v1')
   let manifest = {schemaVersion:1,center,entries:[]}
   if (artwork === null) {
-    assert(!stat(join(folder,'component-artwork')), 'Undeclared artwork')
+    // The website removes v1 on opt-out, possibly leaving its empty parent.
+    const parent = join(folder,'component-artwork')
+    if (stat(parent)) directory(parent, [])
   } else {
     directory(join(folder,'component-artwork'))
     directory(derived,['index.json','assets'])
