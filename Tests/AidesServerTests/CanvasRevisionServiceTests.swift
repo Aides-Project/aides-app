@@ -193,3 +193,49 @@ struct CanvasRevisionServiceTests {
         #expect(try await f.document(f.original, peer: f.a).work.title == "SourceExample")
     }
 }
+
+extension CanvasRevisionServiceTests {
+    @Test func competingWriterDuringTrialCannotDisplaceTheWinner() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await fixture(root)
+        let first = f.request(.save, f.original, f.original, parameters: ["n": .number(8)])
+        let second = f.request(.save, f.original, f.original, parameters: ["n": .number(5)])
+        // The second writer commits between first writer's initial check and
+        // compare-and-swap. No timing assumption or shared mutable test state.
+        await #expect(throws: ArtifactFileError.conflict) {
+            try await f.service.reviseCanvas(first, peer: f.a) { candidate in
+                _ = try await f.service.reviseCanvas(second, peer: f.b) { .init(state: $0.state) }
+                return .init(state: candidate.state)
+            }
+        }
+        let state = await f.service.store.snapshot()
+        #expect(state.artifacts.count == 2)
+        let winner = try #require(state.artifacts.values.first { $0.ref.revision == 2 })
+        let bytes = try ArtifactFiles(directory: f.service.host.directory).read(winner)
+        #expect(try CanvasDocument.decode(bytes).savedState?["n"] == .number(5))
+        #expect(state.app.chats.first?.messages.last?.id == winner.messageID)
+    }
+
+    @Test func rejectUnscopedWritesAndHiddenFields() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await fixture(root)
+        let wrong = CanvasRevisionRequest(action: .branch, workspaceID: UUID(), chatID: f.original.chatID,
+                                          areaID: nil, projectID: nil, source: f.original, chinese: false)
+        await #expect(throws: ArtifactFileError.unavailable) {
+            try await f.service.reviseCanvas(wrong, peer: f.a) { .init(state: $0.state) }
+        }
+        let forged = CanvasPeer(device: f.b.device, credentialHash: f.a.credentialHash)
+        await #expect(throws: ArtifactFileError.unavailable) {
+            try await f.service.reviseCanvas(f.request(.branch, f.original), peer: forged) { .init(state: $0.state) }
+        }
+        let request = f.request(.save, f.original, f.original)
+        let encoded = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+        for field in [#""script":"return {state};","#, #""action":"save","#, #""client":"other","#] {
+            let illegal = "{" + field + encoded.dropFirst()
+            #expect(throws: (any Error).self) { try canvasRevisionRequest(Data(illegal.utf8)) }
+        }
+        #expect(await f.service.store.snapshot().artifacts.count == 1)
+    }
+}
