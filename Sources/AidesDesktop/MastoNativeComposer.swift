@@ -60,13 +60,7 @@ struct MastoNativeComposer: View {
                     draftMessage = nil
                     session.requestPreview()
                 }.disabled(!session.canPreview).accessibilityIdentifier("mastodon-preview")
-                if let preview = session.preview {
-                    review(preview)
-                        .task(id:preview.expiry) {
-                            try? await Task.sleep(for:.seconds(max(0,preview.expiry.timeIntervalSinceNow)))
-                            if !Task.isCancelled { session.expirePreview() }
-                        }
-                }
+                if let preview = session.preview { review(preview) }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(.top,6)
         }
         .fixedSize(horizontal:false,vertical:true)
