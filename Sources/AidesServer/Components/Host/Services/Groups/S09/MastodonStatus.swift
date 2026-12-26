@@ -32,7 +32,8 @@ struct MastodonStatus: Sendable {
         }
         let host = parts.count == 1 ? access.site.endpoint.host : String(parts[1]).lowercased()
         let source = try ServiceInstance(bound: "https://" + host, privateNetwork: false)
-        guard source.endpoint.authority == source.endpoint.host, host == source.endpoint.host else {
+        guard source.endpoint.authority == source.endpoint.host, host == source.endpoint.host,
+              host.split(separator: ".").last?.contains(where: \.isLetter) == true else {
             throw ComponentAdapterError.invalid
         }
         let local = "https://" + access.site.endpoint.host + "/@\(acct)/\(id)"

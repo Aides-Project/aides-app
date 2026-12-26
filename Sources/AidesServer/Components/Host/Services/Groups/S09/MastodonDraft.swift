@@ -22,15 +22,21 @@ struct MastodonDraft: Sendable {
         var found = [String]()
         // Reject ambiguous recipients instead of dropping them from review.
         // @ in a canonical status URL is part of its path, not a mention.
+        // Avoid hiding a recipient behind an adjacent URL or its query.
+        // Only @ at the beginning of a canonical post path is unambiguous.
+        for url in body.matches(of: #/https?://[^\s]+/#) where url.output.contains("@") {
+            guard url.output.wholeMatch(of: #/https://[A-Za-z0-9.-]+/@[A-Za-z0-9_]+/[1-9][0-9]{0,19}/#) != nil
+            else { throw ComponentAdapterError.invalid }
+        }
         let text = body.replacing(#/https?://[^\s]+/#, with: " ")
-        let pattern = /(?:^|[\s(（])(@[A-Za-z0-9_]{1,64}(?:@[A-Za-z0-9.-]+)?)(?=$|[\s,!?;:()，。！？；：（）]|\.(?:\s|$))/
+        let pattern = /(?:^|[\s(（])(@[A-Za-z0-9_]{1,64}(?:@[A-Za-z0-9.-]+[A-Za-z0-9])?)(?=$|[\s,!?;:()，。！？；：（）]|\.(?:\s|$))/
         for match in text.matches(of: pattern) {
             let mention = String(match.output.1)
             let pieces = mention.dropFirst().split(separator: "@")
             if pieces.count == 2 {
                 let host = String(pieces[1])
                 let endpoint = try ServiceInstance(bound: "https://" + host, privateNetwork: false).endpoint
-                guard endpoint.host == host else { throw ComponentAdapterError.invalid }
+                guard endpoint.host == host, host.split(separator: ".").last?.contains(where: \.isLetter) == true else { throw ComponentAdapterError.invalid }
             }
             guard mention.utf8.count <= 320 else { throw ComponentAdapterError.limit }
             found.append(mention)

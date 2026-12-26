@@ -120,6 +120,7 @@ struct MastodonAPI: Sendable {
             throw ComponentAdapterError.conflict
         }
         if detail { return access.output([current.item(reveal: true)]) }
+        guard ["bookmark", "unbookmark"].contains(access.operation) else { throw ComponentAdapterError.denied }
         let desired = access.operation == "bookmark"
         guard current.author == access.input["author"]?.stringValue, current.version == access.input["version"]?.text,
               current.bookmarked != desired else { throw ComponentAdapterError.conflict }
