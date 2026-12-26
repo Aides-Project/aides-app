@@ -25,7 +25,7 @@ struct GroupS03cHostTests {
         let empty = ServiceResponse(status:204,headers:[:],body:Data())
         #expect(try GroupS03c.decode(empty,expected:204) == .null)
         #expect(throws:ComponentAdapterError.invalid) { try GroupS03c.decode(empty,expected:201) }
-        for invalid in [#"{"id":"100","id":"101"}"#,#"{"errorMessages":["private"]}"#,#"{"total":1.00000000000000001}"#] {
+        for invalid in [#"[],"extra":{}"#,#"[{"id":"1","id":"2"}]"#,#"{"id":"100","id":"101"}"#,#"{"errorMessages":["private"]}"#,#"{"total":1.00000000000000001}"#] {
             let reply = ServiceResponse(status:200,headers:["content-type":"application/json"],body:Data(invalid.utf8))
             #expect(throws:ComponentAdapterError.invalid) { try GroupS03c.decode(reply,expected:200) }
         }
