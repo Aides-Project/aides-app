@@ -66,8 +66,9 @@ struct ChatCardRecord: Codable, Sendable {
             let cloud = !basis.target.provider.isLocal
             if let target { try state.requirePairedDevice(target) }
             if AppleHost.matches(execution) {
-                _ = try AppleHost.selection(item.descriptor, caller: "agent", binding: binding, settings: settings,
-                                            state: state, cloud: cloud, target: target)
+                let grant = try AppleHost.selection(item.descriptor, caller: "agent", binding: binding,
+                    settings: settings, state: state, cloud: cloud, target: target)
+                if DictionaryChat.matches(execution), grant.device != request.deviceID { throw denied }
             } else if SystemSamplingHost.matches(execution) {
                 _ = try SystemSamplingHost.selection(settings, state: state, cloud: cloud, target: target)
             } else if let target, target != request.deviceTurn?.host { throw denied }
@@ -103,6 +104,9 @@ struct ChatCardRecord: Codable, Sendable {
                       let summary = try ChatSummaryDeclaration.parse(page).first(where: {
                           $0.connector == binding.entry && $0.operation == operation.id
                       }), Self.allowsGenericCard(execution: execution, layout: summary.layout) else { continue }
+                if DictionaryChat.matches(execution) {
+                    guard DictionaryChat.permits(summary) else { throw denied }
+                }
                 let required = (entry.requires ?? []).filter { $0.hasPrefix("connector:") }
                 if summary.mode == "temporary", required != ["connector:" + binding.entry] {
                     return (entry.entry, summary, nil)
@@ -150,19 +154,26 @@ struct ChatCardRecord: Codable, Sendable {
     }
 
     init(state: ServerState, request: ContextRequest, source: SourceLocation, operation: String,
-         result: CJ, partial: Bool, receipt: UUID? = nil, reviewers: [UUID] = [], now: Date = .now) throws {
+         result: CJ, partial: Bool, receipt: UUID? = nil, reviewers: [UUID] = [], now: Date = .now,
+         dictionaryActionKey: String? = nil) throws {
         let denied = ComponentAdapterError.denied
         let grant = try Authority(state: state, request: request, source: source, operation: operation)
         let match = try grant.match(in: state, request: request)
         guard let attempt = request.attemptID, let installation = grant.package.installation,
               let output = grant.operation.descriptor["output"], let layout = match.summary.layout else { throw denied }
-        if receipt == nil {
+        let dictionary = DictionaryChat.matches(grant.execution)
+        if dictionary {
+            guard receipt == nil, let dictionaryActionKey,
+                  source == (try DictionaryChat.location(binding: grant.binding, key: dictionaryActionKey))
+            else { throw denied }
+            try DictionaryChat.validate(result)
+        } else if receipt == nil {
             let digest = LocalImport.digest(try JSONEncoder.sortedComponent(result))
             let position = "operation/" + operation + "/" + String(grant.operation.revision ?? -1) + "/" + digest
             guard source.position == position else { throw denied }
         }
         let projection = try ChatCardProjection(result, fields: match.summary.fields, schema: output,
-                                                collection: grant.collection)
+                                                collection: grant.collection, dictionary: dictionary)
         let execution = grant.execution
         let lease = state.context.mail[request.taskID]
         if ContentUse.privateTurn(execution) {
@@ -258,6 +269,10 @@ struct ChatCardRecord: Codable, Sendable {
               expires == nil || (device == request.deviceID && (expires ?? .distantPast) > now),
               seal == (try Self.seal(card, rows: records, stamp: stamp, source: source)) else { throw denied }
         let grant = try Authority(state: state, request: request, source: source, operation: card.operation)
+        if DictionaryChat.matches(grant.execution) {
+            guard device == request.deviceID, expires != nil, receipt == nil,
+                  card.action == nil, card.page == nil else { throw denied }
+        }
         guard grant.package.installation == card.installation, stamp == grant.stamp,
               revision == grant.operation.revision else { throw denied }
         let match = try grant.match(in: state, request: request, entryPath: declaration)

@@ -28,11 +28,13 @@ struct ChatCardProjection {
         }
     }
 
+    private let dictionary: Bool
     private var remaining = maxBytes
     private var groups = [String:Int]()
     private var visited = 0
 
-    init(_ result: CJ, fields: [String], schema: CJ, collection: CJ? = nil) throws {
+    init(_ result: CJ, fields: [String], schema: CJ, collection: CJ? = nil, dictionary: Bool = false) throws {
+        self.dictionary = dictionary
         guard (1...12).contains(fields.count), fields.count == Set(fields).count else {
             throw ComponentAdapterError.invalid
         }
@@ -100,12 +102,15 @@ struct ChatCardProjection {
         // Screen the entire value before shortening, including the omitted suffix.
         guard try AgentProjection.publicResult(value) == value else { partial = true; return }
         var display = value
-        if let text = value.stringValue, text.utf8.count > Self.maxScalarBytes {
+        // The bounded system definition is a single verbatim field in an
+        // origin-only card. Keep it within the same overall byte budget.
+        let limitBytes = dictionary && field == "definition" ? Self.maxBytes - 1024 : Self.maxScalarBytes
+        if let text = value.stringValue, text.utf8.count > limitBytes {
             partial = true
             // Typed values and versioned record snapshots must stay exact.
             guard row == nil, schema["format"] == nil else { return }
             var prefix = ""
-            let limit = Self.maxScalarBytes - "…".utf8.count
+            let limit = limitBytes - "…".utf8.count
             for character in text {
                 guard prefix.utf8.count + character.utf8.count <= limit else { break }
                 prefix.append(character)
