@@ -1,4 +1,5 @@
 import AidesCore
+import AppKit
 import SwiftUI
 import Testing
 @testable import AidesDesktop
@@ -71,5 +72,78 @@ struct ChatBarChartTests {
         #expect(view.visible == 3584..<4096)
         #expect(view.coordinate(0) == box.midY)
         #expect(view.hit(CGPoint(x: view.center(4000), y: box.midY)) == 4000)
+    }
+
+    @MainActor @Test func renderSignedBarsWithNarrowAndExpandedTypography() throws {
+        for kind in [ChatChart.Kind.bar, .horizontalBar, .stackedBar] {
+            let chart = try ChatChart(kind: kind, title: "三个月支出", points: [
+                .init(label: long, series: "A", y: 42), .init(label: long, series: "B", y: -21),
+                .init(label: "Jan", series: "B", y: 9)
+            ])
+            for dark in [false, true] {
+                func pixels(_ selection: Int?) throws -> Data {
+                    let context = ChatChartContext(chart: chart, visibleIndices: [0, 1, 2],
+                                                   selection: .constant(selection), zoom: .constant(1),
+                                                   resetID: 0, isExpanded: !dark, chinese: dark)
+                    let view = ChatBarChart(context: context)
+                        .frame(width: dark ? 250 : 780)
+                        .environment(\.colorScheme, dark ? .dark : .light)
+                        .environment(\.desktopTypography, DesktopTypography(ui: dark ? 20 : 13))
+                    let image = try #require(ImageRenderer(content: view).cgImage)
+                    // Compare only marks, excluding the changing selection readout.
+                    let crop = try #require(image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: 295)))
+                    return try #require(NSBitmapImageRep(cgImage: crop).representation(using: .png, properties: [:]))
+                }
+                let initial = try pixels(nil), selected = try pixels(1)
+                #expect(initial != selected)
+            }
+        }
+    }
+
+    @MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TABLE_WINDOW"] == "1"))
+    func nativeArrowKeysSelectUnfilteredRowNumbers() async throws {
+        _ = NSApplication.shared
+        let chart = try ChatChart(kind: .bar, title: "Spending", points: [
+            .init(label: "Mar", series: "A", y: 2), .init(label: "Jan", series: "B", y: 3),
+            .init(label: "Mar", series: "B", y: 4)
+        ])
+        final class Selection { var index: Int? }
+        struct Host: View {
+            let chart: ChatChart
+            let selection: Selection
+            @SwiftUI.State var index: Int?
+            var body: some View {
+                let context = ChatChartContext(chart: chart, visibleIndices: [1, 2], selection: $index,
+                                               zoom: .constant(1), resetID: 0, isExpanded: false, chinese: false)
+                ChatBarChart(context: context)
+                    .frame(width: 600)
+                    .onChange(of: index) { selection.index = index }
+            }
+        }
+        let selection = Selection()
+        let host = NSHostingView(rootView: Host(chart: chart, selection: selection))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.alphaValue = 0
+        window.contentView = host
+        window.center()
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+        func advance() async throws {
+            for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                let arrow = try #require(NSEvent.keyEvent(with: kind, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    characters: "\u{f703}", charactersIgnoringModifiers: "\u{f703}", isARepeat: false, keyCode: 124))
+                window.sendEvent(arrow)
+            }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        try await advance()
+        #expect(selection.index == 2)
+        try await advance()
+        #expect(selection.index == 1)
     }
 }

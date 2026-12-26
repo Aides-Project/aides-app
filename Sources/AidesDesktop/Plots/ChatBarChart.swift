@@ -1,0 +1,244 @@
+import AidesCore
+import SwiftUI
+
+struct ChatBarChart: View {
+    private typealias Viewport = ChatBarPlot.Viewport
+    let context: ChatChartContext
+    private let plot: ChatBarPlot?
+    @Environment(\.desktopTypography) private var typography
+    @Environment(\.desktopPalette) private var palette
+    @ViewState private var offset: CGFloat = 0
+    @ViewState private var hover: Int?
+    @GestureState private var drag = CGSize.zero
+    @GestureState private var magnification = 1.0
+    @FocusState private var focused: Bool
+
+    init(context: ChatChartContext) {
+        self.context = context
+        plot = ChatBarPlot(chart: context.chart, visibleIndices: context.visibleIndices)
+    }
+
+    private var chinese: Bool { context.chinese }
+    private var selected: Int? { hover ?? context.selection.wrappedValue }
+    private var hint: String {
+        chinese ? "单击或用方向键逐项查看。放大后拖动平移。"
+            : "Click or use arrow keys to inspect bars. Drag to pan after zooming."
+    }
+
+    private func number(_ value: Double) -> String {
+        if abs(value) >= 1e9 || (value != 0 && abs(value) < 0.0001) { return String(value) }
+        return value.formatted(.number.precision(.significantDigits(1...15)))
+    }
+
+    private func readout(_ plot: ChatBarPlot) -> String {
+        let chart = context.chart
+        let unit = chart.unit.map { " " + $0 } ?? ""
+        if let selected, let group = plot.category[selected], let value = chart.points[selected].y {
+            let point = chart.points[selected]
+            let net = plot.stacked ? (chinese ? " · 净合计 " : " · Net ") + number(plot.groups[group].total) + unit : ""
+            let label = [point.label, point.series].compactMap { $0 }.joined(separator: " · ")
+            return number(value) + unit + net + "\n" + label
+        }
+        if plot.stacked, let top = plot.groups.max(by: { $0.total < $1.total }) {
+            return (chinese ? "最高净合计 " : "Highest net total ") + number(top.total) + unit + " · " + top.label
+        }
+        let low = plot.groups.lazy.flatMap(\.bars).map(\.value).min() ?? 0
+        let high = plot.groups.lazy.flatMap(\.bars).map(\.value).max() ?? 0
+        let axes = [chart.xLabel, chart.yLabel].compactMap { $0 }.joined(separator: " / ")
+        return (chinese ? "范围 " : "Range ") + number(low) + " – " + number(high) + unit
+            + (axes.isEmpty ? "" : " · " + axes)
+    }
+
+    var body: some View {
+        if let plot {
+            let caption = readout(plot)
+            VStack(alignment: .leading, spacing: 5) {
+                GeometryReader { proxy in
+                    interactivePlot(plot, size: proxy.size, caption: caption)
+                }
+                .frame(height: max(195, typography.uiSize * (context.isExpanded ? 26 : 16)))
+                Text(verbatim: caption)
+                    .desktopUIFont(.callout, monospacedDigit: true)
+                    .lineLimit(3, reservesSpace: true)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(caption)
+                    .accessibilityHidden(true)
+            }
+            .environment(\.layoutDirection, .leftToRight)
+            .onChange(of: context.resetID) { offset = 0; hover = nil }
+            .onChange(of: context.visibleIndices) { offset = 0; hover = nil }
+        } else {
+            Text(chinese ? "没有可显示的柱形，请查看数据。" : "No bars to display. View the data below.")
+                .desktopUIFont(.callout)
+        }
+    }
+
+    private func interactivePlot(_ plot: ChatBarPlot, size: CGSize, caption: String) -> some View {
+        let font = typography.uiSize
+        let left = min(size.width * (plot.horizontal ? 0.4 : 0.3), font * (plot.horizontal ? 12 : 5))
+        let top = font * (plot.stacked ? 2 : 1)
+        let box = CGRect(x: left, y: top, width: max(1, size.width - left - 5),
+                         height: max(1, size.height - top - font * 2))
+        let scale = context.zoom.wrappedValue * magnification
+        let base = Viewport(plot: plot, box: box, zoom: scale, offset: offset)
+        let viewport = Viewport(plot: plot, box: box, zoom: scale, offset: base.dragged(by: drag))
+        return Canvas { graphics, _ in
+            axes(&graphics, viewport)
+            marks(&graphics, viewport)
+        }
+        .contentShape(Rectangle())
+        .focusable()
+        .focused($focused)
+        .onContinuousHover { phase in
+            if case .active(let point) = phase, drag == .zero { hover = viewport.hit(point) }
+            else { hover = nil }
+        }
+        .onTapGesture { point in
+            focused = true
+            hover = nil
+            context.selection.wrappedValue = viewport.hit(point)
+        }
+        .gesture(DragGesture(minimumDistance: 3)
+            .updating($drag) { value, state, _ in state = value.translation }
+            .onEnded { offset = base.dragged(by: $0.translation); hover = nil })
+        .simultaneousGesture(MagnifyGesture()
+            .updating($magnification) { value, state, _ in state = value.magnification }
+            .onEnded { value in
+                context.zoom.wrappedValue = min(8, max(1, context.zoom.wrappedValue * value.magnification))
+            })
+        .onChange(of: context.selection.wrappedValue) { revealSelection(in: base) }
+        .onChange(of: context.zoom.wrappedValue) { revealSelection(in: base) }
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
+            guard key.modifiers.isEmpty else { return .ignored }
+            advance(key.key == .rightArrow || key.key == .downArrow, plot: plot)
+            return .handled
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: context.chart.title))
+        .accessibilityValue(Text(verbatim: caption))
+        .accessibilityHint(Text(verbatim: hint))
+        .accessibilityAdjustableAction { direction in advance(direction == .increment, plot: plot) }
+        .accessibilityIdentifier("chat-bar-chart")
+        .help(hint)
+    }
+
+    private func revealSelection(in viewport: Viewport) {
+        hover = nil
+        if let index = context.selection.wrappedValue, let group = viewport.plot.category[index] {
+            offset = viewport.revealing(group)
+        } else { offset = viewport.offset }
+    }
+
+    private func advance(_ forward: Bool, plot: ChatBarPlot) {
+        hover = nil
+        context.selection.wrappedValue = plot.next(after: context.selection.wrappedValue, forward: forward)
+    }
+
+    private func text(_ string: String) -> Text {
+        Text(verbatim: string).font(typography.uiFont(.caption).monospacedDigit()).foregroundColor(palette.text.color)
+    }
+
+    private func axes(_ graphics: inout GraphicsContext, _ view: Viewport) {
+        let box = view.box
+        let horizontal = view.plot.horizontal
+        let ticks = PlotViewport.ticks(view.plot.range)
+        let zero = view.coordinate(0)
+        var last: CGFloat = -.infinity
+        for index in 0...4 {
+            let fraction = CGFloat(index) / 4
+            let axis = horizontal ? box.minX + fraction * box.width : box.maxY - fraction * box.height
+            if abs(axis - zero) < 1 { continue }
+            var grid = Path()
+            grid.move(to: horizontal ? CGPoint(x: axis, y: box.minY) : CGPoint(x: box.minX, y: axis))
+            grid.addLine(to: horizontal ? CGPoint(x: axis, y: box.maxY) : CGPoint(x: box.maxX, y: axis))
+            graphics.stroke(grid, with: .color(palette.text.color.opacity(palette.increased ? 0.35 : 0.15)))
+            let label = graphics.resolve(text(ticks[index]))
+            let width = label.measure(in: CGSize(width: 8192, height: 100)).width
+            if horizontal {
+                let center = index == 0 ? box.minX : (index == 4 ? box.maxX - width / 2 : axis)
+                let rightTick = graphics.resolve(text(ticks[4])).measure(in: CGSize(width: 8192, height: 100)).width
+                if index != 4, center + width / 2 + 6 > box.maxX - rightTick { continue }
+                guard width < box.width, center - width / 2 > last + 6,
+                      abs(center - zero) > width / 2 + typography.uiSize else { continue }
+                graphics.draw(label, at: CGPoint(x: center, y: box.maxY + 5), anchor: .top)
+                last = center + width / 2
+            } else if width + 5 <= box.minX, abs(axis - zero) > typography.uiSize * 1.3 {
+                graphics.draw(label, at: CGPoint(x: box.minX - 5, y: axis), anchor: .trailing)
+            }
+        }
+        var line = Path()
+        line.move(to: horizontal ? CGPoint(x: zero, y: box.minY) : CGPoint(x: box.minX, y: zero))
+        line.addLine(to: horizontal ? CGPoint(x: zero, y: box.maxY) : CGPoint(x: box.maxX, y: zero))
+        graphics.stroke(line, with: .color(palette.text.color.opacity(0.75)))
+        if horizontal {
+            graphics.draw(text("0"), at: CGPoint(x: min(zero, box.maxX - typography.uiSize / 2), y: box.maxY + 5), anchor: .top)
+        } else {
+            graphics.draw(text("0"), at: CGPoint(x: box.minX - 5, y: zero), anchor: .trailing)
+        }
+    }
+
+    private func marks(_ graphics: inout GraphicsContext, _ view: Viewport) {
+        var layer = graphics
+        let box = view.box
+        layer.clip(to: Path(box.insetBy(dx: -1, dy: -1)))
+        let selected = self.selected
+        var outline: Path?
+        let font = typography.uiSize
+        let interval = max(1, Int(ceil(font * (view.plot.horizontal ? 1.6 : 3) / view.step)))
+        for group in view.visible {
+            let bucket = view.plot.groups[group]
+            let center = view.center(group)
+            for (slot, bar) in bucket.bars.enumerated() {
+                let rect = view.rect(group: group, slot: slot)
+                let color = ChatChartInk.color(bar.series, palette: palette)
+                let path = Path(rect)
+                if bar.value == 0 {
+                    let dot = Path(ellipseIn: CGRect(x: rect.midX - 2, y: rect.midY - 2, width: 4, height: 4))
+                    layer.fill(dot, with: .color(color))
+                } else {
+                    layer.fill(path, with: .color(color.opacity(palette.increased ? 1 : 0.82)))
+                    if min(rect.width, rect.height) > 5 {
+                        layer.stroke(path, with: .color(palette.surface.color), lineWidth: 1.5)
+                        let inset = Path(rect.insetBy(dx: 1.5, dy: 1.5))
+                        layer.stroke(inset, with: .color(palette.surface.color.opacity(0.85)),
+                                     style: StrokeStyle(lineWidth: 1, dash: ChatChartInk.dash(bar.series)))
+                    }
+                }
+                if bar.index == selected { outline = Path(rect.insetBy(dx: -1.5, dy: -1.5)) }
+            }
+            guard group.isMultiple(of: interval) else { continue }
+            let horizontal = view.plot.horizontal
+            let width = horizontal ? box.minX - 8 : min(view.step * CGFloat(interval) - 6, 2 * min(center - box.minX, box.maxX - center))
+            guard width >= font, !horizontal || (box.minY...box.maxY).contains(center) else { continue }
+            let label = fitted(bucket.label, width: width, graphics: graphics)
+            if horizontal {
+                graphics.draw(label, at: CGPoint(x: box.minX - 6, y: center), anchor: .trailing)
+            } else {
+                graphics.draw(label, at: CGPoint(x: center, y: box.maxY + 5), anchor: .top)
+                if view.plot.stacked {
+                    let total = graphics.resolve(text((chinese ? "净 " : "Net ") + number(bucket.total)))
+                    if total.measure(in: box.size).width <= width {
+                        graphics.draw(total, at: CGPoint(x: center, y: view.coordinate(bucket.positive) - 4), anchor: .bottom)
+                    }
+                }
+            }
+        }
+        if let outline {
+            layer.stroke(outline, with: .color(palette.surface.color), lineWidth: 4)
+            layer.stroke(outline, with: .color(palette.text.color), lineWidth: 2)
+        }
+    }
+
+    private func fitted(_ label: String, width: CGFloat, graphics: GraphicsContext) -> Text {
+        func fits(_ string: String) -> Bool {
+            graphics.resolve(text(string)).measure(in: CGSize(width: 8192, height: 100)).width <= width
+        }
+        guard !fits(label) else { return text(label) }
+        var lo = 0, hi = label.count
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if fits(String(label.prefix(mid)) + "…") { lo = mid } else { hi = mid - 1 }
+        }
+        return text(String(label.prefix(lo)) + "…")
+    }
+}
