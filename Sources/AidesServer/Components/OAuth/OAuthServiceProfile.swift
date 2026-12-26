@@ -84,6 +84,7 @@ struct OAuthServiceProfile: Equatable, Sendable {
     let semanticDigest: String
 
     var isActive: Bool { status == "active" && minimumCapability == (actions.isEmpty ? 1 : 2) }
+    var scopeSeparator: String { native && id == "linear" ? "," : " " }
     var profileID: String { native ? id : (actions.isEmpty ? "oauth." : "oauth.v2.") + id }
 
     init(_ object: CJ) throws {
@@ -145,7 +146,9 @@ struct OAuthServiceProfile: Equatable, Sendable {
         identityField = try text("identityField")
         apiRoot = try text("apiRoot")
         guard Self.validPath(apiRoot), Self.validField(identityField), Self.validPath(identityPath),
-              identityPath.hasPrefix(apiRoot + "/"), Set(endpoints + [origin + identityPath]).count == 4
+              identityPath.hasPrefix(apiRoot + "/") ||
+                  (native && id == "linear" && apiRoot == "/graphql" && identityPath == apiRoot),
+              Set(endpoints + [origin + identityPath]).count == 4
         else { throw invalidProfile }
         if table {
             guard minimumCapability == 2, id.count <= 55, !native || Self.requiresNative(id),
