@@ -34,10 +34,12 @@ struct ChatCanvasBlock: View {
                 VStack(alignment: .leading, spacing: 8) {
                     context.fallback
                     if failed {
-                        Label(L10n.text("Canvas preview unavailable. Check access and try again."),
-                              systemImage: "exclamationmark.triangle")
-                            .desktopUIFont(.callout)
+                        CanvasFailureNotice(
+                            message: L10n.text("Canvas preview unavailable. Retry loading, or ask for a new canvas in chat."),
+                            identifier: "canvas-preview-failure"
+                        )
                         Button(L10n.text("Retry loading")) { attempt = UUID() }
+                            .accessibilityIdentifier("canvas-reload")
                     } else {
                         ProgressView(L10n.text("Loading canvas preview…")).controlSize(.small)
                     }
@@ -88,6 +90,20 @@ struct ChatCanvasBlock: View {
     }
 }
 
+private struct CanvasFailureNotice: View {
+    let message: String
+    let identifier: String
+
+    var body: some View {
+        Label(message, systemImage: "exclamationmark.triangle")
+            .desktopUIFont(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: message))
+            .accessibilityIdentifier(identifier)
+    }
+}
+
 @MainActor private struct CanvasContent {
     let player: ChatCanvasPlayer
     let scene: CanvasSceneController
@@ -118,6 +134,7 @@ private struct ChatCanvasSurface: View {
     @ViewState private var sceneVisible = false
     @ViewState private var measuredHeight: CGFloat = 300
     @ViewState private var compact = false
+    @ViewState private var failureHeight: CGFloat = 0
     private var player: ChatCanvasPlayer { content.player }
     private var document: CanvasDocument { player.document }
     private var work: CanvasWork { document.work }
@@ -144,9 +161,8 @@ private struct ChatCanvasSurface: View {
             }
             actions
             if player.phase == .failed {
-                Label(player.failure?.localizedDescription ?? L10n.text("The canvas stopped. Retry to start again."),
-                      systemImage: "exclamationmark.triangle")
-                    .desktopUIFont(.callout)
+                CanvasFailureNotice(message: failureMessage, identifier: "canvas-run-failure")
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { failureHeight = ceil($0) }
             } else if player.rejectedInput {
                 Label(L10n.text("Input was not applied. Check the value and try again."),
                       systemImage: "exclamationmark.triangle")
@@ -166,12 +182,29 @@ private struct ChatCanvasSurface: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: context.isExpanded ? nil : min(measuredHeight, compact ? 300 : 420))
+            .frame(height: context.isExpanded ? nil : previewHeight)
             .onGeometryChange(for: Bool.self) { $0.size.width < 320 } action: { compact = $0 }
         }
         .desktopUIFont(.body)
+        .onChange(of: player.phase) { _, phase in
+            if phase == .failed, context.isCurrent {
+                AccessibilityNotification.Announcement(failureMessage).post()
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(context.isExpanded ? "canvas-expanded" : "canvas-inline")
+    }
+
+    // Keep Retry and the version button in view when the chat follows the
+    // bottom of the reply. The preview can scroll within the remaining height.
+    private var previewHeight: CGFloat {
+        let available: CGFloat = compact ? 300 : 420
+        let notice = player.phase == .failed ? failureHeight + 10 : 0
+        return min(measuredHeight, max(96, available - notice))
+    }
+
+    private var failureMessage: String {
+        (player.failure ?? .unavailable).guidance(for: document, archived: context.chat.archivedAt != nil)
     }
 
     private var details: some View {
@@ -268,7 +301,7 @@ private struct ChatCanvasSurface: View {
                     .frame(height: context.isExpanded ? 460 : 300)
                     .onScrollVisibilityChange(threshold: 0.001) { sceneVisible = $0 }
                     .clipped()
-            } else {
+            } else if player.phase == .preview {
                 Label(L10n.text("Choose Interact to load the 3D scene."), systemImage: "cube")
                     .desktopUIFont(.callout)
                     .foregroundStyle(.secondary)

@@ -1,14 +1,18 @@
 {
   "AI-generated interactive canvas": "AI 生成的交互作品",
-  "Canvas preview unavailable. Check access and try again.": "无法预览画布。请检查访问权限后重试。",
+  "Canvas preview unavailable. Retry loading, or ask for a new canvas in chat.": "无法预览画布。请点「重新加载」，或在聊天中请求生成新画布。",
   "Choose Interact to load the 3D scene.": "点击「交互」加载三维场景。",
   "Example data": "示例数据",
   "Expand canvas": "展开画布",
+  "To request a fix, click the version number and describe the problem under “Ask for changes”.": "如需修正版，请点版本号，在「让助手修改」中说明问题。",
   "Input was not applied. Check the value and try again.": "输入未生效。请检查数值后重试。",
   "Interact": "交互",
   "Loading canvas preview…": "正在加载画布预览…",
   "Restart canvas": "重置并重新运行画布",
   "Starting canvas…": "正在启动画布…",
-  "The canvas stopped. Retry to start again.": "画布已停止。请重试以重新启动。",
+  "The canvas reached a runtime limit. Choose Retry later.": "画布已达到运行上限。请稍后点「重试」。",
+  "The host can’t run canvases safely right now. Choose Retry later.": "主机暂时无法安全运行画布。请稍后点「重试」。",
+  "This canvas can’t run. The draft may need a fix, or access may be unavailable. Select Retry.": "画布无法运行，可能需要修正草稿，也可能暂时无法访问。请点「重试」。",
+  "To request a new canvas, review the data again in Skills and references.": "如需生成新画布，请在「技能与参考资料」中重新审阅数据。",
   "Verified snapshot": "已核验的数据快照"
 }

@@ -5,18 +5,25 @@ enum ChatCanvasSessionError: LocalizedError {
     case runtime, limit, unavailable
 
     var errorDescription: String? {
-        let chinese = DesktopLocalization.shared.language.resolved == .simplifiedChinese
         switch self {
         case .runtime:
-            return chinese ? "主机无法安全启动画布，当前仅显示预览。" :
-                "The host cannot start an isolated canvas. Preview only."
+            L10n.text("The host can’t run canvases safely right now. Choose Retry later.")
         case .limit:
-            return chinese ? "画布达到运行上限，请稍后重试。" :
-                "The canvas reached a runtime limit. Try again later."
+            L10n.text("The canvas reached a runtime limit. Choose Retry later.")
         case .unavailable:
-            return chinese ? "画布会话不可用，请检查连接和访问权限后重试。" :
-                "The canvas session is unavailable. Check the connection and access, then try again."
+            // The host intentionally treats rejected scripts and inaccessible
+            // works alike. Never present either as a confirmed diagnosis.
+            L10n.text("This canvas can’t run. The draft may need a fix, or access may be unavailable. Select Retry.")
         }
+    }
+
+    func guidance(for document: CanvasDocument, archived: Bool) -> String {
+        let reason = localizedDescription
+        guard self != .runtime, !archived else { return reason }
+        let next = document.isIndependentExample
+            ? L10n.text("To request a fix, click the version number and describe the problem under “Ask for changes”.")
+            : L10n.text("To request a new canvas, review the data again in Skills and references.")
+        return reason + (DesktopLocalization.shared.language.resolved == .simplifiedChinese ? "" : " ") + next
     }
 }
 

@@ -159,3 +159,39 @@ import Testing
     #expect(first.calls == ["start", "stop"] && second.calls == ["start", "n"])
     player.stop()
 }
+
+#if DEBUG
+@MainActor @Test func canvasPlayerFailedStartKeepsPreviewAndOffersExplicitRetry() async throws {
+    let wire = PlayerWire()
+    let player = wire.player()
+    let preview = player.frame
+    player.start()
+    await wire.wait { wire.answer != nil }
+    let reply = try #require(wire.answer)
+    wire.answer = nil
+    reply.resume(throwing: ChatCanvasSessionError.unavailable)
+    await wire.wait { player.phase == .failed }
+    let failure = try #require(player.failure)
+    #expect(player.settled && player.frame == preview)
+    let name = "canvas-recovery-" + UUID().uuidString
+    let preferences = try #require(UserDefaults(suiteName: name))
+    defer { preferences.removePersistentDomain(forName: name) }
+    let localization = DesktopLocalization(preferences: preferences)
+    DesktopLocalization.$shared.withValue(localization) {
+        for (language, fix, retry) in [(AppLanguage.english, "fix", "Retry"), (.simplifiedChinese, "修正", "重试")] {
+            localization.language = language
+            #expect(failure.localizedDescription.contains(fix))
+            #expect(failure.localizedDescription.contains(retry))
+            #expect(ChatCanvasSessionError.runtime.localizedDescription.contains(retry))
+            #expect(ChatCanvasSessionError.limit.localizedDescription.contains(retry))
+        }
+    }
+    player.resume()
+    #expect(wire.calls == ["start", "stop"])
+    player.start()
+    try await wire.resolve(5)
+    await wire.wait { player.phase == .running }
+    #expect(player.failure == nil && player.frame.state["n"] == .number(5))
+    player.stop()
+}
+#endif
