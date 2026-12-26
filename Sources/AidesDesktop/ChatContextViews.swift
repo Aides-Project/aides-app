@@ -111,9 +111,11 @@ struct ChatContextPicker: View {
                     }
                     if !model.kind.isLocal {
                         Section {
-                            Text(L10n.text("Only selected sources may be sent with this message. Expand a source to review it."))
-                            Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
-                                .disabled(selection.canvasSummary != nil)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(L10n.text("Only selected sources may be sent with this message. Expand a source to review it."))
+                                Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
+                                    .disabled(selection.canvasSummary != nil)
+                            }
                             if !preference.isEmpty {
                                 Toggle(preference, isOn: Binding(get: { selection.approvePreference == true },
                                                                  set: { selection.approvePreference = $0 }))
@@ -142,19 +144,21 @@ struct ChatContextPicker: View {
                     }
                     if options.supportsDocumentAnalysis == true && selection.documents.count == 2 {
                         Section {
-                            Toggle(L10n.text("Analyze with two agents"), isOn: Binding(
-                                get: { selection.analysisDocuments != nil },
-                                set: { selection.analysisDocuments = $0 ? selection.documents : nil }
-                            ))
-                            .toggleStyle(.switch)
-                            .disabled(!selection.permitsAnalysis(local: model.kind.isLocal))
-                            .accessibilityIdentifier("analyze-with-agents")
-                            Text(L10n.text("Choose only two full documents. Each agent sends your question and one document to this model, in turn. The final reply uses both documents and their analyses."))
-                                .desktopUIFont(.caption).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if !model.kind.isLocal && !selection.lookup {
-                                Text(L10n.text("Allow lookup requests above to use two additional model requests."))
+                            VStack(alignment: .leading, spacing: 6) {
+                                Toggle(L10n.text("Analyze with two agents"), isOn: Binding(
+                                    get: { selection.analysisDocuments != nil },
+                                    set: { selection.analysisDocuments = $0 ? selection.documents : nil }
+                                ))
+                                .toggleStyle(.switch)
+                                .disabled(!selection.permitsAnalysis(local: model.kind.isLocal))
+                                .accessibilityIdentifier("analyze-with-agents")
+                                Text(L10n.text("Choose only two full documents. Each agent sends your question and one document to this model, in turn. The final reply uses both documents and their analyses."))
                                     .desktopUIFont(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if !model.kind.isLocal && !selection.lookup {
+                                    Text(L10n.text("Allow lookup requests above to use two additional model requests."))
+                                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
