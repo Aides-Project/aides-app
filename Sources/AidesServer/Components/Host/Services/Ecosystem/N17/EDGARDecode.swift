@@ -4,7 +4,7 @@ extension EDGAR {
     struct Catalog: Sendable {
         let name: String
         let rows: [Filing]
-        let archived: Bool
+        let archives: [String]
     }
     private struct Submissions: Decodable {
         let cik: String
@@ -102,7 +102,22 @@ extension EDGAR {
     static func catalog(_ data: Data, id: String) throws -> Catalog {
         let body = try decode(Submissions.self, data)
         guard try cik(body.cik) == id else { throw Failure.invalid }
-        let page = body.filings.recent
+        var archives = [String]()
+        for item in body.filings.files {
+            guard item.name.hasPrefix("CIK\(id)-"),
+                  item.name.wholeMatch(of: /CIK[0-9]{10}-submissions-[0-9]{3}\.json/) != nil,
+                  !archives.contains(item.name), archives.count < 999 else { throw Failure.invalid }
+            archives.append(item.name)
+        }
+        return Catalog(name: label(body.name), rows: try rows(body.filings.recent, id: id),
+                       archives: archives.sorted())
+    }
+
+    static func archive(_ data: Data, id: String) throws -> [Filing] {
+        try rows(decode(Submissions.Columns.self, data), id: id)
+    }
+
+    private static func rows(_ page: Submissions.Columns, id: String) throws -> [Filing] {
         guard page.form.count <= 5_000 else { throw Failure.limit }
         guard [page.accessionNumber, page.filingDate, page.reportDate].allSatisfy({ $0.count == page.form.count })
         else { throw Failure.invalid }
@@ -118,7 +133,7 @@ extension EDGAR {
             found[acc] = row
         }
         let sorted = found.values.sorted { ($0.filed, $0.accession) > ($1.filed, $1.accession) }
-        return Catalog(name: label(body.name), rows: sorted, archived: !body.filings.files.isEmpty)
+        return sorted
     }
 
     static func facts(_ data: Data, id: String, metric: EDGARMetric) throws -> [Fact] {
