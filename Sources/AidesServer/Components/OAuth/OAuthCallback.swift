@@ -20,7 +20,7 @@ struct OAuthCallback: Sendable {
     private let slot: OSAllocatedUnfairLock<Slot>
     private let listener: Channel?
     private let path: String
-    private let issuer: String?
+    private let registration: OAuthProvider
     var onClient: Bool { listener == nil }
     let redirect: String
     let expiry: ContinuousClock.Instant
@@ -35,7 +35,7 @@ struct OAuthCallback: Sendable {
     init(provider: OAuthProvider, port: Int, expiry: ContinuousClock.Instant) throws {
         guard (1024...65535).contains(port) else { throw ComponentAdapterError.invalid }
         path = provider.callbackPath
-        issuer = provider.issuer
+        registration = provider
         self.expiry = expiry
         slot = OSAllocatedUnfairLock(initialState:Slot())
         state = Self.random()
@@ -48,7 +48,7 @@ struct OAuthCallback: Sendable {
         let state = Self.random()
         let path = provider.callbackPath
         self.path = path
-        self.issuer = provider.issuer
+        self.registration = provider
         let server = ServerBootstrap(group:MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(ChannelOptions.backlog,value:8)
             .childChannelInitializer { channel in
@@ -98,11 +98,16 @@ struct OAuthCallback: Sendable {
         guard slot.withLock({ !$0.closed }), ContinuousClock.now < expiry else { throw ComponentAdapterError.denied }
     }
 
+    func requireProvider(_ provider: OAuthProvider) throws {
+        try checkActive()
+        guard registration.sameAuthorization(as:provider) else { throw ComponentAdapterError.denied }
+    }
+
     func consume(_ target: String? = nil) throws -> Response? {
         try slot.withLock { value in
             guard !value.closed, !value.consumed, ContinuousClock.now < expiry else { throw ComponentAdapterError.denied }
             if let target {
-                guard onClient, let reply = Self.parse(target,path:path,state:state,issuer:issuer) else {
+                guard onClient, let reply = Self.parse(target,path:path,state:state,issuer:registration.issuer) else {
                     throw ComponentAdapterError.denied
                 }
                 value.response = reply
@@ -129,7 +134,11 @@ struct OAuthCallback: Sendable {
             guard input[pair.name] == nil, let value = pair.value else { return nil }
             input[pair.name] = value
         }
-        guard input["state"] == state, input["iss"] == issuer, input["access_token"] == nil,
+        // These are protocol identifiers, not human-readable text. Swift's
+        // canonical Unicode equality must not turn another nonce into ours.
+        guard input["state"]?.utf8.elementsEqual(state.utf8) == true,
+              issuer.map({ input["iss"]?.utf8.elementsEqual($0.utf8) == true }) ?? (input["iss"] == nil),
+              input["access_token"] == nil,
               input["id_token"] == nil, input["refresh_token"] == nil, input["picked_file_ids"] == nil else {
             return nil
         }
