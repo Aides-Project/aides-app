@@ -64,6 +64,7 @@ extension CanvaWork {
             throw ComponentAdapterError.conflict
         }
         let proof = try local.proof(before,after)
+        try await api.requireMember(id,token:nil)
         _ = try await api.read(id,page:page,version:local.version)
         if op == "stage" {
             guard !local.attempted else { throw ComponentAdapterError.conflict }
@@ -94,6 +95,7 @@ extension CanvaWork {
         guard raw["transaction"]?["status"] == .string("committed"),
               raw["transaction"]?["id"] == .string(local.transaction) else { throw ComponentAdapterError.unknown }
         draft = nil
+        try await api.requireMember(id,token:nil)
         let row = try await api.read(id,page:page)
         let content = try await api.exchange(.content,["design_id":.string(id),"content_types":.array([.string("richtexts")])])
         guard let stamp = content["metadata"]?["updated_at"]?.intValue, stamp > (Int(local.version) ?? Int.max),

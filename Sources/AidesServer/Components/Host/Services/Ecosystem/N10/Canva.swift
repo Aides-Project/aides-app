@@ -51,23 +51,27 @@ enum EcoN10: MCPAuthorizationSource {
         if op == "generate", scope.brand != nil, !session.route.scopes.contains("brand") {
             throw ComponentAdapterError.denied
         }
-        guard let lease = r.accountLease else { throw ComponentAdapterError.denied }
+        let state = await r.store.snapshot()
+        guard let lease = r.accountLease, let package = state.installed?[r.binding.component]?.generation,
+              let target = r.target, a.installation.uuidString == r.binding.component
+        else { throw ComponentAdapterError.denied }
         let key = try TaskBasis.fingerprint(CJ.array([.id(a.workspace),.id(a.owner),.id(a.installation),.id(a.id),
             .id(a.generation),.id(r.binding.id),.id(generation),.int(r.binding.version),
-            .id(r.device),.string(selector),.id(lease)]))
+            .id(r.binding.area),.id(target),.id(package),.id(r.device),.string(selector),.id(lease),
+            .string(state.components.areaEpochs?[r.binding.area]?.uuidString ?? "")]))
         try await session.check()
         if op == "status" { return await CanvaDesk.shared.status(key) }
         if op == "export" { _ = try await CanvaExport.destination(session) }
         let api = CanvaAPI(scope:scope, exchange:{ tool, arguments in
             guard let pin = approval.pins[tool] else { throw ComponentAdapterError.unavailable }
-            try await CanvaDesk.shared.allow(a.subject, tool)
+            try await CanvaDesk.shared.allow(ComponentAdapterHost.digest(Data(a.subject.utf8)), tool)
             let result = try await session.remoteMCP(path:["connect","v1","mcp"],tool:tool.rawValue,
                 schemaDigest:pin,arguments:arguments,readOnly:tool.readOnly)
             return try CanvaAPI.decode(result)
         }, deliver:{ ticket,format in
             try await CanvaExport.download(session,ticket:ticket,format:format)
         })
-        return try await CanvaDesk.shared.run(key, subject:a.subject, operation:op, input:r.input, api:api)
+        return try await CanvaDesk.shared.run(key, subject:ComponentAdapterHost.digest(Data(a.subject.utf8)), operation:op, input:r.input, api:api)
     }
 }
 
@@ -112,7 +116,12 @@ actor CanvaDesk {
     func allow(_ user: String, _ tool: CanvaTool) throws {
         let now = Date()
         guard (backoff[user]?.0 ?? .distantPast) < now else { throw ComponentAdapterError.limit }
-        let live = recent[user,default:[]].filter { now.timeIntervalSince($0.0) < 60 }
+        recent = recent.compactMapValues { values in
+            let live = values.filter { now.timeIntervalSince($0.0) < 60 }
+            return live.isEmpty ? nil : live
+        }
+        backoff = backoff.filter { now.timeIntervalSince($0.value.0) < 900 }
+        let live = recent[user,default:[]]
         guard live.count < 300, live.filter({ $0.1 == tool }).count < (tool.readOnly ? 100 : tool == .stage ? 50 : 20)
         else { throw ComponentAdapterError.limit }
         recent[user] = live + [(now,tool)]
@@ -133,14 +142,22 @@ actor CanvaDesk {
         work = work.filter { $0.value.until > .now }
         guard work.count < 128 || work[key] != nil else { throw ComponentAdapterError.limit }
         var state = work[key] ?? CanvaWork()
+        if work[key] == nil {
+            let expiry = state.until
+            Task {
+                try? await Task.sleep(for:.seconds(max(0,expiry.timeIntervalSinceNow)))
+                if work[key]?.until == expiry { work[key] = nil }
+            }
+        }
         do {
             let result = try await state.run(operation,input,api)
-            work[key] = state
+            if state.until > .now { work[key] = state }
             backoff[subject] = nil
             return result
         } catch {
-            work[key] = state
+            if state.until > .now { work[key] = state }
             if (error as? ComponentAdapterError) == .limit || (error as? ComponentAdapterError) == .unknown {
+                guard (backoff[subject]?.0 ?? .distantPast) < .now else { throw error }
                 let delay = min((backoff[subject]?.1 ?? 15) * 2,900)
                 backoff[subject] = (Date().addingTimeInterval(Double(delay)),delay)
             }

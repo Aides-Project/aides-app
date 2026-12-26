@@ -36,7 +36,7 @@ struct CanvaAPI: Sendable {
     static func link(_ value: CJ?, design: String? = nil) throws -> CJ {
         guard let link = value?.stringValue,
               link.wholeMatch(of: #/https:\/\/www\.canva\.com\/(d\/[a-zA-Z0-9_-]{1,256}|design\/[a-zA-Z0-9_-]{11}\/[a-zA-Z0-9_-]{1,256}\/(view|edit))/#) != nil,
-              design == nil || link.hasPrefix("https://www.canva.com/d/") ||
+              link.hasPrefix("https://www.canva.com/d/") || design != nil &&
                 link.hasPrefix("https://www.canva.com/design/" + (design ?? "") + "/")
         else { throw ComponentAdapterError.invalid }
         return .string(link)
@@ -60,6 +60,11 @@ struct CanvaAPI: Sendable {
             return .object(["id":.string(id),"title":.string(try Self.text(design["title"]))])
         }
         return (rows,next)
+    }
+
+    func requireMember(_ id: String, token: String?) async throws {
+        let (rows,_) = try await folder(token)
+        guard rows.contains(where:{ $0["id"] == .string(id) }) else { throw ComponentAdapterError.conflict }
     }
 
     func read(_ id: String, page: Int, version: String? = nil) async throws -> CJ {
