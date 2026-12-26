@@ -166,7 +166,7 @@ struct ChatCardTests {
             let restored = await reopened.store.snapshot()
             #expect(try restored.chatCard(task: task, id: id, device: f.owner).rows == card.rows)
         }
-        for change in ["workspace", "device", "page", "connector", "epoch", "dataset", "package", "grant", "scope"] {
+        for change in ["workspace", "device", "page", "connector", "epoch", "dataset", "row", "version", "package", "grant", "scope", "pause", "remove"] {
             var changed = state
             switch change {
             case "workspace": changed.workspaceID = UUID()
@@ -175,6 +175,12 @@ struct ChatCardTests {
             case "connector": changed.bindings?.removeAll { $0.id == binding }
             case "epoch": changed.components.areaEpochs = [area:UUID()]
             case "dataset": changed.components.datasets[dataset]?.revision += 1
+            case "pause": changed.components.pausedAreas = [area]
+            case "remove": changed.installed?[card.installation.uuidString] = nil
+            case "row", "version":
+                changed.components.datasets[dataset]?.records["rows"] = [.object([
+                    "id":.string("opaque-row-id"), "title":.string(change == "row" ? "new title" : "Synthetic title"),
+                    "version":.int(change == "version" ? 2 : 1)])]
             case "package": changed.installed?[card.installation.uuidString]?.generation = UUID()
             case "grant": changed.components.settings[binding] = .object(["operations":.array([])])
             default: changed.app.projects[0].areaID = UUID()

@@ -89,6 +89,7 @@ struct ChatCardRecord: Codable, Sendable {
         func match(in state: ServerState, request: ContextRequest, entryPath: String? = nil)
             throws -> (path: String, summary: ChatSummaryDeclaration, page: ComponentBinding?) {
             let denied = ComponentAdapterError.denied
+            var readOnly: (String, ChatSummaryDeclaration, ComponentBinding?)?
             for (kind, entry) in package.manifest.entries where kind == .view || kind == .widget {
                 guard entryPath == nil || entryPath == entry.entry,
                       let page = package.definitions?[entry.entry],
@@ -101,9 +102,13 @@ struct ChatCardRecord: Codable, Sendable {
                 }
                 guard required == ["connector:" + binding.entry] else { throw denied }
                 let candidates = pages(in: state, request: request, kind: kind, entry: entry.id)
-                guard candidates.count <= 1 else { throw denied }
-                if let candidate = candidates.first { return (entry.entry, summary, candidate) }
+                if candidates.count == 1 { return (entry.entry, summary, candidates.first) }
+                // A declaration may describe an already approved Agent read
+                // without granting a View. A previously bound View cannot
+                // downgrade on replay: its original pageGrant must match.
+                if readOnly == nil { readOnly = (entry.entry, summary, nil) }
             }
+            if let readOnly { return readOnly }
             throw denied
         }
 
@@ -144,6 +149,11 @@ struct ChatCardRecord: Codable, Sendable {
         let match = try grant.match(in: state, request: request)
         guard let attempt = request.attemptID, let installation = grant.package.installation,
               let output = grant.operation.descriptor["output"], let layout = match.summary.layout else { throw denied }
+        if receipt == nil {
+            let digest = LocalImport.digest(try JSONEncoder.sortedComponent(result))
+            let position = "operation/" + operation + "/" + String(grant.operation.revision ?? -1) + "/" + digest
+            guard source.position == position else { throw denied }
+        }
         let projection = try ChatCardProjection(result, fields: match.summary.fields, schema: output,
                                                 collection: grant.collection)
         let execution = grant.execution
@@ -206,6 +216,34 @@ struct ChatCardRecord: Codable, Sendable {
                                    stamp, TaskBasis.fingerprint(source)])
     }
 
+    /// An immutable collection revision is necessary but never substitutes
+    /// for the identity and version of an individually selectable record.
+    private func checkRecords(in state: ServerState, grant: Authority) throws {
+        let conflict = ComponentAdapterError.conflict
+        var expected = [String:Int]()
+        for (index, identity) in records.enumerated() {
+            guard let identity else { continue }
+            guard expected.updateValue(index, forKey: identity.id) == nil else { throw conflict }
+        }
+        guard !expected.isEmpty else { return }
+        let access = try state.storageAccess(grant.binding, execution: grant.execution)
+        guard access.dataset.revision == revision, let name = grant.execution["collection"]?.stringValue,
+              let collection = access.dataset.records[name] else { throw conflict }
+        for row in collection {
+            guard let id = row["id"]?.stringValue, let index = expected.removeValue(forKey: id) else { continue }
+            guard row["version"]?.intValue == records[index]?.version else { throw conflict }
+            for (path,value) in card.rows[index] {
+                let fields = path.split(separator: ".")
+                guard fields.first == "items", fields.count >= 2,
+                      access.projection?.contains(String(fields[1])) != false else { throw conflict }
+                let saved = fields.dropFirst().reduce(Optional(row)) { $0?[String($1)] }
+                guard saved == value else { throw conflict }
+            }
+            if expected.isEmpty { return }
+        }
+        throw conflict
+    }
+
     func verify(in state: ServerState, request: ContextRequest, device: UUID, now: Date = .now) throws {
         let denied = ComponentAdapterError.denied
         guard task == request.taskID, card.binding == source.id, records.count == card.rows.count,
@@ -221,6 +259,7 @@ struct ChatCardRecord: Codable, Sendable {
               targetGrant == (try target.map { try state.pageGrant($0, grant.binding) }),
               card.page == target?.id,
               card.action == nil || card.action == match.summary.action else { throw denied }
+        try checkRecords(in: state, grant: grant)
         for reviewer in authorizedBy { try state.requirePairedDevice(reviewer) }
         if ContentUse.privateTurn(grant.execution) {
             guard expires != nil, let lease = state.context.mail[task], lease.binding == source.id,
