@@ -3,8 +3,11 @@ enum GroupAdapters {
     static let all: [any ServiceAdapter.Type] = [
         GroupS01a.self,
         GroupS01b.self,
+        GroupS03a.self,
         GroupS10a.self,
+        GroupS10b.self,
         GroupS15a.self,
+        GroupS15b.self,
         GroupX03a.self,
     ]
 }
