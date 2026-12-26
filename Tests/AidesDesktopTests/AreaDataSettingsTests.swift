@@ -70,9 +70,9 @@ struct AreaDataSettingsTests {
         let backup = AreaDatasetFormat.restorePanel()
         #expect(backup.allowedContentTypes == [.json] && !backup.allowsMultipleSelection)
         #expect(!backup.canChooseDirectories && !backup.resolvesAliases)
-        let folder = DocumentPanel.importPanel(library: true)
+        let folder = AreaImportPanelFactory.importPanel(library: true)
         #expect(folder.canChooseDirectories && !folder.canChooseFiles && !folder.resolvesAliases)
-        let file = DocumentPanel.importPanel(library: false)
+        let file = AreaImportPanelFactory.importPanel(library: false)
         #expect(file.canChooseDirectories && file.canChooseFiles && !file.allowsMultipleSelection)
         #expect(file.allowedContentTypes.contains(.pdf))
         for format in [AreaDatasetFormat.json, .csv] {

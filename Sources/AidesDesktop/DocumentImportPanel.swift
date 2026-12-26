@@ -131,7 +131,7 @@ extension Workspace {
             workspaceResetRevision == generation && currentWorkspaceID == workspace && pin.epoch == client.epoch &&
             revision == client.revision && files.board.host == host
         }
-        let panel = DocumentPanel.importPanel(library: library)
+        let panel = AreaImportPanelFactory.importPanel(library: library)
         busy?.wrappedValue = true
         Task {
             defer { busy?.wrappedValue = false }
@@ -171,7 +171,7 @@ extension Workspace {
 }
 
 @MainActor
-enum DocumentPanel {
+enum AreaImportPanelFactory {
     static func importPanel(library: Bool) -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.title = library ? L10n.text("Import selected folder?") : L10n.text("Import copies…")
