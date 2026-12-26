@@ -652,7 +652,7 @@ struct ComponentPanel: View {
         }
     }
 
-    var body: some View {
+    private var presentedPanel: some View {
         panelContent
         .sheet(isPresented: Binding(get: { waiting != nil }, set: { if !$0 { waiting = nil } })) {
             if let approval = waiting {
@@ -708,6 +708,10 @@ struct ComponentPanel: View {
         }
         .environment(\.selectionSource,binding)
         .environment(\.plotExportLease, PlotExportLease(workspace:workspace,client:client,binding:binding))
+    }
+
+    private var monitoredPanel: some View {
+        presentedPanel
         .onChange(of:visibleMailSources) { updateMailReads() }
         .onChange(of: templateSource) { before, after in
             guard let before, before != after else { return }
@@ -766,6 +770,10 @@ struct ComponentPanel: View {
             fileCopy = nil
             contentPreview = nil
         }
+    }
+
+    var body: some View {
+        monitoredPanel
         .onScrollVisibilityChange(threshold: 0.01) { visible in
             if isWidget { inViewport = visible }
         }
