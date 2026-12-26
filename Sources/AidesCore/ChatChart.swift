@@ -86,22 +86,33 @@ public struct ChatChart: Codable, Equatable, Sendable {
             }
         }
 
+        // Compile once for large schedules. NSRegularExpression is immutable
+        // and can be used from multiple host and desktop tasks.
+        private static let timestamp = try! NSRegularExpression(
+            pattern: #"\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?(?:Z|([+-])([0-9]{2}):?([0-9]{2}))\z"#
+        )
+
         // Require an explicit offset. Check civil dates before Calendar can
         // normalize them. Preserve the source strings for audit and CSV export.
         private static func instant(_ raw: String) -> Date? {
             guard raw.utf8.count <= 35,
-                  let m = raw.wholeMatch(of: /([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?(?:Z|([+-])([0-9]{2}):([0-9]{2}))/),
-                  let year = Int(m.1), year > 0, let month = Int(m.2), let day = Int(m.3),
-                  let hour = Int(m.4), let minute = Int(m.5), let second = Int(m.6) else { return nil }
-            let offsetHour = m.9.flatMap { Int($0) } ?? 0
-            let offsetMinute = m.10.flatMap { Int($0) } ?? 0
+                  let match = timestamp.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)) else { return nil }
+            func part(_ index: Int) -> Substring? {
+                Range(match.range(at: index), in: raw).map { raw[$0] }
+            }
+            func number(_ index: Int) -> Int {
+                part(index).flatMap { Int($0) } ?? 0
+            }
+            let year = number(1), month = number(2), day = number(3)
+            let hour = number(4), minute = number(5), second = number(6)
+            let offsetHour = number(9), offsetMinute = number(10)
             let offset = offsetHour * 60 + offsetMinute
-            guard offsetMinute < 60, offset <= 14 * 60,
-                  let zone = TimeZone(secondsFromGMT: offset * (m.8 == "-" ? -60 : 60)) else { return nil }
+            guard year > 0, offsetMinute < 60, offset <= 14 * 60,
+                  let zone = TimeZone(secondsFromGMT: offset * (part(8) == "-" ? -60 : 60)) else { return nil }
             let date = DateComponents(calendar: Calendar(identifier: .iso8601), timeZone: zone, year: year,
                                       month: month, day: day, hour: hour, minute: minute, second: second)
             guard date.isValidDate, let instant = date.date else { return nil }
-            return instant.addingTimeInterval(m.7.flatMap { Double("0." + $0) } ?? 0)
+            return instant.addingTimeInterval(part(7).flatMap { Double("0." + $0) } ?? 0)
         }
     }
 

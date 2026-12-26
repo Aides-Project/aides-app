@@ -84,6 +84,8 @@ struct ChatChartTests {
         _ = try ChatChart(kind: .gantt, title: "DST", timeZone: "America/Los_Angeles", points: [span])
         let start = try #require(span.startDate)
         #expect(span.endDate?.timeIntervalSince(start) == 3_600)
+        #expect(Point(start: "2025-03-09T01:30-0800").startDate == start)
+        #expect(Point(start: "2025-03-09T09:30:00.250Z").startDate?.timeIntervalSince(start) == 0.25)
         #expect(throws: StorageError.self) {
             try ChatChart(kind: .gantt, title: "Bad", timeZone: "Invalid/Test", points: [span])
         }
