@@ -271,6 +271,7 @@ private extension OAuthLoopbackReceiver {
                 self.issuer = nil
             case .component:
                 guard let path, path.hasPrefix("/oauth/"), path != "/oauth/airtable", path != TraktAppLink.path,
+                      path != XeroAppLink.path,
                       !GoogleOfficeFile.allCases.contains(where:{ $0.callback == path }),
                       !["/oauth/googledrive-picker","/oauth/googledriveagent-picker"].contains(path),
                       path.dropFirst(7).wholeMatch(of: /[a-z][a-z0-9-]{0,62}/) != nil,

@@ -43,6 +43,16 @@ struct GroupXeroUILinkTests {
         }
     }
 
+    @Test func genericListenerCannotClaimXeroReturnPath() async throws {
+        let listener = try await OAuthLoopbackReceiver(.component)
+        defer { listener.close() }
+        let alternate = authorization.replacingOccurrences(of: XeroAppLink.redirect,
+            with: "http://127.0.0.1:\(listener.port)" + XeroAppLink.path)
+        #expect(throws: OAuthLoopbackReceiver.Failure.invalidRequest) {
+            try listener.arm(authorizationURL: URL(string: alternate)!, callbackPath: XeroAppLink.path)
+        }
+    }
+
     #if DEBUG
     @Test func pinnedClientAndPermissionCeiling() throws {
         try XeroAppLink.$fixtureClientID.withValue(clientID) { () throws -> Void in
