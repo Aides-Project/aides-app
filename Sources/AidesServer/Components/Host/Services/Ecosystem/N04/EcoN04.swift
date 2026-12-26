@@ -27,7 +27,7 @@ enum EcoN04: MCPAuthorizationSource {
         route("syncstatus", callers: ["view"], uses: [.display]),
         ServiceRoute(profile: "readwiseagent", operation: "mcpsearch", action: "read", origin: "https://mcp2.readwise.io",
                      endpoint: .official("https://mcp2.readwise.io"), methods: ["oauth"], scopes: ["highlights.search"],
-                     callers: ["agent"], inputs: ["query"], uses: [.localModel])
+                     callers: ["agent"], inputs: ["query"], uses: [.display, .localModel])
     ]
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
