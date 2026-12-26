@@ -30,6 +30,7 @@ struct ServiceResourceSelection {
         let slots = Set(connector.items("resources").filter {
             $0.text("type") == "resource" || ($0.text("type") == "directory" &&
                 ((profile == "paperless" && $0.fieldID == "tag") ||
+                    (profile == "immich" && $0.fieldID == "album") ||
                     (["wordpress","canva"].contains(profile) && $0.fieldID == "service")))
         }.map(\.fieldID))
         resourceOperations = Set(operations.filter { !slots.isDisjoint(with:$0.strings("resources")) }.map(\.fieldID))
@@ -45,6 +46,10 @@ struct ServiceResourceSelection {
     }
 
     var uploadSource: Bool { ServiceUploadSelection.handles(profile) }
+
+    var fileOperations: Set<String> {
+        profile == "immich" ? ImmichSelection.transfers : ServiceUploadSelection.transfer
+    }
 
     func permitted(_ account: ComponentJSON?) -> Set<String> {
         if uploadSource { return ServiceUploadSelection.permitted(self,account:account) }
@@ -98,7 +103,7 @@ struct ServiceResourceSelection {
         else { return false }
         if let fixed { return id == fixed }
         switch profile {
-        case "paperless","wordpress": return ServiceUploadSelection.validID(id,entry:profile)
+        case "paperless","wordpress","immich": return ServiceUploadSelection.validID(id,entry:profile)
         case "zotero": return id.wholeMatch(of: #/(users|groups)/[1-9][0-9]*/#) != nil
         case "todoist": return id.wholeMatch(of: /[a-zA-Z0-9_-]{1,128}/) != nil
         case "linear":
@@ -120,6 +125,7 @@ struct ServiceResourceSelection {
 
     var help: String {
         switch profile {
+        case "immich": L10n.text("Enter the Immich user ID and album ID separated by a slash. To add photos to a different album, append a slash and its ID. Use lowercase UUIDs. Changing IDs clears file access.")
         case "wordpress": L10n.text("Enter the numeric ID of the signed-in WordPress user. Changing the ID clears file access.")
         case "paperless": L10n.text("Enter one numeric tag ID from Paperless. Changing the tag clears file access for this connection.")
         case "zotero": L10n.text("Enter a library ID such as users/123 or groups/456.")
@@ -148,7 +154,14 @@ struct ServiceResourceEditor: View {
     }
 
     var body: some View {
-        if service.uploadSource {
+        if service.profile == "immich" {
+            TextField("",text:Binding(get:{ selection.joined(separator:", ") },set:{ update([$0]) }),
+                      axis:.vertical).lineLimit(2...5)
+                .desktopInput(.multiline,label:L10n.text("Immich user and album IDs"))
+                .accessibilityIdentifier("immich-album")
+            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+        } else if service.uploadSource {
             TextField("",text:Binding(get:{ selection.joined(separator:", ") },set:{ update([$0]) }))
                 .desktopInput(label:service.profile == "paperless" ? L10n.text("Paperless category tag ID") : L10n.text("WordPress user ID"))
                 .accessibilityIdentifier(service.profile == "paperless" ? "paperless-tag" : "wordpress-user")

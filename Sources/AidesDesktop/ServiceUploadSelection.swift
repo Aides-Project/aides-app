@@ -1,15 +1,16 @@
 import AidesCore
 import Foundation
 
-/// A Paperless tag or WordPress user ID is also the selected resource
-/// for a separately granted host file. It never represents a download folder.
+/// Bind each H1 grant to the selected service resource. Only Immich also
+/// supports an independently granted create-only output folder.
 enum ServiceUploadSelection {
     static let local: Set<String> = ["list", "read"]
     static let transfer = local.union(["upload"])
 
-    static func handles(_ entry: String) -> Bool { entry == "paperless" || entry == "wordpress" }
+    static func handles(_ entry: String) -> Bool { ["paperless","wordpress","immich"].contains(entry) }
 
     static func validID(_ value: String, entry: String) -> Bool {
+        if entry == "immich" { return ImmichSelection.validID(value) }
         if entry == "wordpress" { return value.wholeMatch(of:/[1-9][0-9]{0,14}/) != nil }
         guard entry == "paperless" else { return false }
         guard let id = Int32(value) else { return false }
@@ -24,6 +25,7 @@ enum ServiceUploadSelection {
 
     static func permitted(_ service: ServiceResourceSelection, account: ComponentJSON?) -> Set<String> {
         let entry = service.entry
+        if entry == "immich" { return ImmichSelection.permitted(service,account:account) }
         let wordpress = entry == "wordpress"
         guard handles(entry), service.profile == entry, let account, service.accepts(account),
               account.text("origin") == ComponentServiceSource.source(entry)?.origin,
@@ -78,6 +80,9 @@ enum ServiceUploadSelection {
     }
 
     static func validFiles(_ binding: ComponentJSON, files: ComponentFileChoices, allowed: Set<String>) -> Bool {
+        if binding.text("entry") == "immich" {
+            return ImmichSelection.validFiles(binding,files:files,allowed:allowed)
+        }
         let retained = Set(binding["fileSelections"]?.objectValue?.keys.map { $0 } ?? []).subtracting(files.removed)
         guard retained.union(files.roles).isSubset(of:["source"]) else { return false }
         let picking = files.roles.contains("source")

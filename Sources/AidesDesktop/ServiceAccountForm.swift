@@ -37,6 +37,7 @@ extension ComponentAccountDraft {
             required = Set(scopes).isDisjoint(with:["create","update","cancel"]) ? ["identity"] : ["identity","read"]
         case "zoomagent": required = ["search"]
         case "todoist","linear": required = ["read"]
+        case "immich": required = ["albums.read"]
         case "dropbox": required = ["account_info.read","files.metadata.read"]
         case "raindrop": required = ["bookmarks.read"]
         case "zotero": required = ["library.read"]
@@ -122,6 +123,7 @@ struct ServiceAccountForm: View {
     }
 
     private func label(_ scope: String) -> String? {
+        if source?.id == "immich" { return ImmichSelection.label(scope) }
         if source?.id == "paperless" {
             switch scope {
             case "documents.read": return L10n.text("Find documents in the selected category and list versions")
