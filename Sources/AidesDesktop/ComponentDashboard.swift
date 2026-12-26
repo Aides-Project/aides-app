@@ -1444,6 +1444,11 @@ struct ComponentPanel: View {
             if response["data"]?["preview"] != nil && !client.isDrivePreview(action,page:binding) {
                 throw ServerError.invalidResponse
             }
+            // Restrict both the initial list and any focused follow-up before
+            // directory handles become available to page expressions.
+            if readOnly, let value = response["data"] {
+                return response.updating("data",documents.projection(value,source:action.fieldID))
+            }
         }
         guard transfer, response.text("status") == "ok", let fileAction, let value = response["data"] else {
             return response
