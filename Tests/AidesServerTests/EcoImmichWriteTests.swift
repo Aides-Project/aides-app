@@ -48,8 +48,13 @@ struct EcoImmichWriteTests {
         for part in parts[1...4] {
             let elements = part.components(separatedBy: "\"")
             try #require(elements.count == 3 && elements[0] == "Content-Disposition: form-data; name=")
-            #expect(elements[2].hasPrefix("\r\n\r\n") && elements[2].hasSuffix("\r\n"))
-            fields[elements[1]] = String(elements[2].dropFirst(4).dropLast(2))
+            // CRLF is one Swift Character but two bytes on the wire.
+            let bytes = elements[2].utf8
+            let opening = "\r\n\r\n".utf8
+            let closing = "\r\n".utf8
+            try #require(bytes.starts(with: opening) && bytes.suffix(closing.count).elementsEqual(closing))
+            let value = bytes.dropFirst(opening.count).dropLast(closing.count)
+            fields[elements[1]] = String(decoding: value, as: UTF8.self)
         }
         #expect(fields["deviceId"] == "Aides")
         #expect(UUID(uuidString: fields["deviceAssetId"] ?? "") != nil)
