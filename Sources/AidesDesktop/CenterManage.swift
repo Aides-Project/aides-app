@@ -91,7 +91,7 @@ struct CenterManage: View {
                     .accessibilityIdentifier("center-uninstall")
             } else {
                 Text(L10n.text("This installation changed. Reopen the component to continue."))
-                Button(L10n.text("Reload")) { Task { await model.load() } }
+                Button(L10n.text("Reload")) { Task { await model.load(force: true) } }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

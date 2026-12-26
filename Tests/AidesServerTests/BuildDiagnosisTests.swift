@@ -9,11 +9,13 @@ import Testing
 /// The synthetic account is accepted only by the loopback test transport.
 private let archives = ProcessInfo.processInfo.environment["AIDES_DIAGNOSIS_ARCHIVES"]
 
-private extension VercelFixture {
-    // The archived diagnostic scenarios predate interactive-only OAuth. Test
+extension VercelTestAdapter {
+    static let archiveEntry = "source"
+
+    // The archived diagnostic and weekly scenarios predate interactive-only OAuth. Test
     // their operation definitions with a separate in-memory fixture identity.
     // VercelSelectionTests exercises the unmodified package and OAuth rules.
-    func diagnosticFixture(_ original: LocalImport) throws -> LocalImport {
+    static func archiveFixture(_ original: LocalImport) throws -> LocalImport {
         var files = original.files
         let path = "connector/vercel.json"
         let manifest = try #require(files["component.json"])
@@ -21,11 +23,11 @@ private extension VercelFixture {
         var package = try #require(JSONSerialization.jsonObject(with: manifest) as? [String:Any])
         var entries = try #require(package["connectors"] as? [[String:Any]])
         try #require(entries.count == 1 && entries[0]["id"] as? String == "vercel")
-        entries[0]["id"] = "source"
+        entries[0]["id"] = archiveEntry
         package["connectors"] = entries
         let metadata = try JSONSerialization.data(withJSONObject: package)
         files["component.json"] = Data(String(decoding: metadata, as: UTF8.self)
-            .replacingOccurrences(of: "connector:vercel", with: "connector:source").utf8)
+            .replacingOccurrences(of: "connector:vercel", with: "connector:\(archiveEntry)").utf8)
         var definition = try #require(JSONSerialization.jsonObject(with: connector) as? [String:Any])
         let connections = try #require(definition["connections"] as? [[String:String]])
         try #require(connections == [["id":"vercel", "origin":VercelService.origin]])
@@ -37,9 +39,11 @@ private extension VercelFixture {
         }
         definition["operations"] = operations
         files[path] = try JSONSerialization.data(withJSONObject: definition)
-        return LocalImport(source: "diagnosis-fixture", files: files)
+        return LocalImport(source: "vercel-fixture", files: files)
     }
+}
 
+private extension VercelFixture {
     func installPackages(_ names: [String], grant: UUID) async throws -> [String: UUID] {
         let directory = URL(filePath: try #require(archives))
         try LocalImport.makeDirectory(registry.data)
@@ -60,7 +64,7 @@ private extension VercelFixture {
                 let sum = try String(contentsOf: file.appendingPathExtension("sha256"), encoding: .utf8)
                 try #require(sum.split(separator: " ").first.map(String.init) == LocalImport.digest(bytes))
                 let archive = try ComponentArchive.unpack(bytes)
-                try registry.install(key == "vercel" ? diagnosticFixture(archive) : archive, state: &state)
+                try registry.install(key == "vercel" ? VercelTestAdapter.archiveFixture(archive) : archive, state: &state)
                 let package = try #require(state.installed?.values.first { $0.manifest.id == key })
                 ids[key] = package.installation
             }

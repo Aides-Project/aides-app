@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import Synchronization
 
 /// A per-workspace, memory-only cache. The signed catalog has its own durable
 /// store. Neither stale website copy nor a cache hit can satisfy an install.
@@ -7,15 +8,21 @@ actor CenterStore {
     typealias Fetch = @Sendable (URL, Int) async throws -> ServiceResponse
 
     private struct Resource: Hashable {
+        static let artworkBase = "/component-artwork/v1/"
+        static func endpoint(_ path: String) throws -> ServiceEndpoint {
+            let base = path.hasPrefix(artworkBase) ? artworkBase : CenterDocuments.base
+            return try ServiceEndpoint(official:"https://aides.dev" + base)
+        }
+
         let path: String
         let limit: Int
         let hash: String?
         let width: Int?
         let height: Int?
 
-        init(locale: String) {
-            path = CenterDocuments.base + locale + "/index.json"
-            limit = CenterDocuments.indexLimit
+        init(locale: String?) {
+            path = (locale.map { CenterDocuments.base + $0 + "/" } ?? Self.artworkBase) + "index.json"
+            limit = locale == nil ? CenterArtworkIndex.limit : CenterDocuments.indexLimit
             hash = nil
             width = nil
             height = nil
@@ -23,8 +30,13 @@ actor CenterStore {
 
         // Only a previously projected descriptor can reach this initializer.
         init(_ item: CJ) throws {
-            path = try item.field("path")
-            hash = try item.field("sha256")
+            let digest = try item.field("sha256")
+            hash = digest
+            if item["format"] == .string("webp") {
+                path = Self.artworkBase + "assets/" + digest + ".webp"
+            } else {
+                path = try item.field("path")
+            }
             guard let bytes = item["bytes"]?.intValue else { throw CenterDocuments.failure }
             limit = bytes
             width = item["width"]?.intValue
@@ -33,20 +45,26 @@ actor CenterStore {
 
         func load(_ fetch: Fetch) async throws -> Data {
             try Task.checkCancellation()
-            let endpoint = try ServiceEndpoint(official: "https://aides.dev/component-center/v1")
+            let endpoint = try Self.endpoint(path)
             let url = try endpoint.validate("https://aides.dev" + path)
             let reply = try await fetch(url, limit)
             try Task.checkCancellation()
             let mime = reply.headers["content-type"]?.components(separatedBy:";").first?
                 .trimmingCharacters(in:.whitespaces).lowercased()
             let data = reply.body
-            guard reply.status == 200, mime == (width == nil ? "application/json" : "image/png"),
+            let webp = path.hasPrefix(Self.artworkBase)
+            let expected = width == nil ? "application/json" : webp ? "image/webp" : "image/png"
+            guard reply.status == 200, mime == expected,
                   !data.isEmpty, data.count <= limit else { throw CenterDocuments.failure }
             if let hash {
                 guard data.count == limit, LocalImport.digest(data) == hash else { throw CenterDocuments.failure }
             }
             if let width, let height {
-                _ = try CenterArtwork.checkPNG(data, width:width, height:height)
+                if webp {
+                    _ = try CenterArtwork.checkWebP(data, width:width, height:height)
+                } else {
+                    _ = try CenterArtwork.checkPNG(data, width:width, height:height)
+                }
             }
             return data
         }
@@ -63,9 +81,28 @@ actor CenterStore {
         var task: Task<Void,Never>?
     }
 
-    private struct Snapshot {
-        let stamp: OfficialCatalog.Stamp
+    // A reply crosses from this actor to the workspace transaction. Revoking
+    // these tokens on a digest change lets that transaction check both indexes
+    // alongside the accepted stamp and pairing, without another suspension.
+    private final class Version: Sendable {
         let digest: String
+        private let current = Mutex(true)
+        init(_ digest: String) { self.digest = digest }
+        func retire() { current.withLock { $0 = false } }
+        func check() throws {
+            guard current.withLock({ $0 }) else { throw CenterDocuments.failure }
+        }
+    }
+
+    private struct Manifest {
+        let version: Version
+        let mapping: CenterArtworkIndex
+        let time: Date
+    }
+
+    private struct Snapshot {
+        let catalog: OfficialCatalog
+        let version: Version
         let content: CJ
         let time: Date
     }
@@ -75,6 +112,7 @@ actor CenterStore {
     private let now: @Sendable () -> Date
     private var verified: (OfficialCatalog.Stamp, Date)?
     private var indexes = [String:Snapshot]()
+    private var artwork: Manifest?
     private var cache = [Resource:File]()
     private var recent = [Resource]()
     private var used = 0
@@ -84,7 +122,7 @@ actor CenterStore {
 
     init(budget: Int = 24 * 1024 * 1024, now: @escaping @Sendable () -> Date = { Date() },
          fetch: @escaping Fetch = { url, limit in
-             let endpoint = try ServiceEndpoint(official:"https://aides.dev/component-center/v1")
+             let endpoint = try Resource.endpoint(url.path)
              return try await ServiceTransport().send(endpoint, url:url, method:"GET", limit:limit, timeout:12)
          }) {
         self.budget = budget
@@ -101,52 +139,122 @@ actor CenterStore {
         verified?.0 == stamp ? verified?.1 : nil
     }
 
-    struct Reply {
+    struct Reply: Sendable {
         let content: CJ
         let cached: Bool
         let time: Date
+        let validate: @Sendable () throws -> Void
+    }
+
+    private func reply(_ content: CJ, cached: Bool, time: Date, index: Snapshot, manifest: Manifest? = nil) throws -> Reply {
+        let result = Reply(content:content, cached:cached, time:time) { [now] in
+            try Task.checkCancellation()
+            try index.catalog.checkTime(now())
+            try index.version.check()
+            try manifest?.version.check()
+        }
+        try result.validate()
+        return result
     }
 
     func index(locale: String, catalog: OfficialCatalog) async throws -> Reply {
         guard ["en","zh"].contains(locale) else { throw CenterDocuments.failure }
-        let prior = indexes[locale].flatMap { $0.stamp == catalog.stamp ? $0 : nil }
+        try catalog.checkTime(now())
+        let prior = indexes[locale].flatMap { $0.catalog.stamp == catalog.stamp ? $0 : nil }
         if let prior, (0..<300).contains(now().timeIntervalSince(prior.time)) {
-            return Reply(content:prior.content, cached:true, time:prior.time)
+            return try reply(prior.content, cached:true, time:prior.time, index:prior)
         }
         do {
             let file = try await download(Resource(locale:locale))
             try Task.checkCancellation()
+            try catalog.checkTime(now())
+            let previous = indexes[locale]
+            guard previous?.catalog.stamp.revision ?? 0 <= catalog.stamp.revision else { throw CenterDocuments.failure }
             let digest = LocalImport.digest(file.data)
-            let content: CJ
-            if let prior, prior.digest == digest {
-                content = prior.content
+            let index: Snapshot
+            if let previous, previous.catalog.stamp == catalog.stamp, previous.version.digest == digest {
+                index = Snapshot(catalog:catalog, version:previous.version, content:previous.content, time:file.time)
             } else {
                 let json = try CenterDocuments.decode(file.data, locale:locale)
-                content = try CenterDocuments.index(json, signed:catalog.entries)
+                let content = try CenterDocuments.index(json, signed:catalog.entries)
+                index = Snapshot(catalog:catalog, version:Version(digest), content:content, time:file.time)
+                previous?.version.retire()
             }
-            if indexes[locale]?.stamp.revision ?? 0 <= catalog.stamp.revision {
-                indexes[locale] = Snapshot(stamp:catalog.stamp, digest:digest, content:content, time:file.time)
-            }
-            return Reply(content:content, cached:false, time:file.time)
+            indexes[locale] = index
+            return try reply(index.content, cached:false, time:index.time, index:index)
         } catch {
             try Task.checkCancellation()
             guard let prior else { throw CenterDocuments.failure }
-            return Reply(content:prior.content, cached:true, time:prior.time)
+            return try reply(prior.content, cached:true, time:prior.time, index:prior)
         }
     }
 
-    func resource(_ request: CJ, locale: String, stamp: OfficialCatalog.Stamp) async throws -> Reply {
-        guard let index = indexes[locale], index.stamp == stamp,
+    func artworkIndex(locale: String, stamp: OfficialCatalog.Stamp) async throws -> Reply {
+        guard let index = indexes[locale], index.catalog.stamp == stamp else { throw CenterDocuments.failure }
+        try index.catalog.checkTime(now())
+        let manifest: Manifest
+        let cached: Bool
+        if let artwork, artwork.mapping.content["center"]?[locale] == .string(index.version.digest),
+           (0..<300).contains(now().timeIntervalSince(artwork.time)) {
+            manifest = artwork
+            cached = true
+        } else {
+            let previous = artwork
+            do {
+                let file = try await download(Resource(locale:nil))
+                try Task.checkCancellation()
+                try index.version.check()
+                try index.catalog.checkTime(now())
+                let digest = LocalImport.digest(file.data)
+                if let artwork, artwork.version.digest == digest {
+                    manifest = Manifest(version:artwork.version, mapping:artwork.mapping, time:file.time)
+                } else {
+                    let mapping = try CenterArtworkIndex(data:file.data)
+                    manifest = Manifest(version:Version(digest), mapping:mapping, time:file.time)
+                    artwork?.version.retire()
+                }
+                artwork = manifest
+                cached = false
+            } catch {
+                try Task.checkCancellation()
+                try index.version.check()
+                // A disabled or malformed optional manifest falls back to PNG.
+                // A newer successful refresh takes precedence over late failure.
+                if let previous, artwork?.version === previous.version, artwork?.time == previous.time {
+                    previous.version.retire()
+                    artwork = nil
+                }
+                throw error
+            }
+        }
+        let content = try manifest.mapping.project(locale:locale, digest:index.version.digest, index:index.content)
+        return try reply(content, cached:cached, time:manifest.time, index:index, manifest:manifest)
+    }
+
+    func resource(_ request: CJ, locale: String, stamp: OfficialCatalog.Stamp,
+                  beforeCache: @Sendable () async throws -> Void = {}) async throws -> Reply {
+        guard let index = indexes[locale], index.catalog.stamp == stamp,
               let id = request["component"]?.stringValue, PackageContract.validID(id),
               let entry = index.content["entries"]?.list.first(where: { $0["id"] == .string(id) })
         else { throw CenterDocuments.failure }
+        try index.catalog.checkTime(now())
+        var manifest: Manifest?
         let pointer: CJ?
         if request["kind"] == .string("detail") {
             pointer = entry["detail"]
         } else {
             guard let name = request["asset"]?.stringValue, CenterDocuments.artwork[name] != nil,
                   let scale = request["scale"]?.intValue, (1...2).contains(scale) else { throw CenterDocuments.failure }
-            pointer = entry["assets"]?[name]?.list.first { $0["scale"] == .int(scale) }
+            let original = entry["assets"]?[name]?.list.first { $0["scale"] == .int(scale) }
+            if request["kind"] == .string("artworkAsset") {
+                guard let png = original?["sha256"]?.stringValue, request["png"] == .string(png),
+                      let artwork, artwork.mapping.content["center"]?[locale] == .string(index.version.digest)
+                else { throw CenterDocuments.failure }
+                manifest = artwork
+                pointer = artwork.mapping.file(png:png,kind:name,scale:scale)
+            } else {
+                pointer = original
+            }
         }
         guard let pointer, pointer["sha256"] == request["sha256"] else { throw CenterDocuments.failure }
         let key = try Resource(pointer)
@@ -162,7 +270,8 @@ actor CenterStore {
             cached = false
         }
         try Task.checkCancellation()
-        guard indexes[locale]?.digest == index.digest else { throw CenterDocuments.failure }
+        try index.version.check()
+        try manifest?.version.check()
         let content: CJ
         if key.width != nil {
             content = .string(file.data.base64EncodedString())
@@ -170,7 +279,22 @@ actor CenterStore {
             let json = try CenterDocuments.decode(file.data, locale:locale)
             content = try CenterDocuments.detail(json, entry:entry)
         }
-        return Reply(content:content, cached:cached, time:file.time)
+        let result = try reply(content, cached:cached, time:file.time, index:index, manifest:manifest)
+        if !cached, file.data.count <= budget {
+            // Do not insert a late download until the requesting peer still
+            // has access. Multiple authorized waiters share one cache entry.
+            try await beforeCache()
+            try result.validate()
+            if cache[key] == nil {
+                while used + file.data.count > budget || recent.count >= 256 {
+                    used -= cache.removeValue(forKey:recent.removeFirst())?.data.count ?? 0
+                }
+                cache[key] = file
+                recent.append(key)
+                used += file.data.count
+            }
+        }
+        return result
     }
 
     private func download(_ key: Resource) async throws -> File {
@@ -224,14 +348,6 @@ actor CenterStore {
         defer { pump() }
         guard let flight = flights[key], flight.id == id else { return }
         flights[key] = nil
-        if case .success(let file) = result, key.hash != nil, file.data.count <= budget {
-            while used + file.data.count > budget || recent.count >= 256 {
-                used -= cache.removeValue(forKey:recent.removeFirst())?.data.count ?? 0
-            }
-            cache[key] = file
-            recent.append(key)
-            used += file.data.count
-        }
         for waiter in flight.waiters.values { waiter.resume(with:result) }
     }
 }

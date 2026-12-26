@@ -4,13 +4,20 @@
 set -euo pipefail
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 bundle="${1:?Expected the packaged Aides desktop resource bundle}"
-python3 -I - "$script_dir/../../Sources/AidesDesktop/Resources" "$bundle" <<'PY'
+resources="$bundle"
+if [[ -e "$bundle/Contents" || -L "$bundle/Contents" ]]; then
+    resources="$bundle/Contents/Resources"
+    if [[ -e "$bundle/ComponentArtworkSeed" || -L "$bundle/ComponentArtworkSeed" ]]; then
+        echo "Duplicate desktop seed." >&2
+        exit 1
+    fi
+fi
+python3 -I - "$script_dir/../../Sources/AidesDesktop/Resources" "$bundle" "$resources" <<'PY'
 from pathlib import Path
 import sys
 
-source, bundle = map(Path, sys.argv[1:])
+source, bundle, resources = map(Path, sys.argv[1:])
 contents = bundle / "Contents"
-resources = contents / "Resources" if contents.is_dir() else bundle
 if (not resources.is_dir() or not source.is_dir()
         or any(p.is_symlink() for p in (bundle, contents, resources))):
     sys.exit("Invalid desktop resource bundle layout.")
@@ -35,3 +42,4 @@ for path in bundle.rglob("*"):
     if path.is_symlink() or (path.suffix.lower() in active and path not in expected):
         sys.exit("Unexpected desktop resource: " + path.name)
 PY
+node "$script_dir/artwork-seed.mjs" verify "$resources/ComponentArtworkSeed"

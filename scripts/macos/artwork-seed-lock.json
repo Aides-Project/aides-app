@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "publication": {
+    "sha256": "5d532384e61750323c50e9ecfdb74ff82447e79a9da973f0d872e4c7d99b7dd9",
+    "commit": "fa574ad06e9aebaf3314ec9c6e1aef4679fe3005",
+    "center": {
+      "en": "89524ccf3fe3cf430bba5a6a0d6eca27aced393ac03af887a25788d025394c11",
+      "zh": "b878f6b5885572a2fe6daa37644cc274fdb6ac919f0e83b550865fa75df0a646"
+    },
+    "artwork": "03c71a3b0bbffda353550f8cf6893bb399ad84e18bbf1d41ea2477e6837cd1d0",
+    "registryV2": {
+      "revision": 3,
+      "digest": "260e60f1283b7293cb2571d111d42537c8dd7145c101418742ab135f2d8e9c4c",
+      "schemaVersion": 2
+    }
+  },
+  "indexes": {
+    "en": "2c1f15456bcb414905e6a2044c88b52590ae2f9651c478b4684f22478dd75ff7",
+    "zh": "e8cf32334c0341ace2f67e2f4070ecf5508472bd2b8acdd8f373003b8940d3cc",
+    "artwork": "03c71a3b0bbffda353550f8cf6893bb399ad84e18bbf1d41ea2477e6837cd1d0"
+  },
+  "components": [
+    "calendar",
+    "cloudflare",
+    "contacts",
+    "data-tools",
+    "dictionary",
+    "documents",
+    "email",
+    "files",
+    "finance",
+    "flashcards",
+    "git",
+    "github",
+    "habits",
+    "journal",
+    "library",
+    "log-viewer",
+    "maps",
+    "mathematics",
+    "notes",
+    "notion",
+    "onedrive",
+    "pdf",
+    "photos",
+    "presentations",
+    "reminders",
+    "rss",
+    "shortcuts",
+    "spreadsheets",
+    "system-monitor",
+    "tasks",
+    "terminal",
+    "time-tracker",
+    "translator",
+    "vercel",
+    "weather",
+    "webdav"
+  ]
+}

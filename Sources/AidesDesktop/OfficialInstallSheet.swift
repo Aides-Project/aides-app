@@ -11,6 +11,9 @@ struct OfficialInstallSheet: View {
     let onInstalled: ((String) -> Void)?
     let openArea: (UUID) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayScale) private var displayScale
+    @ViewState private var media = CenterMedia()
+    @ViewState private var resolvedArtwork: OfficialArtworkRequest?
     @Environment(\.componentSetupNavigation) private var setupNavigation
     @ViewState private var client: ComponentClient
     @ViewState private var host: ComponentUpdateHost?
@@ -44,8 +47,20 @@ struct OfficialInstallSheet: View {
         return workspace.isPreview && session == nil
     }
 
+    private var artworkEntry: ComponentJSON? {
+        guard current else { return nil }
+        if let installed {
+            guard installed.official, installed.valid(in: workspace) else { return nil }
+            return media.entry(forInstallation: installed.id.uuidString, generation: installed.generation.uuidString)
+        }
+        return review?.artworkEntry(in: client.catalog)
+    }
+
     var body: some View {
-        Group {
+        let artwork = OfficialArtworkRequest(ticket: ticket, installed: installed, client: client, host: current ? host : nil)
+        let refresh = ComponentRefreshKey(workspace: workspace, client: client, blocked: loading || writing)
+        // Keep the client and its media session alive through the handoff to setup.
+        VStack(spacing: 0) {
             if let setup {
                 ComponentSetupFlow(workspace: workspace, target: setup, close: { dismiss() }) { area, page in
                     dismiss()
@@ -57,8 +72,28 @@ struct OfficialInstallSheet: View {
                     .defaultFocus($cancelFocused, true)
                     .task(id: reload) { await load() }
                     .task(id: writing) { if writing, let ticket { await confirm(ticket) } }
-                    .task(id: workspace.state.revision) { await checkRevision() }
             }
+        }
+        // Keep the inherited scope mounted even when its contents are revoked.
+        // Switching ComponentSettings to a new local scope would discard edits.
+        .environment(artwork != nil || setup != nil ? media : nil)
+        .task(id: refresh) {
+            guard !refresh.blocked, !Task.isCancelled else { return }
+            await checkRevision()
+        }
+        .environment(\.componentArtworkPending, loading || writing || (artwork != nil && artwork != resolvedArtwork))
+        .task(id: artwork) {
+            guard !Task.isCancelled else { return }
+            guard let artwork else {
+                // load() owns the new binding until the verified ticket is published.
+                if !loading { media.reset() }
+                resolvedArtwork = nil
+                return
+            }
+            await artwork.load(client: client, media: media, scale: displayScale > 1 ? 2 : 1) {
+                current ? host : nil
+            }
+            if !Task.isCancelled { resolvedArtwork = artwork }
         }
         .reviewSheetSize(width: 680, height: 640)
         .buttonStyle(.desktopFlat)
@@ -69,6 +104,7 @@ struct OfficialInstallSheet: View {
             ticket = nil
             host = nil
             session = nil
+            media.reset()
             client.invalidate()
         }
     }
@@ -78,7 +114,7 @@ struct OfficialInstallSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 13) {
-                        CenterArt(entry: review?.entry, kind: "color", size: 32, fallback: review?.entry?.componentSymbol)
+                        CenterArt(entry: artworkEntry, kind: "color", size: 32, fallback: review?.entry?.componentSymbol)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: heading).desktopUIFont(.title3, weight: .semibold).accessibilityAddTraits(.isHeader)
@@ -133,7 +169,8 @@ struct OfficialInstallSheet: View {
                         }
                         .accessibilityIdentifier("official-configure")
                         .buttonStyle(.desktopFlatProminent)
-                        .disabled(!current || !installed.valid(in: workspace))
+                        .disabled(!current || !installed.valid(in: workspace) ||
+                                  ticket?.verifies(installed, in: client.catalog) != true)
                     } else if let review, review.request != nil {
                         Button(review.actionLabel) {
                             guard !loading, !writing, current, ticket?.review.request != nil else { return }
@@ -262,7 +299,13 @@ struct OfficialInstallSheet: View {
     }
 
     private func checkRevision() async {
-        guard let ticket, !loading, !writing, installed == nil else { return }
+        guard let ticket, !loading, !writing, !client.busy else { return }
+        if let installed {
+            await OfficialArtworkRequest.revalidate(ticket: ticket, installed: installed, client: client, media: media) {
+                current && self.ticket === ticket && self.installed == installed
+            }
+            return
+        }
         do {
             try await Task.sleep(for: .milliseconds(200))
             let stamp = try await client.request("revision")
@@ -282,6 +325,9 @@ struct OfficialInstallSheet: View {
         error = nil
         installed = nil
         ticket = nil
+        media.reset()
+        resolvedArtwork = nil
+        async let prepared: Void = media.prepare(locale: ccText("en", "zh"))
         await client.refresh(force: true)
         guard !Task.isCancelled else { return }
         guard current else { dismiss(); return }
@@ -297,11 +343,24 @@ struct OfficialInstallSheet: View {
             else { throw OfficialInstallError.changed }
             let validated = try OfficialReview(index: index, target: target, device: host.device,
                                                installations: client.installations, revision: revision)
-            ticket = OfficialInstallTicket(validated)
+            let ticket = OfficialInstallTicket(validated)
+            var installed: ComponentSetupTarget?
             if validated.status == "installed", let receipt = index["selections"]?[target.id],
                let row = validated.verifiedInstallation(receipt, catalog: client.catalog) {
                 installed = ComponentSetupTarget(row, device: host.device, reset: host.reset, alternatives: client.installations)
             }
+            let epoch = client.epoch
+            await prepared
+            guard !Task.isCancelled else { return }
+            if let request = OfficialArtworkRequest(ticket: ticket, installed: installed, client: client,
+                                                    host: current ? host : nil) {
+                await request.prepareReview(client: client, media: media, entry: validated.entry,
+                                            scale: displayScale > 1 ? 2 : 1) { current ? host : nil }
+            }
+            guard !Task.isCancelled else { return }
+            guard current, client.epoch == epoch, client.revision == revision else { dismiss(); return }
+            self.installed = installed
+            self.ticket = ticket
         } catch OfficialInstallError.changed { dismiss() }
         catch {
             guard !Task.isCancelled else { return }
@@ -343,7 +402,110 @@ struct OfficialInstallSheet: View {
     }
 }
 
+extension OfficialInstallTicket {
+    /// A review may open on an existing installation without ever submitting.
+    /// Keep the original generation pinned across unrelated catalog changes.
+    func verifies(_ target: ComponentSetupTarget?, in catalog: ComponentJSON?) -> Bool {
+        guard let target, target.official, let entry = review.entry else { return false }
+        let selection = review.status == "installed" ? review.index["selections"]?[entry.fieldID] : nil
+        guard let receipt = verifiedReceipt ?? selection,
+              let row = review.verifiedInstallation(receipt, catalog: catalog) else { return false }
+        return target.matches(row)
+    }
+}
+
+/// The parent center is paused during review and may never have loaded on a
+/// deep link. Use the verified review index until a write changes the selection.
+enum OfficialArtworkRequest: Equatable {
+    case reviewed(ComponentJSON, ComponentUpdateHost, UUID)
+    case installed(ComponentArtworkRequest, ComponentSetupTarget)
+
+    @MainActor init?(ticket: OfficialInstallTicket?, installed: ComponentSetupTarget?,
+                     client: ComponentClient, host: ComponentUpdateHost?) {
+        guard let ticket, let host else { return nil }
+        let review = ticket.review
+        guard review.index.text("deviceID") == host.device.uuidString,
+              host.workspace == nil || UUID(uuidString: review.index.text("workspaceID")) == host.workspace else { return nil }
+        if let installed {
+            guard installed.device == host.device, installed.reset == host.reset,
+                  ticket.verifies(installed, in: client.catalog) else { return nil }
+            if ticket.verifiedReceipt != nil || client.revision != review.revision {
+                guard let request = ComponentArtworkRequest(client: client, host: host) else { return nil }
+                self = .installed(request, installed)
+                return
+            }
+        }
+        guard ticket.verifiedReceipt == nil, review.artworkEntry(in: client.catalog) != nil else { return nil }
+        self = .reviewed(review.index, host, client.epoch)
+    }
+
+    /// The parent client is separate from the Area editor. Refresh only its
+    /// read lease, leaving the editor, original target and one-shot ticket intact.
+    @MainActor static func revalidate(ticket: OfficialInstallTicket, installed: ComponentSetupTarget,
+                                      client: ComponentClient, media: CenterMedia, current: () -> Bool) async {
+        guard !Task.isCancelled, !client.busy else { return }
+        guard current() else { media.reset(); return }
+        await client.refresh()
+        guard !Task.isCancelled else { return }
+        if !current() || !ticket.verifies(installed, in: client.catalog) { media.reset() }
+    }
+
+    // Publish the verified heading and its authorized local pixels together.
+    // No center request, installation or setup action depends on a network image.
+    @MainActor func prepareReview(client: ComponentClient, media: CenterMedia, entry: ComponentJSON?,
+                                  scale: Int, current: @MainActor () -> ComponentUpdateHost?) async {
+        guard case let .reviewed(index, host, epoch) = self else { return }
+        let locale = ccText("en", "zh")
+        guard !Task.isCancelled, client.epoch == epoch, current() == host else { return }
+        await media.bind(client: client, catalog: index, locale: locale, scale: scale, preloadDiscovery: false)
+        guard !Task.isCancelled, client.epoch == epoch, current() == host,
+              media.isBound(to: client, catalog: index, locale: locale) else { return }
+        for file in media.references(for: entry, kind: "color", scale: scale) {
+            guard !Task.isCancelled, client.epoch == epoch, current() == host else { return }
+            if await media.pipeline.load(file, from: media, localOnly: true) != nil { break }
+        }
+    }
+
+    @MainActor func load(client: ComponentClient, media: CenterMedia, scale: Int,
+                         current: @MainActor () -> ComponentUpdateHost?) async {
+        switch self {
+        case let .installed(request, _):
+            await request.load(client: client, media: media, scale: scale, current: current)
+        case let .reviewed(index, host, epoch):
+            let locale = ccText("en", "zh")
+            guard !Task.isCancelled, client.epoch == epoch, current() == host else { return }
+            if !media.isBound(to: client, catalog: index, locale: locale) {
+                await media.prepare(locale: locale, scale: scale)
+                await prepareReview(client: client, media: media, entry: nil, scale: scale, current: current)
+            }
+            guard !Task.isCancelled, client.epoch == epoch, current() == host,
+                  media.isBound(to: client, catalog: index, locale: locale) else { return }
+            await media.refresh()
+        }
+    }
+}
+
 extension OfficialReview {
+    /// Presentation only. Keep the ticket, the install payload and confirmation
+    /// process independent from artwork availability and media timing.
+    func artworkEntry(in catalog: ComponentJSON?) -> ComponentJSON? {
+        guard let catalog, let entry, catalog["workspaceID"] == index["workspaceID"],
+              catalog["revision"]?.intValue == revision else { return nil }
+        if status == "installed" {
+            guard let receipt = index["selections"]?[entry.fieldID],
+                  verifiedInstallation(receipt, catalog: catalog) != nil else { return nil }
+        } else {
+            guard status == "installable" || status == "available", request?["catalogEntry"] == entry else { return nil }
+            if status == "available" {
+                let rows = catalog.items("installations").filter { $0["id"] == request?["installation"] }
+                guard rows.count == 1, let row = rows.first, row.isOfficial, !row.flag("invalid"),
+                      row["generation"] == request?["generation"],
+                      row["repositoryID"] == entry["repositoryID"] else { return nil }
+            }
+        }
+        return entry
+    }
+
     var actionLabel: String {
         switch status {
         case "repair": L10n.text("Repair")

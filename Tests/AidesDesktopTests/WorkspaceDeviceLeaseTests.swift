@@ -87,6 +87,7 @@ private final class LeaseServer {
     var delayed: CheckedContinuation<Void, Never>?
     var changes: LeaseTransport?
     var previewCount = 0
+    var artworkIndex: ComponentJSON?
     private var pending: SyncBootstrap?
 
     func baseline(_ revision: Int, generation: UUID? = nil, workspace: UUID? = nil) -> SyncBootstrap {
@@ -113,6 +114,11 @@ private final class LeaseServer {
         case "/api/v1/sync/bootstrap":
             try connection.respond(try #require(pending))
             pending = nil
+        case "/api/v1/components/manage":
+            let payload = try JSONDecoder().decode(ComponentJSON.self, from: connection.body())
+            try #require(payload.text("action") == "center" && payload.text("kind") == "index")
+            try #require(payload.text("workspaceID") == workspace.uuidString)
+            try connection.respond(try #require(artworkIndex))
         case "/api/v1/reply-preview":
             previewCount += 1
             try connection.respond(["reason": "unsupported"], status: 404)
@@ -172,6 +178,34 @@ struct WorkspaceDeviceLeaseTests {
         try #require(condition(), "Timed out waiting for the workspace or Apple bridge")
     }
 
+    private func bindArtwork(_ media: CenterMedia, client: ComponentClient, peer: LeaseServer) async throws -> ImageReference {
+        let digest = String(repeating: "c", count: 64)
+        let icon = ComponentJSON.object([
+            "path": .string("/component-center/v1/assets/" + digest + ".png"), "sha256": .string(digest),
+            "bytes": .number(128), "width": .number(72), "height": .number(72), "scale": .number(1)
+        ])
+        let entry = ComponentJSON.object([
+            "id": .string("calendar"), "repository": .string("Aides-Project/comp-calendar"),
+            "version": .string("1.0.0"), "minAidesVersion": .string("0.8.0"),
+            "ownerID": .number(368857922), "repositoryID": .number(111),
+            "digest": .string(String(repeating: "a", count: 64)), "commit": .string(String(repeating: "b", count: 40))
+        ])
+        let catalog = ComponentJSON.object([
+            "workspaceID": .string(peer.workspace.uuidString), "deviceID": .string(peer.device.uuidString),
+            "centerVersion": .number(1), "catalogRevision": .number(1), "entries": .array([entry]),
+            "expiresAt": .string(Date.now.addingTimeInterval(300).ISO8601Format())
+        ])
+        let record = entry.updating("assets", .object(["color": .array([icon])]))
+        peer.artworkIndex = .object([
+            "workspaceID": .string(peer.workspace.uuidString), "catalogRevision": .number(1),
+            "cached": .bool(false), "checkedAt": .string(Date.now.ISO8601Format()),
+            "content": .object(["schemaVersion": .number(1), "locale": .string("en"), "entries": .array([record])])
+        ])
+        await media.bind(client: client, catalog: catalog, locale: "en", preloadDiscovery: false)
+        await media.refresh()
+        return try #require(media.listingIcons(scale: 1).first)
+    }
+
     enum Change: CaseIterable { case rollback, rebuilt, differentWorkspace }
 
     @Test(arguments: Change.allCases)
@@ -194,11 +228,18 @@ struct WorkspaceDeviceLeaseTests {
             let original = try workspace.authenticated()
             try await waitFor { peer.changes != nil && peer.delayed != nil && peer.previewCount == 1 }
             let oldCallback = try #require(peer.adapters.first?.calls.first)
+            let host = try #require(ComponentUpdateHost.current(workspace))
+            let client = ComponentClient(workspace: workspace, area: nil)
+            let media = CenterMedia(pipeline: ImagePipeline(store: ImageStore(directory: nil)), useSeed: false)
+            defer { media.reset() }
+            let icon = try await bindArtwork(media, client: client, peer: peer)
             try peer.reset(to: peer.baseline(6))
             try await waitFor { workspace.state.revision == 6 && peer.changes != nil }
             #expect(try original.belongsToSameLease(as: workspace.authenticated()))
             #expect(peer.sessions.count == 1 && peer.adapters.count == 1)
             #expect(workspace.connectionRevision == 1)
+            #expect(client.mediaHost?() == host)
+            #expect(media.permits(icon))
 
             switch change {
             case .rollback: try peer.reset(to: peer.baseline(1))
@@ -206,6 +247,9 @@ struct WorkspaceDeviceLeaseTests {
             case .differentWorkspace: try peer.reset(to: peer.baseline(7, workspace: UUID()))
             }
             try await waitFor { workspace.connectionRevision == 2 }
+            #expect(client.mediaHost?() != host)
+            #expect(!media.permits(icon))
+            #expect(media.index == nil && media.listingIcons(scale: 1).isEmpty)
             #expect(peer.adapters.first?.closed == true)
             peer.delayed?.resume()
             peer.delayed = nil
@@ -217,6 +261,13 @@ struct WorkspaceDeviceLeaseTests {
                 return
             }
 
+            let next = try #require(ComponentUpdateHost.current(workspace))
+            #expect(next != host && client.mediaHost?() == next)
+            #expect(next.workspace == host.workspace && next.device == host.device)
+            #expect(next.reset == host.reset && next.address == host.address)
+            let newIcon = try await bindArtwork(media, client: client, peer: peer)
+            #expect(newIcon.cacheKey == icon.cacheKey && newIcon.scope != icon.scope)
+            #expect(media.permits(newIcon) && !media.permits(icon))
             let replacement = try workspace.authenticated()
             #expect(original.endpoint.url == replacement.endpoint.url)
             #expect(original.credential?.deviceID == replacement.credential?.deviceID)

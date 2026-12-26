@@ -58,6 +58,68 @@ import Testing
 }
 
 @MainActor struct DesktopUpdateTests {
+    @Test func onlyExactInstalledUpdateNoticesMayRequestArtwork() throws {
+        let notice = ComponentJSON.object([
+            "status": .string("current"), "installation": .string(UUID().uuidString),
+            "generation": .string(UUID().uuidString), "version": .string("1.0.0"),
+            "digest": .string(String(repeating: "a", count: 64))
+        ])
+        let descriptor = try #require(ComponentUpdateArtwork(notice))
+        #expect(descriptor.generation == notice.text("generation"))
+        #expect(descriptor.entry(in: nil) == nil)
+        #expect(ComponentUpdateArtwork(notice.updating("status", .string("installed"))) != nil)
+        for status in ["available", "review", "incompatible", "unavailable", "withdrawn", "blocked"] {
+            #expect(ComponentUpdateArtwork(notice.updating("status", .string(status))) == nil)
+        }
+        for key in ["generation", "installation", "version", "digest"] {
+            #expect(ComponentUpdateArtwork(notice.updating(key, nil)) == nil)
+        }
+        #expect(ComponentUpdateArtwork(notice.updating("generation", .string("invalid"))) == nil)
+    }
+
+    @Test func updateIconRejectsReinstallAndVersionDriftWithoutAnotherCheck() async throws {
+        let workspace = UUID().uuidString
+        let package = ComponentJSON.object([
+            "id": .string("weather"), "repository": .string("Aides-Project/comp-weather"),
+            "ownerID": .number(368857922), "repositoryID": .number(2), "version": .string("1.0.0"),
+            "digest": .string(String(repeating: "a", count: 64)), "commit": .string(String(repeating: "b", count: 40)),
+            "minAidesVersion": .string("0.8.0")
+        ])
+        let notice = ComponentJSON.object([
+            "status": .string("installed"), "installation": .string(UUID().uuidString),
+            "generation": .string(UUID().uuidString), "version": .string("1.0.0"),
+            "digest": .string(String(repeating: "a", count: 64))
+        ])
+        let index = ComponentJSON.object([
+            "workspaceID": .string(workspace), "deviceID": .string(UUID().uuidString),
+            "catalogRevision": .number(1), "centerVersion": .number(1),
+            "entries": .array([package]), "selections": .object(["weather": notice])
+        ])
+        var actions = [String]()
+        let client = ComponentClient(area: nil) { payload in
+            actions.append(payload["action"]?.stringValue ?? "")
+            #expect(payload["kind"] == .string("index"))
+            return .object([
+                "workspaceID": .string(workspace), "catalogRevision": .number(1),
+                "cached": .bool(false), "checkedAt": .string(Date().ISO8601Format()),
+                "content": .object(["schemaVersion": .number(1), "locale": .string("en"), "entries": .array([package])])
+            ])
+        }
+        let media = CenterMedia(useSeed: false)
+        await media.bind(client: client, catalog: index, locale: "en", preloadDiscovery: false)
+        await media.refresh()
+        let matching = try #require(ComponentUpdateArtwork(notice))
+        #expect(matching.entry(in: media) == package)
+        for key in ["generation", "installation", "version", "digest"] {
+            let replacement = key == "digest" ? String(repeating: "c", count: 64) : UUID().uuidString
+            let stale = try #require(ComponentUpdateArtwork(notice.updating(key, .string(replacement))))
+            #expect(stale.entry(in: media) == nil)
+        }
+        client.invalidate()
+        #expect(matching.entry(in: media) == nil)
+        #expect(actions == ["center"])
+    }
+
     @Test func checkBothOnceWhileEitherSideIsPendingThenFetchAgain() async throws {
         let f = UpdateFixture()
         f.hold = true
@@ -111,6 +173,33 @@ import Testing
         f.check(.current)
         try await f.settle()
         #expect(f.updates.componentResult(for: f.host) == .failed)
+    }
+
+    @Test func replacingConnectionAtSameAddressRetiresCompletedAndLateChecks() async throws {
+        let f = UpdateFixture()
+        let next = ComponentUpdateHost(workspace: f.host.workspace, device: f.host.device,
+                                       address: f.host.address, reset: f.host.reset, connection: f.host.connection + 1)
+        f.check(.current)
+        try await f.settle()
+        #expect(f.updates.componentResult(for: f.host) == .checked(f.rows))
+        #expect(f.updates.componentResult(for: next) == .changed)
+
+        var active = f.host
+        f.hold = true
+        f.updates.check(currentHost: { active }, client: f.client()) { f.updates.finishAppCheck(.current) }
+        try await f.wait { f.delayed != nil }
+        let stamp = f.updates.noticeStamp
+        active = next
+        f.delayed?.resume()
+        try await f.wait { f.updates.componentResult(for: f.host) == .changed }
+        #expect(f.updates.componentResult(for: next) == .changed)
+        #expect(f.updates.noticeStamp == stamp)
+
+        f.hold = false
+        f.rows = []
+        f.updates.check(currentHost: { next }, client: f.client()) { f.updates.finishAppCheck(.current) }
+        try await f.wait { f.updates.componentResult(for: next) == .checked([]) }
+        #expect(f.updates.noticeStamp != stamp)
     }
 
     @Test func switchAndDisconnectHideEvenLateResults() async throws {

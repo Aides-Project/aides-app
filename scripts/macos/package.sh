@@ -59,6 +59,7 @@ fi
 
 python3 -I "$script_dir/privacy.py" check
 bash "$repo/scripts/check-oauth-registrations.sh"
+node "$script_dir/artwork-seed.mjs" verify-full
 mkdir -p "$output_dir"
 output_dir="$(cd "$output_dir" && pwd -P)"
 stage="$(mktemp -d "$output_dir/.package.XXXXXX")"

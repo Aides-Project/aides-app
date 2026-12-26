@@ -27,16 +27,27 @@ private struct CenterDestination: Equatable {
 final class CenterModel {
     let workspace: Workspace
     let client: ComponentClient
-    let media = CenterMedia()
+    let media: CenterMedia
+    @ObservationIgnored var artworkScale = 2
     var sourceArea: UUID?
     private(set) var catalog: ComponentJSON?
     private(set) var notices: [ComponentJSON] = []
     private(set) var failure: String?
     private(set) var loading = false
     private(set) var checking = false
-    private(set) var checkFailure: String?
+    // Interrupting the first history read can trigger a full reload after a
+    // manual check. A cached read can only resolve its own failure.
+    private var manualCheckFailure: String?
+    private var historyFailure: String?
+    var checkFailure: String? {
+        guard let manualCheckFailure else { return historyFailure }
+        guard let historyFailure else { return manualCheckFailure }
+        return manualCheckFailure + " · " + historyFailure
+    }
     private(set) var checkedAt: Date?
     private var loadID = UUID()
+    @ObservationIgnored private var recovery: Task<Void, Never>?
+    @ObservationIgnored private var minimumCatalog: (host: ComponentUpdateHost, workspace: String, revision: Int)?
     private var session = UUID()
     private var location = CenterDestination()
     private var previous: [CenterDestination] = []
@@ -48,7 +59,8 @@ final class CenterModel {
     @ObservationIgnored var presentReview: ((OfficialInstallRequest) -> Void)?
     var draft: ((String) -> Void)?
 
-    init(workspace: Workspace, client: ComponentClient) {
+    init(workspace: Workspace, client: ComponentClient, media: CenterMedia = CenterMedia()) {
+        self.media = media
         self.workspace = workspace
         self.client = client
     }
@@ -127,6 +139,7 @@ final class CenterModel {
 
     func start(on page: CenterPage) {
         guard page.stable else { return }
+        if page == .discover { media.resumeLayout() }
         location = CenterDestination(page: page)
         restore()
     }
@@ -142,6 +155,7 @@ final class CenterModel {
     }
 
     func navigate(_ page: CenterPage) {
+        if page == .discover { media.resumeLayout() }
         visit(CenterDestination(page: page), replace: location.detailID == nil && self.page == page)
     }
 
@@ -213,6 +227,9 @@ final class CenterModel {
     }
 
     func reset() {
+        recovery?.cancel()
+        recovery = nil
+        minimumCatalog = nil
         session = UUID()
         loadID = UUID()
         previous.removeAll()
@@ -222,7 +239,8 @@ final class CenterModel {
         catalog = nil
         notices = []
         failure = nil
-        checkFailure = nil
+        manualCheckFailure = nil
+        historyFailure = nil
         checkedAt = nil
         checking = false
         loading = false
@@ -230,9 +248,9 @@ final class CenterModel {
         client.invalidate()
     }
 
-    func load(ifChanged: Bool = false) async {
+    func load(ifChanged: Bool = false, force: Bool = false, onCatalog: (() -> Void)? = nil) async {
         guard connected, !checking, !client.busy else { return }
-        await refresh(fresh: nil, ifChanged: ifChanged)
+        await refresh(fresh: nil, ifChanged: ifChanged && !force, force: force, onCatalog: onCatalog)
     }
 
     func checkUpdates() async {
@@ -252,14 +270,46 @@ final class CenterModel {
         guard ComponentUpdateHost.current(workspace) == host, connection == workspace.connectionRevision,
               !Task.isCancelled else { return }
         switch result {
-        case .checked(let rows): await refresh(fresh: rows)
-        case .unsupported: checkFailure = ccText("Update the App Server to check all components.", "请更新工作区服务器以检查全部组件。")
-        default: checkFailure = ccText("Could not check for updates. Try again.", "无法检查更新，请重试。")
+        case .checked(let rows):
+            manualCheckFailure = nil
+            await refresh(fresh: rows)
+        case .unsupported: manualCheckFailure = ccText("Update the App Server to check all components.", "请更新工作区服务器以检查全部组件。")
+        default: manualCheckFailure = ccText("Could not check for updates. Try again.", "无法检查更新，请重试。")
         }
     }
 
-    private func refresh(fresh: [ComponentJSON]?, ifChanged: Bool = false) async {
+    private func readNotices(_ fresh: [ComponentJSON]?, token: UUID, host: ComponentUpdateHost,
+                             connection: Int, epoch: UUID) async {
+        func valid() -> Bool {
+            token == loadID && !Task.isCancelled && host == ComponentUpdateHost.current(workspace) &&
+                connection == workspace.connectionRevision && epoch == client.epoch && connected
+        }
+        guard valid() else { return }
+        if let fresh {
+            historyFailure = nil
+            notices = fresh
+            checkedAt = Date()
+            return
+        }
+        do {
+            let rows = try await ComponentUpdateResult.cached(client, includeManual: true)
+            guard valid() else { return }
+            historyFailure = nil
+            notices = rows
+            checkedAt = ComponentUpdateResult.checkedAt(rows)
+        } catch {
+            guard valid() else { return }
+            notices = []
+            checkedAt = nil
+            historyFailure = ccText("Update history unavailable.", "无法读取更新检查记录。")
+        }
+    }
+
+    private func refresh(fresh: [ComponentJSON]?, ifChanged: Bool = false,
+                         force: Bool = false, onCatalog: (() -> Void)? = nil) async {
         guard connected, let host = ComponentUpdateHost.current(workspace) else { return }
+        recovery?.cancel()
+        recovery = nil
         let token = UUID()
         loadID = token
         loading = true
@@ -269,50 +319,114 @@ final class CenterModel {
             token == loadID && !Task.isCancelled && host == ComponentUpdateHost.current(workspace) &&
                 connection == workspace.connectionRevision && connected
         }
+        let language = locale, scale = artworkScale
+        async let prepared: Void = media.prepare(locale: language, scale: scale)
         await client.refresh(force: !ifChanged)
         guard valid() else { return }
-        // A passive reread must not turn a failed manual scan into a success.
+        // An unchanged installation revision says nothing about the age of
+        // the artwork. Reuse only a live binding, otherwise revalidate the
+        // signed catalog below. Legacy hosts have no media to revalidate.
         if ifChanged, let catalog, let revision = client.revision,
            catalog["revision"]?.intValue == revision,
-           catalog["workspaceID"] == client.catalog?["workspaceID"] { return }
+           catalog["workspaceID"] == client.catalog?["workspaceID"],
+           catalog.text("deviceID") == host.device.uuidString, language == locale {
+            let supportsMedia = catalog["centerVersion"]?.intValue == 1
+            if !supportsMedia || media.isBound(to: client, catalog: catalog, locale: language) {
+                loading = false
+                onCatalog?()
+                if supportsMedia {
+                    await media.refresh()
+                    if valid() { await recovery?.value }
+                }
+                return
+            }
+        }
         failure = nil
-        if !ifChanged { checkFailure = nil }
         do {
             guard client.revision != nil else { throw ServerError.invalidResponse }
-            if let fresh {
-                notices = fresh
-                checkedAt = Date()
-            } else {
-                do {
-                    let rows = try await ComponentUpdateResult.cached(client, includeManual: true)
-                    guard valid() else { return }
-                    notices = rows
-                    checkedAt = ComponentUpdateResult.checkedAt(rows)
-                } catch {
-                    guard valid() else { return }
-                    notices = []
-                    checkedAt = nil
-                    checkFailure = ccText("Update history unavailable.", "无法读取更新检查记录。")
-                }
-            }
+            let epoch = client.epoch
+            async let updates: Void = readNotices(fresh, token: token, host: host,
+                                                  connection: connection, epoch: epoch)
             let index = try await client.request("index")
             guard valid() else { return }
-            guard let revision = client.revision, index["revision"]?.intValue == revision,
-                  index["workspaceID"] == client.catalog?["workspaceID"],
-                  UUID(uuidString: index.text("workspaceID")) != nil,
-                  index.text("deviceID") == host.device.uuidString,
-                  index["catalogRevision"]?.intValue != nil, index["cached"]?.boolValue != nil,
-                  let entries = index["entries"]?.arrayValue,
-                  Set(entries.map(\.fieldID)).count == entries.count else { throw ServerError.invalidResponse }
-            catalog = index
-            loading = false
-            await media.load(client: client, catalog: index, locale: locale)
+            await prepared
+            try await publish(index, host: host, epoch: epoch, language: language, scale: scale,
+                              force: force, onCatalog: onCatalog, current: valid)
+            if valid() { await recovery?.value }
+            await updates
         } catch {
             guard valid() else { return }
             media.reset()
             catalog = nil
             failure = client.message ?? L10n.error(error.localizedDescription)
+            reconcile()
         }
-        if valid() { reconcile() }
+    }
+
+    private func publish(_ index: ComponentJSON, host: ComponentUpdateHost, epoch: UUID, language: String,
+                         scale: Int, force: Bool, onCatalog: (() -> Void)?, current: @MainActor () -> Bool) async throws {
+        guard current(), epoch == client.epoch, language == locale else { return }
+        let workspaceID = index.text("workspaceID")
+        guard let revision = client.revision, index["revision"]?.intValue == revision,
+              index["workspaceID"] == client.catalog?["workspaceID"], UUID(uuidString: workspaceID) != nil,
+              index.text("deviceID") == host.device.uuidString, let number = index["catalogRevision"]?.intValue,
+              index["cached"]?.boolValue != nil, let entries = index["entries"]?.arrayValue,
+              Set(entries.map(\.fieldID)).count == entries.count else { throw ServerError.invalidResponse }
+        func checkFloor() throws {
+            if let floor = minimumCatalog, floor.host == host, floor.workspace == workspaceID,
+               number < floor.revision { throw ServerError.invalidResponse }
+        }
+        try checkFloor()
+        await media.bind(client: client, catalog: index, locale: language, scale: scale, force: force)
+        guard current(), epoch == client.epoch, language == locale else { return }
+        try checkFloor()
+        media.onCatalogAdvance = { [weak self] next in
+            self?.retireCatalog(host: host, workspaceID: workspaceID, epoch: epoch, revision: next)
+        }
+        // Publish authenticated content, the matching layout and local
+        // artwork together. Neither host media nor notices gate interaction.
+        catalog = index
+        loading = false
+        reconcile()
+        onCatalog?()
+        await media.refresh()
+    }
+
+    private func retireCatalog(host: ComponentUpdateHost, workspaceID: String, epoch: UUID, revision: Int) {
+        guard host == ComponentUpdateHost.current(workspace), epoch == client.epoch,
+              workspaceID == client.catalog?.text("workspaceID") else { return }
+        minimumCatalog = (host, workspaceID, revision)
+        catalog = nil
+        reconcile()
+        // A pending signed read already has to clear the new floor. Never
+        // follow a second advancing receipt recursively during recovery.
+        guard !loading else { return }
+        guard recovery == nil else {
+            failure = L10n.error(ServerError.invalidResponse.localizedDescription)
+            return
+        }
+        let token = loadID, language = locale
+        loading = true
+        recovery = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if token == loadID {
+                    loading = false
+                    recovery = nil
+                }
+            }
+            @MainActor func current() -> Bool {
+                !Task.isCancelled && token == loadID && epoch == client.epoch && connected &&
+                    host == ComponentUpdateHost.current(workspace) && language == locale
+            }
+            guard current() else { return }
+            do {
+                let index = try await client.request("index")
+                try await publish(index, host: host, epoch: epoch, language: language,
+                                  scale: artworkScale, force: true, onCatalog: nil, current: current)
+            } catch {
+                if current() { failure = client.message ?? L10n.error(error.localizedDescription) }
+            }
+        }
     }
 }

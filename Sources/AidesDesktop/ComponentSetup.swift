@@ -21,6 +21,7 @@ struct ComponentSetupTarget: Identifiable, Equatable {
     private let origin: String
     let disambiguation: String?
     let icon: String
+    let official: Bool
 
     var source: String {
         switch origin {
@@ -53,6 +54,7 @@ struct ComponentSetupTarget: Identifiable, Equatable {
         disambiguation = conflicts.isEmpty ? nil :
             (conflicts.contains { $0.fieldID.hasPrefix(short) } ? item.fieldID : short)
         icon = item.componentSymbol
+        official = OfficialInstallRequest.installed(item) != nil
     }
 
     func matches(_ item: ComponentJSON) -> Bool {
@@ -143,6 +145,11 @@ struct ComponentSetupFlow: View {
 
     private var area: Area? { workspace.state.areas.first { $0.id == areaID } }
 
+    private var artworkEntry: ComponentJSON? {
+        guard target.official, target.valid(in: workspace) else { return nil }
+        return media?.entry(forInstallation: target.id.uuidString, generation: target.generation.uuidString)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
@@ -152,8 +159,7 @@ struct ComponentSetupFlow: View {
                         .accessibilityLabel(L10n.text("Choose an Area"))
                         .help(L10n.text("Choose an Area"))
                 }
-                CenterArt(entry: media?.entry(forInstallation: target.id.uuidString, generation: target.generation.uuidString),
-                          kind: "color", size: 24, fallback: target.icon)
+                CenterArt(entry: artworkEntry, kind: "color", size: 24, fallback: target.icon)
                 PageHeading(target.name, description: target.subtitle(area: area?.name))
             }.padding(20)
             Divider()

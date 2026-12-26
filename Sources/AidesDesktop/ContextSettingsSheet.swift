@@ -46,6 +46,19 @@ enum ContextPage: Hashable {
         }
     }
 
+    /// Refresh and artwork must read the same directory, even when a project
+    /// opens its parent Area and the user returns through history.
+    @MainActor func directory(area: UUID?, project: UUID?, client: ComponentClient,
+                              projectClient: ComponentClient?) -> ComponentClient? {
+        guard let area else { return nil }
+        if isProject {
+            guard self == .projectComponents, let project, let projectClient,
+                  projectClient.area == area, projectClient.project == project else { return nil }
+            return projectClient
+        }
+        return client.area == area && client.project == nil ? client : nil
+    }
+
     var sidebar: [Self] {
         isProject ? [.projectComponents, .projectMemory, .checks] : [.general, .components, .data, .rules, .memory]
     }
@@ -103,6 +116,7 @@ struct ContextSettingsSheet: View {
                           installation: installationID.map { ContextInstallation(id: $0, generation: generation ?? "") },
                           initialComponents: initialComponents, browse: browse)
             .id(owner)
+            .id(project)
             .id(workspace.workspaceResetRevision)
             .managementSheetSize()
             .onChange(of: workspace.workspaceResetRevision) { dismiss() }
@@ -141,8 +155,10 @@ struct ContextManagement: View {
         reader.includeLegacyIcons = true
         _client = ViewState(initialValue: reader)
         _projectClient = ViewState(initialValue: projectID.map { project in
-            directory.flatMap { $0.area == areaID && $0.project == project ? $0 : nil }
+            let reader = directory.flatMap { $0.area == areaID && $0.project == project ? $0 : nil }
                 ?? ComponentClient(workspace: workspace, area: areaID, project: project)
+            reader.includeLegacyIcons = true
+            return reader
         })
         _history = ViewState(initialValue: History(entry: .entry(project: projectID, initialComponents: initialComponents,
                                                                 installation: installation)))
@@ -212,7 +228,7 @@ struct ContextManagement: View {
         return false
     }
 
-    var body: some View {
+    private var shell: some View {
         ManagementShell(drawer: $drawer, onEscape: escape, onFind: { requestedFocus = true }) { _ in
             sidebar
         } toolbar: { layout in
@@ -227,10 +243,24 @@ struct ContextManagement: View {
                 .id(page)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .componentRefresh(workspace, client: area != nil && !page.isProject ? client : nil,
+    }
+
+    var body: some View {
+        let directory = page.directory(area: area?.id, project: project?.id, client: client, projectClient: projectClient)
+        ZStack {
+            if let directory {
+                // A host can serve both directories. Retire the previous media
+                // binding before the next directory's index has arrived.
+                shell.componentArtwork(client: directory, workspace: workspace)
+                    .id(ObjectIdentifier(directory))
+            } else {
+                shell
+            }
+        }
+        .environment(CenterMedia?.none)
+        .environment(\.componentArtworkPending, false)
+        .componentRefresh(workspace, client: directory,
                           blocked: (page == .data || page == .rules) && (history.dirty || history.blocked))
-        .componentRefresh(workspace, client: area != nil && page == .projectComponents ? projectClient : nil)
-        .componentArtwork(client: client)
         .environment(\.accountNavigation, AccountNavigation { workspaceID, connection in
             guard workspaceID == workspace.currentWorkspaceID else { return }
             leave(.page(.accounts(connection.map { AccountLocation(workspace: workspaceID, destination: .connection($0)) })))
@@ -240,8 +270,8 @@ struct ContextManagement: View {
         }
         .onChange(of: workspace.connectionRevision) {
             history.pending = nil
-            if page.isProject { client.invalidate() }
-            if page != .projectComponents { projectClient?.invalidate() }
+            if directory !== client { client.invalidate() }
+            if directory !== projectClient { projectClient?.invalidate() }
             drawer = false
             requestedFocus = false
         }

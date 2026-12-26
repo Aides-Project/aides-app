@@ -87,19 +87,20 @@ import Testing
     }
 
     /// Restrict accessibility navigation to the hosting view of this test.
-    func press(_ identifier: String) async throws {
-        try await waitForElement {
+    func press(_ identifier: String, sourceLocation: Testing.SourceLocation = #_sourceLocation) async throws {
+        try await waitForElement(sourceLocation: sourceLocation) {
             $0.accessibilityIdentifier?() == identifier && $0.accessibilityPerformPress?() == true
         }
     }
 
-    func waitForElement(matching condition: (AnyObject) -> Bool) async throws {
+    func waitForElement(sourceLocation: Testing.SourceLocation = #_sourceLocation,
+                        matching condition: (AnyObject) -> Bool) async throws {
         let app = AXUIElementCreateApplication(getpid())
         var windows: CFTypeRef?
         if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
             NSApplication.shared.finishLaunching()
         }
-        try await settle {
+        try await settle(sourceLocation: sourceLocation) {
             _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
             _ = host.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
             var pending: [AnyObject] = [host]
@@ -113,14 +114,20 @@ import Testing
         }
     }
 
-    func settle(until ready: () -> Bool = { true }) async throws {
+    func settle(sourceLocation: Testing.SourceLocation = #_sourceLocation,
+                until ready: () -> Bool = { true }) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(4))
         repeat {
             try await Task.sleep(for: .milliseconds(60))
             host.layoutSubtreeIfNeeded()
             if ready() { return }
         } while ContinuousClock.now < deadline
-        try #require(ready())
+        // Point failures at the specific wait, and distinguish an occluded live
+        // window from missing content without logging any chat text.
+        let mode = (window as? TimelineWindow)?.simulated == nil ? "live" : "simulated"
+        let exposed = window.occlusionState.contains(.visible)
+        try #require(ready(), "Timeline timeout (\(mode), ordered: \(window.isVisible), unoccluded: \(exposed))",
+                     sourceLocation: sourceLocation)
     }
 
     /// Cache only this fixture's content, never a screen or another window.

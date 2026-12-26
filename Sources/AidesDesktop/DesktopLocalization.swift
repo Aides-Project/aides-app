@@ -106,18 +106,17 @@ enum L10n {
     }
 
     private static let placeholder = try! NSRegularExpression(pattern: #"\[\[([1-9][0-9]*)\]\]"#)
-    private static let resources: Bundle = {
-        // Only the desktop's own bundled resources can supply app UI strings.
-        let packaged = Bundle.main.url(forResource: "Aides_AidesDesktop", withExtension: "bundle")
-        return packaged.flatMap(Bundle.init(url:)) ?? Bundle.module
-    }()
 
-    // SwiftPM flattens .process("Resources") into this bundle. Keep the base
+    // Discover and load tables from the same desktop resource root. Keep the base
     // table first and server error templates separate from UI translations.
-    static let interfaceFiles = ["zh-Hans"] + resources.paths(forResourcesOfType: "json", inDirectory: nil)
-        .map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
-        .filter { $0.hasSuffix(".zh-Hans") && $0 != "Errors.zh-Hans" }
-        .sorted()
+    static let interfaceFiles: [String] = {
+        guard let root = DesktopResources.root,
+              let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return ["zh-Hans"] }
+        return ["zh-Hans"] + names
+            .filter { $0.hasSuffix(".zh-Hans.json") && $0 != "Errors.zh-Hans.json" }
+            .sorted()
+            .map { String($0.dropLast(".json".count)) }
+    }()
 
     private static let interface = interfaceFiles.reduce(into: [String: String]()) { result, file in
         result.merge(load(file)) { first, _ in first }
@@ -148,7 +147,8 @@ enum L10n {
     }
 
     private static func load(_ name: String) -> [String: String] {
-        guard let file = resources.url(forResource: name, withExtension: "json"),
+        guard let file = DesktopResources.root?.appending(component: name + ".json"),
+              (try? FileManager.default.attributesOfItem(atPath: file.path)[.type]) as? FileAttributeType == .typeRegular,
               let data = try? Data(contentsOf: file) else { return [:] }
         return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
     }

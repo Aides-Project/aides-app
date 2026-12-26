@@ -78,7 +78,7 @@ extension OperationGateway {
         let formatter = ISO8601DateFormatter()
         let checkedAt = await service.center.checkedAt(catalog.stamp)
         return .object([
-            "centerVersion": .int(1),
+            "centerVersion": .int(1), "artworkVersion": .int(1),
             "checkedAt": checkedAt.map { .string(formatter.string(from: $0)) } ?? .null,
             "workspaceID": .id(scope.workspace), "deviceID": .id(device),
             "schemaVersion": .int(1), "registryVersion": .int(catalog.stamp.schemaVersion.rawValue),
@@ -99,12 +99,29 @@ extension OperationGateway {
                        distribution: ComponentDistribution) async throws -> CJ {
         guard let device = scope.device, request["workspaceID"] == nil || request["workspaceID"]?.uuid == scope.workspace,
               let locale = request["locale"]?.stringValue, ["en","zh"].contains(locale),
-              let kind = request["kind"]?.stringValue, ["index","asset","detail"].contains(kind)
+              let kind = request["kind"]?.stringValue
         else { throw OperationGateway.Denied() }
         let common = "action workspaceID kind locale"
         let file = common + " component sha256"
-        try request.fields(kind == "index" ? common : kind == "asset" ? file + " asset scale" : file, "center")
+        switch kind {
+        case "index", "artworkIndex": try request.fields(common, "center")
+        case "detail": try request.fields(file, "center")
+        case "asset": try request.fields(file + " asset scale", "center")
+        case "artworkAsset": try request.fields(file + " asset scale png", "center")
+        default: throw OperationGateway.Denied()
+        }
+        if kind == "artworkIndex" || kind == "artworkAsset" {
+            guard request["workspaceID"]?.uuid == scope.workspace else { throw OperationGateway.Denied() }
+        }
         try Task.checkCancellation()
+        @Sendable func authorize(_ stamp: OfficialCatalog.Stamp, reply: CenterStore.Reply? = nil) async throws {
+            try Task.checkCancellation()
+            try await service.store.inspect { current, tx in
+                guard try policy.page(device, in:current) == scope, try OfficialCatalog.accepted(tx) == stamp
+                else { throw OperationGateway.Denied() }
+                try reply?.validate()
+            }
+        }
         let stamp: OfficialCatalog.Stamp
         let reply: CenterStore.Reply
         if kind == "index" {
@@ -120,15 +137,17 @@ extension OperationGateway {
                 else { throw OperationGateway.Denied() }
                 return stamp
             }
-            reply = try await service.center.resource(request, locale:locale, stamp:stamp)
+            if kind == "artworkIndex" {
+                reply = try await service.center.artworkIndex(locale:locale, stamp:stamp)
+            } else {
+                reply = try await service.center.resource(request, locale:locale, stamp:stamp) {
+                    try await authorize(stamp)
+                }
+            }
         }
         // A withdrawal, catalog replacement or pairing revocation during an
         // in-flight transfer also invalidates a previously valid response.
-        try Task.checkCancellation()
-        try await service.store.inspect { current, tx in
-            guard try policy.page(device, in:current) == scope, try OfficialCatalog.accepted(tx) == stamp
-            else { throw OperationGateway.Denied() }
-        }
+        try await authorize(stamp, reply:reply)
         return .object(["workspaceID":.id(scope.workspace), "catalogRevision":.int(stamp.revision),
                         "content":reply.content, "cached":.bool(reply.cached),
                         "checkedAt":.string(ISO8601DateFormatter().string(from:reply.time))])

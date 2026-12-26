@@ -74,6 +74,25 @@ struct OfficialInstallTests {
                         "cached":.bool(cached), "selections":.object(["library":.object(selection)])])
     }
 
+    @Test func artworkCannotChangeTheReviewOrFollowAnInvalidPackage() throws {
+        let current = JSON.object(["workspaceID": .string(workspace.uuidString), "revision": .number(9),
+                                   "memberships": .bool(true), "installations": .array([item])])
+        let update = try OfficialReview(index: index("available"), target: target, device: device,
+                                        installations: [item], revision: 9)
+        let payload = update.request
+        #expect(update.artworkEntry(in: current) == entry)
+        #expect(update.artworkEntry(in: current.updating("revision", .number(10))) == nil)
+        for stale in [item.updating("official", .bool(false)), item.updating("invalid", .bool(true)),
+                      item.updating("generation", .string(UUID().uuidString))] {
+            #expect(update.artworkEntry(in: current.updating("installations", .array([stale]))) == nil)
+        }
+        #expect(update.request == payload)
+        let repair = try OfficialReview(index: index("repair"), target: target, device: device,
+                                        installations: [item], revision: 9)
+        #expect(repair.request != nil)
+        #expect(repair.artworkEntry(in: current) == nil)
+    }
+
     @Test func requestDependsOnPairedServerSelectionAndNumericSource() throws {
         let fork = item.updating("official",.bool(false)).updating("ownerID", .number(456))
         #expect(OfficialInstallRequest.installed(fork) == nil)

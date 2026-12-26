@@ -88,7 +88,7 @@ struct AccountsPane: View {
                 }
             }
         }
-        .componentArtwork(client: client)
+        .componentArtwork(client: client, workspace: workspace)
         .buttonStyle(.desktopFlat)
         .background {
             Color.clear.preference(key: SettingsBusyKey.self, value: client.busy || editingMetadata || retirement != nil || pause != nil)

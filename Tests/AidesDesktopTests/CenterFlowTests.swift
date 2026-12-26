@@ -107,7 +107,9 @@ import Testing
         ])
     }
 
-    func model() -> CenterModel { CenterModel(workspace: workspace, client: client()) }
+    func model() -> CenterModel {
+        CenterModel(workspace: workspace, client: client(), media: CenterMedia(useSeed: false))
+    }
 
     func client(area areaID: UUID? = nil) -> ComponentClient {
         ComponentClient(area: areaID) { [self] request in
@@ -136,6 +138,7 @@ import Testing
                 result["selections"] = .object(selections)
                 if !legacy && supportsMedia { result["centerVersion"] = .number(1) }
             case "center":
+                result["catalogRevision"] = .number(4)
                 if mediaUnavailable { throw URLError(.resourceUnavailable) }
                 try #require(!legacy && request["kind"] == .string("index"))
                 try #require(request["workspaceID"] == result["workspaceID"])
@@ -181,6 +184,10 @@ import Testing
         await model.load()
         #expect(model.page == .discover)
         #expect(!model.canBack && !model.canForward)
+        #expect(model.feature == nil && model.topics.isEmpty)
+        #expect(model.daily.map(\.shortID) == host.entries.map(\.fieldID))
+        model.navigate(.all)
+        model.navigate(.discover)
         #expect(model.feature?.fieldID == "tasks")
         #expect(model.daily.prefix(2).map(\.shortID) == ["pdf", "git"])
         #expect(model.topics.map(\.fieldID) == ["research", "code", "budget"])
@@ -207,6 +214,53 @@ import Testing
             #expect(model.page == .topic(topic) && model.current == nil)
         }
         #expect(host.calls("center").count == 1)
+    }
+
+    @Test func coldCatalogPublishesBeforeMediaAndNeverReordersTheActivePage() async throws {
+        let host = CenterFlowHost(), model = host.model()
+        let order = host.entries.map(\.fieldID)
+        var published = false
+        await model.load {
+            #expect(!model.loading && !model.readOnly && model.media.index == nil)
+            #expect(model.daily.map(\.shortID) == order)
+            #expect(model.feature == nil && model.topics.isEmpty)
+            model.offset = 147
+            model.focus = "row-git"
+            published = true
+        }
+        #expect(published && model.media.index != nil)
+        #expect(model.daily.map(\.shortID) == order)
+        #expect(model.daily.first?.summary != "Short Finance")
+        #expect(model.feature == nil && model.topics.isEmpty)
+        #expect(model.offset == 147 && model.focus == "row-git")
+        await model.load()
+        #expect(model.daily.map(\.shortID) == order)
+        #expect(model.feature == nil && model.topics.isEmpty)
+        #expect(model.offset == 147 && model.focus == "row-git")
+        let reopened = host.model()
+        await reopened.load {
+            #expect(reopened.feature?.fieldID == "tasks")
+            #expect(reopened.daily.prefix(2).map(\.shortID) == ["pdf", "git"])
+            #expect(reopened.topics.count == 3)
+        }
+    }
+
+    @Test func installedArtworkMustMatchTheSelectedGenerationAndInstalledVersion() async throws {
+        let host = CenterFlowHost(), model = host.model()
+        await model.load()
+        let offer = try #require(model.entries.first { $0.shortID == "finance" })
+        #expect(model.artworkEntry(for: offer) == offer.entry)
+        model.navigate(.installed)
+        let prior = try #require(model.installed.first { $0.shortID == "finance" })
+        let current = try #require(model.installed.first { $0.shortID == "pdf" })
+        #expect(model.artworkEntry(for: prior) == nil)
+        #expect(model.artworkEntry(for: current) == current.entry)
+        host.packages[2] = host.packages[2].updating("generation", .string(UUID().uuidString))
+        host.revision += 1
+        await model.load()
+        #expect(model.artworkEntry(for: current) == nil)
+        let replaced = try #require(model.installed.first { $0.shortID == "pdf" })
+        #expect(model.artworkEntry(for: replaced) == nil)
     }
 
     @Test func searchReplacesKeystrokesAndRestoresOriginDetailTabAndForwardHistory() async throws {
@@ -410,10 +464,12 @@ import Testing
         #expect(reviews.isEmpty)
         host.cached = false
         host.mediaUnavailable = true
-        await model.load()
-        #expect(!model.readOnly && model.media.failed && model.media.index == nil)
+        let prior = model.media.index, checkedAt = model.media.checkedAt
+        await model.load(force: true)
+        #expect(!model.readOnly && model.media.failed)
+        #expect(model.media.index == prior && model.media.checkedAt == checkedAt)
         let fresh = try #require(model.entries.first { $0.shortID == "tasks" })
-        #expect(fresh.summary == "Signed Tasks" && fresh.copy == nil)
+        #expect(fresh.summary == "Short Tasks" && fresh.copy != nil)
         model.review(fresh)
         #expect(reviews.count == 1 && reviews.first?.pin?.entry == fresh.entry)
         host.indexUnavailable = true

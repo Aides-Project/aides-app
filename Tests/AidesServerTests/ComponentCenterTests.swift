@@ -208,19 +208,18 @@ extension ComponentCenterTests {
         let envelope = try JSONEncoder().encode(["keyId":"test","payload":bytes.base64EncodedString(),
                                                   "signature":key.signature(for:bytes).base64EncodedString()])
         let signed = try OfficialCatalog(envelope,keys:["test":key.publicKey.rawRepresentation.base64EncodedString()])
-        let store = CenterStore(fetch:{ url,limit in
-            guard url.host == "aides.dev", url.query == nil, url.path.hasPrefix("/component-center/v1/") else {
-                throw URLError(.badURL)
-            }
-            let data = try Data(contentsOf:base.appending(path:url.path))
-            guard data.count <= limit else { throw URLError(.dataLengthExceedsMaximum) }
-            let type = url.path.hasSuffix(".png") ? "image/png" : "application/json"
-            return ServiceResponse(status:200, headers:["content-type":type], body:data)
-        })
+        let site = CenterReplay(root:base)
+        let store = CenterStore(fetch:{ try await site.get($0,limit:$1) })
         for locale in ["en","zh"] {
             let json = try await store.index(locale:locale,catalog:signed).content
             let rows = try #require(json["entries"]?.list)
             try #require(rows.count == signed.entries.count && !rows.isEmpty)
+            var mapping: CenterArtworkIndex?
+            if FileManager.default.fileExists(atPath:base.appending(path:"component-artwork/v1/index.json").path) {
+                let manifest = try await store.artworkIndex(locale:locale,stamp:signed.stamp)
+                mapping = try CenterArtworkIndex(manifest.content)
+            }
+            var webps = 0
             var histories = 0
             var pictures = 0
             for row in rows {
@@ -242,10 +241,24 @@ extension ComponentCenterTests {
                         let data = try #require(Data(base64Encoded:image.content.text))
                         #expect(LocalImport.digest(data) == fields["sha256"]?.text)
                         pictures += 1
+                        let png = try file.field("sha256")
+                        let scale = try #require(file["scale"]?.intValue)
+                        if let mapped = mapping?.file(png:png,kind:name,scale:scale) {
+                            var fields = fields
+                            fields["png"] = .string(png)
+                            fields["sha256"] = mapped["sha256"]
+                            let query = request("artworkAsset",fields)
+                            let reply = try await store.resource(query,locale:locale,stamp:signed.stamp)
+                            let bytes = try #require(Data(base64Encoded:reply.content.text))
+                            #expect(LocalImport.digest(bytes) == mapped["sha256"]?.text)
+                            #expect(bytes.count == mapped["bytes"]?.intValue)
+                            webps += 1
+                        }
                     }
                 }
             }
-            print("Center replay \(locale): \(rows.count) identities, \(histories) history rows, \(pictures) PNGs")
+            if let mapping { #expect(webps == mapping.content["entries"]?.list.count) }
+            print("Center replay \(locale): \(rows.count) identities, \(histories) history rows, \(pictures) PNGs, \(webps) WebPs")
         }
     }
 }

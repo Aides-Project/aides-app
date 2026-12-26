@@ -89,7 +89,10 @@ private struct WeeklyWorkspace {
 
     func install(_ name: String) async throws -> UUID {
         let file = try #require(archives).appending(path:name + ".zip")
-        let package = try ComponentArchive.unpack(Data(contentsOf:file))
+        let archive = try ComponentArchive.unpack(Data(contentsOf:file))
+        // Keep the original zip intact. Only the Vercel loopback adapter accepts
+        // this isolated token identity, never the production OAuth service.
+        let package = try name == "vercel" ? VercelTestAdapter.archiveFixture(archive) : archive
         return try await service.store.update { state in
             if ["email","onedrive"].contains(name) {
                 try registry.installReviewedFixture(package,id:name,state:&state)
@@ -120,7 +123,11 @@ private struct WeeklyWorkspace {
 
     func source(_ name: String, operations: [String], resource: String) async throws -> ComponentBinding {
         let id = try await install(name)
-        let entry = name == "github" ? "repository" : name
+        let entry = switch name {
+        case "github": "repository"
+        case "vercel": VercelTestAdapter.archiveEntry
+        default: name
+        }
         let connection = UUID()
         try await service.store.update { state in
             if name == "github" {
@@ -129,13 +136,15 @@ private struct WeeklyWorkspace {
                     "installation":.id(id),"entry":.string(entry),"origin":.string("https://api.github.com")])
                 return
             }
+            try #require(name == "cloudflare" || name == "vercel")
             let cf = name == "cloudflare"
             let scopes = cf ? ["zone.read","analytics.read"] : ["project.read","deployments.read"]
             let account = try HostAccount.decode(.object([
                 "id":.id(connection),"installation":.id(id),"workspace":.id(try #require(state.workspaceID)),
                 "owner":.id(f.owner),"generation":.id(UUID()),"name":.string(name),"entry":.string(entry),
-                "origin":.string(cf ? CloudflareService.origin : VercelService.origin),
-                "declaration":.string(name),"method":.string("token"),"privateNetwork":.bool(false),
+                "origin":.string(cf ? CloudflareService.origin : VercelTestAdapter.origin),
+                "declaration":.string(cf ? name : VercelTestAdapter.declaration),
+                "method":.string("token"),"privateNetwork":.bool(false),
                 "subject":.string(String(resource.prefix(while:{ $0 != "/" }))),
                 "permissions":.array(scopes.map(CJ.string))]))
             try account.validateOwner(in:state)
