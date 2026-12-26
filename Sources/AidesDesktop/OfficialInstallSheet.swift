@@ -84,7 +84,12 @@ struct OfficialInstallSheet: View {
         .environment(\.componentArtworkPending, loading || writing || (artwork != nil && artwork != resolvedArtwork))
         .task(id: artwork) {
             guard !Task.isCancelled else { return }
-            guard let artwork else { media.reset(); resolvedArtwork = nil; return }
+            guard let artwork else {
+                // load() owns the new binding until the verified ticket is published.
+                if !loading { media.reset() }
+                resolvedArtwork = nil
+                return
+            }
             await artwork.load(client: client, media: media, scale: displayScale > 1 ? 2 : 1) {
                 current ? host : nil
             }
@@ -320,6 +325,9 @@ struct OfficialInstallSheet: View {
         error = nil
         installed = nil
         ticket = nil
+        media.reset()
+        resolvedArtwork = nil
+        async let prepared: Void = media.prepare(locale: ccText("en", "zh"))
         await client.refresh(force: true)
         guard !Task.isCancelled else { return }
         guard current else { dismiss(); return }
@@ -335,11 +343,24 @@ struct OfficialInstallSheet: View {
             else { throw OfficialInstallError.changed }
             let validated = try OfficialReview(index: index, target: target, device: host.device,
                                                installations: client.installations, revision: revision)
-            ticket = OfficialInstallTicket(validated)
+            let ticket = OfficialInstallTicket(validated)
+            var installed: ComponentSetupTarget?
             if validated.status == "installed", let receipt = index["selections"]?[target.id],
                let row = validated.verifiedInstallation(receipt, catalog: client.catalog) {
                 installed = ComponentSetupTarget(row, device: host.device, reset: host.reset, alternatives: client.installations)
             }
+            let epoch = client.epoch
+            await prepared
+            guard !Task.isCancelled else { return }
+            if let request = OfficialArtworkRequest(ticket: ticket, installed: installed, client: client,
+                                                    host: current ? host : nil) {
+                await request.prepareReview(client: client, media: media, entry: validated.entry,
+                                            scale: displayScale > 1 ? 2 : 1) { current ? host : nil }
+            }
+            guard !Task.isCancelled else { return }
+            guard current, client.epoch == epoch, client.revision == revision else { dismiss(); return }
+            self.installed = installed
+            self.ticket = ticket
         } catch OfficialInstallError.changed { dismiss() }
         catch {
             guard !Task.isCancelled else { return }
@@ -429,6 +450,22 @@ enum OfficialArtworkRequest: Equatable {
         if !current() || !ticket.verifies(installed, in: client.catalog) { media.reset() }
     }
 
+    // Publish the verified heading and its authorized local pixels together.
+    // No center request, installation or setup action depends on a network image.
+    @MainActor func prepareReview(client: ComponentClient, media: CenterMedia, entry: ComponentJSON?,
+                                  scale: Int, current: @MainActor () -> ComponentUpdateHost?) async {
+        guard case let .reviewed(index, host, epoch) = self else { return }
+        let locale = ccText("en", "zh")
+        guard !Task.isCancelled, client.epoch == epoch, current() == host else { return }
+        await media.bind(client: client, catalog: index, locale: locale, scale: scale, preloadDiscovery: false)
+        guard !Task.isCancelled, client.epoch == epoch, current() == host,
+              media.isBound(to: client, catalog: index, locale: locale) else { return }
+        for file in media.references(for: entry, kind: "color", scale: scale) {
+            guard !Task.isCancelled, client.epoch == epoch, current() == host else { return }
+            if await media.pipeline.load(file, from: media, localOnly: true) != nil { break }
+        }
+    }
+
     @MainActor func load(client: ComponentClient, media: CenterMedia, scale: Int,
                          current: @MainActor () -> ComponentUpdateHost?) async {
         switch self {
@@ -436,10 +473,13 @@ enum OfficialArtworkRequest: Equatable {
             await request.load(client: client, media: media, scale: scale, current: current)
         case let .reviewed(index, host, epoch):
             let locale = ccText("en", "zh")
-            await media.prepare(locale: locale, scale: scale)
             guard !Task.isCancelled, client.epoch == epoch, current() == host else { return }
-            await media.bind(client: client, catalog: index, locale: locale, scale: scale, preloadDiscovery: false)
-            guard !Task.isCancelled, client.epoch == epoch, current() == host else { return }
+            if !media.isBound(to: client, catalog: index, locale: locale) {
+                await media.prepare(locale: locale, scale: scale)
+                await prepareReview(client: client, media: media, entry: nil, scale: scale, current: current)
+            }
+            guard !Task.isCancelled, client.epoch == epoch, current() == host,
+                  media.isBound(to: client, catalog: index, locale: locale) else { return }
             await media.refresh()
         }
     }
