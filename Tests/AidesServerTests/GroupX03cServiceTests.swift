@@ -11,6 +11,11 @@ private actor ContactReplay: CardStore {
     var resource = "a.vcf"
     var card = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:synthetic\r\nFN:Alex\r\nN:;;;;\r\nORG:Studio\r\nTEL;TYPE=work:+12025550100\r\nEMAIL:alex@example.invalid\r\nEND:VCARD\r\n"
     var tag = "\"r1\""
+    func changeSummary(name:String,organization:String) {
+        card = card.replacingOccurrences(of:"FN:Alex",with:"FN:" + name)
+            .replacingOccurrences(of:"ORG:Studio",with:"ORG:" + organization)
+    }
+
     func simulate(_ new:Mode) { mode = new }
     func access() throws -> CardAccess {
         requests.append("PROPFIND")
@@ -105,6 +110,19 @@ struct GroupX03cServiceTests {
         await store.simulate(.empty)
         let absent = try await service.run("search",query)
         #expect(absent["items"] == .array([]))
+    }
+
+    @Test func lookupRejectsPrivateQueriesAndProviderFields() async throws {
+        for value in ["Alex +1 (202) 555-0100","alex@example.invalid","https://example.invalid"] {
+            let input = CJ.object(["query":.string(value),"offset":.int(0)])
+            await #expect(throws:ComponentAdapterError.denied) { try await service.run("lookup",input) }
+            for isName in [true,false] {
+                let isolated = GroupX03cServiceTests()
+                await isolated.store.changeSummary(name:isName ? value : "Alex",organization:isName ? "Alex" : value)
+                await #expect(throws:ComponentAdapterError.denied) { try await isolated.service.run("lookup",query) }
+            }
+        }
+        #expect(await store.requests.isEmpty)
     }
 
     @Test func generationsBooksAndFieldsDoNotShareAuthority() async throws {
