@@ -193,7 +193,10 @@ extension ServiceSourceGrant {
               resources.allSatisfy({ (try? HostAccount.validate($0,limit:512)) != nil }) else {
             throw ComponentAdapterError.invalid
         }
-        if profile.hasPrefix("oauth.v2.") {
+        if profile == "polar" || profile == "googlehealth" {
+            guard let metric = HealthActivation.metric(operation, connector: entry), resources.contains(metric)
+            else { throw ComponentAdapterError.denied }
+        } else if profile.hasPrefix("oauth.v2.") {
             guard resources == [entry] else { throw ComponentAdapterError.denied }
         } else if operation["resources"]?.list.isEmpty == false && resources.isEmpty {
             throw ComponentAdapterError.denied
