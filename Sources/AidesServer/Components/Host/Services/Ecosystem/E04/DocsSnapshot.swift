@@ -30,7 +30,11 @@ struct DocsSnapshot {
         else { throw ComponentAdapterError.denied }
         self.id = id
         self.title = title
-        revision = value["revisionId"]?.stringValue.flatMap { (1...2048).contains($0.utf8.count) ? $0 : nil }
+        // The default for viewers omits suggestions. Only the inline representation
+        // has the offsets required by documents.batchUpdate.
+        revision = value["suggestionsViewMode"] == .string("SUGGESTIONS_INLINE")
+            ? value["revisionId"]?.stringValue.flatMap { (1...2048).contains($0.utf8.count) ? $0 : nil }
+            : nil
         try visit(roots)
     }
 

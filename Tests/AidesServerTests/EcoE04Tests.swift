@@ -16,6 +16,7 @@ struct EcoE04Tests {
                 "documentTab":.object(["body":.object(["content":.array([element])])])])
         }
         return .object(["documentId":.string("doc_A"),"title":.string("Minutes"),"revisionId":.string(revision),
+                        "suggestionsViewMode":.string("SUGGESTIONS_INLINE"),
                         "tabs":.array([tab("t.0",child:[tab("t.1",child:[])])])])
     }
 
@@ -173,5 +174,18 @@ extension EcoE04Tests {
         #expect(throws: ComponentAdapterError.invalid) {
             try EcoE04.summary(.object(edit),account:"Team B",id:nil,operation:"commit")
         }
+    }
+}
+
+extension EcoE04Tests {
+    @Test func viewerProjectionCanBeReadButNeverEdited() throws {
+        var raw = try #require(fixture().objectValue)
+        raw["suggestionsViewMode"] = .string("PREVIEW_WITHOUT_SUGGESTIONS")
+        let snapshot = try DocsSnapshot(.object(raw),id:"doc_A")
+        let preview = try snapshot.read(.object(["tab":.string("t.1"),"paragraph":.int(1),
+                                                 "start":.int(1),"end":.int(3)]))
+        #expect(preview["items"]?.arrayValue?.first?["text"] == .string("😀"))
+        #expect(preview["items"]?.arrayValue?.first?["editable"] == .bool(false))
+        #expect(throws:ComponentAdapterError.denied) { try snapshot.patch(.object(fields)) }
     }
 }

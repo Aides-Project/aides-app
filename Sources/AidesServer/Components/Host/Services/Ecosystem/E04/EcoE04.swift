@@ -71,7 +71,8 @@ enum EcoE04: ServiceAdapter {
             mutation = false
             response = try await session.send(.get,path:["v1","documents",id],
                 query:[.init(name:"includeTabsContent",value:"true"),
-                       .init(name:"suggestionsViewMode",value:"SUGGESTIONS_INLINE")])
+                       .init(name:"suggestionsViewMode",value:"DEFAULT_FOR_CURRENT_ACCESS"),
+                       .init(name:"commentsViewMode",value:"COMMENTS_VIEW_MODE_OMITTED")])
         case .create(let title):
             mutation = true
             response = try await session.send(.post(.object(["title":.string(title)])),path:["v1","documents"])
