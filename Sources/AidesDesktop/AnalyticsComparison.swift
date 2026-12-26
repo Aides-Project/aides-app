@@ -30,17 +30,7 @@ struct AnalyticsComparison: View {
     }
 }
 
-struct AnalyticsChoice: Identifiable, Equatable {
-    let page: ComponentJSON
-    let connector: ComponentJSON
-    let resource: String
-    let label: String
-    var id: String { page.fieldID + "/" + resource }
-    var source: String { connector.text("entry") }
-    var selection: ComponentJSON {
-        .object(["binding": .string(page.fieldID), "version": page["version"] ?? .null, "resource": .string(resource)])
-    }
-
+extension AnalyticsChoice {
     @MainActor static func candidates(_ client: ComponentClient, item: ComponentJSON) -> [Self] {
         var choices = [Self]()
         for page in client.pages("view") where page["installation"] == item["id"] {
@@ -56,7 +46,8 @@ struct AnalyticsChoice: Identifiable, Equatable {
                 if let configured = page["configuration"]?["resource"],
                    configured.stringValue?.utf8.elementsEqual(resource.utf8) != true { continue }
                 choices.append(Self(page: page, connector: connector, resource: resource,
-                                    label: [resource, title].filter { !$0.isEmpty }.joined(separator: " · ")))
+                                    label: [resource, title].filter { !$0.isEmpty }.joined(separator: " · "),
+                                    accountExpiry: client.accountExpiry(for: connector)))
             }
         }
         return choices
@@ -73,7 +64,7 @@ private struct AnalyticsComparisonSheet: View {
     @ViewState private var days = 7
     @ViewState private var end = CivilDate.calendar.date(byAdding: .day, value: -3, to: Date.now) ?? .now
     @ViewState private var ticket: UUID?
-    @ViewState private var report: ComponentJSON?
+    @ViewState private var report: AnalyticsComparisonDisplay?
     @ViewState private var message: String?
     @ViewState private var loading = false
 
@@ -104,8 +95,8 @@ private struct AnalyticsComparisonSheet: View {
                 }
                 if let message { Text(verbatim: message).foregroundStyle(.secondary) }
                 ScrollView {
-                    if let report {
-                        AnalyticsComparisonResult(report: report)
+                    if let value = report?.visible(at: .now) {
+                        AnalyticsComparisonResult(report: value)
                     }
                 }
             } else {
@@ -168,12 +159,12 @@ private struct AnalyticsComparisonSheet: View {
             try Task.checkCancellation()
             guard key == ticket, current else { return }
             loading = false
-            guard result.text("status") != "unavailable" else { report = result; return }
-            guard let expiry = result["expires"]?.intValue else { throw ServerError.invalidResponse }
-            let seconds = min(300, Date(timeIntervalSince1970: Double(expiry)).timeIntervalSinceNow)
-            if seconds > 0 {
-                report = result
-                try await Task.sleep(for: .seconds(seconds))
+            if let display = AnalyticsComparisonDisplay(result, selected: selected) {
+                let seconds = display.expires.timeIntervalSinceNow
+                if seconds > 0 {
+                    report = display
+                    try await Task.sleep(for: .seconds(seconds))
+                }
             }
             guard key == ticket, !Task.isCancelled else { return }
             clear()
