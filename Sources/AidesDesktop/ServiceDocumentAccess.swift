@@ -15,14 +15,30 @@ struct ServiceDocumentAccess: Equatable {
         case ("paperless","view","archive"): ["search","versions","preview","compare","update"]
         case ("paperless","view","import"): ["count","list","read","upload","task"]
         case ("paperless","widget","counts"): ["count"]
-        case ("wordpress","view","media"): ["list","read","upload","posts","terms","queue"]
+        case ("wordpress","view","media"): ["list","read","upload"]
         default: []
         }
     }
 
+    func notice(on page: ComponentJSON) -> String? {
+        if page.text("entry") == "archive" {
+            return allowed.contains("search") ? nil : L10n.text("Allow document search for this category in Area Settings.")
+        }
+        if page.text("entry") == "import" || page.text("entry") == "media" {
+            if service == "paperless" && !allowed.contains("count") {
+                return L10n.text("Allow category counts in Area Settings to verify the upload destination.")
+            }
+            if !allowed.contains("upload") {
+                return L10n.text("To upload, choose a source in Area Settings and allow listing, reading and uploading files.")
+            }
+            return nil
+        }
+        return allowed.isEmpty ? L10n.text("Permission denied.") : nil
+    }
+
     func permitsSource(_ source: ComponentJSON) -> Bool {
         let operation = source.text("operation")
-        return allowed.contains(operation) && ["search","count","list","posts","terms","queue"].contains(operation)
+        return allowed.contains(operation) && ["search","count","list"].contains(operation)
     }
 
     func request(_ action: ComponentJSON, row: ComponentJSON, data: [String:ComponentJSON],
@@ -55,7 +71,16 @@ struct ServiceDocumentAccess: Equatable {
         }
 
         guard service == "paperless", input["resource"] == .string(resource) else { throw invalid }
-        if operation == "task" { return input }
+        if operation == "task" {
+            guard data["count"]?["resource"] == input["resource"], !input.text("reference").isEmpty else { throw invalid }
+            if row == .null {
+                guard input["reference"] == form.fields["reference"] else { throw invalid }
+            } else {
+                guard reviewed, prior == "upload" || prior == "task", input["reference"] == result?["reference"]
+                else { throw invalid }
+            }
+            return input
+        }
         guard let listing = data["search"], listing["resource"] == input["resource"],
               listing.items("items").contains(row), let id = row["id"]?.intValue, id > 0,
               !row.text("version").isEmpty, input["id"] == row["id"], input["version"] == row["version"]
@@ -98,7 +123,8 @@ extension ComponentClient {
         else { return denied }
         var allowed = service.permitted(account).intersection(binding.strings("operations"))
             .intersection(ServiceDocumentAccess.allowedOnPage(page.text("entry"),service:entry,kind:page.text("kind")))
-        if !ServiceUploadSelection.transfer.isSubset(of:allowed) || !ServiceUploadSelection.hasSource(binding) {
+        if !ServiceUploadSelection.transfer.isSubset(of:allowed) || !ServiceUploadSelection.hasSource(binding) ||
+            (entry == "paperless" && !allowed.contains("count")) {
             allowed.subtract(ServiceUploadSelection.transfer)
         }
         return ServiceDocumentAccess(service:entry,resource:resource,account:accountID,epoch:epoch,allowed:allowed)

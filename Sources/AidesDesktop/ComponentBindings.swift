@@ -638,6 +638,14 @@ struct ComponentBindingEditor: View {
             put("operations", .array(scope.withDependencies(wanted).sorted().map(ComponentJSON.string)))
         }
         .onChange(of: permitted) { _, allowed in
+            if serviceResources?.uploadSource == true, let allowed, activation == nil {
+                let selected = draft.value.items("operations")
+                let retained = selected.filter {
+                    let id = $0.stringValue ?? ""
+                    return !ServiceUploadSelection.transfer.contains(id) || allowed.contains(id)
+                }
+                if selected != retained { put("operations",.array(retained)) }
+            }
             guard let activation, let allowed else { return }
             let wanted = activation.requested.union(draft.value.strings("operations")).subtracting(switchedOff)
             put("operations", .array(allowed.intersection(wanted).sorted().map(ComponentJSON.string)))

@@ -563,6 +563,11 @@ struct ComponentPanel: View {
                 }
             } else if let page, !isMetric || canRead {
                 let driveActions = client.driveActions(binding)
+                let documents = client.serviceDocuments(binding)
+                if let notice = documents?.notice(on:binding), !busy {
+                    Label(notice,systemImage:"lock").desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
                 let issues: Set<ExternalServiceState> = accountBound && inbox == nil && standaloneWriter == nil
                     ? Set(data.values.compactMap(ExternalServiceState.notice)) : []
                 if message == nil && !busy {
@@ -571,7 +576,7 @@ struct ComponentPanel: View {
                             .fixedSize(horizontal:false,vertical:true)
                     }
                 }
-                let allowsEmptyMessage = issues.isEmpty && (driveActions == nil || ["ok","empty"].contains(data["browse"]?.text("status") ?? ""))
+                let allowsEmptyMessage = documents?.notice(on:binding) == nil && issues.isEmpty && (driveActions == nil || ["ok","empty"].contains(data["browse"]?.text("status") ?? ""))
                 if allowsEmptyMessage && inbox == nil && standaloneWriter == nil && !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
@@ -615,7 +620,7 @@ struct ComponentPanel: View {
                                   openDay:dayAction,
                                   clearReceipt:clearReceipt, scroll:scroll, git:gitPage(page,data:data), github:githubPulls(page),
                                   completedAppleWrite:completedAppleWrite, templates:templateControls, mailReplyMenu:mailReplyMenu,
-                                  driveActions:driveActions, serviceDocuments:client.serviceDocuments(binding), storage:storage, driveLabels:client.driveWidgetLabels(binding),
+                                  driveActions:driveActions, serviceDocuments:documents, storage:storage, driveLabels:client.driveWidgetLabels(binding),
                                   webDAVOperations:client.webDAVOperations(binding),
                                   cloudflareOperations:client.cloudflareOperations(binding),
                                   vercelOperations:client.vercelOperations(binding),

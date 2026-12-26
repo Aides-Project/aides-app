@@ -246,3 +246,42 @@ extension EcoPaperUITests {
         }
     }
 }
+
+extension EcoPaperUITests {
+    @Test func missingDestinationSuppressesLocalListAndExplainsRecovery() async throws {
+        let source = binding.updating("operations",strings(names.filter { $0 != "count" }))
+        let (client,view) = await setup(source,account,entry:"import")
+        let access = try #require(client.serviceDocuments(view))
+        #expect(access.allowed.isDisjoint(with:["read","list","upload"]))
+        #expect(access.notice(on:view) != nil)
+        #expect(L10n.lookup("Paperless category tag ID",language:.simplifiedChinese) == "Paperless 分类标签 ID")
+    }
+
+    @Test func pendingTaskStaysOnItsOriginalRowUntilExplicitResume() async throws {
+        let (client,view) = await setup(binding,account,entry:"import")
+        let access = try #require(client.serviceDocuments(view))
+        let resume = ComponentJSON.object(["id":.string("resume"),"operation":.string("task"),
+            "input":.object(["resource":.string("$data.count.resource"),"reference":.string("$state.reference")])])
+        let task = ComponentJSON.object(["id":.string("task"),"operation":.string("task"),
+            "input":.object(["resource":.string("$data.count.resource"),"reference":.string("$result.reference")])])
+        let page = try actionPage([task,resume])
+        let data = ["count":ComponentJSON.object(["resource":tag])]
+        var form = ComponentActionForm()
+        form.fields = .object(["reference":.string("request")])
+        let row = ComponentJSON.object(["name":.string("invoice.pdf"),"handle":.string("first")])
+        _ = try form.begin(task.updating("input",nil),row:row,data:data,page:page)
+        for attempt in 1...3 {
+            form.result = .object(["reference":.string("request"),"status":.string("pending")])
+            if attempt < 3 {
+                let selected = try access.request(task,row:row,data:data,page:page,form:&form)
+                #expect(selected["reference"] == .string("request"))
+            } else {
+                #expect(throws:ComponentPage.Invalid.self) {
+                    try access.request(task,row:row.updating("handle",.string("second")),data:data,page:page,form:&form)
+                }
+            }
+        }
+        let restored = try access.request(resume,row:.null,data:data,page:page,form:&form)
+        #expect(restored["reference"] == .string("request"))
+    }
+}
