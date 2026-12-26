@@ -233,15 +233,15 @@ struct AppearanceMatrixTests {
             }
             let narrowTheme = try narrow.control(DesktopPickerTrigger.self, id: "settings-theme")
             #expect(narrowTheme.accessibilityValue() as? String == "蓝图")
-            // NSViewRepresentable can have a fractional point size. Compare
-            // the clip against the painted area at backing-pixel precision.
+            // In a SwiftUI scroll container visibleRect can span the whole
+            // viewport. It must cover the picker, but can be larger.
             let painted = narrowTheme.convertToBacking(narrowTheme.bounds)
             let visible = narrowTheme.convertToBacking(narrowTheme.visibleRect)
             let frame = narrowTheme.convert(narrowTheme.bounds, to: narrow.host)
             print("Narrow theme frame (pt) \(frame), bounds (px) \(painted), visible (px) \(visible)")
             #expect(frame.width > 0 && frame.height > 0)
             #expect(narrow.host.bounds.contains(frame))
-            #expect(visible.contains(painted.insetBy(dx: 1, dy: 1)))
+            #expect(visible.contains(painted))
             #expect(search.accessibilityLabel() == "搜索组件")
             #expect(search.currentEditor() === editor && editor.selectedRange() == selection)
             #expect(editor.font?.pointSize == DesktopTypography(ui: 20).pointSize(for: .sidebar))
