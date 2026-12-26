@@ -42,11 +42,7 @@ struct MetImageFetch: Sendable {
               preview.revision == revision,
               ComponentAdapterHost.digest(Data(preview.citation.utf8)) == citationDigest
         else { throw ComponentAdapterError.denied }
-        let source = try ServiceEndpoint(official: "https://images.metmuseum.org/CRDImages")
-        let url = try source.validate(preview.url.absoluteString)
-        try await check()
-        let response = try await transport.send(source, url: url, method: "GET", headers: Self.headers,
-                                                limit: Self.limit, timeout: 12, beforeWrite: check)
+        let response = try await transport.metJPEG(preview, check: check)
         try await check()
         let result = try Self.render(response, citation: preview.citation)
         guard try await preview.revalidated(with: read()) else { throw ComponentAdapterError.denied }
