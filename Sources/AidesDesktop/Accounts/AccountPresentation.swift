@@ -102,19 +102,19 @@ struct AccountsIndex: View {
     var body: some View {
         let groups = snapshot.groups(filter)
         Section {
-            Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(.secondary)
+            Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             DesktopPicker(L10n.text("Purpose"), selection: $filter, options: AccountsSnapshot.Filter.options)
                 .accessibilityIdentifier("account-purpose-filter")
             if AccountConnectTarget.targets(items, revision: snapshot.directory.revision).isEmpty {
                 Text(L10n.text("Install a component with an account connection to add an account."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         }
         if groups.isEmpty {
             Section {
                 Text(snapshot.directory.accounts.isEmpty ? L10n.text("No third-party accounts in this workspace.")
                      : L10n.text("No accounts match this purpose."))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
             }
         }
         ForEach(groups) { group in
@@ -129,12 +129,12 @@ struct AccountsIndex: View {
                                 let duplicate = group.accounts.contains { $0.id != account.id && $0.name == account.name }
                                 let category = account.category?.localizedTitle ?? L10n.text("Uncategorized")
                                 Text(verbatim: duplicate ? category + " · " + account.id.accountTag : category)
-                                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                                 Text(verbatim: account.connectionSummary).desktopUIFont(.callout)
                             }
                             .fixedSize(horizontal: false, vertical: true)
                             Spacer()
-                            Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                            Image(systemName: "chevron.right").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
                     }
@@ -155,12 +155,12 @@ struct AccountsIndex: View {
                         Text(verbatim: [AppleSourceCopy.title(source.profile), workspace.deviceLabel(source.device)]
                             .joined(separator: " · ")).desktopUIFont(.callout)
                         Text(verbatim: source.actions.map(AppleSourceCopy.operation).joined(separator: ", "))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         if source.device == workspace.deviceID, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy") {
                             Link(L10n.text("Open Privacy & Security"), destination: url).desktopLink()
                         } else {
                             Text(L10n.text("Change system access on \(workspace.deviceLabel(source.device))."))
-                                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         }
                     }
                 }

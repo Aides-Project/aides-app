@@ -69,10 +69,10 @@ struct AccountMetadataControls: View {
                             } else if day.reminderDue(now: tick.date, in: .current) {
                                 Text(L10n.text("The estimated expiry date is within a week.")).foregroundStyle(DesktopWarning())
                             } else {
-                                Text(L10n.text("Reminder set for 7 days before expiry.")).foregroundStyle(.secondary)
+                                Text(L10n.text("Reminder set for 7 days before expiry.")).foregroundStyle(DesktopSecondary())
                             }
                         } else if !account.reminderEnabled {
-                            Text(L10n.text("Expiry reminders are off.")).foregroundStyle(.secondary)
+                            Text(L10n.text("Expiry reminders are off.")).foregroundStyle(DesktopSecondary())
                         }
                     }.desktopUIFont(.callout)
                 }
@@ -87,7 +87,7 @@ struct AccountMetadataControls: View {
                         }
                     } else if permission == "denied" {
                         Text(L10n.text("To receive alerts on this Mac, allow Aides in System Settings → Notifications."))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                 }
             }
@@ -194,7 +194,7 @@ struct AccountMetadataEditor: View {
                         }
                     }
                     Text(L10n.text("The date is for reminders only. It won’t change your credentials or disconnect this account."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     SettingsConflictNotice(field: $fields.expiry, label: L10n.text("Estimated expiry"),
                                            summary: fields.expiry.latest ?? L10n.text("None"))
                 }

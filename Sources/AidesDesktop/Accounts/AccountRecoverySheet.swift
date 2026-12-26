@@ -73,14 +73,14 @@ struct AccountRecoverySheet: View {
                 Text(L10n.text("Resume this account in account details before signing in again."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             } else if account.connections.isEmpty {
-                Text(L10n.text("This account has no connections.")).foregroundStyle(.secondary)
+                Text(L10n.text("This account has no connections.")).foregroundStyle(DesktopSecondary())
             } else if account.provider == "Nextcloud" {
                 Text(ccText("Reconnect each source separately, then select its resources in each Area.",
                             "请分别重新连接每个来源，再到各领域选择对应资源。"))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             } else {
                 Text(L10n.text("Sign in to each connection separately. Review its previous access before restoring any bindings."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         }
         ForEach(account.connections) { row in
@@ -90,7 +90,7 @@ struct AccountRecoverySheet: View {
                 if !row.scopes.isEmpty {
                     let scopes = row.scopeSummary(row.scopes)
                     Text(row.status == .active ? L10n.text("Granted scopes · \(scopes)") : L10n.text("Previous scopes · \(scopes)"))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
                 switch value.availability(for: row) {
                 case .custodyUnavailable:
@@ -100,13 +100,13 @@ struct AccountRecoverySheet: View {
                     if row.paused { Text(L10n.text("Also paused individually.")).desktopUIFont(.callout) }
                 case .connectionPaused:
                     Text(L10n.text("Resume this connection in account details before signing in again."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 case .missingComponent:
                     Text(L10n.text("The original component is unavailable. Check its installation and reload."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 case .unverified:
                     Text(L10n.text("This connection cannot verify the original identity. Manage it separately in account details."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 case .signIn, .review:
                     AccountRecoveryControls(workspace: workspace, client: client, workspaceID: target.workspace,
                                             revision: value.revision, account: account, connection: row,

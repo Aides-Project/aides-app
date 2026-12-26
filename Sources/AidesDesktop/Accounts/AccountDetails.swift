@@ -36,7 +36,7 @@ struct AccountDetails: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: account.name).desktopUIFont(.body, weight: .semibold)
                     Text(verbatim: [account.provider, account.category?.localizedTitle ?? L10n.text("Uncategorized")]
-                        .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
@@ -53,7 +53,7 @@ struct AccountDetails: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(verbatim: account.name).desktopUIFont(.body, weight: .semibold)
                 Text(verbatim: [account.provider, account.category?.localizedTitle ?? L10n.text("Uncategorized")]
-                    .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 Text(verbatim: account.connectionSummary).desktopUIFont(.callout)
             }
             AccountMetadataControls(workspace: workspace, client: client, revision: directory.revision,
@@ -121,11 +121,11 @@ struct AccountDetails: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: connection.name + (duplicate ? " · " + connection.id.accountTag : ""))
                             Text(verbatim: [connectionPurpose(connection), connection.accessLabel].joined(separator: " · "))
-                                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         }
                         .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                        Image(systemName: "chevron.right").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                     }
                     .padding(.vertical, 5)
                     .contentShape(.rect)
@@ -165,13 +165,13 @@ struct AccountDetails: View {
                 .desktopUIFont(.callout)
             if account.paused && connection.status == .paused {
                 Text(connection.paused ? L10n.text("Also paused individually.") : L10n.text("Paused by the account."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if connection.custodyUnavailable == true {
                 Text(L10n.text("The server cannot verify this connection. Reopen the original workspace on its server. Removing a device does not transfer credentials."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             } else {
-                Text(L10n.text("Managed by the workspace server")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(L10n.text("Managed by the workspace server")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if !connection.scopes.isEmpty {
                 let scopes = connection.scopeSummary(connection.scopes)
@@ -184,7 +184,7 @@ struct AccountDetails: View {
             }
             if MicrosoftGrant(connection) != nil { MicrosoftAccountNotice() }
             if connection.bindings.isEmpty {
-                Text(L10n.text("No Area bindings.")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(L10n.text("No Area bindings.")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             } else {
                 ForEach(connection.bindings) { binding in bindingSummary(binding, connection:connection) }
             }
@@ -229,7 +229,7 @@ struct AccountDetails: View {
             }
         }
         .desktopUIFont(.callout)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(DesktopSecondary())
     }
 
     @ViewBuilder private func connectionActions(_ row: AccountConnectionSummary) -> some View {
