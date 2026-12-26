@@ -19,6 +19,7 @@ package struct ComponentServiceSource: Equatable, Sendable {
 
     private static let sources: [Self] = [
         .init("homeassistant", "home-assistant", method: "oauth"),
+        .init("homehistory", "home-assistant"),
         .init("paperless", "paperless"),
         .init("immich", "photos"),
         .init("wordpress", "wordpress", method: "appPassword"),

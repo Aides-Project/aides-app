@@ -6,13 +6,13 @@ import Testing
 struct ServiceSourceTests {
     @Test func fixedOriginsAndIsolatedSubjects() throws {
         let entries = ["zotero","readwise","reader","openalex","pubmed","usda","aeroapi","tmdb",
-                       "toggl","googlebooks","youtubepublic","paperless","immich","wordpress","homeassistant"]
+                       "toggl","googlebooks","youtubepublic","paperless","immich","wordpress","homeassistant","homehistory"]
         for id in entries {
             let source = try #require(ComponentServiceSource.source(id))
             #expect(ComponentServiceSource.reserves(source.origin.uppercased() + ".:443/path"))
             #expect(!ComponentServiceSource.reserves(source.origin + ".example.org"))
             #expect(!ComponentOAuthService.required(entry:id, declaration:id, origin:source.origin))
-            #expect(source.bound == ["wordpress","homeassistant","paperless","immich"].contains(id))
+            #expect(source.bound == ["wordpress","homeassistant","homehistory","paperless","immich"].contains(id))
         }
         #expect(ComponentServiceSource.source("ZOTERO") == nil)
         #expect(!ComponentServiceSource.reserves("https://www.googleapis.com"))
@@ -31,6 +31,8 @@ struct ServiceSourceTests {
             ManualConnectionPolicy.validSecret(value, declaration: entry, subject: subject)
         }
         #expect(!permits("homeassistant","oauth","example"))
+        #expect(permits("homehistory",UUID().uuidString,"example"))
+        #expect(!permits("homehistory","oauth","example"))
         #expect(!permits("wordpress","user:other","abcd abcd abcd abcd abcd abcd"))
         #expect(!permits("wordpress","user","password"))
         #expect(permits("wordpress","user","abcd abcd abcd abcd abcd abcd"))

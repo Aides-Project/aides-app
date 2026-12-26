@@ -28,6 +28,10 @@ struct ServiceSourceGrant {
                   execution["capability"] == .string(route.action == "refresh" ? "sync" : "service"),
                   let callers = operation["availability"]?.strings, !callers.isEmpty,
                   route.callers.isSuperset(of:callers) else { throw denied }
+            if source.id == "homehistory" {
+                guard route.action == "read", route.scopes == ["history.read"], route.optionalScopes.isEmpty,
+                      route.callers == ["view"] else { throw denied }
+            }
             switch route.endpoint {
             case .bound: guard source.bound else { throw denied }
             case .official(let base):
@@ -87,6 +91,8 @@ extension HostAccount {
     /// Keep ordinary HTTP secrets and alias connectors away from reviewed
     /// native routes, including before the first signed snapshot is received.
     static func reservedService(entry: String, declaration: String, origin: String, endpoint: String? = nil) -> Bool {
+        ComponentServiceSource.source(entry.lowercased()) != nil ||
+        ComponentServiceSource.source(declaration.lowercased()) != nil ||
         HostCapability.isEcosystemProfile(entry.lowercased()) ||
         HostCapability.isEcosystemProfile(declaration.lowercased()) ||
         ComponentServiceSource.reserves(origin) || ComponentServiceSource.reserves(endpoint)
