@@ -48,7 +48,7 @@ struct DesktopEditableField: View {
                             TextEditor(text: $text)
                             if text.isEmpty {
                                 Text(verbatim: placeholder)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(DesktopSecondary())
                                     .padding(.horizontal, 5)
                                     .allowsHitTesting(false)
                                     .accessibilityHidden(true)
