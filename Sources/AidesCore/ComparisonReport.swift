@@ -1,22 +1,29 @@
 import Foundation
 
 /// Native comparisons have one source of truth. Only fields reviewed for
-/// these two public operations can become columns, chart points or links.
+/// the selected host operation can become columns, chart points or links.
 package struct ComparisonReport: Sendable {
     package enum Source: String, Sendable {
-        case worldbank, sec
+        case worldbank, sec, toggl
 
         package init?(operation: ComponentJSON) {
             guard operation["id"] == .string("compare"), let execution = operation["execution"],
                   execution["adapter"] == .string("host"), execution["version"]?.intValue == 1,
                   execution["capability"] == .string("service"), execution["action"] == .string("read"),
                   let name = execution["profile"]?["id"]?.stringValue else { return nil }
+            if name == "toggl" {
+                guard operation["connection"] == .string(name),
+                      operation["availability"] == .array([.string("view")]),
+                      operation["resources"]?.arrayValue?.count == 1 else { return nil }
+            }
             self.init(rawValue: name)
         }
 
-        package var key: String { self == .worldbank ? "items" : "facts" }
+        package var key: String { self == .sec ? "facts" : "items" }
         package var columns: [String] {
             switch self {
+            case .toggl:
+                ["id", "start", "stop", "seconds", "description", "tags", "workspace", "project"]
             case .worldbank:
                 ["year", "economy", "indicator", "value", "unit", "yoy", "points"]
             case .sec:
@@ -26,9 +33,11 @@ package struct ComparisonReport: Sendable {
         }
 
         package var metadata: [String] {
-            self == .worldbank
-                ? ["source", "updated", "retrieved", "url", "license", "attribution", "coverage", "common", "definitions"]
-                : ["source", "retrieved", "status"]
+            switch self {
+            case .worldbank: ["source", "updated", "retrieved", "url", "license", "attribution", "coverage", "common", "definitions"]
+            case .sec: ["source", "retrieved", "status"]
+            case .toggl: ["source"]
+            }
         }
     }
 
@@ -36,14 +45,43 @@ package struct ComparisonReport: Sendable {
     package let result: ComponentJSON
     package let rows: [ComponentJSON]
 
-    package init?(source: Source, result: ComponentJSON) {
+    package init?(source: Source, result: ComponentJSON, resources: [String] = []) {
         guard let rows = result[source.key]?.arrayValue, (1...512).contains(rows.count),
               result["partial"] != .bool(true),
               rows.allSatisfy({ $0.objectValue != nil }),
               let size = try? JSONEncoder().encode(result).count, size <= 1 << 20 else { return nil }
+        if source == .toggl {
+            guard Self.closedEntries(rows, resources: resources) else { return nil }
+            self.result = .object(["items": .array(rows), "source": .string("Toggl Track")])
+        } else {
+            self.result = result
+        }
         self.source = source
-        self.result = result
         self.rows = rows
+    }
+
+    /// One approved remote project only. Its ID is supplied by the current
+    /// connector on both peers, never inferred from the first returned entry.
+    private static func closedEntries(_ rows: [ComponentJSON], resources: [String]) -> Bool {
+        guard resources.count == 1, let resource = resources.first else { return false }
+        let fields = Set(Source.toggl.columns)
+        var seen = Set<String>()
+        func identifier(_ text: String, minimum: Int) -> Bool {
+            guard let n = Int(text), n >= minimum else { return false }
+            return text == String(n)
+        }
+        for row in rows {
+            guard let values = row.objectValue, Set(values.keys) == fields,
+                  let id = row["id"]?.stringValue, identifier(id, minimum: 1), seen.insert(id).inserted,
+                  let workspace = row["workspace"]?.stringValue, identifier(workspace, minimum: 1),
+                  let project = row["project"]?.stringValue, identifier(project, minimum: 0),
+                  resource == workspace + "-" + project,
+                  let start = row["start"]?.stringValue, !start.isEmpty,
+                  let stop = row["stop"]?.stringValue, !stop.isEmpty,
+                  let seconds = row["seconds"]?.intValue, (0...9_007_199_254_740_991).contains(seconds),
+                  row["description"]?.stringValue != nil, row["tags"]?.stringValue != nil else { return false }
+        }
+        return true
     }
 
     /// The SEC reports decimal strings. Keep their complete spelling (including
@@ -142,6 +180,7 @@ extension ComparisonReport {
     /// Years are categorical points in chronological order, including
     /// unreported years. Never join across an absent year or unlike units.
     package func trends(yearLabel: String, valueLabel: String) -> [Trend] {
+        guard source != .toggl else { return [] }
         var axes = [Axis]()
         var groups = [Axis: [String: [Int: Observation]]]()
         let units = Set(rows.compactMap { $0["unit"]?.stringValue }.filter { !$0.isEmpty })

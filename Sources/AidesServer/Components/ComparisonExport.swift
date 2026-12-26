@@ -30,7 +30,9 @@ extension ServerState {
               let live = try? DataPurposePolicy.grant(for: display.operation, binding: binding,
                                                        state: self, resource: display.resource),
               live.permits(.storage, current: display.grant.sources),
-              let report = ComparisonReport(source: source, result: result), let bytes = report.csv()
+              let report = ComparisonReport(source: source, result: result,
+                  resources: components.settings[display.bindingID]?["resources"]?.strings ?? []),
+              let bytes = report.csv()
         else { return }
         context.comparisonExports = context.comparisonExports.filter { $0.value.expires > .now }
         guard context.comparisonExports.count < 32 else { return }

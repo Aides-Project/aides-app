@@ -21,7 +21,8 @@ struct ComponentComparison {
               let key = approval?.stringValue, UUID(uuidString: key) != nil,
               let operation = client.nativeHostOperation(action, page: binding),
               let source = ComparisonReport.Source(operation: operation),
-              let report = ComparisonReport(source: source, result: result) else { return nil }
+              let connector = client.bindings.first(where: { $0["id"] == binding["connector"] }),
+              let report = ComparisonReport(source: source, result: result, resources: connector.strings("resources")) else { return nil }
         self.report = report
         self.approval = key
         self.workspace = workspace
