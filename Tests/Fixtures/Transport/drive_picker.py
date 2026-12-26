@@ -115,7 +115,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
             return self.reply(dict(user=dict(permissionId="other" if new and mode == "wrong" else "owner")))
         assert url.path == "/drive/v3/files/Pick_Me-1"
         assert query["supportsAllDrives"] == ["true"]
-        if query["fields"] == ["id,mimeType,trashed,isAppAuthorized,capabilities(canEdit)"]:
+        if query["fields"] == ["id,mimeType,trashed,isAppAuthorized,capabilities(canEdit,canModifyContent)"]:
             assert token != "Bearer googledrive"
             assert set(query) == {"fields", "supportsAllDrives"}
             record("picked" if token == "Bearer ephemeral" else "durable")
@@ -127,6 +127,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
                                    mimeType="application/vnd.google-apps." + mime,
                                    trashed=mode == "trashed", isAppAuthorized=mode != "unauthorized",
                                    capabilities={} if mode == "missing" else dict(
+                                       canModifyContent=mode != "locked",
                                        canEdit=mode != "readonly" and not (mode == "drift" and token == "Bearer office"))))
         if token == "Bearer ephemeral":
             assert query["fields"] == ["id,mimeType,trashed,isAppAuthorized"]

@@ -207,9 +207,10 @@ private extension OAuthLoopbackReceiver {
                 self.path = "/auth/callback"
                 self.issuer = "https://auth.openai.com"
             case .googleDrivePicker, .googleDriveAgentPicker, .officePicker:
-                let fixed = ["scope":"https://www.googleapis.com/auth/drive.file",
+                var fixed = ["scope":"https://www.googleapis.com/auth/drive.file",
                              "prompt":"consent","trigger_onepick":"true",
                              "allow_folder_selection":kind == .googleDrivePicker ? "true" : "false"]
+                if case .officePicker(let product) = kind { fixed["mimetypes"] = product.mime }
                 let limits = ["access_type":"online","include_granted_scopes":"false","allow_multiple":"false"]
                 let keys: Set<String> = ["response_type","client_id","state","code_challenge","code_challenge_method","redirect_uri"]
                 guard path == nil, issuer == nil,

@@ -276,8 +276,9 @@ extension OAuthLoopbackReceiverTests {
                 "&response_type=code&code_challenge_method=S256&code_challenge=" + String(repeating:"a",count:43) +
                 "&redirect_uri=http://127.0.0.1:\(listener.port)" + product.callback + "&scope=" + scope +
                 "&prompt=consent&trigger_onepick=true&allow_folder_selection=false" +
-                "&access_type=online&allow_multiple=false&include_granted_scopes=false"
-            for bad in [url.replacingOccurrences(of:product.callback,with:"/oauth/googledrive-picker"),
+                "&access_type=online&allow_multiple=false&include_granted_scopes=false&mimetypes=" + product.mime
+            for bad in [url.replacingOccurrences(of:product.mime,with:"text/plain"),
+                        url.replacingOccurrences(of:product.callback,with:"/oauth/googledrive-picker"),
                         url.replacingOccurrences(of:"allow_folder_selection=false",with:"allow_folder_selection=true"),
                         url.replacingOccurrences(of:scope,with:scope + "+openid")] {
                 let target = try #require(URL(string:bad))

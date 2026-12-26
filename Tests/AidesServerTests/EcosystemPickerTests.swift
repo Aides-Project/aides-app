@@ -38,6 +38,7 @@ struct EcosystemPickerTests {
             #expect(client == source.registeredClientID)
             #expect(fields["redirect_uri"] == "http://127.0.0.1:49152" + file.callback)
             #expect(fields["scope"] == "https://www.googleapis.com/auth/drive.file")
+            #expect(fields["mimetypes"] == file.mime)
             #expect(fields["trigger_onepick"] == "true" && fields["access_type"] == "online")
             #expect(fields["allow_multiple"] == "false" && fields["allow_folder_selection"] == "false")
             #expect(fields["include_granted_scopes"] == "false" && fields["code_challenge_method"] == "S256")
@@ -99,6 +100,7 @@ extension EcosystemPickerTests {
                 #expect(try await verify(product,mode) == .object(["selectedID":.string("Pick_Me-1"),"editable":.bool(true)]))
             }
             #expect(try await verify(.docs,"readonly")["editable"] == .bool(false))
+            #expect(try await verify(.docs,"locked")["editable"] == .bool(false))
             await #expect(throws:GoogleDrivePicker.AccountMismatch.self) { try await verify(.docs,"wrong") }
             for mode in ["wide","offline","denied","different","folder","shortcut","trashed","unauthorized",
                          "missing","drift","sheets","slides","401","403","429","500"] {

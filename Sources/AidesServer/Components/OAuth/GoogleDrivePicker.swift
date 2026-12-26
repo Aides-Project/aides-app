@@ -66,12 +66,13 @@ struct GoogleDrivePicker: Sendable {
     }
 
     func authorization() throws -> URL {
-        let fields = [
+        var fields = [
             "client_id":client, "response_type":"code", "redirect_uri":redirect,
             "scope":Self.scope, "state":state, "code_challenge":OAuthProvider.challenge(verifier),
             "code_challenge_method":"S256", "access_type":"online", "include_granted_scopes":"false",
             "prompt":"consent", "trigger_onepick":"true", "allow_folder_selection":purpose == .view ? "true" : "false", "allow_multiple":"false"
         ]
+        if let office { fields["mimetypes"] = GoogleOfficeFile(rawValue:office.id)?.mime }
         let endpoint = try ServiceEndpoint(official:"https://accounts.google.com/o/oauth2/v2/auth")
         return try endpoint.url(query:fields.map { URLQueryItem(name:$0.key,value:$0.value) })
     }
@@ -179,7 +180,7 @@ struct GoogleDrivePicker: Sendable {
         // details or filenames. The MCP execution path never sees this grant.
         let metadata = "id,mimeType,trashed,isAppAuthorized"
         let query = [
-            URLQueryItem(name:"fields",value:office == nil ? metadata : metadata + ",capabilities(canEdit)"),
+            URLQueryItem(name:"fields",value:office == nil ? metadata : metadata + ",capabilities(canEdit,canModifyContent)"),
             URLQueryItem(name:"supportsAllDrives",value:"true")
         ]
         let file = try await get(["files",id],query,access)
@@ -189,14 +190,16 @@ struct GoogleDrivePicker: Sendable {
         var result: [String:CJ] = ["selectedID":.string(id)]
         if let office {
             guard let product = GoogleOfficeFile(rawValue:office.id), mime == product.mime,
-                  let editable = file["capabilities"]?["canEdit"]?.boolValue else { throw ComponentAdapterError.denied }
+                  let canEdit = file["capabilities"]?["canEdit"]?.boolValue,
+                  let canModify = file["capabilities"]?["canModifyContent"]?.boolValue else { throw ComponentAdapterError.denied }
             // Confirm the durable grant actually sees the same file and rights.
             let current = try await get(["files",id],query,existing)
             guard current["id"] == .string(id), current["mimeType"] == .string(product.mime),
                   current["trashed"] == .bool(false), current["isAppAuthorized"] == .bool(true),
-                  current["capabilities"]?["canEdit"] == .bool(editable), current["shortcutDetails"] == nil
+                  current["capabilities"]?["canEdit"] == .bool(canEdit),
+                  current["capabilities"]?["canModifyContent"] == .bool(canModify), current["shortcutDetails"] == nil
             else { throw ComponentAdapterError.denied }
-            result["editable"] = .bool(editable)
+            result["editable"] = .bool(canEdit && canModify)
         }
         return .object(result)
     }
