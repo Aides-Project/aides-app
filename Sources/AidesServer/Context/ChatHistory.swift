@@ -22,6 +22,10 @@ struct ChatHistory {
         for i in messages.indices where messages[i].role == .user {
             let user = messages[i]
             let next = i + 1 < index ? messages[i + 1] : nil
+            // Exclude both sides of the exchange before ranking or truncation.
+            guard (try? CloudBoundary.validate(user.text, local: local)) != nil else { continue }
+            if let next, next.role == .assistant,
+               (try? CloudBoundary.validate(next.text, local: local)) == nil { continue }
             if let task = byUser[user.id] {
                 guard task.status == .completed, let next, next.role == .assistant, next.id == task.id else { continue }
                 guard user.attachments?.isEmpty != false, task.matches(user) else { continue }
@@ -113,7 +117,7 @@ extension ServerState {
             return false
         }
         if !local {
-            guard let prior, let connection = request.connectionID,
+            guard let prior, prior.sensitiveReply == nil, let connection = request.connectionID,
                   task.approvedCloud, task.modelID == request.modelID,
                   task.cloudCredentialRevision == request.credentialRevision,
                   prior.connectionID == connection else { return false }

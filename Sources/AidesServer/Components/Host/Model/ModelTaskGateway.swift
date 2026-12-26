@@ -79,12 +79,14 @@ extension ModelGateway {
                                to target: ModelTaskDestination, request: HostRequest,
                                check: @escaping @Sendable () async throws -> Void) async throws -> ModelOutput {
         let model = reviewer ?? target.model
+        try CloudBoundary.validate(context, local: model.kind.isLocal)
         let field = reviewer == nil ? "modelCall" : "modelReview"
         let operation = request.id
         let call = UUID()
         try await check()
         let guarded = client.checkingDispatch {
             // This hook runs *after* provider encoding and local template fitting.
+            try CloudBoundary.validate(context, local: model.kind.isLocal)
             try await check()
             try await store.update { state in
                 try Task.checkCancellation()
@@ -111,7 +113,6 @@ extension ModelGateway {
         default:
             guard reviewer == nil, let connection = target.connection, let key = target.credential,
                   let endpoint = URL(string:connection.method.endpoint) else { throw ComponentAdapterError.denied }
-            try CloudBoundary.validate(context.reviewableText())
             output = try await guarded.generate(.init(provider:connection.method.executionProvider,endpoint:endpoint,
                 model:model.model,apiKey:host.apiKey(for:key),context:context,maxOutputTokens:limit,
                 cloudMethod:connection.method,requiresCompleteOutput:true))

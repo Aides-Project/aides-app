@@ -32,6 +32,7 @@ extension ModelGateway {
                 fingerprint: input.fingerprint, ruleVersion: OperationReviewRules.version)
         }
         guard let context = OperationReviewRules.context(input, original: original.text) else { return result(.insufficient) }
+        guard (try? CloudBoundary.validate(context, local: true)) != nil else { return result(.insufficient) }
         guard let selected, let artifact, let profile = state.app.models.first(where: {
             $0.kind == .mlx && $0.supportsLocalReview && $0.model == artifact.variant.id
         }) else { return result(.missingModel) }

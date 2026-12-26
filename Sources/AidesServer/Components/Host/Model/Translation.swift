@@ -221,7 +221,9 @@ struct TranslationPlan: Sendable {
         let message = String(decoding:try JSONEncoder.sortedComponent(body),as:UTF8.self)
         context = ModelContext(applicationInstructions:instruction,currentMessage:.init(role:.user,text:message,localOnly:local))
         guard try context.inputBytes() <= 32 << 10 else { throw ComponentAdapterError.limit }
-        if !local { try CloudBoundary.validate(context.reviewableText()) }
+        // A protected placeholder can hide the field that classified its source.
+        for unit in selected { try CloudBoundary.validate(unit.source, local: local) }
+        try CloudBoundary.validate(context, local: local)
     }
 
     func result(_ output: ModelOutput) throws -> CJ {

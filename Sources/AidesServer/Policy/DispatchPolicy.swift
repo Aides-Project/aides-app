@@ -104,7 +104,9 @@ struct DispatchPolicy: Sendable {
         case .title:
             guard let chat = state.app.chats.first(where: { $0.id == claim.chatID }),
                   chat.awaitsAutomaticTitle == true, let first = chat.messages.first(where: { $0.role == .user }),
-                  first.id == claim.origin, input.currentMessage.text == String(first.text.prefix(2000)) else { throw invalid }
+                  first.id == claim.origin, pin?.sensitiveReply == nil,
+                  input.currentMessage.text == String(first.text.prefix(2000)) else { throw invalid }
+            try CloudBoundary.validate(first.text, local: model.kind.isLocal)
         case .extraction:
             guard let pass = refinement, let current = LocalRefinement(claim.run.id, state: state),
                   current.pin.attemptID == claim.owner.attemptID, current.turn.revision == pass.turn.revision,

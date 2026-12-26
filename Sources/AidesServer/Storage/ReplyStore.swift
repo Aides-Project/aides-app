@@ -182,6 +182,10 @@ extension ServerState {
             guard context.mail[id]?.active(id,in:self) == true else { throw ObsoleteAttempt() }
         }
         var saved = trace
+        if context.requests[id]?.sensitiveReply != nil || CloudBoundary.classify(app.chats[chat].messages[message].text) != .ordinary {
+            saved.restricted = true
+            saved.localReplayRevision = nil
+        }
         var text: String
         let presentation: MessagePresentation?
         switch completion {

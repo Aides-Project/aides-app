@@ -37,7 +37,7 @@ enum ChatContextPreparation {
             ? ModelPreference(text: String(settings.preference.prefix(2_000)), revision: settings.preferenceRevision)
             : nil
         let history = ChatHistory(snapshot, chat: chat, before: cutoff, work: work, local: model.kind.isLocal)
-        let selectedHistory = history.recent
+        let selectedHistory = snapshot.context.requests[work.id]?.sensitiveReply == nil ? history.recent : []
         // Pinned turns assemble short references in TurnSession. Legacy queued
         // work keeps the original excerpt interface but receives no new sources.
         let excerpts: [ChatHistoryExcerpt] = snapshot.context.requests[work.id] == nil ? history.search(accepted.message.text).map {

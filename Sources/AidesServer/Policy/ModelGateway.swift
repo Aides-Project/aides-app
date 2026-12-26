@@ -15,6 +15,7 @@ struct ModelGateway: Sendable {
     func invoke(_ policy: DispatchPolicy, onText: @escaping @Sendable (String) async -> Void = { _ in }) async throws -> CallResult {
         let snapshot = await store.snapshot()
         try policy.validate(snapshot)
+        try policy.validateMaterial(snapshot)
         let plan = policy.plan
         if let pass = policy.refinement, plan.purpose == .extraction {
             return try await perform(policy, model: pass.profile, input: pass.input, purpose: .extraction)
@@ -22,7 +23,6 @@ struct ModelGateway: Sendable {
         let model = policy.model
         if !model.kind.isLocal {
             let text = try plan.input.reviewableText()
-            do { try CloudBoundary.validate(text) } catch { throw ApprovalExpired(error) }
             if let reviewer = policy.claim.reviewModelID {
                 guard let profile = snapshot.app.models.first(where: { $0.id == reviewer && $0.supportsLocalReview })
                 else { throw StorageError("The configured local review model is unavailable.") }
@@ -38,12 +38,14 @@ struct ModelGateway: Sendable {
 
     private func perform(_ policy: DispatchPolicy, model: ModelProfile, input: ModelContext,
                          purpose: ContextPurpose, onText: @escaping @Sendable (String) async -> Void = { _ in }) async throws -> CallResult {
+        if purpose == .review { try CloudBoundary.validate(input, local: true) }
         let id = UUID()
         let guarded = client.checkingDispatch {
             // Runs after credential refresh, review, provider encoding, MLX loading and template fitting.
             try policy.validate(await store.snapshot())
             try await store.update { state in
                 try policy.validate(state, verifyFiles: false)
+                try policy.validateMaterial(state, reserving: purpose != .review)
                 try policy.checkDeadline()
                 try state.reserveCall(id, for: policy.claim, purpose: purpose, modelID: model.id,
                                       reviewing: purpose == .review ? policy.plan.purpose : nil)
