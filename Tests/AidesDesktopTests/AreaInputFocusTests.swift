@@ -30,7 +30,7 @@ struct AreaInputFocusTests {
                 AreaDetailsFields(name: $draft.name, icon: $draft.icon, tint: $draft.tint,
                                   submitting: draft.submitting, submitName: { draft.submissions += 1 })
             }
-            .formStyle(.grouped)
+            .formStyle(.desktopSettings)
             .frame(width: 520, height: 480)
         }
     }
@@ -38,6 +38,19 @@ struct AreaInputFocusTests {
     private func inputs(in view: NSView) -> [NSTextField] {
         if let field = view as? NSTextField, field.isEditable { return [field] }
         return view.subviews.flatMap { inputs(in: $0) }
+    }
+
+    // The first setting is the name. Its trailing 28pt button unlocks
+    // the editor. Never use a retained, detached editor after a blur.
+    private func pencil(_ host: NSView, inset: CGFloat = DesktopSurface.pageInset) -> NSPoint {
+        let frame = host.convert(host.bounds, to: nil)
+        return NSPoint(x: frame.maxX - inset - 14, y: frame.maxY - inset - 14)
+    }
+
+    private func activeName(_ host: NSView, search: NSTextField) throws -> NSTextField {
+        let field = try #require(inputs(in: host).first { $0 !== search })
+        try #require(field.currentEditor() != nil)
+        return field
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
@@ -54,7 +67,9 @@ struct AreaInputFocusTests {
             window.isReleasedWhenClosed = false
             defer { window.close() }
             window.alphaValue = 0
+            window.ignoresMouseEvents = true
             window.contentView = host
+            window.orderBack(nil)
 
             @MainActor func settle() async throws {
                 host.layoutSubtreeIfNeeded()
@@ -73,12 +88,10 @@ struct AreaInputFocusTests {
             }
 
             try await settle()
-            let fields = inputs(in: host).sorted {
-                $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
-            }
-            try #require(fields.count == 2)
-            let name = fields[0], search = fields[1]
-            try #require(window.makeFirstResponder(name))
+            let search = try #require(inputs(in: host).first)
+            #expect(inputs(in: host).count == 1)
+            try await click(pencil(host))
+            let name = try activeName(host, search: search)
             let editor = try #require(name.currentEditor() as? NSTextView)
             editor.insertText("Draft", replacementRange: NSRange(location: 0, length: 0))
             try await settle()
@@ -92,8 +105,12 @@ struct AreaInputFocusTests {
             #expect(name.currentEditor() == nil)
             #expect(draft.name == "Draft")
 
-            try #require(window.makeFirstResponder(name))
-            try await settle()
+            #expect(inputs(in: host).count == 1)
+            try await click(NSPoint(x: frame.minX, y: pencil(host).y))
+            #expect(inputs(in: host).count == 1 && draft.name == "Draft")
+            try await click(pencil(host))
+            let reopened = try activeName(host, search: search)
+            #expect(reopened.stringValue == "Draft")
             try #require(window.makeFirstResponder(search))
             let filter = try #require(search.currentEditor() as? NSTextView)
             filter.insertText("book", replacementRange: NSRange(location: 0, length: 0))
@@ -102,14 +119,20 @@ struct AreaInputFocusTests {
             try await click(blank)
             #expect(search.currentEditor() == nil)
             #expect(search.stringValue == "book")
-            #expect(name.stringValue == "Draft" && draft.submissions == 0)
+            #expect(draft.name == "Draft" && draft.submissions == 0)
 
             draft.submitting = true
             try await settle()
-            #expect(!name.isEnabled)
+            try await click(pencil(host))
+            #expect(!search.isEnabled && inputs(in: host).count == 1)
             draft.submitting = false
             try await settle()
-            #expect(name.isEnabled && name.currentEditor() == nil)
+            #expect(search.isEnabled && search.currentEditor() == nil && inputs(in: host).count == 1)
+            try await click(pencil(host))
+            let retry = try activeName(host, search: search)
+            #expect(retry.stringValue == "Draft" && draft.submissions == 0)
+            try await click(blank)
+            window.orderOut(nil)
             #expect(!window.isVisible)
         }
     }
@@ -120,10 +143,10 @@ struct AreaInputFocusTests {
         var menuPresses = 0
 
         override func sendEvent(_ event: NSEvent) {
-            // Stop at the native menu boundary so a popup cannot appear over the
-            // user's desktop. Count only events delivered after the local monitor.
+            // Count the first click delivered to the trigger after the blur
+            // monitor. Do not open a child window over the user's desktop.
             if event.type == .leftMouseDown || event.type == .leftMouseUp,
-               contentView?.hitTest(event.locationInWindow) is NSPopUpButton {
+               contentView?.hitTest(event.locationInWindow) is DesktopPickerTrigger {
                 if event.type == .leftMouseDown { menuPresses += 1 }
                 return
             }
@@ -183,12 +206,9 @@ struct AreaInputFocusTests {
     func singleClicksTransferCompositionAndReachControls() async throws {
         let draft = Draft()
         try await withPanel(Fixture(draft: draft)) { panel, host in
-            let fields = inputs(in: host).sorted {
-                $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
-            }
-            try #require(fields.count == 2)
-            let name = fields[0], search = fields[1]
-            try await panel.click(name)
+            let search = try #require(inputs(in: host).first)
+            try await panel.click(pencil(host))
+            let name = try activeName(host, search: search)
             let editor = try #require(name.currentEditor() as? NSTextView)
             editor.setMarkedText("gongzuo", selectedRange: NSRange(location: 7, length: 0),
                                  replacementRange: editor.selectedRange())
@@ -200,8 +220,10 @@ struct AreaInputFocusTests {
             #expect(name.currentEditor() == nil && draft.name == "工作")
             filter.insertText("日历", replacementRange: filter.selectedRange())
             try await panel.settle()
-            try await panel.click(name)
-            let returned = try #require(name.currentEditor() as? NSTextView)
+            try await panel.click(pencil(host))
+            let reopened = try activeName(host, search: search)
+            let returned = try #require(reopened.currentEditor() as? NSTextView)
+            returned.doCommand(by: #selector(NSResponder.moveToEndOfLine(_:)))
             #expect(search.currentEditor() == nil && search.stringValue == "日历")
             #expect(returned.selectedRange() == NSRange(location: 2, length: 0))
             returned.insertText("组", replacementRange: returned.selectedRange())
@@ -216,14 +238,17 @@ struct AreaInputFocusTests {
             try await panel.click(NSPoint(x: rect.minX + 60, y: rect.maxY - 20))
             #expect(draft.icon == .briefcase && draft.iconWrites == 1)
             #expect(search.currentEditor() == nil)
-            try await panel.click(name)
-            try await panel.click(NSPoint(x: rect.minX + 45, y: rect.minY - 25))
+            try await panel.click(pencil(host))
+            let beforeTint = try activeName(host, search: search)
+            let live = grid.convert(grid.bounds, to: nil)
+            try await panel.click(NSPoint(x: live.minX + 45, y: live.minY - 36))
             #expect(draft.tint == .red && draft.tintWrites == 1)
-            #expect(name.currentEditor() == nil)
-            try await panel.click(name)
-            let menu = try #require(views(NSPopUpButton.self, in: host).first)
+            #expect(beforeTint.currentEditor() == nil)
+            try await panel.click(pencil(host))
+            let beforeMenu = try activeName(host, search: search)
+            let menu = try #require(views(DesktopPickerTrigger.self, in: host).first)
             try await panel.click(menu)
-            #expect(panel.menuPresses == 1 && name.currentEditor() == nil)
+            #expect(panel.menuPresses == 1 && beforeMenu.currentEditor() == nil)
             #expect(draft.submissions == 0 && draft.name == "工作组")
         }
     }
@@ -307,42 +332,57 @@ struct AreaInputFocusTests {
         let draft = Draft()
         for _ in 0..<2 {
             let content = AreaDetailsFields(name: Bindable(draft).name, icon: .constant(.folder),
-                tint: .constant(.monochrome), submitting: false, submitName: { draft.submissions += 1 },
-                focusOnOpen: true)
+                tint: .constant(.monochrome), submitting: false, submitName: { draft.submissions += 1 })
                 .padding(22).frame(width: 415)
             try await withPanel(content) { panel, host in
-                let fields = inputs(in: host).sorted {
-                    $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
-                }
-                try #require(fields.count == 2)
-                let name = fields[0], search = fields[1]
+                let search = try #require(inputs(in: host).first)
+                #expect(inputs(in: host).count == 1)
+                let edit = pencil(host, inset: 22)
+                try await panel.click(edit)
+                let name = try activeName(host, search: search)
                 let editor = try #require(name.currentEditor() as? NSTextView)
                 editor.selectAll(nil)
                 editor.insertText("工作 Draft", replacementRange: editor.selectedRange())
                 try await panel.settle()
                 editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
                 try await panel.settle()
+                #expect(name.currentEditor() == nil && draft.name == "工作 Draft")
+                if panel.firstResponder is DesktopPickerTrigger {
+                    panel.selectNextKeyView(nil)
+                    try await panel.settle()
+                }
                 let filter = try #require(search.currentEditor() as? NSTextView)
                 filter.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
                 try await panel.settle()
-                try #require(name.currentEditor() != nil)
+                // Backtab may reach the category or the pencil, never the locked editor.
+                #expect(inputs(in: host).count == 1 && draft.name == "工作 Draft")
                 let start = draft.submissions
-                let nameRect = name.convert(name.bounds, to: nil)
+                try await panel.click(edit)
+                let reopened = try activeName(host, search: search)
+                let nameRect = reopened.convert(reopened.bounds, to: nil)
                 let searchRect = search.convert(search.bounds, to: nil)
                 try await panel.click(NSPoint(x: nameRect.midX, y: (nameRect.midY + searchRect.midY) / 2))
-                #expect(name.currentEditor() == nil && draft.name == "工作 Draft")
-                try await panel.click(name)
-                let active = try #require(name.currentEditor() as? NSTextView)
-                active.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+                #expect(reopened.currentEditor() == nil && draft.name == "工作 Draft")
+                try await panel.click(edit)
+                let activeField = try activeName(host, search: search)
+                let active = try #require(activeField.currentEditor() as? NSTextView)
+                active.insertText("临时", replacementRange: active.selectedRange())
+                try await panel.settle()
+                #expect(draft.name.contains("临时"))
+                let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                    context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+                NSApplication.shared.sendEvent(escape)
                 try await panel.settle()
                 #expect(draft.submissions == start && draft.name == "工作 Draft")
-                try await panel.click(name)
-                let submit = try #require(name.currentEditor() as? NSTextView)
+                try await panel.click(edit)
+                let submitField = try activeName(host, search: search)
+                let submit = try #require(submitField.currentEditor() as? NSTextView)
                 submit.doCommand(by: #selector(NSResponder.insertNewline(_:)))
                 try await panel.settle()
                 #expect(draft.submissions == start + 1)
-                try await panel.click(name)
-                #expect(name.currentEditor() != nil)
+                try await panel.click(edit)
+                _ = try activeName(host, search: search)
             }
         }
         #expect(draft.submissions == 2)
@@ -352,10 +392,9 @@ struct AreaInputFocusTests {
     func unfinishedMarkedTextSurvivesInnerClicksAndCommitsOnceOnBlur() async throws {
         let draft = Draft()
         try await withPanel(Fixture(draft: draft)) { panel, host in
-            let name = try #require(inputs(in: host).max {
-                $0.convert($0.bounds, to: nil).midY < $1.convert($1.bounds, to: nil).midY
-            })
-            try await panel.click(name)
+            let search = try #require(inputs(in: host).first)
+            try await panel.click(pencil(host))
+            let name = try activeName(host, search: search)
             let editor = try #require(name.currentEditor() as? NSTextView)
             editor.insertText("计划 ", replacementRange: editor.selectedRange())
             editor.setMarkedText("zhou", selectedRange: NSRange(location: 4, length: 0),

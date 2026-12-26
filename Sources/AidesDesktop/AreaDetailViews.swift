@@ -40,9 +40,7 @@ struct AreaSettingsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     DesktopSectionHeader(L10n.text("Area details"))
                     AreaDetailsFields(name: $form.name.value, icon: $form.icon.value, tint: $form.tint.value,
-                                      submitting: submitting, submitName: save)
-                    Text(L10n.text("Use 1 to 80 characters after trimming spaces."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                      submitting: submitting, submitName: save, showNameHint: true)
                     SettingsConflictNotice(field: $form.name, label: L10n.text("Area name"), summary: form.name.latest)
                     SettingsConflictNotice(field: $form.icon, label: L10n.text("Icon"),
                                            summary: AreaIconCatalog.available.first { $0.id == form.icon.latest }?.label)
