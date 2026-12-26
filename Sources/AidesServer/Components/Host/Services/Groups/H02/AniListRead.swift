@@ -5,7 +5,7 @@ import Foundation
 /// accepted even when the adapter has permission. Never accept GraphQL text.
 enum AniListRead {
     static let headers = ["accept": "application/json", "content-type": "application/json"]
-    private static let fields = "id type isAdult title { romaji english native } season seasonYear startDate { year month day } format status episodes source siteUrl"
+    private static let fields = "id type isAdult genres title { romaji english native } season seasonYear startDate { year month day } format status episodes source siteUrl"
     private static let search = """
     query Anime($keyword: String!, $page: Int!, $perPage: Int!) {
       Page(page: $page, perPage: $perPage) {
