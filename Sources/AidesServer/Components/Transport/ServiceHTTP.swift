@@ -95,6 +95,7 @@ extension ServiceTransport {
                 try Task.checkCancellation()
                 try await Self.writeRequest(head, body: body) { try await output.write(contentsOf: $0) }
                 return try await Self.receive(input, mcp: mcp, options: method == "OPTIONS",
+                                              trakt: endpoint.authority == "api.trakt.tv",
                                               limit: min(limit, grant?.bytes ?? limit))
             }
         } catch let error as ComponentAdapterError { throw error }
@@ -169,9 +170,15 @@ extension ServiceTransport {
         guard methods.contains(method), size == nil || !["GET", "HEAD"].contains(method),
               headers.values.reduce(0, { $0 + $1.utf8.count }) <= 32_768 else { throw ServiceTransportError.request }
         var fields: HTTPHeaders = ["Host": endpoint.authority, "Accept-Encoding": "identity", "Connection": "close"]
-        // Pin product and version at the transport boundary. OAuth token
-        // endpoints are not REST endpoints and do not take an API version.
-        if endpoint.authority == "api.github.com", !endpoint.privateNetwork {
+        // The two Trakt OAuth POSTs share the reviewed client headers, but
+        // never the API's bearer grant or pagination.
+        if ["api.trakt.tv", "auth.trakt.tv"].contains(endpoint.authority) {
+            guard !endpoint.privateNetwork, endpoint.scheme == "https",
+                  TraktHTTP.permits(authority: endpoint.authority, url: url, method: method,
+                                    headers: headers, size: size) else { throw ServiceTransportError.request }
+            allowed.formUnion(TraktHTTP.required)
+            fields.add(name: "User-Agent", value: "Aides")
+        } else if endpoint.authority == "api.github.com", !endpoint.privateNetwork {
             fields.add(name: "User-Agent", value: "Aides")
             fields.add(name: "X-GitHub-Api-Version", value: "2026-03-10")
         } else if method == "GET", endpoint.authority == "api.crossref.org", !endpoint.privateNetwork {
@@ -197,7 +204,7 @@ extension ServiceTransport {
     }
 
     private static func receive(_ input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
-                                mcp: Bool, options: Bool, limit: Int) async throws -> ServiceResponse {
+                                mcp: Bool, options: Bool, trakt: Bool, limit: Int) async throws -> ServiceResponse {
         var status: Int?
         var fields = [String: String]()
         var bytes = Data()
@@ -212,7 +219,8 @@ extension ServiceTransport {
                     let key = name.lowercased()
                     if options && key == "allow" {
                         fields[key] = [fields[key], value].compactMap { $0 }.joined(separator: ",")
-                    } else if ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
+                    } else if (trakt && TraktHTTP.pagination.contains(key)) ||
+                        ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
                         "transfer-encoding", "content-type", "mcp-session-id", "www-authenticate"].contains(key) ||
                         ["last-modified-version", "backoff", "total-results", "x-ratelimit-remaining",
                          "x-wp-totalpages", "x-api-version", "x-version", "dropbox-api-result"].contains(key) {
