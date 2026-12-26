@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
-import {authorization,checkCallback,digest,exchange,nonce} from './products.mjs';
+import {authorization,checkCallback,digest,exchange,nonce,withdraw} from './products.mjs';
 
 const origins = {
   asana:['app.asana.com','app.asana.com','tasks:read'],
@@ -37,6 +37,10 @@ for (const [id,[authorize,token,scope]] of Object.entries(origins)) {
       assert.equal(init.redirect,'error');
       const body = init.headers['content-type'] === 'application/json' ?
         JSON.parse(init.body) : Object.fromEntries(new URLSearchParams(init.body));
+      if (url === 'https://app.asana.com/-/token_info') {
+        assert.deepEqual(body,{token:data.access_token});
+        return Response.json({active:true,token_type:'bearer',scope,client_id:row.client});
+      }
       if (id === 'polar') {
         assert.ok(init.headers.authorization.startsWith('Basic '));
         assert.equal(body.client_secret,undefined);
@@ -80,4 +84,22 @@ test('Shopify signature binds every field, time and exact shop', () => {
   for (const changes of [{shop:'other.myshopify.com'},{code:nonce()},{host:'bad'},{hmac:''}])
     assert.throws(() => checkCallback(row,{...query,...changes},now));
   assert.throws(() => checkCallback(row,query,now+301));
+});
+
+test('only documented upstream revocation receipts confirm a withdrawal', async () => {
+  const config = {client:nonce(),secret:nonce()};
+  const grant = {refresh:nonce(),revokeAccess:nonce()};
+  assert.ok(await withdraw({...config,id:'asana'},grant,async (url,{body}) => {
+    assert.equal(url,'https://app.asana.com/-/oauth_revoke');
+    assert.equal(new URLSearchParams(body).get('token'),grant.refresh);
+    return new Response(null,{status:200});
+  }));
+  assert.ok(await withdraw({...config,id:'miro'},grant,async (url,{body}) => {
+    assert.equal(url,'https://api.miro.com/v2/oauth/revoke');
+    assert.equal(JSON.parse(body).accessToken,grant.revokeAccess);
+    return new Response(null,{status:204});
+  }));
+  assert.equal(await withdraw({...config,id:'asana'},grant,async () =>
+    new Response(null,{status:200,headers:{'content-type':'text/html'}})),false);
+  assert.equal(await withdraw({...config,id:'feishu'},grant,async () => assert.fail()),false);
 });

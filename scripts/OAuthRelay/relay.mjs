@@ -1,6 +1,6 @@
 // Single-process Fetch handler for a separately reviewed HTTPS service.
 // No listener, defaults, package loader, user-defined destinations or disk vault.
-import {authorization, checkCallback, digest, exchange, nonce, opaque, readBounded, requireValid} from './products.mjs';
+import {authorization, checkCallback, digest, exchange, withdraw, nonce, opaque, readBounded, requireValid} from './products.mjs';
 
 const common = {'cache-control':'no-store','referrer-policy':'no-referrer',
   'content-security-policy':"default-src 'none'; frame-ancestors 'none'",'x-content-type-options':'nosniff'};
@@ -36,7 +36,7 @@ export function createRelay(config, {permits, send=fetch}) {
   requireValid(typeof permits === 'function' && approved === true &&
     ['testing','production'].includes(environment) && Number.isSafeInteger(review) && review > 0 &&
     Number.isSafeInteger(expires) && expires > now() && opaque(client) && opaque(secret) &&
-    /^[\w-]{8,128}$/.test(clientID) && client !== clientID && client !== secret && secret !== clientID &&
+    typeof clientID === 'string' && /^[\w-]{8,128}$/.test(clientID) && client !== clientID && client !== secret && secret !== clientID &&
     /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/.test(origin) && new URL(origin).origin === origin &&
     ['asana','jira','confluence','feishu','lark','polar','miro','shopify'].includes(id) &&
     scopes.length > 0 && scopes.length <= 64 && new Set(scopes).size === scopes.length &&
@@ -131,7 +131,8 @@ export function createRelay(config, {permits, send=fetch}) {
     const lifetime = Math.min(expires,start+result.lifetime)-now();
     requireValid(lifetime > 0);
     let refresh;
-    if (result.refresh) refresh = put('refresh',{principal,scopes,refresh:result.refresh,subject:result.subject},86400*30);
+    if (result.refresh) refresh = put('refresh',{principal,scopes,refresh:result.refresh,subject:result.subject,
+      revokeAccess:id === 'miro' ? result.access : undefined},86400*30);
     return json({iss:issuer,aud:clientID,token_type:'Bearer',access_token:result.access,
       refresh_token:refresh,expires_in:lifetime,scope:scopes.join(' '),sub:result.subject});
   }
@@ -156,7 +157,8 @@ export function createRelay(config, {permits, send=fetch}) {
         if (route === issuer+'/revoke') {
           exact(input,['client_id','token_type_hint','token']);
           requireValid(input.token_type_hint === 'refresh_token');
-          consume(input.token,'refresh');
+          const grant = consume(input.token,'refresh');
+          if (await withdraw(row,grant,send)) return json({success:true});
           // The relay grant is gone. Never claim upstream withdrawal without a
           // provider receipt. OAuthProvider will report "unconfirmed".
           return json({error:'upstream_revocation_unconfirmed'},501);
