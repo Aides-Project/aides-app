@@ -23,7 +23,9 @@ package enum ComponentOAuthService: String, CaseIterable, Sendable {
     package static let mcpOrigins = [
         "homeassistant":"https://homeassistant.invalid",
         "readwiseagent":"https://mcp2.readwise.io",
-        "linearagent":"https://mcp.linear.app"
+        "linearagent":"https://mcp.linear.app",
+        "airtableagent":"https://mcp.airtable.com",
+        "zoomagent":"https://zoom.us"
     ]
 
     private static let ecosystemOrigins = [

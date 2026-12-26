@@ -76,6 +76,8 @@ struct ComponentOAuthGateTests {
                                         token:issuer + "/token",client:.registered("test"),scopes:["read":"read"])
         }
         for (id,resource) in [("linearagent","https://mcp.linear.app/mcp/readonly"),
+                              ("airtableagent","https://mcp.airtable.com/mcp"),
+                              ("zoomagent","https://zoom.us/mcp/meeting/streamable"),
                               ("readwiseagent","https://mcp2.readwise.io/mcp")] {
             #expect(try registration(id,resource).resource == resource)
             #expect(throws:ComponentAdapterError.invalid) { try registration("alias",resource) }
