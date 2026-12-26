@@ -199,6 +199,10 @@ actor OAuthCoordinator {
                 row["pickerEnabled"] = .bool(provider.registeredClientID != nil)
                 row["pickerClientID"] = provider.registeredClientID.map(CJ.string)
             }
+            if review.family == .relay {
+                row["clientID"] = provider.registeredClientID.map(CJ.string)
+                row["endpoint"] = review.endpoint.map(CJ.string)
+            }
             row["ecosystem"] = .string(review.family.rawValue)
             row["scopeMap"] = .object(review.scopeMap.mapValues(CJ.string))
             row["requiredScopes"] = .array(review.requiredScopes.sorted().map(CJ.string))
@@ -279,7 +283,9 @@ actor OAuthCoordinator {
             } else if let origin = identitiesFor?.origins.first?.stringValue,
                       identitiesFor?.origins.count == 1,
                       let provider = profile(origin:origin,declaration:entry), provider.mcp != nil || provider.ecosystem != nil {
-                if provider.mcp?.trusts(package,installation:id) == true ||
+                if provider.ecosystem?.current == false {
+                    availability = "missingReview"
+                } else if provider.mcp?.trusts(package,installation:id) == true ||
                    provider.ecosystem?.trusts(provider,package:package,installation:id) == true {
                     available.append(provider)
                     availability = "available"
@@ -436,7 +442,10 @@ actor OAuthCoordinator {
             try provider.requireCurrent(for:account,in:state)
         }
         if p["endpoint"] != nil || p["privateNetwork"] != nil {
-            guard provider.mcp != nil, account.entry == "homeassistant" else { throw ComponentAdapterError.denied }
+            let assist = provider.mcp != nil && account.entry == "homeassistant"
+            let shop = provider.ecosystem?.family == .relay && account.entry == "shopify" &&
+                provider.ecosystem?.endpoint == account.endpoint && !account.privateNetwork
+            guard assist || shop else { throw ComponentAdapterError.denied }
         }
         if let purpose = GoogleDrivePurpose(rawValue:account.entry) {
             guard p["drivePurpose"] == .string(purpose.rawValue), p["port"] != nil,

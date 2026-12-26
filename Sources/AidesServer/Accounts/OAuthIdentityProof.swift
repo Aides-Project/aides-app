@@ -71,6 +71,10 @@ extension OAuthProvider {
             // isolated even for a verified subject reused across products.
             switch ecosystem.family {
             case .google: return id == "googlehealth" ? .googleHealth : .init(provider:"Google",domain:"google")
+            case .relay:
+                // Each independently reviewed product has its own subject
+                // domain, even when the regional APIs share an issuer.
+                return .init(provider:id,domain:"relay-" + id)
             case .microsoft: return .init(provider:"Microsoft",domain:"microsoft-graph")
             }
         }

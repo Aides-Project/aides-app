@@ -38,6 +38,7 @@ package struct ComponentServiceSource: Equatable, Sendable {
         .init("nextcloud", "webdav", method: "appPassword"),
         .init("caldav", "calendar", method: "appPassword"),
         .init("carddav", "contacts", method: "appPassword"),
+        .init("shopify", "shopify", method: "oauth"),
         .init("discord", "bot-channels", "discord.com"),
         .init("telegram", "bot-channels", "api.telegram.org")
     ]

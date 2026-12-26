@@ -210,7 +210,7 @@ struct OAuthServiceProfile: Equatable, Sendable {
     }
 
     private static func validID(_ id: String) -> Bool {
-        id.wholeMatch(of: /[a-z][a-z0-9-]{0,57}/) != nil &&
+        id.wholeMatch(of: /[a-z][a-z0-9-]{0,57}/) != nil && !EcosystemOAuthReview.requiresReview(id) &&
         !["fastmail", "outlook", "onedrive", "gmail", "gmailagent", "googledrive", "googledriveagent", "vercel", "cloudflare",
           "github", "githubapp", "notion", "imap", "smtp", "icloud", "icloudsmtp", "webdav", "rss", "chatgpt"].contains(id)
     }
@@ -226,6 +226,8 @@ struct OAuthServiceProfile: Equatable, Sendable {
         let reserved = ["fastmail.com", "fastmailusercontent.com", "microsoft.com", "microsoftonline.com",
                         "live.com", "google.com", "gmail.com", "googlemail.com", "googleapis.com", "vercel.com", "cloudflare.com",
                         "github.com", "notion.com", "icloud.com", "me.com", "openai.com", "chatgpt.com"]
+        guard !ReviewedRelay.Product.allCases.contains(where:{ $0.origin == origin }),
+              host != "myshopify.com", !host.hasSuffix(".myshopify.com") else { return false }
         return !ComponentServiceSource.isWordPressCom(host) && !reserved.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
