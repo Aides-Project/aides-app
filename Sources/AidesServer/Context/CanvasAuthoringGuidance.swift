@@ -26,6 +26,11 @@ enum CanvasAuthoringGuidance {
         let opening = prefilling
             ? "The header and opening of the JSON summary are already supplied. Continue inside the summary string, then finish the object. Do not restart or repeat the header. For a refusal or clarification only, use one markdown block with kind and text instead of canvas. Full format:"
             : "Copy the first line exactly, then output one JSON object:"
+        let events = prefilling ? """
+        For whole counts use integer min/max and "step":1. State is NOT updated automatically. \
+        For non-button events first assign state[event.id]=event.value, then recompute outputs from state. \
+        Guard button actions with if(event && event.id==='buttonId'){...}. No action on initial render.
+        """ : ""
         let format = """
         Create ONE working canvas for the request. No tutorial, tools, Markdown fences or prose outside the answer. \
         Adapt the control, calculation, initial values and labels to the request. This is a format example only. \
@@ -33,7 +38,7 @@ enum CanvasAuthoringGuidance {
         \(offer.header)
         {"summary":"\(creationSummary)","blocks":[{"kind":"canvas",\(source)"fallback":"Light switch","payload":{"version":1,"title":"Lamp","purpose":"Demo","summary":"Switch the light","interaction":"Toggle","controls":[{"id":"lamp","kind":"toggle","label":"On"}],"initialState":{"lamp":false,"status":"off"},"script":"\(creationScript)"}}]}
         """
-        return [forRequest(request, includeExample: false), policy, format].joined(separator: "\n")
+        return [forRequest(request, includeExample: false), policy, events, format].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     static func forRequest(_ request: String, includeExample: Bool = true) -> String {
