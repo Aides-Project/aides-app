@@ -88,6 +88,7 @@ struct ComparisonPanel: View {
     private func cell(_ row: ComponentJSON, _ key: String) -> String {
         guard let value = row[key], value != .null else { return "—" }
         let text = ChatTable.text(value)
+        if report.source == .toggl, key == "project", text == "0" { return localized("No project") }
         if report.source == .sec {
             if ["metric", "basis"].contains(key), let name = messages?.message(key + "." + text) { return name }
             if key == "kind" {
@@ -116,12 +117,21 @@ struct ComparisonPanel: View {
             if let name = report.result["name"]?.stringValue {
                 Text(verbatim: name).desktopUIFont(.body, weight: .medium)
             }
-            ViewThatFits(in: .horizontal) {
-                HStack { switcher(trends); Spacer(); ComparisonSave(context: context) }
-                VStack(alignment: .leading) { switcher(trends); ComparisonSave(context: context) }
+            if report.source == .toggl {
+                let total = report.rows.reduce(0) { $0 + ($1["seconds"]?.intValue ?? 0) }
+                field(localized("Completed entries"), String(report.rows.count))
+                field(localized("Total seconds"), String(total))
+                Text(localized("Entries are selected by start time. Full durations count, including overlaps. Local timers are excluded."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                ComparisonSave(context: context)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack { switcher(trends); Spacer(); ComparisonSave(context: context) }
+                    VStack(alignment: .leading) { switcher(trends); ComparisonSave(context: context) }
+                }
             }
             if !context.allowsSaving {
-                Text(L10n.text("To export, allow storage in the connector’s source data settings and run the comparison again."))
+                Text(L10n.text("To export, allow storage in the connector’s source data settings and reload the report."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
             }
             if chart && !trends.isEmpty {
@@ -174,6 +184,8 @@ struct ComparisonPanel: View {
                                 Text(verbatim: value).monospacedDigit()
                                     .foregroundStyle(index == selected ? Color.accentColor : Color.primary)
                                     .underline(index == selected)
+                                    .lineLimit(3)
+                                    .frame(maxWidth: ["description", "tags"].contains(key) ? 260 : nil, alignment: .leading)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(Text(verbatim: label(key) + " · " + value))
