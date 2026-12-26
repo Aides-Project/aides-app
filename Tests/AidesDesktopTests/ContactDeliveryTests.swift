@@ -10,7 +10,8 @@ struct ContactDeliveryTests {
     typealias J = ComponentJSON
 
     @MainActor
-    private final class Fixture {
+    final class Fixture {
+        var intercept: ((J) -> J?)?
         let area = UUID(), workspace = UUID(), mac = PairedDevice(name: "Mac A")
         var target: UUID { mac.id }
         var client: ComponentClient!
@@ -102,6 +103,7 @@ struct ContactDeliveryTests {
             client = ComponentClient(area:area) { [unowned self] request in
                 let value = J.object(request)
                 calls.append(value)
+                if let result = intercept?(value) { return result }
                 switch value.text("action") {
                 case "catalog": return catalog
                 case "page": return .object(["page":pages[value.text("binding")] ?? .null])
