@@ -63,6 +63,8 @@ struct ComponentRenderer: View {
     var stagedMailRow: ComponentJSON?
     var locationContext: PageLocationContext?
     var openMeteo: OpenMeteoAttribution?
+    var comparison: ComponentComparison?
+    var filingAccess: (() -> Bool)?
     struct Replacement {
         let action: String?
         let row, fields: ComponentJSON
@@ -451,6 +453,20 @@ struct ComponentRenderer: View {
             return AnyView(PresentationBars(title:title,rows:rows,columns:columns))
         case "result":
             guard let result, resultAction == action, row == .null || row == submittedRow else { return AnyView(EmptyView()) }
+            if let comparison, action == "compare" {
+                let source = comparison.report.source
+                if node.text("itemsKey") == source.key {
+                    let heading = title.isEmpty ? page.action(action).map { page.localize($0.fieldName) } ?? page.title : title
+                    return AnyView(ComparisonPanel(context: comparison, columns: columns, title: heading,
+                                                   chinese: page.copy.languages.first == "zh-Hans")
+                        .id(comparison.approval))
+                }
+                if node["itemsKey"] == nil, Set(fields).isSubset(of: source.metadata),
+                   page.controls.contains(where: {
+                       $0.text("type") == "result" && $0.text("action") == action &&
+                       $0.text("itemsKey") == source.key && $0["visibleWhen"] == nil
+                   }) { return AnyView(EmptyView()) }
+            }
             if github?.independent == true, action == "inspect" {
                 return AnyView(GitHubInspectionResult(result:result,copy:page.copy))
             }
@@ -458,7 +474,7 @@ struct ComponentRenderer: View {
                 return AnyView(IWorkTemplateRows(title: title, controls: templates))
             }
             return AnyView(PresentationResult(node:node,title:title,result:result,columns:columns,
-                query:state.text(node.text("highlight")),reference:useReference(node)))
+                query:state.text(node.text("highlight")),reference:useReference(node), filingAccess: filingAccess))
         case "image":
             if let value = page.assets[node.text("asset")]?.stringValue, value.utf8.count <= 700_000,
                let bytes = Data(base64Encoded: value), bytes.starts(with: [137,80,78,71,13,10,26,10]),
