@@ -25,7 +25,7 @@ extension ServerState {
     func projectedMessage(_ original: Message, chatID: UUID, deviceID: UUID?) -> Message {
         var message = original
         message.discardPrivateReply()
-        guard message.role == .assistant, let deviceID, ChatProjection.enabled,
+        guard message.role != .system, let deviceID, ChatProjection.enabled,
               (try? requirePairedDevice(deviceID)) != nil else {
             message.presentation = nil
             return message
@@ -37,7 +37,7 @@ extension ServerState {
             return mailDisplay(message, chatID: chatID, deviceID: deviceID)
         }
 
-        message = projectChatCards(message, device: deviceID)
+        if message.role == .assistant { message = projectChatCards(message, device: deviceID) }
         guard let presentation = message.presentation else { return message }
         var blocks = presentation.blocks
         var changed = false
@@ -50,6 +50,7 @@ extension ServerState {
             changed = true
         }
         if changed {
+            if message.role == .user { blocks.removeAll { $0.artifact == nil } }
             message.presentation = MessagePresentation(version: presentation.version, revision: presentation.revision,
                                                        blocks: blocks)
         }

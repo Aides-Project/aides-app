@@ -146,8 +146,10 @@ extension ServerState {
                 context.chatCards[id]?.removeAll { $0.expires == nil }
             }
         }
-        guard context.mail[id] == nil, pendingChatAttachments?[id] == nil,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard context.mail[id] == nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if pendingChatAttachments?[id] != nil {
+            return snapshotReply(claim, text: text)
+        }
         let current = prepared?.projection?.isCurrent(claim: claim, trace: trace, state: self) == true
         let blocks = current ? prepared?.blocks ?? [] : []
         guard !blocks.isEmpty || !cards.isEmpty else { return nil }

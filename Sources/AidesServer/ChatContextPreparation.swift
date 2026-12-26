@@ -48,8 +48,12 @@ enum ChatContextPreparation {
             for: work, labels: chat.messages[cutoff].attachments ?? [], model: model,
             in: attachmentState ?? snapshot
         )
+        var instructions = applicationInstructions
+        if let index = attachments.firstIndex(where: { $0.showImageInReply == true }) {
+            instructions += "\nThe user chose to display their image. To place it in your reply, put ![image](attachment:A\(index + 1)) on its own line. Otherwise it appears at the end. Never supply a path or URL."
+        }
         return try ModelContext(
-            applicationInstructions: applicationInstructions,
+            applicationInstructions: instructions,
             preference: preference,
             history: selectedHistory.compactMap { message in
                 switch message.role {

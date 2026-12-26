@@ -270,7 +270,10 @@ struct AidesService: Sendable {
             throw Abort(.badRequest, reason: error.localizedDescription)
         }
         let labels = attachments.map(\.label)
-        let message = Message(text, role: .user, attachments: labels.isEmpty ? nil : labels)
+        let original = Message(text, role: .user, attachments: labels.isEmpty ? nil : labels)
+        let replyID = UUID()
+        let snapshots = try await stageSnapshots(input, for: id, message: original.id, reply: replyID, device: deviceID)
+        defer { withExtendedLifetime(snapshots) {} }
         return try await change(deviceID: deviceID) { state in
             guard let index = state.app.chats.firstIndex(where: { $0.id == id && $0.archivedAt == nil }) else {
                 throw Abort(.notFound)
@@ -306,7 +309,8 @@ struct AidesService: Sendable {
                 if let existing = state.app.chats[index].messages.first(where: { previous in
                     previous.attachments?.contains(where: { ids.contains($0.id) }) == true
                 }) {
-                    guard existing.text == text, existing.attachments == labels else {
+                    guard existing.text == text, existing.attachments == labels,
+                          state.matchesSnapshotRetry(attachments, message: existing, in: state.app.chats[index]) else {
                         throw Abort(.conflict, reason: "Select the attachments again before sending another message.")
                     }
                     return
@@ -328,15 +332,19 @@ struct AidesService: Sendable {
                 return try Policy().freeze(intent, chat: state.app.chats[index], model: model,
                                            in: state, reviewer: state.operationReviewer?.id)
             }
+            guard snapshots.items.count == attachments.filter({ $0.keepSnapshot == true }).count else {
+                throw Abort(.conflict, reason: "Select the attachments again before sending another message.")
+            }
+            let scope = try state.resolve(state.app.chats[index])
+            let message = try snapshots.attach(to: original, scope: scope, state: &state)
             state.app.chats[index].messages.append(message)
             if input.modelID != nil { state.app.chats[index].modelID = model.id }
             var reply = Run(chatID: id, input: message, modelID: model.id,
                             authority: .frozen(cutoff: state.app.revision), approvedCloud: !model.kind.isLocal,
-                            operationSeal: try projectWork.map { try TaskBasis.fingerprint($0) })
+                            id: replyID, operationSeal: try projectWork.map { try TaskBasis.fingerprint($0) })
             reply.cloudCredentialRevision = state.app.cloudConnection(for: model)?.credentialRevision
             reply.cloudPreferenceRevision = model.kind.isLocal ? nil : input.cloudPreferenceRevision
             state.runs.append(reply)
-            let scope = try state.resolve(state.app.chats[index])
             if let selection = input.selection {
                 try state.validateSelection(selection, chat: state.app.chats[index], model: model)
             }

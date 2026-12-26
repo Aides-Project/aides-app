@@ -89,7 +89,7 @@ struct ServerState: Codable, Sendable {
             let chatID = chat.chats[i].id
             for j in chat.chats[i].messages.indices {
                 let message = chat.chats[i].messages[j]
-                guard message.role == .assistant || message.privateReplyExpiry != nil else { continue }
+                guard message.role == .assistant || message.presentation != nil || message.privateReplyExpiry != nil else { continue }
                 let output = projectedMessage(message, chatID: chatID, deviceID: deviceID)
                 if output != message { chat.chats[i].messages[j] = output }
             }

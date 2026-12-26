@@ -27,7 +27,7 @@ extension ServerState {
     func requireArtifact(_ access: ArtifactAccess, deviceID: UUID) throws -> ArtifactRecord {
         try requirePairedDevice(deviceID)
         guard workspaceID == access.workspaceID, context.mail[access.messageID] == nil,
-              access.owningMessage(in: app) != nil,
+              let viewer = access.owningMessage(in: app),
               let chat = app.chats.first(where: { $0.id == access.chatID }) else {
             throw ArtifactFileError.unavailable
         }
@@ -35,12 +35,19 @@ extension ServerState {
         let matches = artifacts.values.lazy.filter { $0.ref == access.reference }.prefix(2)
         guard let record = matches.first, matches.count == 1,
               record.workspaceID == access.workspaceID, record.areaID == scope.areaID,
-              record.projectID == scope.projectID, record.chatID == chat.id, record.messageID == access.messageID,
+              record.projectID == scope.projectID, record.chatID == chat.id,
               record.areaID == access.areaID, artifacts[record.blobID] == record,
               (1...record.format.maximumBytes).contains(record.byteCount) else { throw ArtifactFileError.unavailable }
         try record.checkLifetime()
 
+        if case .snapshot = record.source {
+            guard ownsSnapshot(record, in: chat, viewer: viewer) else { throw ArtifactFileError.unavailable }
+        } else {
+            guard viewer.role == .assistant, record.messageID == access.messageID else { throw ArtifactFileError.unavailable }
+        }
         switch record.source {
+        case .snapshot:
+            guard [.display, .saveAs, .copy, .export].contains(access.purpose) else { throw ArtifactFileError.unavailable }
         case .generated:
             switch access.purpose {
             case .run, .edit:
@@ -104,20 +111,21 @@ extension ServerState {
                     return deadline
                 }.min()
             }
-        case .generated, .operation: source = nil
+        case .generated, .snapshot, .operation: source = nil
         }
         return [source, record.expiresAt].compactMap { $0 }.min()
     }
 
-    /// Only workspace-owned generated work is independent of a source.
+    /// Workspace-owned results and explicitly kept copies outlive their originating device.
     /// Keep archived references while cutting off their active use.
     private func retainsArtifactSource(_ record: ArtifactRecord) -> Bool {
         guard record.source != .generated else { return true }
+        if case .snapshot = record.source { return true }
         guard let pin = context.requests[record.messageID], pin.scope.chatID == record.chatID,
               pin.scope.areaID == record.areaID, pin.scope.projectID == record.projectID,
               app.devices.contains(where: { $0.id == pin.deviceID }) else { return false }
         switch record.source {
-        case .generated: return true
+        case .generated, .snapshot: return true
         case .component(let installation, let binding, _):
             guard let current = try? activeBinding(binding), let package = installed?[current.component],
                   package.installation == installation, let basis = pin.basis else { return false }
@@ -154,7 +162,7 @@ extension ServerState {
         let owners = Set(artifacts.values.map(\.messageID))
         var live = [UUID: (UUID, [ArtifactRef])]()
         for chat in app.chats {
-            for message in chat.messages where owners.contains(message.id) && message.role == .assistant {
+            for message in chat.messages where owners.contains(message.id) && message.role != .system {
                 if let presentation = message.presentation, context.mail[message.id] == nil {
                     live[message.id] = (chat.id, presentation.blocks.compactMap(\.artifact))
                 }

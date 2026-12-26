@@ -4,6 +4,7 @@ import Foundation
 /// Issued by trusted projections. Never decoded from a model or client request.
 enum ArtifactSource: Codable, Equatable, Sendable {
     case generated
+    case snapshot(attachmentID: UUID, replyID: UUID?)
     case component(installationID: UUID, bindingID: UUID, operationID: UUID)
     case operation(UUID)
     case document(documentID: UUID, version: Int)
