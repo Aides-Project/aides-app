@@ -154,7 +154,11 @@ def worker(products, root, test, descriptor, settings):
         home = tempfile.mkdtemp(dir=root, prefix="worker-")
         env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home, **settings)
         env[descriptor] = str(child.fileno())
-        command = [xctest, "-XCTest", test, products / "AidesPackageTests.xctest"]
+        # Swift Build emits one bundle per test target. Older SwiftPM builds
+        # and prepared fixture directories use a single package test bundle.
+        target = products / (test.split(".", 1)[0] + ".xctest")
+        bundle = target if target.is_dir() else products / "AidesPackageTests.xctest"
+        command = [xctest, "-XCTest", test, bundle]
         with subprocess.Popen(command, pass_fds=[child.fileno()], env=env, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, cwd=root) as proc:
             child.close()
