@@ -216,7 +216,14 @@ extension StateStore where State == ServerState {
                 let file = openat(folder, leaf, O_RDONLY | O_NOFOLLOW | O_EXLOCK | O_NONBLOCK | O_CLOEXEC)
                 guard file >= 0 else { continue }
                 defer { close(file) }
-                guard (try? ArtifactStamp(folder, leaf, file)) != nil else { continue }
+                // A second store opened earlier can have an older snapshot.
+                // Take the exclusive lease first, then query a fresh SQLite
+                // snapshot for this candidate. A writer either still holds
+                // its shared lease or has already committed its durable row.
+                let published = try inspect { _, tx in
+                    try tx.number("SELECT 1 FROM context_v1 WHERE key = ?", [.text("artifact:" + id.uuidString)])
+                }
+                guard published == nil, (try? ArtifactStamp(folder, leaf, file)) != nil else { continue }
                 if unlinkat(folder, leaf, 0) == 0 { removed += 1 }
             }
             if removed > 0, fsync(folder) != 0 { throw ArtifactFileError.unavailable }

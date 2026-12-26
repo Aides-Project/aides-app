@@ -167,7 +167,9 @@ private actor RevisionIndex {
         }
         return prepared.record.blobID
     }
+    let stale = try fixture.makeStore()
     let blobID = try await saveMessage()
+    #expect(try await stale.collectArtifactFiles(directory: fixture.directory) == 0)
     let reopened = try fixture.makeStore()
     let restored = await reopened.snapshot()
     let record = try #require(restored.artifacts[blobID])
