@@ -228,6 +228,14 @@ extension ServiceTransport {
         guard methods.contains(method), size == nil || !["GET", "HEAD"].contains(method),
               headers.values.reduce(0, { $0 + $1.utf8.count }) <= 32_768 else { throw ServiceTransportError.request }
         var fields: HTTPHeaders = ["Host": endpoint.authority, "Accept-Encoding": "identity", "Connection": "close"]
+        if endpoint.host == "api.stripe.com" {
+            guard endpoint.authority == endpoint.host, endpoint.scheme == "https", !endpoint.privateNetwork,
+                  method == "GET", size == nil, GroupHTTP.stripeRead(path),
+                  headers.keys.allSatisfy({ ["authorization", "accept"].contains($0.lowercased()) }),
+                  let bearer = headers["Authorization"], bearer.hasPrefix("Bearer "),
+                  GroupHTTP.stripeKey(String(bearer.dropFirst(7))) else { throw ServiceTransportError.request }
+            fields.add(name: "Stripe-Version", value: GroupHTTP.stripeVersion)
+        }
         // The two Trakt OAuth POSTs share the reviewed client headers, but
         // never the API's bearer grant or pagination.
         if method == "POST", endpoint.scheme == "https", path.hasSuffix("/index.php/login/v2"),
