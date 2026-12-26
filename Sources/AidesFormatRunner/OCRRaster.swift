@@ -21,9 +21,10 @@ enum OCRRaster {
 
         let box = source.getBoxRect(.cropBox)
         let rotated = !source.rotationAngle.isMultiple(of: 180)
-        let scale = min(3, 2048 / max(box.width, box.height))
-        let width = max(1, Int((rotated ? box.height : box.width) * scale))
-        let height = max(1, Int((rotated ? box.width : box.height) * scale))
+        let oriented = rotated ? CGSize(width: box.height, height: box.width) : box.size
+        let scale = min(3, 2048 / max(oriented.width, oriented.height))
+        let width = max(1, Int(oriented.width * scale))
+        let height = max(1, Int(oriented.height * scale))
         guard width <= 2048, height <= 2048,
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                       bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
@@ -32,7 +33,11 @@ enum OCRRaster {
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(bounds)
-        context.concatenate(source.getDrawingTransform(.cropBox, rect: bounds, rotate: 0, preserveAspectRatio: true))
+        // The PDF transform can leave smaller pages at native size. Apply
+        // rotation and crop in points, then fill the exact integer raster.
+        context.scaleBy(x: bounds.width / oriented.width, y: bounds.height / oriented.height)
+        context.concatenate(source.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: oriented),
+                                                       rotate: 0, preserveAspectRatio: true))
         context.drawPDFPage(source)
         context.flush()
         guard let pixels = context.data else { throw FormatFailure.failed }
