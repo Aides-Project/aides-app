@@ -1,0 +1,16 @@
+{
+  "Marked complete · verified": "已标为完成并核验",
+  "Result unknown. Check Activity before trying again.": "结果未知。请先到「活动」核对回执，再决定是否重试。",
+  "Component access changed or expired. Reopen the original view to check.": "组件访问权限已变更或过期。请重新打开原页面核对。",
+  "This item changed. Check the original view and Activity.": "此项目已变更。请在原页面和「活动」中核对。",
+  "Visible on this device until [[1]]": "仅在此设备上显示至 [[1]]",
+  "Read-only result · no linked view available": "只读结果 · 无可用的关联页面",
+  "Open in component": "在组件中打开",
+  "Original order": "原始顺序",
+  "Show fewer results": "收起结果",
+  "Show all results": "显示全部结果",
+  "Mark complete…": "标为完成…",
+  "Open a component…": "打开组件…",
+  "The original component view is no longer available.": "原组件页面已不可用。",
+  "No component shortcuts are available in this Area.": "此领域没有可用的组件快捷入口。"
+}

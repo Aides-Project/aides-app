@@ -1,0 +1,347 @@
+import AidesCore
+import SwiftUI
+
+struct ChatComponentBlock: View {
+    let context: ChatBlockContext
+
+    var body: some View {
+        if let id = context.block.componentChatID, context.isCurrent {
+            ChatComponentResult(workspace: context.workspace, task: context.message.id, locator: id,
+                                privateUntil: nil, expanded: context.isExpanded, lifetime: context.lifetime,
+                                current: { context.isCurrent })
+        } else {
+            context.fallback
+        }
+    }
+}
+
+/// A private reply has no presentation. Do not construct a synthetic block:
+/// its locators and projections are available only inside this visible lease.
+struct ChatPrivateComponentCards: View {
+    let workspace: Workspace
+    let chat: Chat
+    let message: Message
+
+    private struct Key: Hashable {
+        let owner: ChatCardOwner
+        let task: UUID
+        let expiry: Date
+        let revision: Int
+    }
+    @ViewState private var visible = false
+    @ViewState private var inWindow = false
+    @ViewState private var height: CGFloat = 1
+
+    private var key: Key? {
+        guard let owner = ChatCardOwner(workspace,chat:chat), message.role == .assistant,
+              let expires = message.privateReplyExpiry, expires > .now,
+              let active = workspace.state.chats.first(where: { $0.id == chat.id }),
+              active.archivedAt == nil, active.projectID == chat.projectID, active.areaID == chat.areaID,
+              active.messages.contains(where: { $0.id == message.id && $0.privateReplyExpiry == expires }) else { return nil }
+        return Key(owner:owner,task:message.id,expiry:expires,revision:workspace.state.revision)
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:0) {
+            if visible && inWindow, let active = key {
+                PrivateCardList(workspace:workspace,task:active.task,expires:active.expiry,current:{ active == key })
+                    .id(active)
+                    .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { height = max(1,$0) }
+            } else {
+                Color.clear.frame(height:height).accessibilityHidden(true)
+            }
+        }
+        .frame(maxWidth:.infinity,minHeight:1)
+        .background { MonitorWindowVisibility { inWindow = $0 }.allowsHitTesting(false).accessibilityHidden(true) }
+        .onScrollVisibilityChange(threshold:0.001) { visible = $0 }
+        .onDisappear { visible = false }
+        .privacySensitive()
+    }
+}
+
+private struct PrivateCardList: View {
+    let workspace: Workspace
+    let task: UUID
+    let expires: Date
+    let current: @MainActor () -> Bool
+    @ViewState private var ids: [UUID] = []
+    @ViewState private var lifetime = ChatBlockLifetime()
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:10) {
+            if current(), lifetime.visible {
+                ForEach(ids,id:\.self) { locator in
+                    ChatComponentResult(workspace:workspace,task:task,locator:locator,
+                                        privateUntil:expires,expanded:false,lifetime:lifetime,current:current)
+                }
+            }
+        }
+        .task {
+            lifetime.limit(to:expires)
+            guard current(), lifetime.visible else { return }
+            let path = ["chat",task.uuidString,"cards"]
+            guard let items: [UUID] = try? await workspace.authenticated().get(path),
+                  items.count <= 8, Set(items).count == items.count, current(), lifetime.visible,
+                  !Task.isCancelled else { return }
+            ids = items
+        }
+        .task(id:lifetime.expiresAt) { await lifetime.waitForExpiry() }
+        .onReceive(NotificationCenter.default.publisher(for:.NSSystemClockDidChange)) { _ in lifetime.checkClock() }
+        .onDisappear { lifetime.invalidate(); ids = [] }
+    }
+}
+
+private struct ChatComponentResult: View {
+    let workspace: Workspace
+    let task: UUID
+    let locator: UUID
+    let privateUntil: Date?
+    let expanded: Bool
+    let lifetime: ChatBlockLifetime
+    let current: @MainActor () -> Bool
+
+    @ViewState private var card: ComponentChatCard?
+    @ViewState private var labels: ComponentJSON = .null
+    @ViewState private var failed = false
+    @ViewState private var busy = false
+    @ViewState private var review: ChatCardReview?
+    @ViewState private var locked = false
+    @ViewState private var problem: String?
+    @Environment(\.chatCardReceipt) private var report
+
+    private var active: Bool { current() && lifetime.visible && !Task.isCancelled }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            if let card, current(), lifetime.visible {
+                ChatCardSummary(card:card, labels:labels, expanded:expanded, canAct:!busy && !locked) { index in
+                    guard review == nil, !locked, !busy, card.canComplete(index) else { return }
+                    issue(ChatCardGesture(index:index), phase:.review, card:card)
+                }
+                if busy { ProgressView().controlSize(.small) }
+            } else if failed || !lifetime.visible {
+                Text(L10n.text("Component access changed or expired. Reopen the original view to check."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+            if let problem { Text(problem).desktopUIFont(.callout).foregroundStyle(.secondary) }
+        }
+        .desktopUIFont(.body)
+        .padding(13).frame(maxWidth:.infinity,alignment:.leading)
+        .background(.primary.opacity(0.035),in:.rect(cornerRadius:12))
+        .overlay { RoundedRectangle(cornerRadius:12).strokeBorder(.quaternary) }
+        .privacySensitive()
+        .accessibilityElement(children:.contain)
+        .accessibilityIdentifier("chat-component-result")
+        .task { await load() }
+        .onDisappear { clear() }
+        .sheet(item:$review) { item in
+            if let card, current(), lifetime.visible {
+                ComponentApprovalSheet(source:card.component + " · " + card.source,
+                    summary:item.reply.text("summary"),detail:item.reply["review"],
+                    devices:DecisionDevices(item.reply).labels(in:workspace,reviewing:true)) { choice in
+                        guard review?.id == item.id, !busy else { return }
+                        review = nil
+                        // A dismissed review must not leave a second pending edit.
+                        let phase: ChatCardGesture.Phase = choice == true ? .confirm(item.digest) : .deny(item.digest)
+                        issue(item.gesture,phase:phase,card:card)
+                    }.interactiveDismissDisabled()
+            }
+        }
+    }
+
+    private func clear() {
+        card = nil
+        review = nil
+        labels = .null
+    }
+
+    private func fetch() async throws -> ComponentChatCard {
+        guard active else { throw CancellationError() }
+        let path = ["chat",task.uuidString,"cards",locator.uuidString]
+        let result: ComponentChatCard = try await workspace.authenticated().get(path)
+        guard active, result.accepts(task:task,locator:locator,privateUntil:privateUntil) else {
+            throw ServerError.invalidResponse
+        }
+        lifetime.limit(to:result.expires)
+        return result
+    }
+
+    private func load() async {
+        do {
+            let result = try await fetch()
+            let metadata: ComponentJSON = try await workspace.authenticated().get(result.endpoint + ["labels"])
+            guard active else { return }
+            labels = metadata
+            card = result
+        } catch {
+            if !Task.isCancelled { failed = true; clear() }
+        }
+    }
+
+    private func issue(_ gesture: ChatCardGesture, phase: ChatCardGesture.Phase, card: ComponentChatCard) {
+        guard !busy, active, self.card == card, card.canComplete(gesture.index) else { return }
+        busy = true
+        problem = nil
+        Task {
+            defer { busy = false }
+            do {
+                guard try await fetch() == card, self.card == card, active else { throw ServerError.invalidResponse }
+            } catch { clear(); failed = true; return }
+            do {
+                let server = try workspace.authenticated()
+                let response = try await gesture.send(phase) { body in
+                    try await server.post(card.endpoint + ["action"],body:body)
+                }
+                if phase == .review, let pending = ChatCardReview(gesture,response) {
+                    guard active else { return }
+                    review = pending
+                    return
+                }
+                let receipt = ChatCardReceipt(gesture,response)
+                report?(receipt)
+                locked = receipt.status == "unknown" || receipt.status == "ok"
+                if receipt.status == "ok" { clear(); failed = true }
+            } catch let ServerError.response(status, _) where [401,403,404,409].contains(status) {
+                // A conflict never changes the snapshot. Remove it if the
+                // original read is no longer authorized.
+                locked = true
+                if (try? await fetch()) != card { clear(); failed = true }
+                else { problem = L10n.text("This item changed. Check the original view and Activity.") }
+            } catch {
+                locked = true
+                report?(ChatCardReceipt(gesture,.null))
+            }
+        }
+    }
+}
+
+private struct ChatCardSummary: View {
+    let card: ComponentChatCard
+    let labels: ComponentJSON
+    let expanded: Bool
+    let canAct: Bool
+    let complete: (Int) -> Void
+    @Environment(\.openChatCard) private var open
+    @ViewState private var showAll = false
+    @ViewState private var sort: String?
+    @ViewState private var descending = false
+
+    private var columns: [PageColumn] { card.fields.map { PageColumn(path:$0,labels:labels) } }
+    private var order: [Int] { card.order(by:sort,descending:descending) }
+    private var limit: Int { expanded || showAll ? card.rows.count : 4 }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:9) {
+            let title = labels["title"]?.stringValue.map { labels.componentCopy.resolve($0) } ?? card.component
+            Text(verbatim:title).desktopUIFont(.headline,weight:.medium)
+            Text(verbatim:card.component + " · " + card.source + " · " +
+                 card.createdAt.formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale)))
+                .desktopUIFont(.caption).foregroundStyle(.secondary)
+            if card.partial { Text(L10n.text("Some results are incomplete.")).foregroundStyle(DesktopWarning()) }
+            if let expires = card.expires {
+                Text(L10n.text("Visible on this device until \(expires.formatted(date:.omitted,time:.standard))"))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+            }
+            if card.rows.isEmpty {
+                Text(verbatim:labels["empty"]?.stringValue.map { labels.componentCopy.resolve($0) } ?? L10n.text("No results"))
+                    .foregroundStyle(.secondary)
+            } else {
+                rows
+            }
+            if card.page == nil {
+                Text(L10n.text("Read-only result · no linked view available")).desktopUIFont(.caption).foregroundStyle(.secondary)
+            } else if let open {
+                Button(L10n.text("Open in component")) { open(ChatCardOpen(card,index:card.rows.count == 1 ? 0 : nil)) }
+                    .buttonStyle(.desktopFlat).accessibilityIdentifier("chat-component-open")
+            }
+        }
+    }
+
+    @ViewBuilder private var rows: some View {
+        let fields = columns
+        let indices = order
+        if indices.count > 1 {
+            Menu {
+                ForEach(fields,id:\.key) { column in
+                    Button(column.label) {
+                        descending = sort == column.key && !descending
+                        sort = column.key
+                    }
+                }
+                Divider()
+                Button(L10n.text("Original order")) { sort = nil; descending = false }
+            } label: {
+                Label(fields.first(where: { $0.key == sort })?.label ?? L10n.text("Sort"),
+                      systemImage:descending ? "arrow.down" : "arrow.up")
+            }.fixedSize().desktopUIFont(.caption)
+        }
+        if card.layout == "chart" {
+            bars(fields, indices:indices)
+        }
+        ForEach(indices.prefix(limit),id:\.self) { index in
+            Divider()
+            record(index, fields:fields.filter { card.rows[index][$0.key] != nil })
+        }
+        if indices.count > 4 && !expanded {
+            Button(showAll ? L10n.text("Show fewer results") : L10n.text("Show all results")) { showAll.toggle() }
+                .buttonStyle(.borderless)
+        }
+    }
+
+    @ViewBuilder private func bars(_ fields: [PageColumn], indices: [Int]) -> some View {
+        // Only pair columns present in the same real row. Independent arrays
+        // must never be zipped by offset or shown on a fabricated shared axis.
+        ForEach(fields,id:\.key) { amount in
+            let records = indices.filter { index in
+                guard let value = card.rows[index][amount.key] else { return false }
+                if case .number(let number) = value { return number.isFinite }
+                return amount.numeric && Double(value.printable)?.isFinite == true
+            }
+            if !records.isEmpty, let label = fields.first(where: { field in
+                field.key != amount.key && records.allSatisfy { card.rows[$0][field.key]?.stringValue != nil }
+            }) {
+                PresentationBars(title:amount.label,rows:records.map { .object(card.rows[$0]) },columns:[label,amount])
+            }
+        }
+    }
+
+    private func record(_ index: Int, fields: [PageColumn]) -> some View {
+        let row = card.rows[index]
+        return VStack(alignment:.leading,spacing:6) {
+            if card.layout == "table" {
+                Grid(alignment:.leading,horizontalSpacing:10,verticalSpacing:4) {
+                    ForEach(fields,id:\.key) { field in
+                        GridRow {
+                            Text(verbatim:field.label).foregroundStyle(.secondary)
+                            Text(verbatim:field.display(row[field.key])).monospacedDigit()
+                        }
+                    }
+                }
+            } else {
+                ForEach(fields,id:\.key) { field in
+                    let text = field.display(row[field.key])
+                    if field.key == fields.first?.key {
+                        Text(verbatim:text).fontWeight(.medium).accessibilityLabel(field.label + " " + text)
+                    } else {
+                        Text(verbatim:field.label + " · " + text)
+                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if card.canComplete(index) {
+                Button { complete(index) } label: {
+                    Label(L10n.text("Mark complete…"),systemImage:"circle")
+                }.buttonStyle(.borderless).disabled(!canAct)
+                    .accessibilityIdentifier("chat-component-complete-\(index)")
+            } else if card.action != nil, row["items.status"] == .string("done") {
+                Label(L10n.text("Completed"),systemImage:"checkmark.circle").foregroundStyle(.secondary)
+            }
+            if let open, card.page != nil, card.rows.count > 1 || card.action != nil {
+                Button(L10n.text("Open view")) { open(ChatCardOpen(card,index:index)) }
+                    .buttonStyle(.borderless).desktopUIFont(.caption)
+            }
+        }.accessibilityElement(children:.contain)
+    }
+}

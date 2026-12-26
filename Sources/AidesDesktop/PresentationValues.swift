@@ -70,6 +70,22 @@ struct PageColumn {
         unitOne = spec["unitOne"]?.stringValue.map(page.localize)
     }
 
+    /// A result card may reuse display metadata, never the page's sources,
+    /// templates or editor actions. Keys remain complete field paths.
+    init(path: String, labels: ComponentJSON) {
+        key = path
+        let copy = labels.componentCopy
+        messages = copy
+        spec = labels["columns"]?[path] ?? .null
+        let raw = spec["label"]?.stringValue ?? path
+        label = copy.resolve(raw)
+        unit = spec["unit"]?.stringValue.map { copy.resolve($0) }
+        unitOne = spec["unitOne"]?.stringValue.map { copy.resolve($0) }
+        choices = (labels["choices"]?[path]?.objectValue ?? [:]).compactMapValues { value in
+            value.stringValue.map { copy.resolve($0) }
+        }
+    }
+
     func display(_ value: ComponentJSON?, locale: Locale = L10n.locale) -> String {
         guard let value, value != .null else { return "—" }
         let text = value.printable

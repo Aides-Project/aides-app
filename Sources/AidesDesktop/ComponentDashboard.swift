@@ -176,6 +176,23 @@ struct AreaDashboard: View {
     }
 
     @ViewBuilder private func panel(_ item: ComponentJSON, inbox: InboxAccount? = nil, scroll: ScrollViewProxy? = nil) -> some View {
+        BoundComponentPanel(workspace: workspace, client: client, item: item, inbox: inbox,
+                            scroll: scroll, daySelection: $daySelection, show: show)
+    }
+}
+
+/// The dashboard and a user-opened chat destination share the same native
+/// panels and checks. A chat result never supplies their page data or actions.
+struct BoundComponentPanel: View {
+    let workspace: Workspace
+    let client: ComponentClient
+    let item: ComponentJSON
+    let inbox: InboxAccount?
+    let scroll: ScrollViewProxy?
+    @Binding var daySelection: WidgetDaySelection?
+    let show: (WorkspacePage) -> Void
+
+    var body: some View {
         let title = client.destinations(item.text("kind")).first { $0.id == item.fieldID }?.name ?? item.fieldName
         let navigate: (String) -> Bool = { target in
             guard let id = client.pageDestination(target, from:item) else { return false }
@@ -1208,7 +1225,7 @@ struct ComponentPanel: View {
                 if let target, let result = data[target], notice.matches(result) {
                     highlight = (target,notice.record)
                 } else if !uncertain {
-                    message = L10n.text("This reminder is no longer available.")
+                    message = L10n.text("This record is no longer available. Reload to see the latest items.")
                 }
             }
             if let day, notice == nil {
