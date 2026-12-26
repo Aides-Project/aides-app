@@ -127,6 +127,65 @@ struct DesktopSettingsLayoutTests {
         #expect(probe.reference.control === original)
     }
 
+    @Test func aLongerSelectionKeepsTheSameFocusedPickerWhenActionsWrap() throws {
+        func actions(_ selected: Int) -> some View {
+            SettingsActions {
+                DesktopPicker("Size", selection: .constant(selected), options: [
+                    DesktopOption(1, "S"), DesktopOption(2, "A longer localized size description")
+                ])
+                Button("Change data source") {}
+            }
+            .frame(width: 300)
+        }
+        func picker(in view: NSView) -> DesktopPickerTrigger? {
+            if let trigger = view as? DesktopPickerTrigger, !trigger.isHiddenOrHasHiddenAncestor { return trigger }
+            for child in view.subviews {
+                if let found = picker(in: child) { return found }
+            }
+            return nil
+        }
+        let host = NSHostingView(rootView: actions(1))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 200),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        let original = try #require(picker(in: host))
+        try #require(window.makeFirstResponder(original))
+        let height = host.fittingSize.height
+        host.rootView = actions(2)
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.height > height)
+        #expect(picker(in: host) === original)
+        #expect(window.firstResponder === original)
+    }
+
+    @Test func trailingActionsKeepTheirAlignmentAndSpacingWhenStacked() throws {
+        for width: CGFloat in [320, 140] {
+            let first = ControlProbe(), second = ControlProbe()
+            let row = SettingsActions(alignment: .trailing) {
+                first.frame(width: 70, height: 32)
+                second.frame(width: 90, height: 32)
+            }.frame(width: width)
+            let host = NSHostingView(rootView: row)
+            host.setFrameSize(host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            let left = try #require(first.reference.control)
+            let right = try #require(second.reference.control)
+            let a = left.convert(left.bounds, to: host)
+            let b = right.convert(right.bounds, to: host)
+            #expect(b.maxX == width)
+            if width == 320 {
+                #expect(b.minX - a.maxX == 8)
+                #expect(a.midY == b.midY)
+            } else {
+                #expect(a.maxX == width)
+                #expect(abs(a.midY - b.midY) == 40)
+            }
+        }
+    }
+
     private struct ControlProbe: NSViewRepresentable {
         final class Reference {
             weak var control: NSView?

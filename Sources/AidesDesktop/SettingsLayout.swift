@@ -236,12 +236,36 @@ struct SettingsActions<Actions: View>: View {
     @ViewBuilder var actions: () -> Actions
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8, content: actions)
-                .fixedSize(horizontal: true, vertical: false)
-            VStack(alignment: alignment, spacing: 8, content: actions)
+        SettingsActionLayout(alignment: alignment, spacing: 8) { actions() }
+            .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
+    }
+}
+
+/// Pick a stack layout, keeping a single control tree. A menu selection can
+/// change the ideal width while its trigger is still first responder.
+private struct SettingsActionLayout: Layout {
+    let alignment: HorizontalAlignment
+    let spacing: CGFloat
+
+    private func stack(_ proposal: ProposedViewSize, _ views: Subviews) -> (AnyLayout, ProposedViewSize) {
+        let gaps = CGFloat(max(0, views.count - 1)) * spacing
+        let ideal = views.reduce(gaps) { $0 + $1.sizeThatFits(.unspecified).width }
+        if let width = proposal.width, width < ideal {
+            return (AnyLayout(VStackLayout(alignment: alignment, spacing: spacing)), proposal)
         }
-        .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
+        return (AnyLayout(HStackLayout(spacing: spacing)), ProposedViewSize(width: nil, height: proposal.height))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let (layout, size) = stack(proposal, subviews)
+        var state = layout.makeCache(subviews: subviews)
+        return layout.sizeThatFits(proposal: size, subviews: subviews, cache: &state)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (layout, size) = stack(proposal, subviews)
+        var state = layout.makeCache(subviews: subviews)
+        layout.placeSubviews(in: bounds, proposal: size, subviews: subviews, cache: &state)
     }
 }
 
