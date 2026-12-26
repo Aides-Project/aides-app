@@ -683,6 +683,16 @@ struct TurnSession: Sendable {
         }
         consulted.insert(operation.dependency)
         _ = try currentAccess(await latest(), verifyFiles:true)
+        if DictionaryChat.matches(operation.descriptor["execution"]) {
+            // The host captured the temporary projection before returning.
+            // Never journal or assemble an adapter payload, even locally.
+            guard value == DictionaryChat.notice else { throw ComponentAdapterError.denied }
+            let location = try DictionaryChat.location(binding: operation.binding, key: key)
+            let text = String(decoding: try JSONEncoder.sortedComponent(DictionaryChat.notice), as: UTF8.self)
+            add(.reference, location, operation.title, text, use: operation.dependency, score: 50)
+            return Read(operation: .read_operation, target: target, fingerprint: key, outcome: .hit,
+                        points: [Point(location, text)])
+        }
         let projection = try operation.fileExecution.map {
             try filePlanning.project(value, input: resolved, scope: scope, execution: $0)
         }
@@ -862,8 +872,9 @@ struct TurnSession: Sendable {
         let privateSources = mailSources.union(catalog.operations.compactMap { item in
             item.descriptor["execution"].map(ContentUse.privateTurn) == true ? item.binding.id : nil
         })
+        let dictionary = Set(catalog.operations.filter { DictionaryChat.matches($0.descriptor["execution"]) }.map(\.location))
         return try VerifiedEvidence(request, consulted: consulted, operations: checked.filter {
-            $0.target.map { !privateSources.contains($0.id) } ?? true
+            $0.target.map { !privateSources.contains($0.id) && !dictionary.contains($0) } ?? true
         })
     }
 }
@@ -906,6 +917,12 @@ extension TurnSession {
                 }
                 restored.reads += 1
                 if read.operation == .read_operation {
+                    // Older snapshots could include a raw dictionary preview.
+                    // Neither replay it nor silently rerun a lookup.
+                    if let target = read.target,
+                       DictionaryChat.matches(try current.catalog.operation(target).descriptor["execution"]) {
+                        throw CheckpointError()
+                    }
                     if let row = receipts.first(where: { $0["status"] == .string("excerpt") && $0["actionKey"]?.text == read.fingerprint }),
                        let target = read.target, row["binding"]?.uuid == target.id, let point = read.points.first,
                        let excerpt = row["preview"]?.stringValue {
@@ -1051,6 +1068,8 @@ extension TurnSession {
                   let key = row["actionKey"]?.text, let binding = row["binding"]?.uuid,
                   let action = catalog.operations.first(where: { $0.binding.id == binding && $0.id == row["operation"]?.text }),
                   let evidence = row["evidence"] else { throw UnconfirmedEffect() }
+            // A dictionary read is never an approval-backed action.
+            guard !DictionaryChat.matches(action.descriptor["execution"]) else { throw CheckpointError() }
             let digest: String
             if [DriveUse.agent,"gmailagent"].contains(action.binding.entry) {
                 guard let turn = fresh.context.mail[request.taskID], turn.binding == binding,
