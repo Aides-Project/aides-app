@@ -58,7 +58,7 @@ final class ComponentClient {
                   !workspace.hasPendingTransition else { throw CancellationError() }
             let session = try workspace.authenticated()
             let connection = workspace.connectionRevision
-            func current() -> Bool {
+            @MainActor func current() -> Bool {
                 guard workspace.isConnected, workspace.deviceID == device, workspace.workspaceResetRevision == reset,
                       workspace.connectionRevision == connection, workspace.connectionError == nil,
                       !workspace.hasPendingTransition, let active = try? workspace.authenticated() else { return false }
