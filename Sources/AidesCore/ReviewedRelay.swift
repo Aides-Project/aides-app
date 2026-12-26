@@ -42,6 +42,7 @@ public struct ReviewedRelay: Sendable, Equatable {
     let gateway: String
     let revision: Int
     let checks: Set<Check>
+    var protectedOrdersReviewed = false
 
     public var requiredScopes: Set<String> {
         switch product {
@@ -71,7 +72,8 @@ public struct ReviewedRelay: Sendable, Equatable {
               }) else { return false }
         if product == .shopify {
             guard endpoint?.wholeMatch(of:#/https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com/#) != nil,
-                  Set(scopeMap.values).isSubset(of:["read_products","read_inventory","read_locations"]) else { return false }
+                  Set(scopeMap.values).isSubset(of:["read_products","read_inventory","read_locations","read_orders"]),
+                  !scopeMap.values.contains("read_orders") || protectedOrdersReviewed else { return false }
         } else if endpoint != nil { return false }
         if product == .polar {
             let allowed = ["sleep":"sleep:read","training":"training_sessions:read"]

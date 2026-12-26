@@ -51,7 +51,7 @@ export function authorization(row, {scopes, state, verifier}) {
 }
 
 export function checkCallback(row, query, now) {
-  requireValid(!query.error && opaque(query.code));
+  requireValid(!Object.hasOwn(query,'error') && opaque(query.code));
   if (row.id !== 'shopify') return;
   const {hmac, ...fields} = query;
   requireValid(fields.shop === row.shop && /^[0-9]{10}$/.test(fields.timestamp) &&

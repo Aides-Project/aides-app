@@ -41,6 +41,11 @@ export function createRelay(config, {permits, send=fetch}) {
     ['asana','jira','confluence','feishu','lark','polar','miro','shopify'].includes(id) &&
     scopes.length > 0 && scopes.length <= 64 && new Set(scopes).size === scopes.length &&
     scopes.every(s => typeof s === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(s)));
+  if (id === 'shopify') {
+    requireValid(scopes.every(s => ['read_products','read_inventory','read_locations'].includes(s) ||
+      (s === 'read_orders' && config.protectedOrdersReviewed === true)));
+  }
+  if (id === 'polar') requireValid(scopes.every(s => ['sleep:read','training_sessions:read'].includes(s)));
   const issuer = [origin,'oauth','v1',environment,id,review].join('/');
   const row = Object.freeze({...config,scopes:Object.freeze([...scopes]),callback:issuer+'/callback'});
   const mandatory = ['jira','confluence'].includes(id) ? ['read:me','offline_access'] :

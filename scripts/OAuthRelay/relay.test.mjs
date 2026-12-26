@@ -113,3 +113,12 @@ test('admission withdrawal before exchange leaves no network side effects',async
   assert.equal((await post(input)).status,400);
   assert.equal(upstream.length,0);
 });
+
+test('Shopify orders need independent approval and Polar never requests profile scope',() => {
+  const options = {permits:()=>true};
+  const shop = {...base,id:'shopify',shop:'demo.myshopify.com',scopes:['read_products','read_orders']};
+  assert.throws(() => createRelay(shop,options));
+  createRelay({...shop,protectedOrdersReviewed:true},options).close();
+  assert.throws(() => createRelay({...shop,protectedOrdersReviewed:true,scopes:['read_all_orders']},options));
+  assert.throws(() => createRelay({...base,id:'polar',scopes:['profile:read']},options));
+});
