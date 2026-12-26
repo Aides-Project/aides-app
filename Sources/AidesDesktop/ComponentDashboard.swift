@@ -282,6 +282,13 @@ struct BoundComponentPanel: View {
         } else if client.usesLogs(item) {
             ComponentLogPanel(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .id(client.epoch.uuidString + item.fieldID)
+        } else if item.text("kind") == "view", item.text("entry") == "mastodon",
+                  client.installations.contains(where:{ $0["id"] == item["installation"] && $0["manifest"]?.fieldID == "mastodon" }) {
+            MastoNativePanel(workspace:workspace,client:client,binding:item,title:title)
+                .id(client.epoch.uuidString + item.fieldID)
+        } else if client.isMastoTile(item) {
+            MastoTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID)
         } else if let package = client.healthTilePackage(item) {
             HealthTile(workspace: workspace, client: client, binding: item, item: package, title: title, navigate: navigate)
                 .id(client.epoch.uuidString + item.fieldID)
@@ -1633,6 +1640,10 @@ struct ComponentPanel: View {
            client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID == "confluence" {
             throw ComponentPage.Invalid.unsupported
         }
+        // A generic layout may never obtain Mastodon previews, populate a
+        // composer from remote data, or submit a post on another surface.
+        guard client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID != "mastodon"
+        else { throw ComponentPage.Invalid.unsupported }
         var values = actionData
         if !readOnly, let page, let pulls = githubPulls(page) {
             guard online, pulls.allows(action.fieldID), action == page.action(action.fieldID),
