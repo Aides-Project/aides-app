@@ -14,6 +14,14 @@ struct ComponentDetailSelection: Equatable {
         generation = target?.generation.uuidString
     }
 
+    static func canActivate(_ item: ComponentJSON) -> Bool {
+        guard item.canJoinArea else { return false }
+        #if DEBUG
+        if item.text("source") == "local" { return true }
+        #endif
+        return item.isOfficial
+    }
+
     func resolve(_ rows: [ComponentJSON]) -> ComponentJSON? {
         let matches = rows.filter { $0.fieldID == installation }
         guard matches.count == 1, let match = matches.first, match.canJoinArea,

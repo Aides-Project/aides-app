@@ -5,12 +5,15 @@ import SwiftUI
 struct ComponentSettings: View {
     let workspace: Workspace
     @ViewState private var client: ComponentClient
-    @ViewState private var selected = ""
+    private let selection: ComponentDetailSelection?
     private let setup: ComponentSetupTarget?
     private let accountsFor: ComponentJSON?
     private let open: ((WorkspacePage) -> Void)?
     @ViewState private var error: String?
     @ViewState private var confirmation: ComponentConfirmation?
+    @ViewState private var editing: ComponentBindingSession?
+    @ViewState private var performing = false
+    @ViewState private var previous: Detail?
 
     init(workspace: Workspace, areaID: UUID? = nil, projectID: UUID? = nil, installationID: String? = nil,
          setup: ComponentSetupTarget? = nil, accountsFor: ComponentJSON? = nil,
@@ -19,121 +22,184 @@ struct ComponentSettings: View {
         self.accountsFor = accountsFor
         self.open = open
         self.workspace = workspace
-        _selected = ViewState(initialValue: installationID ?? "")
+        selection = ComponentDetailSelection(installation: installationID, target: setup)
         _client = ViewState(initialValue: client ?? ComponentClient(workspace: workspace, area: areaID, project: projectID))
     }
 
+    private struct Detail: Equatable {
+        let revision: Int
+        let item: ComponentJSON
+        let target: ComponentSetupTarget?
+        let activation: Bool
+        let enabled: Bool
+        let joined: Bool
+    }
+
+    private var detail: Detail? {
+        guard client.area != nil, client.project == nil, let revision = client.revision,
+              let item = selection?.resolve(client.installations), setup?.valid(in: workspace) != false else { return nil }
+        let target = setup ?? ComponentSetupTarget(item, device: workspace.deviceID, reset: workspace.workspaceResetRevision)
+        return Detail(revision: revision, item: item, target: target, activation: client.supportsActivation && ComponentDetailSelection.canActivate(item),
+                      enabled: client.areaEnabled, joined: client.isMember(item))
+    }
+
     var body: some View {
-        Form {
-            if let warning = error ?? client.message {
-                Text(warning).foregroundStyle(DesktopWarning()).textSelection(.enabled)
-            }
-            if let revision = client.revision {
-                if let accountsFor {
-                    if CenterAreaStatus.current(accountsFor, in: client) != nil {
-                        ComponentAccountSections(workspace: workspace, client: client, revision: revision,
-                                                 confirmation: $confirmation, error: $error, installationID: accountsFor.fieldID)
-                    } else {
-                        Text(L10n.text("This installation changed. Reopen the component to continue."))
-                    }
-                } else if client.area == nil {
-                    ComponentSources(workspace: workspace, client: client, revision: revision, confirmation: $confirmation, error: $error)
-                } else if let setup, let open {
-                    if setup.valid(in: workspace), let item = client.installations.first(where: setup.matches) {
-                        if client.isMember(item) {
-                            if client.areaEnabled {
-                                ComponentNextStep(client: client, target: setup, open: open)
-                            } else { Text(L10n.text("Components are paused in this Area.")) }
-                            entries(item, revision: revision)
-                        } else if client.supportsMembership {
-                            Text(L10n.text("Adding a component grants no access. Configure features and permissions separately."))
-                            Button(L10n.text("Add to Area")) {
-                                Task {
-                                    do { try await client.setMembership(item, joined: true, at: revision) }
-                                    catch { self.error = L10n.error(error.localizedDescription) }
-                                }
-                            }.buttonStyle(.desktopFlatProminent)
-                        } else { Text(L10n.text("Update the App Server to manage Area components.")) }
-                    } else {
-                        Label(L10n.text("This installation changed. Reopen the component to continue."),
-                              systemImage: "exclamationmark.triangle")
-                    }
-                } else {
-                    areaContents(revision)
+        let current = detail
+        let loading = client.revision == nil && client.message == nil
+        // Keep the editing subtree mounted during a revision re-read. Hide the
+        // old projection completely until the server confirms its scope.
+        let visible = current ?? (loading ? previous : nil)
+        let covered = editing != nil || loading
+        ZStack {
+            Form {
+                if let warning = error ?? client.message {
+                    Text(verbatim: warning).foregroundStyle(DesktopWarning()).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            } else if client.message == nil { ProgressView() }
-            Button(L10n.text("Reload")) {
-                error = nil
-                Task { await client.refresh(force: true); client.activityChanged() }
+                if let visible {
+                    areaDetail(visible)
+                } else if let revision = client.revision {
+                    otherContents(revision)
+                }
+                Button(L10n.text("Reload")) {
+                    error = nil
+                    Task { await client.refresh(force: true); client.activityChanged() }
+                }
             }
+            .formStyle(.grouped)
+            .managementFocusRestore(coveredBy: editing != nil)
+            .opacity(covered ? 0 : 1)
+            .accessibilityHidden(covered)
+            .allowsHitTesting(!covered)
+            .disabled(covered || client.busy || performing)
+            if let editing, loading || editing.isVisible(in: client) {
+                ComponentBindingEditor(workspace: workspace, client: client, revision: editing.revision, item: editing.item,
+                                       entry: editing.entry, draft: editing.draft, close: {
+                    if self.editing?.id == editing.id { self.editing = nil }
+                })
+                .id(editing.id)
+                .disabled(loading)
+                .opacity(loading ? 0 : 1)
+                .accessibilityHidden(loading)
+            }
+            if loading { ProgressView() }
         }
-        .formStyle(.grouped)
         .componentArtwork(client: client)
-        .disabled(client.busy)
         .componentRefresh(workspace, client: client)
-        .onChange(of: ChatSession(workspace)) {
+        .background { Color.clear.preference(key: SettingsBusyKey.self, value: client.busy || performing || confirmation != nil) }
+        .onChange(of: current, initial: true) { _, value in
+            if !loading { previous = value }
+        }
+        .onChange(of: client.revision) { _, revision in
             confirmation = nil
-            error = nil
+            guard revision != nil, let editing, !editing.isVisible(in: client) else { return }
+            self.editing = nil
+            error = L10n.text("This source is no longer available. Check the component in Area Settings.")
         }
-        .onChange(of: client.members.map(\.fieldID)) {
-            if client.revision != nil, !selected.isEmpty, !client.members.contains(where: { $0.fieldID == selected }) {
-                selected = ""
-            }
+        .onChange(of: client.message) {
+            if client.message != nil && client.revision == nil { previous = nil; editing = nil }
         }
+        .onChange(of: ChatSession(workspace)) { reset() }
+        .onChange(of: workspace.connectionRevision) { reset() }
+        .onChange(of: selection) { reset() }
         .onDisappear { client.invalidate() }
         .alert(confirmation?.title ?? "Aides", isPresented: Binding(get: { confirmation != nil },
             set: { if !$0 { confirmation = nil } }), presenting: confirmation) { change in
             Button(change.button, role: change.destructive ? .destructive : nil) {
+                guard !performing, !client.busy else { return }
+                let connection = workspace.connectionRevision
+                performing = true
+                error = nil
                 Task {
-                    error = nil
+                    defer { performing = false }
+                    guard connection == workspace.connectionRevision else { return }
                     do { try await change.perform() }
-                    catch { self.error = L10n.error(error.localizedDescription) }
+                    catch {
+                        if connection == workspace.connectionRevision { self.error = L10n.error(error.localizedDescription) }
+                    }
                 }
             }
-            Button(L10n.text("Cancel"), role: .cancel) {}
-        } message: { Text($0.summary) }
+            Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
+        } message: { Text(verbatim: $0.summary) }
     }
 
-    private func entries(_ item: ComponentJSON, revision: Int) -> some View {
-        ForEach(ComponentSettingsEntry.list(in: item)) { entry in
-            ComponentEntrySettings(workspace: workspace, client: client, revision: revision, item: item,
-                entry: entry.definition, kind: entry.kind, confirmation: $confirmation, error: $error)
+    private func reset() {
+        confirmation = nil
+        error = nil
+        editing = nil
+        previous = nil
+    }
+
+    @ViewBuilder private func otherContents(_ revision: Int) -> some View {
+        if let accountsFor {
+            if CenterAreaStatus.current(accountsFor, in: client) != nil {
+                ComponentAccountSections(workspace: workspace, client: client, revision: revision,
+                                         confirmation: $confirmation, error: $error, installationID: accountsFor.fieldID)
+            } else { Text(L10n.text("This installation changed. Reopen the component to continue.")) }
+        } else if client.area == nil {
+            ComponentSources(workspace: workspace, client: client, revision: revision, confirmation: $confirmation, error: $error)
+        } else if client.project != nil {
+            Text(L10n.text("Change project access in Area Settings.")).foregroundStyle(.secondary)
+        } else if selection == nil && setup == nil {
+            Text(L10n.text("Select a component in Area Settings to see its sources and actions."))
+        } else {
+            Label(L10n.text("This installation changed. Reopen the component to continue."), systemImage: "exclamationmark.triangle")
         }
     }
 
-    @ViewBuilder
-    private func areaContents(_ revision: Int) -> some View {
-        let members = client.members
+    @ViewBuilder private func areaDetail(_ detail: Detail) -> some View {
+        let item = detail.item
         Section {
-            if !client.areaEnabled { Text(L10n.text("Components are paused in this Area.")) }
-            if members.isEmpty {
-                Text(L10n.text("Add a component in Area Settings → Manage components.")).foregroundStyle(.secondary)
-            } else {
-                Picker(L10n.text("Components"), selection: $selected) {
-                    Text(L10n.text("All added components")).tag("")
-                    ForEach(members, id: \.fieldID) { item in
-                        ComponentLabel(item: item).tag(item.fieldID)
-                    }
-                }.desktopSelectionControl()
-            }
+            let name = workspace.state.areas.first { $0.id == client.area }?.name
+            let status = CenterAreaStatus.resolve(item, client: client)
+            Text(verbatim: [name, status.label].compactMap { $0 }.joined(separator: " · "))
+                .desktopUIFont(.body, weight: .medium).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: item.componentSummary).desktopUIFont(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } header: {
+            ComponentSectionHeader(item: item, title: item.packageLabel)
         }
-        ForEach(members, id: \.fieldID) { item in
-            if selected == item.fieldID || selected.isEmpty {
-                Section {
-                    if !item.canJoinArea {
-                        Text(item.componentSummary).foregroundStyle(DesktopWarning())
-                    } else {
-                        entries(item, revision: revision)
+        .preference(key: ActivationMembershipKey.self, value: detail.joined)
+        if !detail.enabled {
+            Text(L10n.text("Components are paused in this Area."))
+        } else if detail.activation, let target = detail.target {
+            ComponentActivationSection(workspace: workspace, client: client, item: item, target: target, open: open)
+                .id(target.generation)
+        } else if !detail.activation {
+            if client.supportsActivation {
+                Text(L10n.text("Set up this existing package manually.")).foregroundStyle(.secondary)
+            } else { LegacyActivationNotice() }
+            if detail.joined {
+                if let target = detail.target, let open { ComponentNextStep(client: client, target: target, open: open) }
+            } else if client.supportsMembership {
+                Button(L10n.text("Add to Area")) {
+                    Task {
+                        do { try await client.setMembership(item, joined: true, at: detail.revision) }
+                        catch { self.error = L10n.error(error.localizedDescription) }
                     }
-                } header: {
-                    ComponentSectionHeader(item: item, title: item.packageLabel)
+                }.buttonStyle(.desktopFlatProminent)
+            } else { Text(L10n.text("Update the App Server to manage Area components.")) }
+        }
+        if detail.joined {
+            let rows = ComponentSettingsEntry.list(in: item)
+            ForEach(["connector", "view", "skill", "widget"], id: \.self) { kind in
+                let group = rows.filter { $0.kind == kind }
+                if !group.isEmpty {
+                    Section {
+                        ForEach(group) { row in
+                            ComponentEntrySettings(workspace: workspace, client: client, revision: detail.revision, item: item,
+                                entry: row.definition, kind: row.kind, confirmation: $confirmation, error: $error,
+                                edit: { existing in
+                                    editing = ComponentBindingSession(client: client, revision: detail.revision, item: item,
+                                        entry: row.definition, kind: row.kind, existing: existing)
+                                    if editing == nil { error = L10n.text("Reload before saving.") }
+                                })
+                        }
+                    } header: { DesktopSectionHeader(ComponentSettingsEntry.label(kind)) }
+                    .disabled(!detail.enabled)
                 }
             }
         }
-        if client.project == nil {
-            ComponentDataSettings(workspace:workspace, client: client, revision: revision, confirmation: $confirmation, error: $error)
-            ComponentRules(workspace: workspace, client: client, revision: revision, confirmation: $confirmation, error: $error)
-        } else { Text(L10n.text("Change project access in Area Settings.")).foregroundStyle(.secondary) }
     }
 }
 
@@ -193,14 +259,14 @@ struct ComponentSources: View {
 
     var body: some View {
         Section {
-            Text(L10n.text("Installation grants no access. Add a component to an Area before configuring it."))
+            Text(L10n.text("Choose an Area, then add the component or edit its permissions."))
                 .desktopUIFont(.callout).foregroundStyle(.secondary)
         }
         .sheet(item: $setup) { target in
             ComponentSetupFlow(workspace: workspace, target: target, close: { setup = nil }) { area, page in
                 setup = nil
                 setupNavigation?.open(area, page)
-            }.frame(width: 610, height: 500)
+            }.managementSheetSize()
         }
         .task(id: NoticeKey(revision: revision, reload: client.activityStamp, manual: updates?.noticeStamp)) {
             await readUpdateNotices()

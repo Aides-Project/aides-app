@@ -100,3 +100,24 @@ struct ComponentDetailTests {
         }
     }
 }
+
+extension ComponentDetailTests {
+    @Test func legacyCommunityInstallationDoesNotUseOfficialActivation() {
+        let original = item.updating("source", .string("github"))
+        #expect(!ComponentDetailSelection.canActivate(original))
+        #expect(ComponentDetailSelection.canActivate(original.updating("official", .bool(true))))
+        #expect(!ComponentDetailSelection.canActivate(original.updating("official", .bool(true)).updating("invalid", .bool(true))))
+    }
+
+    @Test func discardConfirmationIsBoundToExactlyOnePageAndRevision() {
+        let page = ComponentJSON.object(["title": .string("Meeting")])
+        let draft = ComponentJSON.object(["time": .string("10:00")])
+        let binding = ComponentJSON.object(["id": .string("a"), "version": .number(1)])
+        let pending = ComponentRenderer.Replacement(action: nil, row: .null, fields: draft, binding: binding, page: page)
+        #expect(pending.current(fields: draft, binding: binding, page: page))
+        #expect(!pending.current(fields: draft.updating("time", .string("11:00")), binding: binding, page: page))
+        #expect(!pending.current(fields: draft, binding: binding.updating("version", .number(2)), page: page))
+        #expect(!pending.current(fields: draft, binding: nil, page: page))
+        #expect(!pending.current(fields: draft, binding: binding, page: .null))
+    }
+}

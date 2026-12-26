@@ -192,9 +192,12 @@ struct CenterManage: View {
 
     private func uninstallSummary(_ scope: CenterManagementScope) -> String {
         let package = scope.package
-        let names = model.workspace.state.areas.filter { package.strings("memberAreas").contains($0.id.uuidString) }
+        let areas = Set(package.strings("memberAreas") + package.strings("areas"))
         var lines = [package.trustedPackageLabel, model.hostName]
-        if !names.isEmpty { lines.append(names.map(\.name).joined(separator: " · ")) }
+        let names = areas.map { id in
+            model.workspace.state.areas.first { $0.id.uuidString == id }?.name ?? id
+        }.sorted()
+        if !names.isEmpty { lines.append(L10n.text("Area") + " · " + names.joined(separator: " · ")) }
         if let count = package["bindingCount"]?.intValue {
             lines.append(L10n.text("Bindings") + " · " + String(count))
         }
@@ -262,18 +265,31 @@ struct CenterSettingsPanel<Content: View>: View {
     let name: String
     @ViewBuilder var content: () -> Content
     @Environment(\.dismiss) private var dismiss
+    @ViewState private var dirty = false
+    @ViewState private var blocked = false
+    @ViewState private var pending: Bool?
+
+    private func leave() {
+        guard !blocked else { return }
+        if dirty { pending = true } else { dismiss() }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(verbatim: name).desktopUIFont(.title3, weight: .semibold)
+                Text(verbatim: name).desktopUIFont(.body, weight: .semibold).lineLimit(2).help(name)
                 Spacer()
-                Button(L10n.text("Done")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.text("Done"), action: leave).disabled(blocked)
             }.padding(16)
             Divider()
             content()
         }
         .buttonStyle(.desktopFlat)
-        .frame(minWidth: 350, idealWidth: 630, maxWidth: .infinity, minHeight: 350, idealHeight: 530, maxHeight: .infinity)
+        .onExitCommand(perform: leave)
+        .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $pending) { _ in
+            pending = nil
+            dismiss()
+        }
+        .managementSheetSize()
     }
 }

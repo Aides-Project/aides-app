@@ -5,7 +5,7 @@
   "The configuration changed on another device. Your draft is still here. Review the current settings before making a new edit.": "其他设备已更改配置。草稿仍保留在这里，请核对最新设置后重新编辑。",
   "Select a component in Area Settings to see its sources and actions.": "请在领域设置中选择一个组件，查看它的来源与操作。",
   "This source is no longer available. Check the component in Area Settings.": "此来源已不可用，请在领域设置中检查组件。",
-  "Open a different entry and discard your edits?": "要打开另一条记录并放弃当前编辑吗？",
   "Only the unsaved changes in this form will be discarded.": "只会放弃当前表单中未保存的更改。",
-  "Remove unavailable references": "移除不可用的引用"
+  "Remove unavailable references": "移除不可用的引用",
+  "Set up this existing package manually.": "此已安装的组件需要手动设置。"
 }

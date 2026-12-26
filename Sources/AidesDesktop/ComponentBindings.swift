@@ -11,7 +11,7 @@ struct ComponentEntrySettings: View {
     let kind: String
     @Binding var confirmation: ComponentConfirmation?
     @Binding var error: String?
-    @ViewState private var edit: BindingDraft?
+    let edit: (ComponentJSON?) -> Void
     @ViewState private var creatingAccount = false
     @ViewState private var datasetName = ""
     @ViewState private var schemaID = ""
@@ -27,97 +27,123 @@ struct ComponentEntrySettings: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(L10n.lookup(kind == "view" ? "Page" : kind.capitalized) + " · " + item.displayName(kind,entry)).desktopUIFont(.headline)
-                Spacer()
-                if VercelBinding.previewOnly(item,kind:kind) {
-                    Text(VercelAccess.purpose).desktopUIFont(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal:false,vertical:true)
-                } else if client.areaEnabled && client.project == nil && (bound.isEmpty || kind != "skill") {
-                    Button(L10n.text("Add…")) {
-                        guard let area = client.area else { return }
-                        edit = BindingDraft(area: area, installation: item.fieldID, kind: kind, entry: entry)
-                    }
-                }
-            }
+        VStack(alignment: .leading, spacing: 9) {
+            Text(verbatim: item.displayName(kind, entry)).desktopUIFont(.body, weight: .semibold)
+                .fixedSize(horizontal: false, vertical: true)
             if !entry.text("description").isEmpty {
-                Text(item.componentCopy.message(kind + "." + entry.fieldID + ".description") ?? entry.text("description")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(verbatim: item.componentCopy.message(kind + "." + entry.fieldID + ".description") ?? entry.text("description"))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if VercelBinding.previewOnly(item, kind: kind) {
+                Text(VercelAccess.purpose).desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(bound, id: \.fieldID) { binding in
+                bindingRow(binding)
+                if documents && client.project == nil && binding["slots"] == nil {
+                    copies(binding)
+                }
             }
             if client.areaEnabled && client.project == nil {
                 if connector?.items("connections").isEmpty == false {
                     Button(L10n.text("Connect account…")) { creatingAccount = true }
                         .disabled(workspace.componentAccountChannel == nil)
                 }
-                if let schemas = connector?.items("datasets"), !schemas.isEmpty {
-                    if schemas.count > 1 {
-                        Picker(L10n.text("Data structure"),selection:$schemaID) {
-                            Text(L10n.text("None")).tag("")
-                            ForEach(schemas,id:\.fieldID) { schema in Text(schema.fieldName + " · " + schema.fieldID).tag(schema.fieldID) }
-                        }.desktopSelectionControl()
-                    }
-                    HStack(alignment: .bottom) {
-                        TextField("", text: $datasetName).desktopInput(label: L10n.text("Dataset name"))
-                        Button(L10n.text("Create dataset")) { createDataset() }.disabled(datasetName.trimmed.isEmpty || (schemas.count > 1 && schemaID.isEmpty))
-                    }
-                }
-            }
-            ForEach(bound, id: \.fieldID) { binding in
-                HStack {
-                    let detail = client.bindingSource(binding, workspace: workspace)
-                    let nickname = binding["widgetLayout"]?.text("name").trimmed ?? ""
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label(nickname.isEmpty ? client.entryTitle(binding) : nickname, systemImage:
-                            binding.flag("enabled") ? "checkmark.circle" : "pause.circle")
-                        if let issue = client.accountIssue(for:binding) {
-                            AccountAccessNotice(workspace:workspace,issue:issue,inSheet:true)
-                        } else if !detail.isEmpty || bound.count > 1 {
-                            Text(verbatim: detail.isEmpty ? String(binding.fieldID.prefix(8)) : detail)
-                                .desktopUIFont(.caption).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }.help(binding.fieldID)
-                    Spacer()
-                    if client.project == nil {
-                        Button(L10n.text("Edit…")) { edit = BindingDraft(existing: binding) }.disabled(!client.areaEnabled)
-                        if RSSBinding.matches(connector), RSSBinding.source(binding) != nil {
-                            RSSUnsubscribe(client:client,connector:binding,error:$error)
-                        } else {
-                            Button(L10n.text("Remove"), role: .destructive) {
-                                confirmation = ComponentConfirmation(title: L10n.text("Remove binding?"),
-                                    summary: [client.entryTitle(binding, localized: false), detail, binding.fieldID, L10n.text("Your data stays in the workspace.")].filter { !$0.isEmpty }.joined(separator: "\n"),
-                                    button: L10n.text("Remove"), destructive: true) {
-                                    try await client.change("remove", ["binding": .string(binding.fieldID)], at: revision)
-                                }
-                            }
-                        }
-                    }
-                }
-                if documents && client.project == nil && binding["slots"] == nil {
-                    Button(L10n.text("Import library folder…")) { importCopies(binding) }
-                        .disabled(!binding.flag("enabled") || !client.areaEnabled)
-                    ForEach(client.documents.filter { $0.text("binding") == binding.fieldID }, id: \.fieldID) { doc in
-                        HStack {
-                            Text(doc.fieldName).lineLimit(2)
-                            Spacer()
-                            Button(L10n.text("Remove copy"), role: .destructive) {
-                                guard let id = UUID(uuidString: doc.fieldID) else { return }
-                                confirmation = ComponentConfirmation(title: L10n.text("Remove copy?"),
-                                    summary: doc.fieldName, button: L10n.text("Remove"), destructive: true) {
-                                    try await libraryEdit(.deleteDocument(id))
-                                }
-                            }
-                        }
-                    }
+                if !VercelBinding.previewOnly(item, kind: kind) && (bound.isEmpty || kind != "skill") {
+                    if client.supportsActivation {
+                        DisclosureGroup(L10n.text("Advanced setup")) { advanced }
+                    } else { advanced }
                 }
             }
         }
-        .sheet(item: $edit) { draft in
-            ComponentBindingEditor(workspace: workspace, client: client, revision: revision, item: item,
-                                   entry: entry, draft: draft)
-        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("component-entry-" + item.fieldID + "-" + kind + "-" + entry.fieldID)
+        .preference(key: SettingsDraftKey.self, value: !datasetName.isEmpty || !schemaID.isEmpty)
         .sheet(isPresented: $creatingAccount) {
             ComponentAccountEditor(workspace: workspace, client: client, revision: revision, item: item, entry: entry)
+        }
+    }
+
+    private func bindingRow(_ binding: ComponentJSON) -> some View {
+        let source = client.bindingSource(binding, workspace: workspace)
+        let nickname = binding["widgetLayout"]?.text("name").trimmed ?? ""
+        let title = nickname.isEmpty ? client.entryTitle(binding) : nickname
+        let status = CenterAreaStatus.bindingStatus(binding, package: item, client: client, pending: [])
+        return VStack(alignment: .leading, spacing: 6) {
+            Label([title, status.label].joined(separator: " · "),
+                  systemImage: status == .available ? "checkmark.circle" : "exclamationmark.circle")
+                .fixedSize(horizontal: false, vertical: true)
+            if let issue = client.accountIssue(for: binding) {
+                AccountAccessNotice(workspace: workspace, issue: issue)
+            } else if !source.isEmpty {
+                Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if bound.count > 1 {
+                Text(verbatim: String(binding.fieldID.prefix(8))).desktopUIFont(.caption).foregroundStyle(.secondary)
+            }
+            if let connector {
+                let enabled = Set(binding.strings("operations"))
+                let operations = connector.items("operations").filter { enabled.contains($0.fieldID) }
+                if !operations.isEmpty {
+                    DisclosureGroup(L10n.text("Allowed operations")) {
+                        ForEach(operations, id: \.fieldID) { op in
+                            Text(verbatim: op.permissionLabel).desktopUIFont(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            if client.project == nil {
+                SettingsActions {
+                    Button(L10n.text("Edit…")) { edit(binding) }.disabled(!client.areaEnabled)
+                        .accessibilityIdentifier("edit-binding-" + binding.fieldID)
+                    if RSSBinding.matches(connector), RSSBinding.source(binding) != nil {
+                        RSSUnsubscribe(client: client, connector: binding, error: $error)
+                    } else {
+                        Button(L10n.text("Remove"), role: .destructive) {
+                            let summary = [item.trustedPackageLabel, client.entryTitle(binding, localized: false), source,
+                                           binding.fieldID, L10n.text("Your data stays in the workspace.")]
+                            confirmation = ComponentConfirmation(title: L10n.text("Remove binding?"),
+                                summary: summary.filter { !$0.isEmpty }.joined(separator: "\n"),
+                                button: L10n.text("Remove"), destructive: true) {
+                                try await client.change("remove", ["binding": .string(binding.fieldID)], at: revision)
+                            }
+                        }
+                    }
+                }
+            }
+        }.padding(.vertical, 3).help(binding.fieldID)
+    }
+
+    @ViewBuilder private var advanced: some View {
+        Button(kind == "connector" && !bound.isEmpty ? L10n.text("Add another source…") : L10n.text("Add…")) { edit(nil) }
+            .accessibilityIdentifier("add-binding-" + item.fieldID + "-" + kind + "-" + entry.fieldID)
+        if let schemas = connector?.items("datasets"), !schemas.isEmpty {
+            if schemas.count > 1 {
+                Picker(L10n.text("Data structure"), selection: $schemaID) {
+                    Text(L10n.text("None")).tag("")
+                    ForEach(schemas, id: \.fieldID) { schema in Text(schema.fieldName + " · " + schema.fieldID).tag(schema.fieldID) }
+                }.desktopSelectionControl()
+            }
+            TextField("", text: $datasetName).desktopInput(label: L10n.text("Dataset name"))
+            Button(L10n.text("Create dataset")) { createDataset() }
+                .disabled(datasetName.trimmed.isEmpty || (schemas.count > 1 && schemaID.isEmpty))
+        }
+    }
+
+    @ViewBuilder private func copies(_ binding: ComponentJSON) -> some View {
+        Button(L10n.text("Import library folder…")) { importCopies(binding) }
+            .disabled(!binding.flag("enabled") || !client.areaEnabled)
+        ForEach(client.documents.filter { $0.text("binding") == binding.fieldID }, id: \.fieldID) { doc in
+            Text(verbatim: doc.fieldName).fixedSize(horizontal: false, vertical: true)
+            Button(L10n.text("Remove copy"), role: .destructive) {
+                guard let id = UUID(uuidString: doc.fieldID) else { return }
+                confirmation = ComponentConfirmation(title: L10n.text("Remove copy?"),
+                    summary: doc.fieldName, button: L10n.text("Remove"), destructive: true) {
+                    try await libraryEdit(.deleteDocument(id))
+                }
+            }
         }
     }
 
@@ -129,6 +155,7 @@ struct ComponentEntrySettings: View {
                     "schema":.string(schemaID.isEmpty ? connector?.items("datasets").first?.fieldID ?? "" : schemaID),
                     "installation": .string(item.fieldID), "entry": .string(entry.fieldID)], at: revision)
                 datasetName = ""
+                schemaID = ""
             } catch { self.error = L10n.error(error.localizedDescription) }
         }
     }
@@ -192,11 +219,35 @@ struct ComponentBindingEditor: View {
     let entry: ComponentJSON
     @ViewState var draft: BindingDraft
     var activation: ComponentSourceReview? = nil
+    var close: (() -> Void)? = nil
+    @ViewState private var saving = false
     @ViewState private var sourceReview: ComponentConfirmation?
     @ViewState private var reviewingSource = false
     @ViewState private var switchedOff = Set<String>()
     @ViewState private var original: ComponentJSON?
     @ViewState private var confirmDiscard = false
+
+    private var savingOrChecking: Bool { client.busy || saving || verifyingDrive || reviewingSource }
+    private var scopeChanged: Bool { client.revision != revision }
+    private var schema: ComponentJSON? {
+        guard activation == nil else { return nil }
+        return ComponentSettingsEntry.configuration(item, kind: kind, entry: entry.fieldID)
+    }
+    private var invalidReferences: Bool {
+        guard let schema else { return false }
+        return !ComponentConfiguration.validReferences(schema: schema, value: draft.value["configuration"] ?? .object([:]),
+                                                       references: references)
+    }
+
+    private func leave() {
+        if let close { close() } else { dismiss() }
+    }
+
+    private func cancel() {
+        guard !savingOrChecking, sourceReview == nil, !choosingDrive,
+              (NSApp?.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+        if hasEdits { confirmDiscard = true } else { leave() }
+    }
 
     private var hasEdits: Bool {
         draft.vercelTarget != nil || draft.appleTicket != nil || fileChoices.changed || directorySelected || (original != nil && original != draft.value)
@@ -269,7 +320,7 @@ struct ComponentBindingEditor: View {
     @Environment(\.dismiss) private var dismiss
 
     private var kind: String { draft.value.text("kind") }
-    private var connector: ComponentJSON? { item["connectors"]?[entry.fieldID] }
+    private var connector: ComponentJSON? { kind == "connector" ? item["connectors"]?[entry.fieldID] : nil }
     private var standard: StandardOAuthBinding? {
         guard kind == "connector" else { return nil }
         return StandardOAuthBinding(connector:connector,entry:entry.fieldID,installation:item.fieldID)
@@ -409,6 +460,7 @@ struct ComponentBindingEditor: View {
         return AppleSourceScope.operations(connector).first?["execution"]?["profile"]?["id"]?.stringValue
     }
     private var blockedSelection: Bool {
+        if draft.value.flag("enabled") && invalidReferences { return true }
         if draft.value.flag("enabled") && (VercelBinding.previewOnly(item,kind:kind) ||
             (vercelRequest != nil && vercelGrant == nil)) { return true }
         if storage == .googledrive && choosingDrive { return true }
@@ -448,15 +500,27 @@ struct ComponentBindingEditor: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading) {
-            Text(item.displayName(kind,entry)).desktopUIFont(.title2)
-            ComponentLabel(item: item).desktopUIFont(.callout).foregroundStyle(.secondary)
-            if let error { Text(error).foregroundStyle(DesktopWarning()) }
-            if staleScope {
-                Text(L10n.text("The selection expired or changed. Review the resource and choose again."))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-            }
+        VStack(alignment: .leading, spacing: 0) {
             Form {
+                Section {
+                    let area = workspace.state.areas.first { $0.id == client.area }?.name
+                    Text(verbatim: [area, item.packageLabel].compactMap { $0 }.joined(separator: " · "))
+                        .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let error { Text(verbatim: error).foregroundStyle(DesktopWarning()).textSelection(.enabled) }
+                    if staleScope {
+                        Text(L10n.text("The selection expired or changed. Review the resource and choose again."))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    }
+                    if scopeChanged {
+                        Text(L10n.text("The configuration changed on another device. Your draft is still here. Review the current settings before making a new edit."))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if invalidReferences {
+                        Text(L10n.text("Complete the required fields first.")).foregroundStyle(DesktopWarning())
+                    }
+                } header: {
+                    ComponentSectionHeader(item: item, title: item.displayName(kind, entry))
+                }
                 if activation == nil { bindingDetails }
                 if kind == "connector", let connector {
                     if WeatherSetup.usesOpenMeteo(connector) { OpenMeteoTerms() }
@@ -466,32 +530,38 @@ struct ComponentBindingEditor: View {
                     AppleSourcePicker(workspace: workspace, client: client, revision: revision,
                                       installation: item, connector: connector, profile: profile, draft: $draft)
                 }
-                if activation == nil, let schema = (kind == "connector" ? connector?["configuration"] : item["pages"]?[entry.fieldID]?["configuration"]) {
+                if let schema {
                     ComponentConfiguration(schema: schema, value: Binding(get: { draft.value["configuration"] ?? .object([:]) },
                         set: { put("configuration", $0) }), references: references, copy: item.componentCopy)
                 }
-                if activation == nil && ((kind == "connector" && !metricOnly) || kind == "skill") {
+                if activation == nil && ((kind == "connector" && !metricOnly) || kind == "skill")
+                    && workspace.state.projects.contains(where: { $0.areaID == client.area }) {
                     Section {
                         Text(L10n.text("No selection allows the whole Area.")).desktopUIFont(.caption)
                         ForEach(workspace.state.projects.filter { $0.areaID == client.area }) { project in
-                            Toggle(project.name, isOn: includes("projects", project.id.uuidString))
+                            Toggle(project.name, isOn: includes("projects", project.id.uuidString)).toggleStyle(.switch)
                         }
                     } header: {
                         DesktopSectionHeader(L10n.text("Limit to projects"))
                     }
                 }
-            }.formStyle(.grouped).disabled(verifyingDrive)
-            HStack {
-                Button(L10n.text("Cancel")) {
-                    if hasEdits { confirmDiscard = true } else { dismiss() }
-                }.keyboardShortcut(.cancelAction).disabled(client.busy || verifyingDrive)
-                Spacer()
+            }.formStyle(.grouped).disabled(savingOrChecking || scopeChanged)
+            Divider()
+            SettingsActions(alignment: .trailing) {
+                Button(L10n.text("Cancel"), action: cancel)
+                    .accessibilityIdentifier("component-binding-cancel")
                 Button(activation == nil ? L10n.text("Save") : ccText("Review access", "复核访问权限")) { save() }
                     .buttonStyle(.desktopFlatProminent)
-                    .disabled(client.busy || verifyingDrive || draft.value.text("name").trimmed.isEmpty || fileChoices.metric?.isValid == false || invalidSystemAccess || blockedSelection)
+                    .accessibilityIdentifier("component-binding-save")
+                    .disabled(scopeChanged || draft.value.text("name").trimmed.isEmpty ||
+                              fileChoices.metric?.isValid == false || invalidSystemAccess || blockedSelection)
             }
-        }.padding(18).frame(width: 540, height: 500)
-        .disabled(reviewingSource)
+            .padding(12)
+            .disabled(savingOrChecking)
+        }
+        .onExitCommand(perform: cancel)
+        .preference(key: SettingsDraftKey.self, value: hasEdits)
+        .preference(key: SettingsBusyKey.self, value: savingOrChecking || sourceReview != nil || choosingDrive)
         .onAppear { if original == nil { original = draft.value } }
         .onChange(of: permitted) { _, allowed in
             guard let activation, let allowed else { return }
@@ -505,11 +575,11 @@ struct ComponentBindingEditor: View {
         .alert(sourceReview?.title ?? "", isPresented: Binding(get: { sourceReview != nil },
             set: { if !$0 { sourceReview = nil } }), presenting: sourceReview) { review in
             Button(review.button) {
-                guard !reviewingSource else { return }
+                guard !savingOrChecking, !scopeChanged else { return }
                 reviewingSource = true
                 Task {
                     defer { reviewingSource = false; activation?.cancel() }
-                    do { try await review.perform(); dismiss() }
+                    do { try await review.perform(); leave() }
                     catch { self.error = L10n.error(error.localizedDescription) }
                 }
             }
@@ -539,10 +609,10 @@ struct ComponentBindingEditor: View {
             for value in scopedResources { workspace.discardResource(value) }
             if let old = draft.appleTicket { client.cancelAppleSelection(old.id, workspace: old.workspace) }
         }
-        .interactiveDismissDisabled(client.busy || verifyingDrive || reviewingSource || hasEdits)
+        .interactiveDismissDisabled(close == nil && (savingOrChecking || hasEdits || sourceReview != nil))
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $confirmDiscard) {
-            Button(L10n.text("Keep editing"), role: .cancel) {}
-            Button(L10n.text("Discard changes"), role: .destructive) { dismiss() }
+            Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button(L10n.text("Discard changes"), role: .destructive) { if !savingOrChecking { leave() } }
         }
     }
 
@@ -878,11 +948,14 @@ struct ComponentBindingEditor: View {
     }
 
     private func save() {
-        guard !reviewingSource, !client.busy else { return }
-        reviewingSource = activation != nil
+        guard !savingOrChecking, !scopeChanged, sourceReview == nil else { return }
+        saving = true
+        let session = ChatSession(workspace)
+        let connection = workspace.connectionRevision
         error = nil
         Task {
-            defer { reviewingSource = false }
+            defer { saving = false }
+            guard !scopeChanged, session == ChatSession(workspace), connection == workspace.connectionRevision else { return }
             do {
                 guard !invalidSystemAccess else {
                     throw ServerError.response(status: 403, message: L10n.text("Device unavailable. Check access and reconnect."))
@@ -940,8 +1013,11 @@ struct ComponentBindingEditor: View {
                     binding = binding.updating("directoryToken", .string(token.uuidString))
                 }
                 if appleProfile != nil { binding = draft.appleSubmission(binding, connector: connector) }
+                guard !scopeChanged, session == ChatSession(workspace), connection == workspace.connectionRevision else {
+                    throw CancellationError()
+                }
                 try await client.change("bind", ["binding": binding], at: revision)
-                dismiss()
+                if session == ChatSession(workspace), connection == workspace.connectionRevision { leave() }
             } catch { self.error = L10n.error(error.localizedDescription) }
         }
     }

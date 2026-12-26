@@ -63,9 +63,15 @@ struct ComponentRenderer: View {
     var stagedMailRow: ComponentJSON?
     var locationContext: PageLocationContext?
     var openMeteo: OpenMeteoAttribution?
-    private struct Replacement {
+    struct Replacement {
         let action: String?
         let row, fields: ComponentJSON
+        let binding: ComponentJSON?
+        let page: ComponentJSON
+
+        func current(fields: ComponentJSON, binding: ComponentJSON?, page: ComponentJSON) -> Bool {
+            self.fields == fields && self.binding == binding && self.page == page
+        }
     }
     @ViewState private var replacement: Replacement?
     @Environment(\.recordOffer) private var offer
@@ -116,10 +122,16 @@ struct ComponentRenderer: View {
             get: { replacement != nil }, set: { if !$0 { replacement = nil } }
         ), presenting:replacement) { pending in
             Button(L10n.text("Discard changes"), role:.destructive) {
-                if state == pending.fields { submit(pending.action,row:pending.row,confirmed:true) }
+                if pending.current(fields: state, binding: binding, page: page.content) {
+                    submit(pending.action,row:pending.row,confirmed:true)
+                }
             }
-            Button(L10n.text("Cancel"),role:.cancel) {}
+            Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
+        } message: { _ in
+            Text(verbatim: page.title + "\n" + L10n.text("Only the unsaved changes in this form will be discarded."))
         }
+        .onChange(of: binding) { replacement = nil }
+        .onChange(of: page.content) { replacement = nil }
         .onChange(of:drive?.paging.generation) { submittedRow = nil }
         .onChange(of: result) {
             if let editor = page.editor, let resultAction, editor.fill.contains(resultAction), result != nil {
@@ -145,7 +157,7 @@ struct ComponentRenderer: View {
 
     private func submit(_ action: String?, row: ComponentJSON, confirmed: Bool = false) {
         if !confirmed, let editor = page.editor, action.map(editor.fill.contains) ?? true, editor.nonempty(state) {
-            replacement = Replacement(action:action,row:row,fields:state)
+            replacement = Replacement(action: action, row: row, fields: state, binding: binding, page: page.content)
         } else if let action {
             submittedRow = row
             perform(action,row)
