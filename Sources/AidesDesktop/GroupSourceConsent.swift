@@ -71,8 +71,8 @@ struct HealthSourceConsent: View {
             }
             Text(ccText("The workspace host reads only your selected health data for charts and details on authorized workspace devices. These readings are excluded from AI, search, memory and background sharing.",
                         "工作区主机仅为已授权设备上的图表和详情读取所选健康数据。读数不会交给 AI、搜索、记忆或后台共享。"))
-            Text(ccText("Health readings are for display only. The host keeps your connection until you disconnect it in Settings → Accounts. You can also revoke access at the provider. Disconnecting leaves the original records there.",
-                        "健康读数仅用于显示。主机会保留连接，直至你在「设置 → 账户」中断开。你也可以在服务提供方撤销授权。断开连接不会删除服务方的原始记录。"))
+            Text(ccText("Health readings are displayed without saving a copy. Close the view to discard them. The host keeps your connection until you disconnect it in Settings → Accounts. You can also revoke access at the provider. Disconnecting leaves the original records there.",
+                        "健康读数仅用于显示，不保存副本，关闭页面即丢弃。主机会保留连接，直至你在「设置 → 账户」中断开。你也可以在服务提供方撤销授权。断开连接不会删除服务方的原始记录。"))
             Toggle(ccText("Allow display of the selected health data", "允许显示所选健康数据"), isOn: $accepted)
                 .toggleStyle(.switch).disabled(scopes.isEmpty)
                 .accessibilityIdentifier("health-display-consent-" + entry)

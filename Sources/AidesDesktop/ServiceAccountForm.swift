@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 
 extension ComponentServiceSource {
-    var needsLogin: Bool { isBot || requiresNextcloudLogin || ["wordpress","zotero","toggl"].contains(id) }
+    var needsLogin: Bool { isBot || requiresNextcloudLogin || ["wordpress","zotero","toggl","stripe","trello","sentry"].contains(id) }
 
     static func validInstance(_ address: String) -> Bool {
         guard address.utf8.count <= 2048, ReviewedAccountConsent.https(address),
@@ -123,10 +123,19 @@ struct ServiceAccountForm: View {
     private var consent: ReviewedAccountConsent? { profile.flatMap(ReviewedAccountConsent.init) }
     private var accountLabel: String {
         if source?.isBot == true { return ccText("Numeric bot user ID", "机器人的数字用户 ID") }
-        return source?.id == "wordpress" ? L10n.text("WordPress username") : L10n.text("Numeric user ID")
+        return switch source?.id {
+        case "wordpress": L10n.text("WordPress username")
+        case "trello": ccText("Trello member ID", "Trello 成员 ID")
+        case "sentry": ccText("Numeric Sentry organization ID", "Sentry 组织数字 ID")
+        case "stripe": ccText("Stripe sandbox account ID", "Stripe 沙箱账户 ID")
+        default: L10n.text("Numeric user ID")
+        }
     }
     private var credentialLabel: String {
         if source?.isBot == true { return ccText("Bot token", "机器人令牌") }
+        if source?.id == "trello" { return ccText("API key and token", "API 密钥和令牌") }
+        if source?.id == "stripe" { return ccText("Restricted sandbox key", "沙箱受限密钥") }
+        if source?.id == "sentry" { return ccText("Internal integration token", "内部集成令牌") }
         if source?.method == "appPassword" { return L10n.text("App-specific password") }
         if ["zotero","openalex","pubmed","usda","aeroapi","googlebooks","youtubepublic","immich"].contains(source?.id ?? "") {
             return L10n.text("Service API key")
@@ -221,6 +230,21 @@ struct ServiceAccountForm: View {
             if source?.isBot == true {
                 Text(ccText("Use a dedicated bot. Enter its user ID and bot token, never a personal account token. Each chat must be linked and confirmed separately before messages can be exchanged.",
                             "请使用专用机器人，填写机器人的用户 ID 和令牌，切勿输入个人账户令牌。每个会话均需单独绑定并确认后方可收发消息。"))
+                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if source?.id == "trello" {
+                Text(ccText("Use the 24-character lowercase member ID. Enter the API key and token together as APIKEY:TOKEN.",
+                            "使用 24 位小写成员 ID。将 API 密钥与令牌按 APIKEY:TOKEN 格式一并输入。"))
+                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if source?.id == "stripe" {
+                Text(ccText("Use an acct_ ID and a read-only rk_test_ key from the same sandbox. Never enter a live or unrestricted key.",
+                            "请使用同一沙箱中的 acct_ 账户 ID 和只读的 rk_test_ 密钥。切勿输入生产密钥或全权限密钥。"))
+                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if source?.id == "sentry" {
+                Text(ccText("Use the organization’s numeric ID and its read-only internal integration token.",
+                            "请使用组织的数字 ID 和该组织内部集成的只读令牌。"))
                     .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
             }
             if source?.id == "wordpress" {
