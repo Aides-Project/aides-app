@@ -17,6 +17,7 @@ enum ServiceCommand: Sendable {
     case paperlessUpload(name: String, mime: String, data: Data, tag: Int)
     case dropboxDownload(CJ), dropboxUpload(CJ, data: Data)
     case post(CJ), patch(CJ), put(Data), delete, mkcol
+    case googleBooksVolume
     case wordpressUpload(name: String, mime: String, data: Data, alt: String)
     case move(to: [String]), copy(to: [String])
     case traktUndo(Int64)
@@ -118,6 +119,14 @@ enum ServiceCommand: Sendable {
             default: throw denied
             }
             return try plan("POST", body: json(value))
+        case .googleBooksVolume:
+            // Books mutations carry a single volumeId query item and no body.
+            guard profile == "googlebookslibrary", action == "update", headers.isEmpty,
+                  !endpoint.privateNetwork, try endpoint.url().absoluteString == "https://books.googleapis.com/books/v1",
+                  path.count == 4, path.prefix(2) == ["mylibrary", "bookshelves"],
+                  path[2].wholeMatch(of: /0|[1-9][0-9]{0,9}/) != nil,
+                  ["addVolume", "removeVolume"].contains(path[3]) else { throw denied }
+            return try plan("POST", body: Data(), writes: ["update"])
         case .wordpressUpload(let name, let mime, let data, let alt):
             guard profile == "wordpress", action == "create", endpoint.scheme == "https",
                   path == ["wp-json", "wp", "v2", "media"], headers.isEmpty else { throw denied }
