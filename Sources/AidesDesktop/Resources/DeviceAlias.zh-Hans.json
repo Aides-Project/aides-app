@@ -1,0 +1,6 @@
+{
+  "Update the workspace server to edit device aliases.": "请更新工作区服务器，以编辑设备别名。",
+  "Another device changed this alias. Reload to see the latest value.": "其他设备已更改此别名。请重新加载以查看最新值。",
+  "Use a shorter alias without path separators, a leading dot or control characters.": "请缩短别名，避免使用路径分隔符、开头的点或控制字符。",
+  "Only this workspace uses the alias. Leave it blank to show the paired name.": "别名仅在此工作区生效。留空将显示配对时的名称。"
+}

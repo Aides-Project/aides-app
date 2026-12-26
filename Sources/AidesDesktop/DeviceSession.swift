@@ -22,7 +22,6 @@ final class DeviceSession {
     @ObservationIgnored private var fileRootsStarted = false
     private let sampler = SystemSampler()
     private var systemKey: String { "aides.systemMonitor." + key }
-    private(set) var alias = ""
     private var epoch = UUID()
     private var waitingForHostProof = false
     private var workspaceID = UUID()
@@ -54,7 +53,6 @@ final class DeviceSession {
         workspace = nil
         board = DeviceBoard()
         targets.removeAll()
-        alias = ""
         warning = nil
         folder = nil
         enabled = false
@@ -94,7 +92,6 @@ final class DeviceSession {
                     let reply = try await self.call(.init(.poll, workspace: id))
                     if first {
                         if let profile = self.ownProfile {
-                            self.alias = profile.alias
                             self.enabled = profile.enabled
                             if let grant = profile.grant { self.restore(grant) }
                         }
@@ -213,7 +210,7 @@ final class DeviceSession {
             // An unrelated edit on a peer may advance the board while a folder
             // publication is returning. Keep the newer snapshot and compare
             // the exact published grant before saving our bookmark.
-            if request.action == .access { return DeviceReply(board) }
+            if request.action == .access || request.action == .setAlias { return DeviceReply(board) }
             throw CancellationError()
         }
         board = reply.board
@@ -244,7 +241,7 @@ final class DeviceSession {
         guard expected == epoch, !Task.isCancelled else { throw CancellationError() }
         request.accessVersion = 1
         let managed = ownProfile?.access?.managed == true
-        request.profile = DeviceProfile(device,alias:alias,enabled:enabled,
+        request.profile = DeviceProfile(device,alias:ownProfile?.alias ?? "",enabled:enabled,
                                         grant:managed ? nil : folder?.grant,description:.current)
         request.profile?.folderPaging = true
         if !managed { request.profile?.systemGrant = systemGrant }
@@ -349,15 +346,21 @@ final class DeviceSession {
         }
     }
 
-    func rename(_ value:String) async {
-        let previous = alias
+    func saveAlias(_ draft: DeviceAliasDraft) async -> Bool {
+        guard workspace != nil,
+              let request = draft.request(workspace: workspaceID, board: board) else { return false }
         let generation = epoch
-        alias = value.trimmed
-        do { try await register(); warning = nil }
-        catch {
-            guard generation == epoch else { return }
-            alias = previous
-            warning = "Device unavailable. Check access and reconnect."
+        do {
+            let reply = try await call(request)
+            guard let result = reply.board.aliases?.first(where: { $0.id == draft.original.id }),
+                  result.revision != draft.original.revision, result.value == draft.value.trimmed,
+                  result.editor == device else { throw ServerError.invalidResponse }
+            return true
+        } catch {
+            // Never replay an unconfirmed write. Read the latest revision through
+            // the normal poller, without intercepting file or monitoring probes.
+            if generation == epoch { registration.retry() }
+            return false
         }
     }
 

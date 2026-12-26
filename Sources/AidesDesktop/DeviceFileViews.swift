@@ -27,6 +27,9 @@ extension Workspace {
             let alias = profile.alias.trimmed
             names[profile.id] = alias.isEmpty ? names[profile.id] ?? unknown : alias
         }
+        for record in files.board.aliases ?? [] where !record.value.isEmpty {
+            names[record.id] = record.value
+        }
         let name = names[id] ?? unknown
         var parts = [name]
         if deviceID == id { parts.append(L10n.text("This Mac")) }
@@ -49,7 +52,6 @@ extension Workspace {
 struct DeviceControls: View {
     let workspace: Workspace
     @ViewState private var editing = false
-    @ViewState private var alias = ""
     private var files: DeviceSession { workspace.files }
     @ViewState private var target: UUID?
     private var selected: UUID? { target ?? workspace.deviceID }
@@ -75,37 +77,30 @@ struct DeviceControls: View {
             .accessibilityValue(workspace.deviceLabel(selected))
             .accessibilityIdentifier("device-access-target")
             .disabled(editing || files.changingAccess)
+            .onChange(of: files.board.aliases?.map(\.id)) {
+                if let selected, files.board.aliases?.contains(where: { $0.id == selected }) != true {
+                    editing = false
+                    target = nil
+                }
+            }
         }
         if let selected {
             DeviceRegistrationStatus(workspace: workspace, device: selected)
         }
         if let profile = files.board.profiles.first(where: { $0.id == selected }) {
             DevicePermissions(workspace:workspace, profile:profile)
-            if selected == workspace.deviceID { localAlias }
         } else if selected != workspace.deviceID {
             Text(L10n.text("Reconnect the selected Mac to register its capabilities."))
                 .desktopUIFont(.caption).foregroundStyle(.secondary)
         }
-        if let warning = files.warning { Text(L10n.lookup(warning)).foregroundStyle(DesktopWarning()) }
-    }
-
-    @ViewBuilder private var localAlias: some View {
-        if editing {
-            TextField(L10n.text("Device alias"),text:$alias).desktopInput()
-                .preference(key:SettingsDraftKey.self,value:alias.trimmed != files.alias)
-            SettingsActions {
-                Button(L10n.text("Cancel")) { editing = false }
-                Button(L10n.text("Save")) {
-                    Task {
-                        await files.rename(alias)
-                        if files.warning == nil { editing = false }
-                    }
-                }
-                .disabled(!alias.trimmed.isEmpty && (!FileAction.leaf(alias.trimmed) || alias.trimmed.utf8.count > 80))
-            }
-        } else {
-            Button(L10n.text("Device alias")) { alias = files.alias; editing = true }
+        if let selected, let current = files.board.aliases?.first(where: { $0.id == selected }) {
+            DeviceAliasEditor(files: files, current: current, editing: $editing)
+                .id(current.id)
+        } else if files.board.aliases == nil, !files.board.profiles.isEmpty {
+            Text(L10n.text("Update the workspace server to edit device aliases."))
+                .desktopUIFont(.caption).foregroundStyle(.secondary)
         }
+        if let warning = files.warning { Text(L10n.lookup(warning)).foregroundStyle(DesktopWarning()) }
     }
 }
 
