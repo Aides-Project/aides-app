@@ -368,3 +368,46 @@ extension ServiceSession {
         return try await deliver(GoogleDriveUpload.multipart(parent:parent,name:name,data:data),url:url,limit:65_536)
     }
 }
+
+extension ServiceSession {
+    /// Drive is a second authority only for these closed, single-file GETs.
+    /// deliver() retains the original account, grant, transport and token checks.
+    @discardableResult
+    func workspaceFile(id: String, editing: Bool) async throws -> String {
+        let office = try WorkspaceOffice(self,id:id)
+        let downloading = route.operation == "export"
+        if downloading {
+            try WorkspaceOffice.requireExport(self)
+            try await WorkspaceOffice.approved(request)
+        }
+        let (target,url) = try office.drive(id:id,exporting:false)
+        let plan = ServicePlan(method:"GET",headers:["Accept":"application/json"],body:nil,mutating:false)
+        let response = try await deliver(plan,url:url,limit:32 << 10,destinationEndpoint:target)
+        return try office.version(response,id:id,editing:editing,downloading:downloading)
+    }
+
+    func workspaceBatchUpdate(id: String, body: CJ) async throws -> ServiceResponse {
+        let office = try WorkspaceOffice(self,id:id)
+        guard route.action == "update", request.conditional == nil, body["requests"]?.arrayValue?.isEmpty == false
+        else { throw ComponentAdapterError.denied }
+        try await WorkspaceOffice.approved(request)
+        let target = try endpoint()
+        let url = try office.batch(id:id,target:target)
+        let plan = try ServiceCommand.post(body).prepare(on:target,path:[],action:route.action,headers:[:])
+        return try await deliver(plan,url:url,limit:2 << 20)
+    }
+
+    func workspaceExport(id: String) async throws -> CJ {
+        let office = try WorkspaceOffice(self,id:id)
+        try WorkspaceOffice.requireExport(self)
+        try await WorkspaceOffice.approved(request)
+        _ = try await office.destination(self)
+        let before = try await workspaceFile(id:id,editing:false)
+        let (target,url) = try office.drive(id:id,exporting:true)
+        let plan = ServicePlan(method:"GET",headers:["Accept":office.mime],body:nil,mutating:false)
+        let response = try await deliver(plan,url:url,limit:WorkspaceOffice.limit,destinationEndpoint:target)
+        try office.validate(response)
+        guard try await workspaceFile(id:id,editing:false) == before else { throw ComponentAdapterError.conflict }
+        return try await office.save(response.body,session:self)
+    }
+}
