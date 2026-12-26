@@ -15,7 +15,7 @@ struct ChatCommandProgress: View {
     let entry: OperationDetail
 
     var body: some View {
-        CommandResults(workspace: workspace, task: task, operation: entry.id)
+        CommandResults(workspace: workspace, task: task, operation: entry.id, knownExit: entry.exitCode)
     }
 }
 
@@ -24,7 +24,7 @@ struct ChatTerminalProgress: View {
     let task: RunSummary
 
     var body: some View {
-        CommandResults(workspace: workspace, task: task, operation: nil)
+        CommandResults(workspace: workspace, task: task, operation: nil, knownExit: nil)
     }
 }
 
@@ -36,6 +36,7 @@ private struct CommandResults: View {
     let workspace: Workspace
     let task: RunSummary
     let operation: UUID?
+    let knownExit: Int32?
     @ViewState private var displays: [CommandDisplay] = []
     @ViewState private var loaded: Scope?
     @ViewState private var copying: UUID?
@@ -56,6 +57,9 @@ private struct CommandResults: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let knownExit, loaded != scope || displays.isEmpty {
+                Text(commandText("Exit code \(knownExit)", "退出码 \(knownExit)"))
+            }
             if let scope, loaded == scope {
                 if operation != nil && displays.isEmpty {
                     Text(commandText("Output unavailable or expired.", "输出不可用或已过期。"))
