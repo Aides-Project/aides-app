@@ -32,6 +32,11 @@ struct PresentationSelection {
                   block.citation.utf8.dropFirst().allSatisfy({ (48...57).contains($0) }) else { return nil }
             return block.citation
         })
+        let fullDocument = !sources.isEmpty && sources.allSatisfy { key in
+            guard let uses = plan.dependencies.blocks[key], uses.count == 1,
+                  case .document(_, _, .full) = uses.first else { return false }
+            return true
+        }
         let missing = Self(offer: nil, guidance: Self.missing)
         let needsSource = intent.matches(#"账本|帳本|这份汇总|这份允许使用的汇总|这个数据集|\b(ledger|my expenses|my spending|this (?:approved )?(?:summary|dataset))\b"#)
         if needsSource && sources.isEmpty { return missing }
@@ -101,6 +106,9 @@ struct PresentationSelection {
                 kinds.insert("file")
                 rules.append("A file proposal uses source only, for a complete tabular CSV export. Do not claim it was saved.")
             }
+            if fullDocument, VerifiedCSVSum.request(input.currentMessage.text) != nil {
+                kinds.insert("citation")
+            }
             if !sources.isEmpty, kinds.count > 1 || intent.matches(#"\b(?:cite|citations?|sources?)\b|引用|出处|来源"#) {
                 kinds.insert("citation")
             }
@@ -112,11 +120,7 @@ struct PresentationSelection {
         // or to invent source-backed points. G02 independently verifies the
         // selected table and export scope before projecting either object.
         if model.kind == .mlx, kinds == ["markdown", "chart", "citation", "file"],
-           !sources.isEmpty, plan.coverage.missing == 0, sources.allSatisfy({ key in
-               guard let uses = plan.dependencies.blocks[key], uses.count == 1,
-                     case .document(_, _, .full) = uses.first else { return false }
-               return true
-           }) {
+           fullDocument, plan.coverage.missing == 0 {
             let format = """
             Optional presentation protocol, never repeat the header or source tokens in prose:
             \(offer.header)
@@ -177,7 +181,7 @@ struct PresentationSelection {
         // Any newly requested interactive work can use the canvas, including
         // previously unseen nouns. Pure native data displays stay native.
         if text.matches(#"交互式|可交互的?|\binteractive\b"#),
-           !text.matches(#"图表|折线|柱状|条形图|散点图|饼图|地图|表格|时间线|函数图|\b(?:charts?|graphs?|plots?|maps?|tables?|timelines?)\b"#) {
+           !text.matches(#"图表|折线|柱状|条形图|散点图|直方图|箱线图|箱形图|环形图|面积图|甘特图|热力图|饼图|地图|表格|时间线|函数图|\b(?:charts?|graphs?|plots?|maps?|tables?|timelines?|histograms?|heatmaps?|gantt)\b"#) {
             return true
         }
         return text.matches(#"画布|网页原型|响应式网页|交互(?:式)?(?:作品|原型|网页|模拟|看板|界面|应用)|调(?:整)?参数|滑块|模拟器|动画|计算器|数据看板|调参|可筛选看板|模拟(?:场景|动画|[。！？]|$)|可视化演示|3d场景|webgl|three\.js|\b(?:canvas|interactive (?:work|page|svg|website|demo|prototype|simulation|dashboard|calculator|app)|web prototype|responsive web ?page|slider|simulator|simulation|animation|calculator|dashboard|webgl|three\.js)\b"#)

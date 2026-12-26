@@ -7,7 +7,7 @@ enum CanvasAuthoringGuidance {
     /// example markdown block encourages smaller models to omit the envelope.
     static func creation(for request: String, offer: PresentationOffer, grant: CanvasInputGrant?) -> String {
         let source = grant.map { #""source":"\#($0.key)","# } ?? ""
-        let policy = grant?.guidance ?? "Use only public examples or values in the request. No source field."
+        let policy = grant.map { "Allowed source tokens: \($0.key).\n" + $0.guidance } ?? "Use only public examples or values in the request. No source field."
         let format = """
         Create ONE working canvas for the request. No tutorial, tools, Markdown fences or prose outside the answer. \
         Adapt the control, calculation, initial values and labels to the request. This is a format example only. \
