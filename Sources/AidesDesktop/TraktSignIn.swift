@@ -66,50 +66,6 @@ struct TraktSignIn: Sendable {
         if let fixtureBrowser = Self.fixtureBrowser { return try await verifiedTarget(fixtureBrowser(authorization)) }
         #endif
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { throw Failure.unavailable }
-        return try await verifiedTarget(Browser(window:window).run(authorization))
-    }
-
-    @MainActor private final class Browser: NSObject, ASWebAuthenticationPresentationContextProviding {
-        let window: NSWindow
-        private var session: ASWebAuthenticationSession?
-        private var continuation: CheckedContinuation<URL,any Error>?
-
-        init(window: NSWindow) { self.window = window }
-
-        func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { window }
-
-        func run(_ url: URL) async throws -> URL {
-            try await withTaskCancellationHandler {
-                try Task.checkCancellation()
-                return try await withCheckedThrowingContinuation { continuation in
-                    self.continuation = continuation
-                    let browser = ASWebAuthenticationSession(url:url,
-                        callback:.https(host:TraktAppLink.host,path:TraktAppLink.path)) { [weak self] target,error in
-                        // Never propagate a system error with its URL or userInfo.
-                        let cancelled = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
-                        let result: Result<URL,any Error>
-                        if let target, error == nil { result = .success(target) }
-                        else { result = .failure(cancelled ? Failure.cancelled : Failure.unavailable) }
-                        Task { @MainActor in self?.finish(result) }
-                    }
-                    self.session = browser
-                    browser.presentationContextProvider = self
-                    browser.prefersEphemeralWebBrowserSession = true
-                    if !browser.start() { finish(.failure(Failure.unavailable)) }
-                }
-            } onCancel: {
-                Task { @MainActor in
-                    self.session?.cancel()
-                    self.finish(.failure(CancellationError()))
-                }
-            }
-        }
-
-        private func finish(_ result: Result<URL,any Error>) {
-            let reply = continuation
-            continuation = nil
-            session = nil
-            reply?.resume(with:result)
-        }
+        return try await verifiedTarget(AppLinkBrowser(window: window, service: .trakt).run(authorization))
     }
 }

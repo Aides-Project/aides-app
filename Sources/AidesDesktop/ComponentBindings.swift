@@ -962,16 +962,23 @@ struct ComponentBindingEditor: View {
                 } else if !serviceResources.resourceOperations.isEmpty &&
                     (selectedAccount != nil || !serviceResources.resourceOperations.isDisjoint(with:serviceResources.permitted(nil))) {
                     if let list = serviceResources.discoveryOnly(draft.value, account: selectedAccount) {
-                        Button(list == "sites" ? ccText("Enable only the site list", "仅启用站点列表") :
-                                   ccText("Enable only the property list", "仅启用属性列表")) {
+                        let title = switch list {
+                        case "organisations": ccText("Enable only the organisation list", "仅启用组织列表")
+                        case "sites": ccText("Enable only the site list", "仅启用站点列表")
+                        default: ccText("Enable only the property list", "仅启用属性列表")
+                        }
+                        Button(title) {
                             guard serviceResources.discoveryOnly(draft.value, account: selectedAccount) == list else { return }
                             switchedOff.formUnion(draft.value.strings("operations").filter { $0 != list })
                             put("operations", .array([.string(list)]))
                             put("eligible", .bool(false))
                         }
                         .accessibilityIdentifier("service-list-only-" + entry.fieldID)
-                        Text(ccText("Save and open the list to find the identifier. Return here to allow reports for that resource.",
-                                    "保存后打开列表查找标识，再回到这里授权该资源的报表。"))
+                        Text(list == "organisations" ?
+                            ccText("Save, open Organisations, then return here to allow invoices or reports for the selected tenant.",
+                                   "保存后打开组织列表，再回到这里为选定租户授权发票或报表。") :
+                            ccText("Save and open the list to find the identifier. Return here to allow reports for that resource.",
+                                   "保存后打开列表查找标识，再回到这里授权该资源的报表。"))
                             .desktopUIFont(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }

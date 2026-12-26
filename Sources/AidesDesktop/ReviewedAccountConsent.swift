@@ -55,6 +55,8 @@ struct ReviewedAccountConsent {
         }
         if id == "trakt" {
             guard TraktSignIn.accepts(profile) else { return nil }
+        } else if id == "xero" {
+            guard XeroSignIn.accepts(profile) else { return nil }
         } else if profile["appLink"] != nil { return nil }
         let mapping = declared.compactMapValues(\.stringValue)
         guard mapping.count == keys.count else { return nil }
@@ -108,6 +110,7 @@ struct ReviewedAccountConsent {
         case "googlecalendar","googletasks","googledocs","googlesheets","googleslides","youtube","googlebookslibrary",
              "googlecalendaragent","googletasksagent","googledocsagent","googlesheetsagent","googleslidesagent":
             return "google"
+        case "xero": return "xero"
         case "outlookcalendar","mstodo","onenote": return "microsoft"
         default: return nil
         }
@@ -121,6 +124,10 @@ struct ReviewedAccountConsent {
               let selection = Self.scopes(selected), !selection.isEmpty, Set(selection).isSubset(of:map.keys),
               let receipt = Self.scopes(response["externalScopes"]) else { return false }
         if GroupSourceConsent.google(profile.fieldID) != nil, !GroupSourceConsent.googleQuery(query) { return false }
+        if profile.fieldID == "xero" {
+            guard selection.contains("invoices.read"), response["clientID"] == profile["clientID"],
+                  XeroSignIn.excludesOverrides(response) else { return false }
+        }
         if profile.text("ecosystem") == "relay" {
             let clients = query.filter { $0.name == "client_id" }
             guard clients.count == 1, clients.first?.value == profile.text("clientID"),

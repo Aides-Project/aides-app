@@ -46,6 +46,7 @@ struct AccountReviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var selection = Set<UUID>()
     @ViewState private var review: AccountActionReview?
+    @ViewState private var xeroRevocationPreview: UUID?
     @ViewState private var working = false
     @ViewState private var failed = false
 
@@ -90,6 +91,8 @@ struct AccountReviewSheet: View {
                         ForEach(selected) { row in
                             Text(verbatim: row.reviewLabel + " · " + row.accessLabel)
                         }
+                        XeroRetirementNotice(impact: review.impact, confirmedPreview: $xeroRevocationPreview)
+                            .disabled(working)
                         if let passwords = review.impact.nextcloud, !passwords.isEmpty {
                             Text(ccText("After disconnecting locally, Aides will ask Nextcloud to revoke these separate app passwords.",
                                         "在本地断开后，Aides 会请求 Nextcloud 撤销以下独立应用密码。"))
@@ -158,17 +161,22 @@ struct AccountReviewSheet: View {
                   affected.allSatisfy({ password in
                       expected.contains { $0.id == password.connection && $0.entry == password.entry }
                   }) else { throw ServerError.invalidResponse }
+            guard result.impact.matchesXero(selected, connections: client.connections) else {
+                throw ServerError.invalidResponse
+            }
+            xeroRevocationPreview = nil
             review = result
         } catch { failed = true }
     }
 
     private func confirm(_ reviewed: AccountActionReview) {
         guard !working, !failed else { return }
+        let consent = xeroRevocationPreview
         working = true
         Task {
             defer { working = false }
             do {
-                let result = try await client.confirm(reviewed)
+                let result = try await client.confirm(reviewed, xeroRevocationPreview: consent)
                 completion(result)
                 dismiss()
             } catch {
@@ -250,6 +258,7 @@ extension AccountActionReceipt.Provider {
 
 extension AccountActionReceipt.Outcome {
     var revocationLabel: String {
+        if xero == true { return xeroLabel }
         guard nextcloud == true else { return provider.managementLabel }
         if provider == .accepted {
             return ccText("Nextcloud accepted the app password revocation.", "Nextcloud 已接受应用密码撤销请求。")
