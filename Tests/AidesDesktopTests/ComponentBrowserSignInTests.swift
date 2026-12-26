@@ -40,6 +40,7 @@ struct ComponentBrowserSignInTests {
         }
         var port = 0
         var calls = [String]()
+        var results = [UUID]()
         var progress = 0
         var opened = 0
         var returning: Task<Bool,Never>?
@@ -106,7 +107,8 @@ struct ComponentBrowserSignInTests {
         }
         await client.refresh(force:true)
         let task = Task {
-            try await client.signIn(fields,at:1,profile:profile,exchanging:{ progress += 1 }) { url in
+            try await client.signIn(fields,at:1,profile:profile,exchanging:{ progress += 1 },
+                                    connected: { results.append($0) }) { url in
                 opened += 1
                 guard mode != .browserFailed else { return false }
                 if mode == .revoked || mode == .cancelled { return true }
@@ -151,6 +153,8 @@ struct ComponentBrowserSignInTests {
             #expect(calls == (mode == .revoked ? ["begin","revoked","cancel"] : ["begin","cancel"]))
         }
         if let returning { #expect(await returning.value) }
+        let expected = try #require(connection.stringValue.flatMap(UUID.init(uuidString:)))
+        #expect(results == (mode == .success || mode == .lostReceipt ? [expected] : []))
         #expect(opened == (mode == .invalidDestination ? 0 : 1))
         #expect(progress == (calls.contains("submit") ? 1 : 0))
         #expect(!client.busy && client.catalog?["response"] == nil)
@@ -158,6 +162,30 @@ struct ComponentBrowserSignInTests {
 }
 
 extension ComponentBrowserSignInTests {
+    @Test func recoveryRejectsAReceiptForAnotherConnection() async throws {
+        let workspace = ComponentJSON.string(UUID().uuidString)
+        let flow = ComponentJSON.string(UUID().uuidString)
+        let fields: ComponentClient.Payload = ["workspaceID":workspace, "method":.string("oauth"),
+            "reauthorizeConnection":.string(UUID().uuidString)]
+        var actions = [String]()
+        let client = ComponentClient(area: nil) { input in
+            let action = input["action"]?.stringValue ?? ""
+            actions.append(action)
+            switch action {
+            case "catalog": return .object(["workspaceID":workspace, "revision":.number(1), "installations":.array([])])
+            case "oauthBegin": return .object(["flow":flow, "authorization":.string("https://login.example/start")])
+            case "oauthPoll": return .object(["connection":.string(UUID().uuidString)])
+            case "oauthCancel": return .object([:])
+            default: throw ServerError.invalidResponse
+            }
+        }
+        await client.refresh(force: true)
+        await #expect(throws: ServerError.self) {
+            try await client.signIn(fields, at: 1, connected: { _ in Issue.record("Unexpected navigation") }) { _ in true }
+        }
+        #expect(actions == ["catalog", "oauthBegin", "oauthPoll", "oauthCancel"])
+    }
+
     @Test func hostProbeUsesTheSameCapabilities() async throws {
         let client = ComponentClient(area:nil) { payload in
             #expect(payload["action"] == .string("probeAccount"))

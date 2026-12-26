@@ -94,6 +94,7 @@ import Testing
     @Test(arguments:["success","denied","expired","rateLimited","disabled","mismatch","lost","switched","invalid"])
     func onlyTheInitiatorSeesTheChallenge(_ mode: String) async throws {
         let request = try #require(request)
+        let connection = UUID()
         var polls = 0, cancels = 0, presentations = 0
         var visible = false, active = true
         let client = ComponentClient(area:nil) { fields in
@@ -106,7 +107,7 @@ import Testing
             switch mode {
             case "lost": throw ServerError.invalidResponse
             case "mismatch": return .object(["denied":.bool(true),"identityMismatch":.bool(true)])
-            case "success": return .object(["connection":.string(UUID().uuidString)])
+            case "success": return .object(["connection":.string(connection.uuidString)])
             default: return .object(["failure":.string(mode)])
             }
         }
@@ -122,11 +123,12 @@ import Testing
             cancels += 1
         })
         do {
-            try await GitHubSignIn.authorize(request,client:client,session:session,revision:5,present:{ challenge in
+            let result = try await GitHubSignIn.authorize(request,client:client,session:session,revision:5,present:{ challenge in
                 visible = challenge?.visibleCode != nil
                 if visible { presentations += 1 }
             },interval:.milliseconds(1))
             #expect(mode == "success")
+            #expect(result == connection)
         } catch is CancellationError { #expect(mode == "switched") }
         catch is ComponentSignInIdentity.Mismatch { #expect(mode == "mismatch") }
         catch ComponentAccountAccess.Failure.unknownResult { #expect(mode == "lost") }

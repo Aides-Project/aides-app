@@ -111,9 +111,10 @@ struct GitHubSignIn {
         }
     }
 
+    @discardableResult
     @MainActor static func authorize(_ request: Request, client: ComponentClient, session: ComponentOAuthSession,
                                      revision: Int, present: (Challenge?) -> Void,
-                                     interval: Duration = .seconds(2)) async throws {
+                                     interval: Duration = .seconds(2)) async throws -> UUID {
         let epoch = client.epoch
         guard let workspace = request.fields["workspaceID"], workspace == client.catalog?["workspaceID"],
               client.revision == revision, client.installations.contains(where: {
@@ -156,10 +157,10 @@ struct GitHubSignIn {
                 if status.flag("denied") { throw Failure.denied }
                 if status["failure"] != nil { throw Failure(rawValue:status.text("failure")) ?? .invalid }
                 if let connection = status["connection"] {
-                    guard !status.flag("pending"), UUID(uuidString:connection.stringValue ?? "") != nil,
+                    guard !status.flag("pending"), let id = UUID(uuidString:connection.stringValue ?? ""),
                           request.fields["reauthorizeConnection"].map({ $0 == connection }) ?? true
                     else { throw Failure.invalid }
-                    return
+                    return id
                 }
                 guard status.flag("pending") else { throw Failure.invalid }
             }

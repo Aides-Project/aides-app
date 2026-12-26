@@ -236,21 +236,25 @@ final class ComponentClient {
         }
     }
 
+    @discardableResult
     func signInToGitHub(_ request: GitHubSignIn.Request, at expected: Int, session: ComponentOAuthSession,
-                        present: (GitHubSignIn.Challenge?) -> Void) async throws {
+                        present: (GitHubSignIn.Challenge?) -> Void) async throws -> UUID {
         guard !busy else { throw ServerError.invalidResponse }
         busy = true
         defer { busy = false }
-        try await GitHubSignIn.authorize(request,client:self,session:session,revision:expected,present:present)
+        let connection = try await GitHubSignIn.authorize(request,client:self,session:session,revision:expected,present:present)
         try session.check()
         await refresh(force:true)
+        try Task.checkCancellation()
+        try session.check()
+        return connection
     }
 
     /// The host holds the verifier and credentials. A new host sends the
     /// browser to the initiating Mac, which returns the callback exactly once.
     func signIn(_ fields: Payload, at expected: Int, profile: ComponentJSON? = nil,
                 session: ComponentOAuthSession? = nil, exchanging: () -> Void = {},
-                open: (URL) -> Bool) async throws -> Bool {
+                connected: (UUID) -> Void = { _ in }, open: (URL) -> Bool) async throws -> Bool {
         guard !busy, revision == expected, let workspace = catalog?["workspaceID"],
               fields["workspaceID"] == workspace, fields["method"] == .string("oauth"),
               fields["secret"] == nil, fields["port"] == nil, fields["response"] == nil,
@@ -332,8 +336,14 @@ final class ComponentClient {
                 if status?.flag("identityMismatch") == true { throw ComponentSignInIdentity.Mismatch() }
                 if let refusal = ExternalServiceState.refusal(status,profile:profile) { throw refusal }
                 if status?.flag("denied") == true { return false }
-                if let id = status?["connection"]?.stringValue, UUID(uuidString:id) != nil {
+                if let connection = status?["connection"] {
+                    guard let id = UUID(uuidString: connection.stringValue ?? ""), status?.flag("pending") != true,
+                          fields["reauthorizeConnection"].map({ $0 == connection }) ?? true
+                    else { throw ServerError.invalidResponse }
                     await refresh(force:true)
+                    try Task.checkCancellation()
+                    try session?.check()
+                    connected(id)
                     return true
                 }
                 guard status?.flag("pending") == true else { throw ServerError.invalidResponse }
