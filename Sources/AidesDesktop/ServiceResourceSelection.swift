@@ -87,6 +87,7 @@ struct ServiceResourceSelection {
             let parts = id.components(separatedBy:"/")
             return parts.count == 2 && parts.allSatisfy { UUID(uuidString:$0) != nil }
         case "linearagent": return UUID(uuidString:id) != nil
+        case "raindrop": return id.wholeMatch(of: /[1-9][0-9]*/) != nil
         case "sec": return id.wholeMatch(of: /[0-9]{1,10}/) != nil
         case "homehistory": return id.wholeMatch(of: /sensor\.[a-z0-9_]{1,80}/) != nil
         default: return true
@@ -100,6 +101,7 @@ struct ServiceResourceSelection {
         case "linear": L10n.text("Pair each organization ID with its team ID, separated by a slash.")
         case "linearagent": L10n.text("Enter team IDs for this separate agent connection.")
         case "homeassistant": L10n.text("Enter one room per line, for example Study|light.desk=Desk|sensor.study=Temperature. Use exact entity IDs and names.")
+        case "raindrop": L10n.text("Copy each private collection’s numeric ID from its Raindrop address. Include both collections for moves.")
         case "sec": L10n.text("For the latest filings widget, enter the company’s numeric CIK from SEC EDGAR.")
         case "homehistory": L10n.text("Enter sensor IDs such as sensor.study_temperature.")
         default: L10n.text("Copy the resource IDs from the service. Keep their original case and leave out links and credentials.")

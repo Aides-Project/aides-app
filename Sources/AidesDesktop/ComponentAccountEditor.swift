@@ -19,6 +19,10 @@ extension ComponentJSON {
             let method = text("method") == "oauth" ? "OAuth" : "API Token"
             return "Cloudflare · " + method + " · " + strings("scopes").joined(separator:", ")
         }
+        if let source = ComponentServiceSource.source(text("entry")), source.bound,
+           source.id == text("declaration"), source.origin == text("origin") {
+            return ([source.id] + strings("scopes")).joined(separator:" · ")
+        }
         let title = NotionConnection.matches(self) ? "Notion" : ComponentMailProfile.account(self)?.title ?? ComponentStorageProfile.account(self)?.title
         let purpose = GoogleDrivePurpose(rawValue:text("entry"))
         let service = (purpose?.title ?? title).map { [$0] } ?? [text("origin"), text("declaration")]
@@ -529,6 +533,7 @@ struct ComponentAccountEditor: View {
                 draft.name = reauthorizationLabel
             }
             if let replacing {
+                if serviceSource != nil { draft.declaration = replacing.text("declaration") }
                 draft.scopeText = replacing.strings("scopes").joined(separator:", ")
                 draft.method = replacing.text("method")
             } else if choices.count == 1 && draft.declaration.isEmpty {

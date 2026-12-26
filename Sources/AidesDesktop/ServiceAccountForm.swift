@@ -26,10 +26,29 @@ extension ComponentAccountDraft {
         if method != "oauth", !source.needsLogin, subject.isEmpty { subject = UUID().uuidString }
     }
 
+    // Show prerequisites without silently authorizing another permission.
+    func missingServiceScopes(_ entry: String) -> [String] {
+        guard !scopes.isEmpty else { return [] }
+        let required: Set<String>
+        switch entry {
+        case "todoist","linear": required = ["read"]
+        case "dropbox": required = ["account_info.read","files.metadata.read"]
+        case "raindrop": required = ["bookmarks.read"]
+        case "zotero": required = ["library.read"]
+        case "homeassistant": required = ["assist.read"]
+        case "reader": required = ["documents.read"]
+        case "readwise": required = ["highlights.read"]
+        default:
+            required = ReviewedAccountConsent.family(entry) != nil && scopes.contains("write") ? ["read"] : []
+        }
+        return required.subtracting(scopes).sorted()
+    }
+
     func serviceFields(installation: String, entry: String, choices: [ComponentJSON],
                        replacing: ComponentJSON?, manualScopes: [String], profile: ComponentJSON?) -> [String:ComponentJSON]? {
         guard let choice = choices.first, choices.count == 1, choice.fieldID == entry,
-              !scopes.isEmpty, Set(scopes).count == scopes.count else { return nil }
+              !scopes.isEmpty, Set(scopes).count == scopes.count, missingServiceScopes(entry).isEmpty
+        else { return nil }
         let source = ComponentServiceSource.source(entry)
         let address = endpoint.trimmed
         var payload: [String:ComponentJSON] = ["scopes":.array(scopes.map(ComponentJSON.string))]
@@ -96,6 +115,26 @@ struct ServiceAccountForm: View {
         return L10n.text("Access token")
     }
 
+    private func label(_ scope: String) -> String? {
+        switch scope {
+        case "read": L10n.text("Read service data")
+        case "write": L10n.text("Make changes in this service")
+        case "add": L10n.text("Add new items")
+        case "calendars": L10n.text("List calendars")
+        case "busy": L10n.text("Check availability")
+        case "file": L10n.text("Access files chosen with this service’s picker")
+        case "account_info.read": L10n.text("Read account information")
+        case "files.metadata.read": L10n.text("Browse file information")
+        case "files.content.read": L10n.text("Read file contents")
+        case "files.content.write": L10n.text("Change files and folders")
+        case "assist.read": L10n.text("Check selected devices")
+        case "assist.light": L10n.text("Control selected lights")
+        case "assist.scene": L10n.text("Apply reviewed lighting presets")
+        case "history.read": L10n.text("Read selected sensor history")
+        default: nil
+        }
+    }
+
     var body: some View {
         if let replacing {
             Text(verbatim:replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
@@ -130,6 +169,10 @@ struct ServiceAccountForm: View {
             }
         }
         if profile == nil {
+            if source?.id == "raindrop" {
+                Text(L10n.text("A personal Raindrop token can access your entire account. Use your own token only in a trusted personal workspace."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            }
             if source?.method == "appPassword" {
                 Text(L10n.text("Create a 24-character application password in your WordPress profile. Keep your regular password private."))
                     .desktopUIFont(.callout)
@@ -140,13 +183,20 @@ struct ServiceAccountForm: View {
             ForEach(scopes,id:\.self) { scope in
                 Toggle(isOn:binding(scope)) {
                     VStack(alignment:.leading,spacing:3) {
-                        Text(verbatim:scope)
-                        if let remote = consent?.map[scope], remote != scope {
-                            Text(verbatim:remote).desktopUIFont(.caption).foregroundStyle(.secondary)
+                        let title = label(scope)
+                        Text(verbatim:title ?? scope)
+                        let remote = consent?.map[scope] ?? scope
+                        if title != nil || remote != scope {
+                            Text(verbatim:remote == scope ? scope : scope + " · " + remote).desktopUIFont(.caption).foregroundStyle(.secondary)
                                 .fixedSize(horizontal:false,vertical:true)
                         }
                     }
                 }.toggleStyle(.switch)
+            }
+            let missing = draft.missingServiceScopes(draft.declaration)
+            if !missing.isEmpty {
+                Text(L10n.text("Also select these permissions to continue") + " · " + missing.joined(separator:", "))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
         } header: {
             DesktopSectionHeader(L10n.text("Service permissions"))
