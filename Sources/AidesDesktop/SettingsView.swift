@@ -384,10 +384,26 @@ private struct GeneralSettingsView: View {
     let workspace: Workspace
     var body: some View {
         Form {
-            LanguagePicker()
-            ComponentLanguagePicker(workspace: workspace)
+            Section {
+                LanguagePicker().accessibilityIdentifier("settings-language")
+            } footer: {
+                hint(L10n.text("Changes the Aides interface on this Mac."))
+            }
+            Section {
+                ComponentLanguagePicker(workspace: workspace)
+                    .accessibilityIdentifier("settings-component-language")
+            } footer: {
+                hint(L10n.text("Choose a separate language for components on this Mac or follow Aides. Missing translations use English."))
+            }
         }
-            .formStyle(.grouped)
+        .formStyle(.grouped)
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text)
+            .desktopUIFont(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -405,17 +421,29 @@ private struct AppearanceSettingsView: View {
                 }
             }.desktopSelectionControl()
             .accessibilityValue(appearance.label)
+            .accessibilityIdentifier("settings-theme")
 
             Section {
                 fontSize(L10n.text("Interface"), value: $uiSize, in: DesktopTypography.uiRange)
+                    .accessibilityIdentifier("settings-font-interface")
                 fontSize(L10n.text("Code"), value: $codeSize, in: DesktopTypography.codeRange)
+                    .accessibilityIdentifier("settings-font-code")
                 fontSize(L10n.text("Content"), value: $contentSize, in: DesktopTypography.contentRange)
+                    .accessibilityIdentifier("settings-font-content")
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(L10n.text("Sample chat text")).desktopContentFont()
+                    Text(verbatim: "let day = 5").desktopCodeFont()
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("settings-font-preview")
 
                 Button(L10n.text("Reset font sizes")) {
                     uiSize = DesktopTypography.defaultUISize
                     codeSize = DesktopTypography.defaultCodeSize
                     contentSize = DesktopTypography.defaultContentSize
                 }
+                .accessibilityIdentifier("settings-font-reset")
                 .disabled(
                     uiSize == DesktopTypography.defaultUISize &&
                     codeSize == DesktopTypography.defaultCodeSize &&
@@ -430,8 +458,16 @@ private struct AppearanceSettingsView: View {
 
     private func fontSize(_ title: String, value: Binding<Int>, in range: ClosedRange<Int>) -> some View {
         Stepper(value: value, in: range) {
-            LabeledContent(title) {
-                Text(L10n.text("\(value.wrappedValue) pt")).monospacedDigit()
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text(title).fixedSize()
+                    Spacer(minLength: 6)
+                    Text(L10n.text("\(value.wrappedValue) pt")).monospacedDigit().fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    Text(L10n.text("\(value.wrappedValue) pt")).monospacedDigit()
+                }.fixedSize(horizontal: false, vertical: true)
             }
         }
         .accessibilityLabel(title)
@@ -446,20 +482,21 @@ private struct ApplicationSettingsView: View {
     var body: some View {
         Form {
             Section {
+                LabeledContent("Aides", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? L10n.text("Development"))
+                if !workspace.isPreview && workspace.previewHost == nil {
+                    CheckForUpdatesButton(workspace: workspace, updates: updates)
+                        .accessibilityIdentifier("settings-check-for-updates")
+                }
+            } header: {
+                DesktopSectionHeader(L10n.text("Version"))
+            }
+            Section {
                 Link(L10n.text("Website"), destination: AidesSite.page()).desktopLink()
                 Link("GitHub", destination: AidesSite.repository).desktopLink()
                 Link(L10n.text("Changelog"), destination: AidesSite.page("changelog")).desktopLink()
                 Link(L10n.text("Aides Help"), destination: AidesSite.page("docs/getting-started")).desktopLink()
             } header: {
                 DesktopSectionHeader(L10n.text("Links"))
-            }
-            Section {
-                LabeledContent("Aides", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? L10n.text("Development"))
-                if !workspace.isPreview {
-                    CheckForUpdatesButton(workspace: workspace, updates: updates)
-                }
-            } header: {
-                DesktopSectionHeader(L10n.text("Version"))
             }
         }
         .formStyle(.grouped)

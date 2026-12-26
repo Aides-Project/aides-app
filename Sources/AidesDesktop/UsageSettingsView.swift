@@ -50,6 +50,19 @@ struct WorkspaceUsage: Equatable {
             }
         }
 
+        var billing: String {
+            switch self {
+            case .cloud(.chatGPTSubscription, _):
+                L10n.text("Eligible requests can use your ChatGPT plan or credits balance.")
+            case .cloud(.qwenTokenPlan, _), .cloud(.miniMaxMPlan, _):
+                L10n.text("Your provider plan covers eligible requests.")
+            case .cloud:
+                L10n.text("Usage is billed by the provider to the account associated with this key.")
+            case .local:
+                L10n.text("Runs on the workspace host.")
+            }
+        }
+
         var status: String {
             switch self {
             case .cloud(_, let enabled): enabled ? L10n.text("Enabled") : L10n.text("Disabled")
@@ -127,12 +140,21 @@ struct UsageSettingsView: View {
     }
 
     private func usageRow(_ title: String, _ number: Int) -> some View {
-        LabeledContent(title) {
-            Text(WorkspaceUsage.Totals.display(number))
-                .desktopUIFont(.body, monospacedDigit: true)
-                .foregroundStyle(.primary)
-                .textSelection(.enabled)
+        let count = Text(WorkspaceUsage.Totals.display(number))
+            .desktopUIFont(.body, monospacedDigit: true)
+            .textSelection(.enabled)
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                Text(title).fixedSize()
+                Spacer(minLength: 8)
+                count.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                count
+            }.fixedSize(horizontal: false, vertical: true)
         }
+        .accessibilityElement(children: .combine)
     }
 
     private func connections(_ usage: WorkspaceUsage) -> some View {
@@ -142,18 +164,26 @@ struct UsageSettingsView: View {
             }
             ForEach(usage.connections.indices, id: \.self) { index in
                 let connection = usage.connections[index]
-                LabeledContent {
-                    Text(connection.status).desktopUIFont(.callout)
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(connection.name).fixedSize(horizontal: false, vertical: true)
-                        if let url = usage.usageLink(for: connection) {
-                            Link(L10n.text("Manage ChatGPT plan usage"), destination: url).desktopLink()
-                                .desktopUIFont(.callout)
-                                .disabled(workspace.isWorking)
+                VStack(alignment: .leading, spacing: 5) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            Text(connection.name).fixedSize()
+                            Spacer(minLength: 8)
+                            Text(connection.status).desktopUIFont(.callout).fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(connection.name)
+                            Text(connection.status).desktopUIFont(.callout)
                         }
                     }
+                    Text(connection.billing).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    if let url = usage.usageLink(for: connection) {
+                        Link(L10n.text("Manage ChatGPT plan usage"), destination: url).desktopLink()
+                            .desktopUIFont(.callout)
+                            .disabled(workspace.isWorking)
+                    }
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
             if usage.hasLegacyCloudModels {
                 Text(L10n.text("Older model records have no cloud connection details."))

@@ -29,11 +29,12 @@ struct DesktopUpdateView: View {
         VStack(spacing: 0) {
             Form {
                 Section {
-                    HStack {
-                        if updates.appStatus == .checking { spinner }
-                        Text(updates.appStatus.message).fixedSize(horizontal: false, vertical: true)
+                    SettingsActions {
+                        HStack {
+                            if updates.appStatus == .checking { spinner }
+                            Text(updates.appStatus.message).fixedSize(horizontal: false, vertical: true)
+                        }
                         if updates.canDownload {
-                            Spacer()
                             Button(L10n.text("Open Download Page")) { updates.openUpdate() }
                         }
                     }
@@ -46,17 +47,16 @@ struct DesktopUpdateView: View {
                     DesktopSectionHeader(L10n.text("Workspace components"))
                     if let host, host.address != ServerEndpoint.localAddress {
                         Text(verbatim: host.address).desktopUIFont(.caption).foregroundStyle(.secondary)
-                            .textCase(nil).lineLimit(2)
+                            .textCase(nil).fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
             .formStyle(.grouped)
             .textSelection(.enabled)
             Divider()
-            HStack {
+            SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Check Again"), action: check)
                     .disabled(updates.appStatus == .checking || updates.componentResult(for: host) == .checking)
-                Spacer()
                 Button(L10n.text("Done")) { dismissWindow(id: Self.windowID) }
                     .keyboardShortcut(.defaultAction)
             }
@@ -77,7 +77,7 @@ struct DesktopUpdateView: View {
         }
         .onChange(of: host) { media.reset(); updates.hostChanged(to: host) }
         .onDisappear { media.reset() }
-        .frame(minWidth: 430, minHeight: 325)
+        .frame(minWidth: 320, minHeight: 300)
     }
 
     private var spinner: some View { ProgressView().controlSize(.small) }
