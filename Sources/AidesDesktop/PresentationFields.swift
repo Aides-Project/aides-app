@@ -72,6 +72,7 @@ enum PageField {
 struct PresentationField: View {
     let node: ComponentJSON
     let label: String
+    let copy: ComponentCopy
     let choices: [(String,String)]
     let documents: [ComponentJSON]
     @Binding var state: ComponentJSON
@@ -107,7 +108,7 @@ struct PresentationField: View {
 
     private var menu: some View {
         Picker(title,selection:selection) {
-            Text(L10n.text("None")).tag("")
+            Text(verbatim: copy.emptySelectionLabel).tag("")
             ForEach(choices,id: \.0) { item in Text(item.1).tag(item.0) }
         }.desktopSelectionControl()
     }

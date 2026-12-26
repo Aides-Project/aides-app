@@ -326,7 +326,7 @@ struct ComponentRenderer: View {
         }
         if page.content["presentationVersion"]?.intValue == 4 && NativePresentation.inputs.contains(kind) &&
             kind != "toggle" && !(["input","search"].contains(kind) && !action.isEmpty) {
-            return AnyView(PresentationField(node:node,label:title,
+            return AnyView(PresentationField(node:node,label:title,copy:page.copy,
                 choices:options(node),
                 documents:allowedDocuments,state:userInput(node)))
         }
@@ -456,7 +456,7 @@ struct ComponentRenderer: View {
             return AnyView(Toggle(title,isOn:Binding(get:{state.flag(key)},set:{state = state.updating(key,.bool($0)); userEdited?(node)})).toggleStyle(.switch))
         case "picker":
             return AnyView(Picker(title,selection:value(node)) {
-                Text(L10n.text("None")).tag("")
+                Text(verbatim: page.copy.emptySelectionLabel).tag("")
                 ForEach(Array(node.strings("options").enumerated()),id:\.offset) { index, value in
                     let labels = node.strings("optionLabels")
                     Text(page.localize(labels.indices.contains(index) ? labels[index] : value)).tag(value)
