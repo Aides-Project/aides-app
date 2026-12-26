@@ -104,7 +104,7 @@ struct GA4Response {
         let invalid = ComponentAdapterError.invalid
         guard result["kind"] == nil || result["kind"] == .string("analyticsData#runReport"),
               let info = result["metadata"], let tz = info["timeZone"]?.stringValue,
-              TimeZone.knownTimeZoneIdentifiers.contains(tz) || ["UTC", "Etc/UTC", "GMT"].contains(tz),
+              tz.utf8.count <= 96, tz.wholeMatch(of: #/UTC|GMT|[A-Za-z]+(?:/[A-Za-z0-9_+-]+){1,2}/#) != nil,
               let zone = TimeZone(identifier: tz), let rows = (result["rows"] ?? .array([])).arrayValue,
               let count = (result["rowCount"] ?? .int(0)).intValue, count >= rows.count,
               count <= 2_147_483_647, (info["emptyReason"]?.text ?? "").isEmpty || count == 0,
@@ -116,7 +116,8 @@ struct GA4Response {
               let loss = (info["dataLossFromOtherRow"] ?? .bool(false)).boolValue,
               let samples = (info["samplingMetadatas"] ?? .array([])).arrayValue,
               let reasons = (info["dataTruncationReasons"] ?? .array([])).arrayValue,
-              let restricted = (info["schemaRestrictionResponse"]?["activeMetricRestrictions"] ?? .array([])).arrayValue
+              let restrictions = (info["schemaRestrictionResponse"] ?? .object([:])).objectValue,
+              let restricted = (restrictions["activeMetricRestrictions"] ?? .array([])).arrayValue
         else { throw invalid }
         guard restricted.isEmpty else { throw ComponentAdapterError.denied }
         self.zone = zone
