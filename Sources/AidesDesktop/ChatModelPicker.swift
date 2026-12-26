@@ -287,7 +287,7 @@ struct ChatModelPicker: View {
     private var seriesList: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(text("Model series"))
-                .desktopUIFont(.sidebarGroup, weight: .regular).foregroundStyle(.secondary)
+                .desktopUIFont(.sidebarGroup, weight: .regular).foregroundStyle(DesktopSecondary())
                 .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, 18).padding(.top, 20)
             ScrollViewReader { proxy in
@@ -361,7 +361,7 @@ struct ChatModelPicker: View {
             }
             Spacer(minLength: 0)
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                 TextField(text("Search models"), text: $search)
                     .textFieldStyle(.plain).focused($focus, equals: .search)
                     .accessibilityIdentifier("chat-model-search")
@@ -390,9 +390,9 @@ struct ChatModelPicker: View {
             DesktopSectionHeader(searchActive ? text("Search results") : series.title(in: language))
             let billing = results.first?.billing(in: language)
             Text(searchActive ? text("All model series") : billing ?? host)
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if !workspace.isLocalMode && (billing != nil || searchActive) {
-                Text(host).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(host).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if let error { ModelSettingsError(message: error) }
         }
@@ -482,7 +482,7 @@ struct ChatModelPicker: View {
         VStack(spacing: 12) {
             Label(searchActive ? text("No matching models") : text("No local models available"),
                   systemImage: searchActive ? "magnifyingglass" : "desktopcomputer")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesktopSecondary())
             if !searchActive {
                 if catalog.rows.isEmpty {
                     Button(text("Connect a cloud provider")) { openSetup(.cloud) }.buttonStyle(.desktopFlatProminent)

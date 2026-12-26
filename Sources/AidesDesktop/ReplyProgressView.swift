@@ -98,7 +98,7 @@ struct ReplyProgressView: View {
             }
         }
         .desktopUIFont(.callout)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(DesktopSecondary())
         .padding(.top, streaming && current?.hasStep != true ? 0 : 12)
         .onChange(of: task.status) { _, _ in disclosureOverride = nil }
         .onChange(of: session) { _, _ in

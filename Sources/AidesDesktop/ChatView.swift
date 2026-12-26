@@ -103,7 +103,7 @@ struct ChatView: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L10n.text("Archived \(archivedAt.formatted(.dateTime.year().month(.abbreviated).day().locale(L10n.locale)))"))
-                        .desktopUIFont(.caption, weight: .semibold).foregroundStyle(.secondary)
+                        .desktopUIFont(.caption, weight: .semibold).foregroundStyle(DesktopSecondary())
                     if let report = chat.report, !report.isEmpty {
                         ScrollView {
                             SelectionText(report,style:.content)
@@ -252,7 +252,7 @@ struct ChatView: View {
                         }
                         ForEach(replies.legacyErrors) { task in
                             if let error = task.error {
-                                Text(L10n.error(error)).foregroundStyle(.secondary)
+                                Text(L10n.error(error)).foregroundStyle(DesktopSecondary())
                                 ReplyRecovery(workspace: workspace, task: task, event: nil,
                                               archived: chat.archivedAt != nil, canReview: false, review: {})
                             }
@@ -299,14 +299,14 @@ struct ChatView: View {
             }
             if changedRoute {
                 Label(L10n.error(ChatModelProblem.changed.localizedDescription), systemImage: "exclamationmark.circle")
-                    .desktopUIFont(.callout).foregroundStyle(.secondary).padding(.horizontal)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).padding(.horizontal)
             } else if chat.modelID != nil && selectedModel == nil {
                 let legacy = workspace.state.models.contains { $0.id == chat.modelID && $0.needsMLXReplacement }
                 Label(legacy ? L10n.text("Choose an MLX model to replace the previous local model.") :
                     L10n.text("The selected model is unavailable. Choose another model before sending."),
                       systemImage: "exclamationmark.circle")
                     .desktopUIFont(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: chatWidth, alignment: .leading)
                     .padding(.horizontal, DesktopSurface.pageInset)
@@ -364,7 +364,7 @@ struct ChatView: View {
             if let attachmentWarning {
                 Text(attachmentWarning)
                     .desktopUIFont(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesktopSecondary())
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             ChatComposerInput(
@@ -607,7 +607,7 @@ struct ThinkingIndicator: View {
     var body: some View {
         Group {
             if reduceMotion {
-                Text(L10n.text("Thinking")).foregroundStyle(.secondary)
+                Text(L10n.text("Thinking")).foregroundStyle(DesktopSecondary())
             } else {
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                     let sweep = timeline.date.timeIntervalSinceReferenceDate

@@ -153,11 +153,11 @@ struct ChatContextPicker: View {
                                 .disabled(!selection.permitsAnalysis(local: model.kind.isLocal))
                                 .accessibilityIdentifier("analyze-with-agents")
                                 Text(L10n.text("Choose only two full documents. Each agent sends your question and one document to this model, in turn. The final reply uses both documents and their analyses."))
-                                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                                     .fixedSize(horizontal: false, vertical: true)
                                 if !model.kind.isLocal && !selection.lookup {
                                     Text(L10n.text("Allow lookup requests above to use two additional model requests."))
-                                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                                 }
                             }
                         }
@@ -179,7 +179,7 @@ struct ChatContextPicker: View {
                                     if let message = messages.first(where: { $0.id == selection.reference }) {
                                         Text(message.text).desktopContentFont().textSelection(.enabled)
                                         Text(L10n.text("The reply will be saved in the current chat. Access is limited to this turn."))
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(DesktopSecondary())
                                     }
                                 }
                             }
@@ -193,7 +193,7 @@ struct ChatContextPicker: View {
                     if !valid { selection.analysisDocuments = nil }
                 }
             } else if opened != nil && !live {
-                Text(L10n.text("Review sources after a model or permission change.")).foregroundStyle(.secondary)
+                Text(L10n.text("Review sources after a model or permission change.")).foregroundStyle(DesktopSecondary())
                 Spacer()
             } else if let error {
                 ScrollView { Text(verbatim: error).foregroundStyle(DesktopWarning()) }
@@ -303,10 +303,10 @@ struct ChatContextPicker: View {
                 Text(model.kind.isLocal
                      ? L10n.text("Select the component for this turn. Changes require approval.")
                      : L10n.text("Allow lookup to share operation descriptions and results with this model once. Changes require approval."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             if !item.eligible && !model.kind.isLocal { Text(L10n.text("Local only")).desktopUIFont(.caption) }
-            if !item.preview.isEmpty { Text(item.preview).desktopUIFont(.caption).foregroundStyle(.secondary) }
+            if !item.preview.isEmpty { Text(item.preview).desktopUIFont(.caption).foregroundStyle(DesktopSecondary()) }
             Button {
                 togglePreview(item)
             } label: {
@@ -426,7 +426,7 @@ struct UsedContext: View {
                             ForEach(Array(trace.omissions.enumerated()), id: \.offset) { Text(L10n.lookup($0.element)) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
-                }.desktopUIFont(.callout).foregroundStyle(.secondary)
+                }.desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             } else { Color.clear.frame(height: 0) }
         }
         .task(id: request) {
