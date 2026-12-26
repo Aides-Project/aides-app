@@ -82,20 +82,27 @@ extension ServerState: WorkspaceMigration {
         let version = try AppJSON.decoder().decode(Header.self, from: payload).schemaVersion
         if let version {
             if version == Self.currentSchema { return nil }
-            guard (2...4).contains(version) else { throw StorageError("Unsupported Aides workspace version.") }
+            guard (2...5).contains(version) else {
+                throw StorageError("Unsupported Aides workspace version. Update Aides before opening this workspace.")
+            }
             old = payload
         } else { old = try V1Upgrade(payload, rows: rows).encoded() }
+        let decoder = AppJSON.decoder()
+        if version == 5 {
+            // This writer already owns presentation and private context rows.
+            // Do not run the destructive pre-presentation projection on them.
+            var state = try decoder.decode(Self.self, from: old)
+            return try state.upgradeAreaAccess()
+        }
         // No pre-v5 writer had the authority to create a presentation or
         // artifact. Preserve old text verbatim, including fenced examples.
         guard !rows.keys.contains(where: { $0.hasPrefix("artifact:") || $0.hasPrefix("cards:") }) else {
             throw StorageError("Unexpected presentation data in a legacy workspace.")
         }
-        let decoder = AppJSON.decoder()
         decoder.userInfo[.legacyChatProjection] = true
         if version == 4 {
             var state = try decoder.decode(Self.self, from: old)
-            state.schemaVersion = currentSchema
-            return try AppJSON.encoder().encode(state)
+            return try state.upgradeAreaAccess()
         }
         guard var root = try JSONSerialization.jsonObject(with:old) as? [String:Any],
               root["accounts"] == nil, root["accountRetirements"] == nil else {
@@ -112,7 +119,30 @@ extension ServerState: WorkspaceMigration {
         // Older hosts reject the new version before writing any rows.
         result.indexLegacyMailScopes()
         try result.migrateAccounts()
-        return try AppJSON.encoder().encode(result)
+        return try result.upgradeAreaAccess()
+    }
+
+    private mutating func upgradeAreaAccess() throws -> Data {
+        // Preserve all historical rows, including expired and revoked entries.
+        // Never resolve a field, dereference a dataset or infer cloud consent.
+        if let shares = components.shares, !shares.isEmpty {
+            let key = "components.shares"
+            guard legacy.fields[key] == nil else {
+                throw StorageError("Conflicting historical field shares. The workspace was preserved.")
+            }
+            legacy.fields[key] = try AppJSON.decoder().decode(
+                LegacyWorkspaceValue.self, from: AppJSON.encoder().encode(shares)
+            )
+        }
+        components.shares = nil
+        // Pre-v6 writers cannot mint references or enqueue a handoff.
+        workspaceSourceKey = WorkspaceSourceAuth.newKey()
+        handoffs = nil
+        guard runs.allSatisfy({ $0.handoffID == nil && $0.handoffDigest == nil }) else {
+            throw StorageError("Unexpected handoff in a legacy workspace.")
+        }
+        schemaVersion = Self.currentSchema
+        return try AppJSON.encoder().encode(self)
     }
 
     func validateRuns() throws {

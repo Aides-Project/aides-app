@@ -85,7 +85,12 @@ public actor StateStore<State: Codable & Sendable> {
                     let tx = StoreTransaction(database, upgradingWorkspace: migrated)
                     defer { tx.close() }
                     if migrated {
-                        try Self.execute("CREATE TABLE IF NOT EXISTS migration_backup AS SELECT * FROM state", on:database)
+                        // Rotate the one snapshot atomically. A previous upgrade's
+                        // backup cannot recover this migration, and extra copies
+                        // would escape account-retirement cleanup.
+                        try Self.execute("CREATE TABLE IF NOT EXISTS migration_backup AS SELECT * FROM state WHERE 0", on: database)
+                        try Self.execute("DELETE FROM migration_backup", on: database)
+                        try Self.execute("INSERT INTO migration_backup (id, payload) SELECT id, payload FROM state", on: database)
                         _ = try Self.save(existing, on: database)
                         var ignored: StoreWriteTraffic?
                         try Self.writeRows(existing, previous: nil, on: database, traffic: &ignored)

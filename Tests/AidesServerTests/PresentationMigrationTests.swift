@@ -38,7 +38,7 @@ struct PresentationMigrationTests {
             try tx.write("UPDATE state SET payload=? WHERE id=1", [.blob(original)])
             try tx.write("CREATE TRIGGER fail AFTER UPDATE ON state BEGIN SELECT RAISE(ABORT,'fault'); END")
         }
-        #expect(try Store.readExisting(directory: root)?.schemaVersion == 5)
+        #expect(try Store.readExisting(directory: root)?.schemaVersion == ServerState.currentSchema)
         #expect(throws: StorageError.self) { _ = try Store(directory: root, defaultState: ServerState()) }
         let unchanged = try await seed.inspect { _, tx in try tx.rows("SELECT payload FROM state") }
         #expect(unchanged == [original])
@@ -53,7 +53,7 @@ struct PresentationMigrationTests {
         let again = try await reopened.inspect { _, tx in try tx.rows("SELECT payload FROM state") }
         #expect(again == disk)
         let state = await reopened.snapshot()
-        #expect(state.schemaVersion == 5 && state.app.metrics.requests == 5 && state.artifacts.isEmpty)
+        #expect(state.schemaVersion == ServerState.currentSchema && state.app.metrics.requests == 5 && state.artifacts.isEmpty)
         let messages = try #require(state.app.chats.first?.messages)
         #expect(messages.map(\.text) == ["```canvas\n{}\n```", "expired"])
         #expect(messages.first?.id.uuidString == "00000000-0000-4000-8000-000000000003")

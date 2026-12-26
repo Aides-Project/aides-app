@@ -9,7 +9,7 @@ struct PendingChatAttachments: Codable, Sendable {
 }
 
 struct ServerState: Codable, Sendable {
-    static let currentSchema = 5
+    static let currentSchema = 6
     var schemaVersion = Self.currentSchema
     var accounts = WorkspaceAccounts()
     var accountRetirements: [UUID:CJ]?
@@ -18,6 +18,9 @@ struct ServerState: Codable, Sendable {
     var runs: [Run] = []
     var legacy = LegacyArchive()
     var workspaceID: UUID?
+    // Host-only. Neither the signing key nor the delivery ledger belongs in AppState.
+    var workspaceSourceKey: Data? = WorkspaceSourceAuth.newKey()
+    var handoffs: AreaHandoffStore?
     var oauthDelivery = OAuthDelivery()
     var devices: DeviceBoard? {
         didSet {
@@ -61,7 +64,7 @@ struct ServerState: Codable, Sendable {
             !context.isEmpty || !app.areas.isEmpty || app.chats.contains { !isEmptySecretary($0) } ||
             !app.projects.isEmpty || !runs.isEmpty ||
             !app.models.isEmpty || app.chatGPTAccount != nil || app.cloudConnections?.isEmpty == false ||
-            legacy.hasContent ||
+            legacy.hasContent || handoffs != nil ||
             app.settings.defaultModelID != nil || app.settings.reviewModelID != nil ||
             !app.settings.preference.isEmpty || app.settings.preferenceRevision != 0 || app.metrics.requests != 0
         let hasPairingsOrActivity = app.devices.contains { $0.id != deviceID } ||
