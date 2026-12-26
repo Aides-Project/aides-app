@@ -66,7 +66,8 @@ struct ChatArtifactSaveButton: View {
                 picker.nameFieldStringValue = (format == .csv ? fileLabel("Data", "数据") : "Aides") + "." + ext
                 picker.message = fileLabel("Choose a new file on this Mac. Existing files will be kept.",
                                            "请选择本机的新文件名，已有文件将保留。")
-                guard await picker.begin() == .OK, let url = picker.url, context.isCurrent else { return }
+                picker.allowsOtherFileTypes = false
+                guard await SourcePanel.present(picker), let url = picker.url, url.isFileURL, context.isCurrent else { return }
                 try Task.checkCancellation()
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -75,6 +76,7 @@ struct ChatArtifactSaveButton: View {
                 let result = try await context.artifact(for: .saveAs)
                 guard result.sha256 == sha256, result.format == format, context.isCurrent else { throw CancellationError() }
                 try await Self.write(result.data, to: target, expires: context.lifetime.expiresAt)
+                guard context.isCurrent, !Task.isCancelled else { return }
                 saved = true
             } catch {
                 if !Task.isCancelled && context.isCurrent { failed = true }

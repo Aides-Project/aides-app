@@ -5,10 +5,13 @@ import Vision
 
 @MainActor
 enum ChatFilePicker {
-    static func select(keeping existing: [ChatFileAttachment], supportsImages: Bool, contentSize: CGFloat) async throws -> [ChatFileAttachment]? {
+    static func select(keeping existing: [ChatFileAttachment], supportsImages: Bool, contentSize: CGFloat,
+                       current: @MainActor () -> Bool = { true }) async throws -> [ChatFileAttachment]? {
         guard existing.count < ChatFileAttachment.maximumCount else { throw ChatAttachmentError.count }
 
+        guard current(), let parent = NSApp.keyWindow, parent.isVisible else { return nil }
         let panel = NSOpenPanel()
+        panel.canCreateDirectories = false
         panel.title = L10n.text("Attach images or files")
         panel.prompt = L10n.text("Attach")
         panel.message = supportsImages
@@ -39,15 +42,13 @@ enum ChatFilePicker {
             panel.isAccessoryViewDisclosed = true
         }
 
-        let response = await withCheckedContinuation { continuation in
-            panel.begin { continuation.resume(returning: $0) }
-        }
-        guard response == .OK else { return nil }
+        guard await SourcePanel.present(panel), current(), !panel.urls.isEmpty else { return nil }
         let urls = panel.urls
         guard existing.count + urls.count <= ChatFileAttachment.maximumCount else { throw ChatAttachmentError.count }
         let snapshots = try await Task.detached(priority: .userInitiated) {
             try urls.map(ChatFileSnapshot.read)
         }.value
+        guard current(), parent.isVisible, !Task.isCancelled else { return nil }
         var result = existing + snapshots
         try ChatFileAttachment.validate(result)
         if !supportsImages, let index = result.firstIndex(where: { $0.image != nil }), let data = result[index].image {
@@ -59,6 +60,7 @@ enum ChatFilePicker {
                 return request.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n") ?? ""
             }.value
             guard !text.isEmpty else { throw StorageError("No readable text was recognized.") }
+            guard current(), parent.isVisible, parent.attachedSheet == nil, !Task.isCancelled else { return nil }
             let alert = NSAlert()
             alert.messageText = L10n.text("Review recognized text")
             alert.informativeText = L10n.text("This text-only model will receive the text below. Recognition may miss details. The image stays on this Mac.")
@@ -66,13 +68,24 @@ enum ChatFilePicker {
             viewer.hasVerticalScroller = true
             let view = NSTextView(frame: viewer.contentView.bounds)
             view.isEditable = false
+            view.isVerticallyResizable = true
+            view.textContainer?.widthTracksTextView = true
+            view.setAccessibilityLabel(L10n.text("Review recognized text"))
             view.string = text
             view.font = .systemFont(ofSize: contentSize)
             viewer.documentView = view
             alert.accessoryView = viewer
-            alert.addButton(withTitle: L10n.text("Attach text"))
-            alert.addButton(withTitle: L10n.text("Cancel"))
-            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+            let cancel = alert.addButton(withTitle: L10n.text("Cancel"))
+            cancel.keyEquivalent = "\r"
+            alert.addButton(withTitle: L10n.text("Attach text")).keyEquivalent = ""
+            let response = await withTaskCancellationHandler {
+                await alert.beginSheetModal(for: parent)
+            } onCancel: {
+                Task { @MainActor in
+                    if alert.window.sheetParent === parent { parent.endSheet(alert.window, returnCode: .cancel) }
+                }
+            }
+            guard response == .alertSecondButtonReturn, current(), parent.isVisible, !Task.isCancelled else { return nil }
             result[index] = ChatFileAttachment(name: result[index].name + ".ocr.txt",
                 text: "Local OCR · text only, may contain recognition errors\n" + text)
         }

@@ -143,32 +143,34 @@ struct ChatJUnitImportSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L10n.text("Local import · JUnit")).desktopUIFont(.title3, weight: .semibold)
-            Text(L10n.text("Choose one XML file on this Mac (up to 1 MiB). It stays here, outside chat history and command results."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             Divider()
             ScrollView {
-                if let imported {
-                    JUnitSummary(report: imported.report, localLabels: imported.failureLabels)
-                } else if failed {
-                    Text(L10n.text("Couldn’t read this file. Choose an unchanged regular file up to 1 MiB, without links."))
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(L10n.text("Choose one XML file on this Mac (up to 1 MiB). It stays here, outside chat history and command results."))
+                        .desktopUIFont(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                } else if selection != nil {
-                    ProgressView().controlSize(.small)
-                }
+                    if let imported {
+                        JUnitSummary(report: imported.report, localLabels: imported.failureLabels)
+                    } else if failed {
+                        Text(L10n.text("Couldn’t read this file. Choose an unchanged regular file up to 1 MiB, without links."))
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if selection != nil {
+                        ProgressView().controlSize(.small)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack {
+            Divider()
+            SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Choose XML…")) { choose() }
                     .disabled(panel != nil || selection != nil)
                     .accessibilityIdentifier("junit-choose-local-file")
-                Spacer()
                 Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
         .desktopUIFont(.body)
         .privacySensitive()
         .padding(20)
-        .frame(minWidth: 330, idealWidth: 460, minHeight: 300, idealHeight: 375)
+        .managementSheetSize(SourcePanel.size(width: 460, height: 375))
         .task(id: selection) {
             guard let selection else { return }
             let value = try? await Self.load(selection)
@@ -201,6 +203,8 @@ struct ChatJUnitImportSheet: View {
         picker.resolvesAliases = false
         picker.allowsMultipleSelection = false
         picker.allowedContentTypes = [.xml]
+        picker.allowsOtherFileTypes = false
+        picker.message = L10n.text("Choose one XML file on this Mac (up to 1 MiB). It stays here, outside chat history and command results.")
         panel = picker
         picker.beginSheetModal(for: window) { result in
             guard panel === picker else { return }
