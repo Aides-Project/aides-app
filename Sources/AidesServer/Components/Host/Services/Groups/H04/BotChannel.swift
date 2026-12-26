@@ -84,8 +84,9 @@ enum BotChannel {
                 try Task.checkCancellation()
                 guard let workspace = state.workspaceID else { throw ComponentAdapterError.denied }
                 let vault = BotVault(directory: host.directory, workspace: workspace)
-                var ledger = try read(state, host: host)
-                let before = try BotVault.encode(ledger)
+                let prior = try read(state, host: host)
+                var ledger = prior
+                let before = try BotVault.encode(prior)
                 ledger.refresh(in: state, now: .now)
                 let value = try body(&ledger, state)
                 ledger.retireDetached(now: .now)
@@ -96,7 +97,14 @@ enum BotChannel {
                 state.context.sealedBotInbox = row
                 state.context.botSchedule = BotSchedule(ledger)
                 state.botInboxDigest = Data(SHA256.hash(data: row))
-                if publish { state.revise() }
+                state.context.botPages.retire(from: prior, to: ledger)
+                if publish {
+                    state.revise()
+                } else {
+                    // Even a checkpoint-only commit may have pruned expired data.
+                    if !state.context.appleReviews.isEmpty { state.pruneAppleReviews() }
+                    if !state.context.pageResults.isEmpty { state.pruneServicePreviews() }
+                }
                 return value
             }
         } catch let unchanged as BotUnchanged<T> {

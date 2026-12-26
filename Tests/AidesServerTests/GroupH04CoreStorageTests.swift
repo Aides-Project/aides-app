@@ -106,6 +106,42 @@ extension GroupH04CoreStorageTests {
             #expect(disk.streams[scope.key]?.checkpoint.value == "12")
             #expect(restored.context.sealedBotInbox?.range(of: Data("private-source".utf8)) == nil)
             #expect(try restored.workspaceSnapshot().range(of: Data("private-source".utf8)) == nil)
+            // Simulate an approved two-device result, then race a second
+            // completion carrying the same pre-dismissal authorization.
+            let page = UUID(), otherPage = UUID(), message = try #require(receipt.first?.id)
+            let operation = try #require(definition["operations"]?.list.first)
+            let input = CJ.object(["resource": .string(profile)])
+            let content = CJ.object(["messages": .array([.object([
+                "id": .id(message), "text": .string("private-source"),
+                "expires": .int(Int(Date.now.timeIntervalSince1970) + 60)
+            ])])])
+            let display = try await store.update { state in
+                let display = try ServiceDisplayUse(operation, binding: state.activeBinding(id), input: input, in: state)
+                let receipt = CJ.object(["status": .string("ok"), "page": .id(UUID()),
+                    "device": .id(fixture.owner.id), "approver": .id(fixture.remote.id), "serviceView": .bool(true)])
+                state.components.receipts[page] = receipt
+                state.keepPageResult(content, id: page, serviceView: display)
+                state.context.pageResults[otherPage] = .init(data: .string("unrelated"), device: fixture.owner.id,
+                    expires: .now.addingTimeInterval(60))
+                let result = try #require(state.context.pageResults[page])
+                #expect(result.expires <= Date.now.addingTimeInterval(60))
+                return display
+            }
+            try await BotChannel.update(host: host, store: store, publish: false) { ledger, _ in
+                _ = try ledger.view("dismiss", scope: scope, input: .object(["message": .id(message)]), now: .now)
+            }
+            try await store.update { state in
+                #expect(state.context.pageResults[page] == nil)
+                #expect(!display.valid(in: state))
+                state.keepPageResult(content, id: page, serviceView: display)
+                #expect(state.context.pageResults[page] == nil)
+                #expect(state.context.pageResults[otherPage]?.data == .string("unrelated"))
+                let fresh = try ServiceDisplayUse(operation, binding: state.activeBinding(id), input: input, in: state)
+                #expect(fresh.valid(in: state))
+                let expired = CJ.object(["messages": .array([.object(["expires": .int(1)])])])
+                state.keepPageResult(expired, id: page, serviceView: fresh)
+                #expect(state.context.pageResults[page] == nil)
+            }
             try await receiver.status("conflict")
             #expect(try await BotChannel.active(host: host, store: store).isEmpty)
             await #expect(throws: (any Error).self) { try await receiver.check() }

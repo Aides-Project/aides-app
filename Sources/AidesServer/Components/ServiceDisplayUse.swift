@@ -8,19 +8,23 @@ struct ServiceDisplayUse: Sendable {
     let operation: CJ
     let resource: String?
     let grant: DataPurposeGrant
+    private let botPin: BotPagePin?
 
     init(_ operation: CJ, binding: ComponentBinding, input: CJ, in state: ServerState) throws {
         let resource = input["resource"]?.stringValue
         guard let live = try DataPurposePolicy.grant(for: operation, binding: binding, state: state, resource: resource),
               live.permits(.display, current: live.sources) else { throw ComponentAdapterError.denied }
         self.bindingID = binding.id
+        botPin = BotPagePin(entry: binding.entry, connector: binding.id, operation: operation["id"]?.text ?? "",
+                            access: state.context.botPages)
         self.operation = operation
         self.resource = resource
         grant = live.restricted(to: [.display])
     }
 
     func valid(in state: ServerState) -> Bool {
-        guard let binding = try? state.activeBinding(bindingID),
+        guard botPin?.valid(in: state.context.botPages) != false,
+              let binding = try? state.activeBinding(bindingID),
               let name = operation["id"]?.stringValue,
               state.components.settings[bindingID]?["operations"]?.strings.contains(name) == true,
               state.installed?[binding.component]?.definition(binding)?["operations"]?.list.contains(operation) == true,
