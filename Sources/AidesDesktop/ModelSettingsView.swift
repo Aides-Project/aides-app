@@ -18,7 +18,7 @@ struct ModelSettingsView: View {
             if permissions {
                 if !workspace.isPreview && workspace.isConnected {
                     OperationReviewerSettings(workspace: workspace, library: localModels)
-                        .task { await localModels.watch(workspace) }
+                        .task(id: ModelHost(workspace)) { await localModels.watch(workspace) }
                 }
                 Section {
                     Picker(L10n.text("Local review model"), selection: $review.value) {
@@ -32,7 +32,6 @@ struct ModelSettingsView: View {
                         .desktopUIFont(.callout).foregroundStyle(.secondary)
                     SettingsConflictNotice(field: $review, label: L10n.text("Local review model"),
                                            summary: modelName(review.latest))
-                    saveButton
                 } header: {
                     DesktopSectionHeader(L10n.text("Cloud request review"))
                 }
@@ -53,18 +52,33 @@ struct ModelSettingsView: View {
                                            summary: modelName(selection.latest))
                     SettingsConflictNotice(field: $preference, label: L10n.text("Global reply preference"),
                                            summary: preference.latest)
-                    saveButton
                 } header: {
                     DesktopSectionHeader(L10n.text("Chat settings"))
                 }.disabled(workspace.isPreview)
             }
         }
         .formStyle(.grouped)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !workspace.isPreview {
+                VStack(spacing: 0) {
+                    Divider()
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        if saving { ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Save settings")) }
+                        saveButton
+                    }.padding(12)
+                }
+                .background(.bar)
+            }
+        }
+        .transformPreference(SettingsBusyKey.self) { [saving, updating = localModels.isUpdating] busy in
+            busy = busy || saving || updating
+        }
         .transformPreference(SettingsDraftKey.self) { [hasEdits] dirty in
             // Preserve a draft from an individual model's runtime controls.
             dirty = dirty || hasEdits
         }
-        .disabled(saving)
+        .disabled(saving || (permissions && workspace.isPreview))
         .onChange(of: workspace.state.settings.preference, initial: true) { _, value in preference.receive(value) }
         .onChange(of: workspace.state.settings.defaultModelID, initial: true) { _, value in selection.receive(value) }
         .onChange(of: workspace.state.settings.reviewModelID, initial: true) { _, value in review.receive(value) }
@@ -81,8 +95,12 @@ struct ModelSettingsView: View {
 
     private var canSave: Bool {
         let live = workspace.state.settings
-        guard hasEdits, !saving, !workspace.isWorking else { return false }
-        if permissions { return !review.conflict && review.latest == live.reviewModelID }
+        guard hasEdits, !saving, !workspace.isWorking, !workspace.isPreview, ChatSession(workspace) != nil else { return false }
+        if permissions {
+            return !review.conflict && review.latest == live.reviewModelID &&
+                (review.value == nil || reviewModels.contains { $0.id == review.value })
+        }
+        if selection.dirty && !runnableLocalModels.contains(where: { $0.id == selection.value }) { return false }
         return !preference.conflict && !selection.conflict && preference.latest == live.preference
             && selection.latest == live.defaultModelID
     }
@@ -107,6 +125,7 @@ struct ModelSettingsView: View {
         }
         .buttonStyle(.desktopFlatProminent)
         .disabled(!canSave)
+        .accessibilityIdentifier(permissions ? "permissions-save" : "chat-settings-save")
     }
 
     private var runnableLocalModels: [ModelProfile] {

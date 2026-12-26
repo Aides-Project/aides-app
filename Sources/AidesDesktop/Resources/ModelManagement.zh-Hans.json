@@ -1,3 +1,5 @@
 {
-  "Chats using this connection will need another model.": "使用该连接的对话需要重新选择模型。"
+  "Chats using this connection will need another model.": "使用该连接的对话需要重新选择模型。",
+  "Delete [[1]] ([[2]]) from [[3]]? Existing chats and task history are kept.": "要从「[[3]]」删除 [[1]]（[[2]]）吗？现有对话和任务历史会保留。",
+  "Download [[1]] ([[2]]) on [[3]]? Enabling it is a separate step.": "要在「[[3]]」上下载 [[1]]（[[2]]）吗？下载后仍需手动启用。"
 }

@@ -2,6 +2,35 @@ import AidesCore
 import Foundation
 import Observation
 
+/// Captured when the user chooses an action. A queued task must never pick
+/// up another workspace's credentials, even if the model ID is identical.
+struct ModelHost: Equatable {
+    let session: ChatSession
+    let host: UUID?
+    let local: Bool
+
+    @MainActor init?(_ workspace: Workspace) {
+        guard let session = ChatSession(workspace) else { return nil }
+        self.session = session
+        host = workspace.files.board.host
+        local = workspace.isLocalMode
+    }
+
+    @MainActor static func label(_ workspace: Workspace) -> String {
+        if workspace.isLocalMode { return L10n.text("This Mac") }
+        if let id = workspace.files.board.host { return workspace.deviceLabel(id) }
+        return [L10n.text("Workspace host"), workspace.address].joined(separator: " · ")
+    }
+
+    static func removal(_ item: LocalModelInstallation, from host: String) -> String {
+        L10n.text("Delete \(item.modelName) (\(item.variant.name)) from \(host)? Existing chats and task history are kept.")
+    }
+
+    static func reviewer(_ variant: LocalModelVariant, on host: String) -> String {
+        L10n.text("Download \(variant.repository) (\(modelBytes(variant.sizeBytes))) on \(host)? Enabling it is a separate step.")
+    }
+}
+
 @MainActor
 @Observable
 final class LocalModelLibrary {
@@ -22,7 +51,8 @@ final class LocalModelLibrary {
     }
 
     func watch(_ workspace: Workspace) async {
-        while !Task.isCancelled && workspace.isConnected {
+        guard let target = ModelHost(workspace) else { return }
+        while !Task.isCancelled && target == ModelHost(workspace) {
             await refresh(workspace)
             let downloading = installations.contains { $0.status == .downloading }
             do {
@@ -34,7 +64,7 @@ final class LocalModelLibrary {
     }
 
     func refresh(_ workspace: Workspace) async {
-        guard !isUpdating else { return }
+        guard !isUpdating, let target = ModelHost(workspace), !Task.isCancelled else { return }
         let id = UUID()
         requestID = id
         do {
@@ -44,11 +74,11 @@ final class LocalModelLibrary {
             } else {
                 updated = try await workspace.authenticated().get(["local-models"])
             }
-            guard requestID == id, !Task.isCancelled else { return }
+            guard requestID == id, target == ModelHost(workspace), !Task.isCancelled else { return }
             installations = updated
             refreshError = nil
         } catch {
-            guard requestID == id, !Task.isCancelled else { return }
+            guard requestID == id, target == ModelHost(workspace), !Task.isCancelled else { return }
             refreshError = error.localizedDescription
         }
         isLoading = false
@@ -57,29 +87,29 @@ final class LocalModelLibrary {
     func clearActionError() { actionError = nil }
 
     @discardableResult
-    func download(_ variant: LocalModelVariant, on workspace: Workspace) async -> Bool {
-        await apply(on: workspace) { client in
+    func download(_ variant: LocalModelVariant, on workspace: Workspace, target: ModelHost) async -> Bool {
+        await apply(on: workspace, target: target) { client in
             try await client.post(["local-models", "download"], body: LocalModelDownloadRequest(variantID: variant.id))
         }
     }
 
-    func cancel(_ id: String, on workspace: Workspace) async {
-        await apply(on: workspace) { client in
+    func cancel(_ id: String, on workspace: Workspace, target: ModelHost) async {
+        await apply(on: workspace, target: target) { client in
             try await client.post(["local-models", id, "cancel"], body: EmptyModelOperation())
         }
     }
 
-    func remove(_ id: String, from workspace: Workspace) async {
-        await apply(on: workspace) { client in
+    func remove(_ id: String, from workspace: Workspace, target: ModelHost) async {
+        await apply(on: workspace, target: target) { client in
             try await client.delete(["local-models", id])
         }
     }
 
     @discardableResult
     private func apply(
-        on workspace: Workspace, _ operation: (ServerClient) async throws -> [LocalModelInstallation]
+        on workspace: Workspace, target: ModelHost, _ operation: (ServerClient) async throws -> [LocalModelInstallation]
     ) async -> Bool {
-        guard !isUpdating, workspace.isConnected, !workspace.isPreview else { return false }
+        guard !Task.isCancelled, !isUpdating, target == ModelHost(workspace), !workspace.isPreview else { return false }
         let id = UUID()
         requestID = id
         actionError = nil
@@ -92,12 +122,12 @@ final class LocalModelLibrary {
         }
         do {
             let updated = try await operation(workspace.authenticated())
-            guard requestID == id, !Task.isCancelled else { return false }
+            guard requestID == id, target == ModelHost(workspace), !Task.isCancelled else { return false }
             installations = updated
             refreshError = nil
             return true
         } catch {
-            guard requestID == id, !Task.isCancelled else { return false }
+            guard requestID == id, target == ModelHost(workspace), !Task.isCancelled else { return false }
             actionError = error.localizedDescription
             return false
         }

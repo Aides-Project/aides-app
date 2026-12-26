@@ -13,7 +13,7 @@ struct LocalModelsSettings: View {
 
     var body: some View {
         Section {
-            Label(workspace.isLocalMode ? L10n.text("Runs on this Mac") : L10n.text("Runs on the remote Mac · \(workspace.address)"),
+            Label(ModelHost.label(workspace),
                   systemImage: workspace.isLocalMode ? "desktopcomputer" : "network")
                 .desktopUIFont(.callout).foregroundStyle(.secondary)
                 .textSelection(.enabled)
@@ -56,7 +56,8 @@ struct LocalModelsSettings: View {
                 openCatalog()
             }
         }
-        .task(id: workspace.isConnected ? workspace.deviceID?.uuidString ?? workspace.address : nil) {
+        .onChange(of: ModelHost(workspace)) { removal = nil }
+        .task(id: ModelHost(workspace)) {
             await library.watch(workspace)
         }
         .confirmationDialog(
@@ -66,11 +67,14 @@ struct LocalModelsSettings: View {
             presenting: removal
         ) { item in
             Button(L10n.text("Delete"), role: .destructive) {
-                Task { await library.remove(item.id, from: workspace) }
+                guard let target = ModelHost(workspace), !library.isUpdating,
+                      let current = library.installations.first(where: { $0.id == item.id }),
+                      current.status == item.status, current.references.isEmpty else { return }
+                Task { await library.remove(item.id, from: workspace, target: target) }
             }
             Button(L10n.text("Cancel"), role: .cancel) {}
         } message: { item in
-            Text(L10n.text("Delete \(item.modelName) (\(item.variant.name)) from the Mac running App Server? Existing chats and task history are kept."))
+            Text(ModelHost.removal(item, from: ModelHost.label(workspace)))
         }
     }
 
@@ -149,26 +153,22 @@ struct LocalModelsSettings: View {
         HStack(spacing: 8) {
             if item.status == .downloading {
                 Button(L10n.text("Cancel download")) {
-                    Task { await library.cancel(item.id, on: workspace) }
+                    guard let target = ModelHost(workspace) else { return }
+                    Task { await library.cancel(item.id, on: workspace, target: target) }
                 }
             } else {
                 if item.status != .downloaded {
                     Button(L10n.text("Retry")) {
-                        Task { await library.download(item.variant, on: workspace) }
+                        guard let target = ModelHost(workspace) else { return }
+                        Task { await library.download(item.variant, on: workspace, target: target) }
                     }
                 }
-                if item.status == .downloaded {
-                    Button(L10n.text("Delete"), role: .destructive) { removal = item }
-                        .disabled(!item.references.isEmpty)
-                } else {
-                    Button(L10n.text("Delete"), role: .destructive) {
-                        Task { await library.remove(item.id, from: workspace) }
-                    }
-                }
+                Button(L10n.text("Delete"), role: .destructive) { removal = item }
+                    .disabled(!item.references.isEmpty)
             }
         }
         .buttonStyle(.desktopFlat)
-        .disabled(library.isUpdating || workspace.isPreview)
+        .disabled(library.isUpdating || workspace.isPreview || library.refreshError != nil)
         .fixedSize()
     }
 }
@@ -177,19 +177,21 @@ private struct MLXProfileControls: View {
     let workspace: Workspace
     let model: ModelProfile
     let maximumContext: Int
-    @ViewState private var selectedContext: Int?
+    @ViewState private var context: SettingsFieldDraft<Int?>
+    @ViewState private var saving = false
 
     init(workspace: Workspace, model: ModelProfile, maximumContext: Int) {
         self.workspace = workspace
         self.model = model
         self.maximumContext = maximumContext
-        _selectedContext = ViewState(initialValue: model.contextLength)
+        _context = ViewState(initialValue: .init(model.contextLength))
     }
 
     private var contextOptions: [Int] {
         var options = Set([8_192, 16_384, 32_768, 65_536, 131_072].filter { $0 <= maximumContext })
         options.insert(maximumContext)
         if let context = model.contextLength { options.insert(context) }
+        if let draft = context.value { options.insert(draft) }
         return options.sorted()
     }
 
@@ -201,7 +203,7 @@ private struct MLXProfileControls: View {
     var body: some View {
         DisclosureGroup(L10n.text("Runtime settings")) {
             VStack(alignment: .leading, spacing: 8) {
-                Picker(L10n.text("Context length (tokens)"), selection: $selectedContext) {
+                Picker(L10n.text("Context length (tokens)"), selection: $context.value) {
                     let defaultLabel = contextLabel(LocalModelVariant.defaultContextLength(maximum: maximumContext))
                     Text(L10n.text("Default (\(defaultLabel))")).tag(Int?.none)
                     ForEach(contextOptions, id: \.self) { context in
@@ -211,22 +213,36 @@ private struct MLXProfileControls: View {
                 Text(L10n.text("Maximum context: \(maximumContext.formatted(.number.locale(L10n.locale))) tokens"))
                     .desktopUIFont(.caption)
                     .foregroundStyle(.secondary)
+                SettingsConflictNotice(field: $context, label: L10n.text("Context length (tokens)"),
+                    summary: context.latest.map(contextLabel) ?? contextLabel(LocalModelVariant.defaultContextLength(maximum: maximumContext)))
                 Button(L10n.text("Save model settings")) {
+                    guard canSave, let target = ModelHost(workspace) else { return }
+                    let proposed = context.value
+                    saving = true
                     Task {
+                        defer { saving = false }
+                        guard target == ModelHost(workspace),
+                              let live = workspace.state.models.first(where: { $0.id == model.id }),
+                              live.canRun, live.model == model.model, live.contextLength == context.latest else { return }
                         _ = await workspace.configureLocalModel(
-                            id: model.id, contextLength: selectedContext, useDefaultContext: selectedContext == nil
+                            id: model.id, contextLength: proposed, useDefaultContext: proposed == nil
                         )
                     }
                 }
                 .buttonStyle(.desktopFlat)
-                .disabled(workspace.isWorking || selectedContext == model.contextLength)
+                .disabled(!canSave)
             }
             .padding(.top, 8)
+            .disabled(saving)
         }
-        .preference(key: SettingsDraftKey.self, value: selectedContext != model.contextLength)
-        .onChange(of: model.contextLength) { previous, updated in
-            if selectedContext == previous { selectedContext = updated }
-        }
+        .preference(key: SettingsDraftKey.self, value: context.dirty)
+        .preference(key: SettingsBusyKey.self, value: saving)
+        .onChange(of: model.contextLength) { _, updated in context.receive(updated) }
+    }
+
+    private var canSave: Bool {
+        !saving && !workspace.isWorking && context.dirty && !context.conflict &&
+        context.latest == model.contextLength && (context.value ?? 0) <= maximumContext
     }
 }
 

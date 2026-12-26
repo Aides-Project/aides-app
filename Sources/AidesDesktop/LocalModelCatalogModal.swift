@@ -4,13 +4,20 @@ import SwiftUI
 struct LocalModelCatalogModal: View {
     let workspace: Workspace
     let library: LocalModelLibrary
+    var selection: Binding<LocalModelCatalogEntry?>? = nil
     let dismiss: () -> Void
 
     @ViewState private var query = ""
     @ViewState private var models: [LocalModelCatalogEntry] = []
     @ViewState private var nextPage: Int?
-    @ViewState private var selection: LocalModelCatalogEntry?
+    @ViewState private var localSelection: LocalModelCatalogEntry?
+    private var selectedModel: LocalModelCatalogEntry? {
+        get { (selection ?? $localSelection).wrappedValue }
+        nonmutating set { (selection ?? $localSelection).wrappedValue = newValue }
+    }
     @ViewState private var selectedVariantID: String?
+    @ViewState private var catalogPosition: String?
+    @ViewState private var submitting = false
     @ViewState private var waiting = true
     @ViewState private var searchGeneration = UUID()
     @ViewState private var displayedQuery = ""
@@ -20,52 +27,44 @@ struct LocalModelCatalogModal: View {
     @FocusState private var isSearchFocused: Bool
 
     private var variant: LocalModelVariant? {
-        selection?.variants.first { $0.id == selectedVariantID }
+        selectedModel?.variants.first { $0.id == selectedVariantID }
     }
 
     var body: some View {
-        ModelsModalCard(preferredHeight: { _ in 625 }, dismiss: dismiss) {
-            VStack(spacing: 0) {
-                header
-                Divider()
-                if let selection {
-                    variantDetail(selection)
-                } else {
-                    catalog
-                }
-                Divider()
-                footer
+        VStack(spacing: 0) {
+            header
+            Divider()
+            if let selectedModel {
+                variantDetail(selectedModel)
+            } else {
+                catalog
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("local-model-catalog")
+            Divider()
+            footer
         }
-        .onExitCommand(perform: dismiss)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("local-model-catalog")
+        .disabled(submitting)
+        .preference(key: SettingsBusyKey.self, value: submitting || library.isUpdating)
         .onAppear { isSearchFocused = true }
         .onDisappear { paginationTask?.cancel() }
-        .task(id: SearchRequest(query: query, retryCount: retryCount)) {
+        .task(id: ModelHost(workspace)) { await library.watch(workspace) }
+        .task(id: SearchRequest(query: query, retryCount: retryCount, target: ModelHost(workspace))) {
             await loadFirst(query: query)
+        }
+        .onChange(of: selectedModel?.id) { _, id in
+            if id == nil { selectedVariantID = nil }
+            else { isSearchFocused = false }
+        }
+        .background {
+            Button("") { isSearchFocused = true }
+                .keyboardShortcut("f")
+                .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
         }
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(L10n.text("Download model")).desktopUIFont(.title2, weight: .semibold)
-                    Text(workspace.isLocalMode ? L10n.text("Runs on this Mac") : L10n.text("Runs on the remote Mac · \(workspace.address)"))
-                        .desktopUIFont(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 12)
-                Button(action: dismiss) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 20))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.text("Close"))
-            }
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField(L10n.text("Search local models"), text: $query)
@@ -85,12 +84,20 @@ struct LocalModelCatalogModal: View {
             }
             .desktopInput(.search)
         }
-        .padding(20)
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+
+    private var destination: some View {
+        Label(ModelHost.label(workspace), systemImage: workspace.isLocalMode ? "desktopcomputer" : "network")
+            .desktopUIFont(.callout).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("local-model-host")
     }
 
     private var catalog: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 4) {
+                destination.padding(.bottom, 8)
                 if models.isEmpty && !waiting && catalogError == nil {
                     ContentUnavailableView(
                         L10n.text("No models match your search."),
@@ -99,7 +106,7 @@ struct LocalModelCatalogModal: View {
                 }
                 ForEach(models) { model in
                     Button {
-                        selection = model
+                        selectedModel = model
                         selectedVariantID = nil
                         library.clearActionError()
                     } label: {
@@ -119,6 +126,7 @@ struct LocalModelCatalogModal: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("local-catalog-model-\(model.id)")
+                    .id(model.id)
                     Divider()
                 }
                 if let error = catalogError {
@@ -147,8 +155,10 @@ struct LocalModelCatalogModal: View {
                         .accessibilityLabel(L10n.text("Loading local models…"))
                 }
             }
+            .scrollTargetLayout()
             .padding(16)
         }
+        .scrollPosition(id: $catalogPosition, anchor: .top)
         .scrollBounceBehavior(.basedOnSize)
     }
 
@@ -156,13 +166,14 @@ struct LocalModelCatalogModal: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Button {
-                    selection = nil
+                    selectedModel = nil
                     library.clearActionError()
                 } label: {
                     Label(L10n.text("Back to models"), systemImage: "chevron.left")
                 }
                 .buttonStyle(.borderless)
-                Text(model.name).desktopUIFont(.headline)
+                DesktopSectionHeader(model.name)
+                destination
                 Picker(L10n.text("Quantization"), selection: $selectedVariantID) {
                     Text(L10n.text("Choose a version")).tag(String?.none)
                     ForEach(model.variants) { item in
@@ -172,6 +183,10 @@ struct LocalModelCatalogModal: View {
                 .accessibilityIdentifier("local-model-quantization")
                 if let variant {
                     variantInfo(variant)
+                }
+                if let error = library.refreshError {
+                    ModelSettingsError(message: error)
+                    Button(L10n.text("Retry")) { Task { await library.refresh(workspace) } }
                 }
                 if let error = library.actionError {
                     ModelSettingsError(message: error)
@@ -200,6 +215,9 @@ struct LocalModelCatalogModal: View {
                     Label(L10n.text("Downloaded"), systemImage: "checkmark.circle")
                 } else if existing.status == .downloading {
                     Label(L10n.text("Download in progress"), systemImage: "arrow.down.circle")
+                } else {
+                    Text(existing.status == .failed ? L10n.text("Download failed") : L10n.text("Download cancelled"))
+                    if let error = existing.error { ModelSettingsError(message: error) }
                 }
             }
         }
@@ -209,25 +227,33 @@ struct LocalModelCatalogModal: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 9) {
-            if library.isUpdating { ProgressView().controlSize(.small) }
-            Spacer()
-            Button(L10n.text("Close"), action: dismiss).keyboardShortcut(.cancelAction)
+        SettingsActions(alignment: .trailing) {
+            Button(L10n.text("Close"), action: dismiss)
+                .disabled(library.isUpdating)
             if let variant {
                 Button(L10n.text("Download")) {
+                    guard !submitting, canDownload(variant), let target = ModelHost(workspace) else { return }
+                    submitting = true
                     Task {
-                        if await library.download(variant, on: workspace) { dismiss() }
+                        defer { submitting = false }
+                        let started = await library.download(variant, on: workspace, target: target)
+                        if started, target == ModelHost(workspace) { dismiss() }
                     }
                 }
                 .buttonStyle(.desktopFlatProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(library.isUpdating || workspace.isPreview || library.installations.contains {
-                    $0.id == variant.id && ($0.status == .downloaded || $0.status == .downloading)
-                })
+                .disabled(!canDownload(variant))
                 .accessibilityIdentifier("local-model-download")
             }
         }
-        .padding(16)
+        .padding(12)
+    }
+
+    private func canDownload(_ variant: LocalModelVariant) -> Bool {
+        !library.isUpdating && !library.isLoading && library.refreshError == nil &&
+        !workspace.isPreview && ModelHost(workspace) != nil &&
+        !library.installations.contains {
+            $0.id == variant.id && ($0.status == .downloaded || $0.status == .downloading)
+        }
     }
 
     private func loadFirst(query: String) async {
@@ -236,20 +262,22 @@ struct LocalModelCatalogModal: View {
         let generation = UUID()
         searchGeneration = generation
         displayedQuery = query
-        selection = nil
+        catalogPosition = nil
+        selectedModel = nil
         selectedVariantID = nil
         models = []
         nextPage = nil
         catalogError = nil
         waiting = true
+        guard let target = ModelHost(workspace) else { return }
         do {
             if !query.isEmpty { try await Task.sleep(for: .milliseconds(220)) }
             let result = try await fetch(query: query, page: 1)
-            guard searchGeneration == generation, query == self.query, !Task.isCancelled else { return }
+            guard target == ModelHost(workspace), searchGeneration == generation, query == self.query, !Task.isCancelled else { return }
             models = result.models
             nextPage = result.nextPage
         } catch {
-            guard searchGeneration == generation, query == self.query, !Task.isCancelled else { return }
+            guard target == ModelHost(workspace), searchGeneration == generation, query == self.query, !Task.isCancelled else { return }
             catalogError = error.localizedDescription
         }
         waiting = false
@@ -264,6 +292,7 @@ struct LocalModelCatalogModal: View {
         guard !waiting, nextPage == page, displayedQuery == query else { return }
         let generation = searchGeneration
         let keyword = query
+        guard let target = ModelHost(workspace) else { return }
         waiting = true
         catalogError = nil
         defer {
@@ -274,12 +303,12 @@ struct LocalModelCatalogModal: View {
         }
         do {
             let result = try await fetch(query: keyword, page: page)
-            guard searchGeneration == generation, keyword == query, !Task.isCancelled else { return }
+            guard target == ModelHost(workspace), searchGeneration == generation, keyword == query, !Task.isCancelled else { return }
             let existing = Set(models.map(\.id))
             models.append(contentsOf: result.models.filter { !existing.contains($0.id) })
             nextPage = result.nextPage.flatMap { $0 > page ? $0 : nil }
         } catch {
-            guard searchGeneration == generation, keyword == query, !Task.isCancelled else { return }
+            guard target == ModelHost(workspace), searchGeneration == generation, keyword == query, !Task.isCancelled else { return }
             catalogError = error.localizedDescription
         }
     }
@@ -297,6 +326,7 @@ struct LocalModelCatalogModal: View {
     private struct SearchRequest: Equatable {
         let query: String
         let retryCount: Int
+        let target: ModelHost?
     }
 }
 

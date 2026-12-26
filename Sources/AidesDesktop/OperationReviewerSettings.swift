@@ -11,16 +11,17 @@ struct OperationReviewerSettings: View {
     @ViewState private var request = UUID()
     @ViewState private var download: LocalModelVariant?
 
-    private var scope: String? {
-        guard workspace.isConnected, !workspace.isPreview, let id = workspace.deviceID else { return nil }
-        return workspace.address + "/" + id.uuidString
-    }
+    private var scope: ModelHost? { workspace.isPreview ? nil : ModelHost(workspace) }
 
     private var variant: LocalModelVariant? { status?.variants.first { $0.id == choice.rawValue } }
     private var installation: LocalModelInstallation? { library.installations.first { $0.id == choice.rawValue } }
 
     var body: some View {
         Section {
+            Label(ModelHost.label(workspace), systemImage: workspace.isLocalMode ? "desktopcomputer" : "network")
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("operation-reviewer-host")
             if let status {
                 Picker(L10n.text("Review on the server Mac"), selection: $choice) {
                     ForEach(OperationReviewerModel.allCases, id: \.self) { model in
@@ -55,19 +56,26 @@ struct OperationReviewerSettings: View {
                         }
                     }
                 }
-                .disabled(busy || library.isUpdating)
+                .disabled(busy || library.isUpdating || library.isLoading || library.refreshError != nil)
+                if let error = installation?.error { ModelSettingsError(message: error) }
                 Text(workspace.isLocalMode
                     ? L10n.text("Reviews eligible operations on this Mac. Cloud request review stays separate.")
                     : L10n.text("Reviews eligible operations on the remote Mac. Cloud request review stays separate."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if failure == nil {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Loading reviewer…"))
+            }
+            if let error = library.actionError ?? library.refreshError {
+                ModelSettingsError(message: error)
+                Button(L10n.text("Retry")) { Task { await library.refresh(workspace) } }
             }
             if let failure { ModelSettingsError(message: failure) }
         } header: {
             DesktopSectionHeader(L10n.text("Operation reviewer"))
         }
+        .preference(key: SettingsBusyKey.self, value: busy)
         .task(id: scope) {
+            download = nil
             request = UUID()
             status = nil
             failure = nil
@@ -83,11 +91,14 @@ struct OperationReviewerSettings: View {
             get: { download != nil }, set: { if !$0 { download = nil } }
         ), titleVisibility: .visible, presenting: download) { item in
             Button(L10n.text("Download")) {
-                Task { await library.download(item, on: workspace) }
+                guard let target = scope, !busy, variant?.id == item.id,
+                      variant?.sizeBytes == item.sizeBytes, variant?.repository == item.repository,
+                      installation?.status != .downloaded, installation?.status != .downloading else { return }
+                Task { await library.download(item, on: workspace, target: target) }
             }
             Button(L10n.text("Cancel"), role: .cancel) {}
         } message: { item in
-            Text(L10n.text("Download \(item.repository) (\(modelBytes(item.sizeBytes))) on the server Mac? Enabling it is a separate step."))
+            Text(ModelHost.reviewer(item, on: ModelHost.label(workspace)))
         }
     }
 
@@ -110,7 +121,7 @@ struct OperationReviewerSettings: View {
         Task { await update(change, for: scope) }
     }
 
-    private func update(_ change: OperationReviewerChange?, for expected: String) async {
+    private func update(_ change: OperationReviewerChange?, for expected: ModelHost) async {
         guard expected == scope else { return }
         let id = UUID()
         request = id

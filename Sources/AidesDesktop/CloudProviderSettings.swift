@@ -553,29 +553,6 @@ struct ModelsSectionHeading: View {
     }
 }
 
-struct ModelsModalCard<Content: View>: View {
-    @Environment(\.colorScheme) private var colorScheme
-    let preferredHeight: (CGFloat) -> CGFloat
-    let dismiss: () -> Void
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        GeometryReader { geometry in
-            let cardWidth = max(1, min(575, geometry.size.width - 36))
-            let cardHeight = max(1, min(preferredHeight(cardWidth), geometry.size.height - 36))
-            ZStack {
-                DesktopSurface.modalBackdrop(in: colorScheme)
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: dismiss)
-                    .accessibilityHidden(true)
-                content()
-                    .frame(width: cardWidth, height: cardHeight)
-                    .desktopModalCard(in: colorScheme)
-            }
-        }
-    }
-}
-
 private struct CloudSeriesTitle: View {
     let provider: CloudProvider
     let prominence: DesktopTypography.UIStyle
