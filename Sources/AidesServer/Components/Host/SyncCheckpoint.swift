@@ -155,6 +155,22 @@ struct SyncCheckpoint: Codable, Sendable {
         self.draft = nil
     }
 
+    /// Use the same byte-exact input binding as AutomationRule. Swift string
+    /// equality alone collapses distinct provider IDs and opaque filters.
+    static func sameInput(_ lhs: CJ, _ rhs: CJ) throws -> Bool {
+        guard lhs == rhs else { return false }
+        return try TaskBasis.fingerprint(lhs) == TaskBasis.fingerprint(rhs)
+    }
+
+    /// A reader pins its query and selector as well as rows and cursor.
+    /// Concurrent pagination can replace the private draft independently.
+    func publicationDigest() throws -> String {
+        guard committed != nil else { throw ComponentAdapterError.denied }
+        var published = self
+        published.draft = nil
+        return try TaskBasis.fingerprint(published)
+    }
+
     static func sameSelector(_ lhs: String?, _ rhs: String?) -> Bool {
         guard let lhs, let rhs else { return lhs == nil && rhs == nil }
         return lhs.utf8.elementsEqual(rhs.utf8)
