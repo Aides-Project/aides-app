@@ -81,6 +81,12 @@ struct ServiceSession: Sendable {
               headers: [String: String] = [:], limit: Int = 2_097_152,
               trailingSlash: Bool = false, wikipediaLanguage: String? = nil) async throws -> ServiceResponse {
         var endpoint = try endpoint()
+        // The HubSpot grant is restricted to the interactive MCP transport.
+        // Reject before reading credentials, including aliased destinations.
+        guard route.profile != HubSpotReview.id, account?.entry != HubSpotReview.id,
+              account?.declaration != HubSpotReview.id, endpoint.host != "mcp.hubspot.com" else {
+            throw ComponentAdapterError.denied
+        }
         if let language = wikipediaLanguage {
             guard route.profile == "wikipedia", case .publicAPI = route.endpoint,
                   request.input["language"] == .string(language) else { throw ComponentAdapterError.denied }
