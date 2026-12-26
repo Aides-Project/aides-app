@@ -1,0 +1,15 @@
+{
+  "Changing accounts clears resource and permission choices for this source.": "切换账户会清除此来源已选的资源和权限。",
+  "Enter a library ID such as users/123 or groups/456.": "请输入文献库 ID，例如 users/123 或 groups/456。",
+  "Enter the ID of each Todoist project you want to use, including destinations for moves.": "请输入要使用的各个 Todoist 项目 ID，包括移动任务的目标项目。",
+  "Pair each organization ID with its team ID, separated by a slash.": "每行填写一组组织 ID 和团队 ID，用斜杠分隔。",
+  "Enter team IDs for this separate agent connection.": "请为此独立的智能体连接输入团队 ID。",
+  "Enter one room per line, for example Study|light.desk=Desk|sensor.study=Temperature. Use exact entity IDs and names.": "每行填写一个房间，例如 书房|light.desk=台灯|sensor.study=温度。请使用准确的实体 ID 和名称。",
+  "Enter sensor IDs such as sensor.study_temperature.": "请输入传感器 ID，例如 sensor.study_temperature。",
+  "For the latest filings widget, enter the company’s numeric CIK from SEC EDGAR.": "如需使用最新披露小组件，请输入公司在 SEC EDGAR 中的数字编号 CIK。",
+  "Copy the resource IDs from the service. Keep their original case and leave out links and credentials.": "请从服务中复制资源 ID，保留原有大小写。请勿填写链接或凭据。",
+  "Use this account’s library": "使用此账户的资料库",
+  "Use this service with the selected account": "使用所选账户的这项服务",
+  "Check for empty or repeated IDs, extra spaces and invalid formats.": "请检查是否有空行、重复 ID、多余空格或格式错误。",
+  "Choose a resource for the selected actions.": "请为所选操作选择资源。"
+}
