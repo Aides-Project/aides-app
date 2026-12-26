@@ -83,7 +83,7 @@ struct SlidesDeck {
                                  "title":.string(Self.excerpt(title,256)), "partial":.bool(title.utf8.count > 256)]))
         }
         return .object(["id":.string(id),"title":.string(title),"count":.int(order.count),
-                        "editable":.bool(!revision.isEmpty),"more":.bool(start+10 < order.count),"items":.array(rows)])
+                        "editable":.bool(!revision.isEmpty),"more":.bool(start+10 < order.count),"slides":.array(rows)])
     }
 
     static func excerpt(_ value: String, _ bytes: Int) -> String {
@@ -116,6 +116,6 @@ struct SlidesDeck {
                             "kind":.string(element["shape"]?["shapeType"]?.text ?? "OTHER")])
         }
         return .object(["slide":.string(slide),"position":.int(index+1),
-                        "more":.bool(start+10 < elements.count),"items":.array(rows)])
+                        "more":.bool(start+10 < elements.count),"objects":.array(rows)])
     }
 }

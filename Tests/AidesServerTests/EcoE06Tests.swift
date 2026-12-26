@@ -28,7 +28,7 @@ struct EcoE06Tests {
     @Test func identityOrderAndNotes() throws {
         let deck = try SlidesDeck(Self.deck(), id:Self.file)
         let result = try deck.outline(batch:1)
-        #expect(result["items"]?.list.map { $0["slide"]?.text } == ["p","two","third"])
+        #expect(result["slides"]?.list.map { $0["slide"]?.text } == ["p","two","third"])
         #expect(!String(describing:result).contains("DO NOT RETURN"))
         #expect(throws: ComponentAdapterError.self) { try SlidesDeck(Self.deck(), id:"ab_12") }
         #expect(throws: ComponentAdapterError.self) { try SlidesDeck(Self.deck("r",["p","p"]), id:Self.file) }
