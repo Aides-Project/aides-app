@@ -23,8 +23,10 @@ extension ComponentStorageProfile {
         guard permissions.contains(scope) else { return scope }
         if self == .googledrive { return GoogleDrivePurpose.view.permissionLabel(scope) }
         return switch scope {
-        case "drive.read", "dav.list": L10n.text("Browse the selected folder")
-        case "drive.download", "dav.read": L10n.text("Download and preview files")
+        case "account_info.read": L10n.text("Verify your Dropbox account and home namespace")
+        case "files.content.write": L10n.text("Upload, replace, rename and move files, and create folders")
+        case "drive.read", "dav.list", "files.metadata.read": L10n.text("Browse the selected folder")
+        case "drive.download", "dav.read", "files.content.read": L10n.text("Download and preview files")
         case "drive.write": L10n.text("Create folders, rename and move items")
         case "drive.upload": L10n.text("Upload new files")
         case "dav.create": L10n.text("Create folders, copy files and upload new files with read access")

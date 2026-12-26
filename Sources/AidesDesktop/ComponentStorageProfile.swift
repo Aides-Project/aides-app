@@ -5,11 +5,12 @@ import Network
 /// Matches a host protocol, not a package name or account label. The host
 /// independently checks the account, network peer, resource and operation.
 enum ComponentStorageProfile: String, CaseIterable {
-    case onedrive, webdav, googledrive
+    case onedrive, webdav, googledrive, dropbox
 
     var title: String {
         switch self {
         case .onedrive: "OneDrive"
+        case .dropbox: "Dropbox"
         case .webdav: "WebDAV"
         case .googledrive: "Google Drive"
         }
@@ -19,6 +20,7 @@ enum ComponentStorageProfile: String, CaseIterable {
         switch self {
         case .onedrive: "https://graph.microsoft.com"
         case .webdav: "https://webdav.invalid"
+        case .dropbox: "https://api.dropboxapi.com"
         case .googledrive: GoogleDrivePurpose.view.origin
         }
     }
@@ -26,10 +28,10 @@ enum ComponentStorageProfile: String, CaseIterable {
     var method: String { self == .webdav ? "appPassword" : "oauth" }
     var required: String { permissions[0] }
 
-    /// Google Drive sign-in has a dedicated reviewed profile. Only its
+    /// Google Drive and Dropbox use dedicated reviewed OAuth profiles. Only
     /// resource binding uses the storage editor, never manual credentials.
     static func connector(entry: String, choices: [ComponentJSON]) -> Self? {
-        guard entry != Self.googledrive.rawValue else { return nil }
+        guard entry != Self.googledrive.rawValue, entry != Self.dropbox.rawValue else { return nil }
         return binding(entry:entry, choices:choices)
     }
 
@@ -51,6 +53,7 @@ enum ComponentStorageProfile: String, CaseIterable {
         case .googledrive: GoogleDrivePurpose.view.required.sorted() + GoogleDrivePurpose.view.options
         case .onedrive: ["drive.read","drive.download","drive.write","drive.upload","drive.sync","drive.agent"]
         case .webdav: ManualConnectionPolicy.webDAV
+        case .dropbox: ["account_info.read","files.metadata.read","files.content.read","files.content.write"]
         }
     }
 
@@ -66,6 +69,7 @@ enum ComponentStorageProfile: String, CaseIterable {
 
     func allows(_ scopes: [String]) -> Bool {
         let selected = Set(scopes)
+        if self == .dropbox && !selected.contains("files.metadata.read") { return false }
         if self == .googledrive { return selected.count == scopes.count && GoogleDrivePurpose.view.permits(selected) }
         if self == .webdav { return selected.count == scopes.count && ManualConnectionPolicy.permitsWebDAV(selected) }
         return selected.count == scopes.count && selected.contains(required) &&
@@ -76,7 +80,7 @@ enum ComponentStorageProfile: String, CaseIterable {
         guard draft.method == method, allows(draft.scopes) else { return false }
         let subject = draft.subject.trimmed
         switch self {
-        case .googledrive: return false
+        case .googledrive, .dropbox: return false
         case .onedrive:
             let ids = subject.components(separatedBy: ":")
             return ids.count == 2 && UUID(uuidString: ids[0])?.uuidString.lowercased() == ids[0] &&

@@ -22,9 +22,13 @@ import Testing
             let connector = try read("connector/" + name + ".json")
             let choices = ComponentAccountDraft.declarations(connector)
             #expect(ComponentStorageProfile.binding(entry:name,choices:choices) == profile)
-            let account = ComponentJSON.object(["entry":.string(name),"declaration":.string(name),"method":.string(profile.method),
+            var account = ComponentJSON.object(["entry":.string(name),"declaration":.string(name),"method":.string(profile.method),
                 "origin":.string(profile.origin),"scopes":.array(profile.permissions.map(ComponentJSON.string))])
             let ops = connector.items("operations")
+            if profile == .dropbox {
+                let signed = ops.filter { $0["connection"] == .string("dropbox") }.map { ComponentJSON.string($0.fieldID) }
+                account = account.updating("serviceOperations",.array(signed))
+            }
             #expect(!ops.isEmpty && profile.permitted(ops,account:account) == Set(ops.map(\.fieldID)))
             let tables = ["en":try read("locales/en.json"),"zh-Hans":try read("locales/zh-Hans.json")]
             for entry in manifest.items("views") + manifest.items("widgets") {
@@ -52,16 +56,20 @@ extension ComponentStoragePackageTests {
         let op = ComponentJSON.object(["id":.string("list"),"availability":.array([.string("view")]),
             "execution":.object(["adapter":.string("host"),"capability":.string("file"),
                 "version":.number(1),"action":.string("list")])])
-        let connector = ComponentJSON.object(["operations":.array([op])])
+        let connector = ComponentJSON.object(["operations":.array([op.updating("effects",.array([.string("read")]))
+            .updating("resources",.array([.string("folder")]))])])
         let page = try ComponentPage(.object(["title":.string("Files"),
             "dataSources":.array([.object(["id":.string("cloud"),"operation":.string("browse")]),
                                    .object(["id":.string("host"),"operation":.string("list")])]),
             "layout":.array([.object(["type":.string("text"),"text":.string("Select")])])]))
         for profile in ComponentStorageProfile.allCases {
-            let root = profile == .onedrive ? "D/F" : "dav"
-            let account = ComponentJSON.object(["declaration":.string(profile.rawValue),"entry":.string(profile.rawValue),
+            let root = profile == .dropbox ? "dbid:demo/42/id:folder" : profile == .onedrive ? "D/F" : "dav"
+            var account = ComponentJSON.object(["declaration":.string(profile.rawValue),"entry":.string(profile.rawValue),
                 "origin":.string(profile.origin),"method":.string(profile.method),
                 "scopes":.array(profile.permissions.map(ComponentJSON.string))])
+            if profile == .dropbox {
+                account = account.updating("serviceOperations",.array([.string("browse"),.string("download")]))
+            }
             let binding = ComponentJSON.object(["operations":.array([.string("list"),.string("browse")]),
                 "resources":.array([.string(root)])])
             let grant = ComponentJSON.object(["actions":.array([.string("create")]),"resource":.string(root)])

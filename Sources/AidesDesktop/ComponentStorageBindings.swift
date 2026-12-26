@@ -14,13 +14,17 @@ extension ComponentStorageProfile {
                 resources[0].wholeMatch(of: /[A-Za-z0-9_-]{1,200}/) != nil
         }
         let ids = resources[0].components(separatedBy:"/")
+        if self == .dropbox {
+            return ids.count == 3 && ids[0].wholeMatch(of:/dbid:[A-Za-z0-9_-]{1,128}/) != nil &&
+                ids[1].wholeMatch(of:/[0-9]{1,32}/) != nil && ids[2].wholeMatch(of:/id:[A-Za-z0-9_-]{1,128}/) != nil
+        }
         return ids.count == 2 && ids[1].lowercased() != "root" &&
             ids.allSatisfy { $0.wholeMatch(of: /[A-Za-z0-9_!=-]{1,200}/) != nil }
     }
 
     func allowsCloud(_ account: ComponentJSON?) -> Bool {
         guard let account, Self.account(account) == self else { return false }
-        guard self != .googledrive else { return false }
+        guard self != .googledrive, self != .dropbox else { return false }
         let required = self == .onedrive ? ["drive.agent"] : ["dav.agent","dav.cloud"]
         return Set(account.strings("scopes")).isSuperset(of:required)
     }
@@ -36,6 +40,12 @@ extension ComponentStorageProfile {
             guard allows(account.strings("scopes")) else { return [] }
             if scopes.contains("drive.write") { roles.insert("source") }
             if scopes.contains("drive.read") { roles.insert("output") }
+        } else if self == .dropbox {
+            let allowed = Set(account.strings("serviceOperations"))
+            guard allows(account.strings("scopes")), allowed.contains("browse"), scopes.contains("files.content.read")
+            else { return [] }
+            if allowed.contains("download") { roles.insert("output") }
+            if scopes.contains("files.content.write"), !allowed.isDisjoint(with:["upload","replace"]) { roles.insert("source") }
         } else if self == .onedrive {
             if scopes.isSuperset(of:["drive.upload","drive.write"]) { roles.insert("source") }
             if scopes.contains("drive.download") { roles.insert("output") }
@@ -50,12 +60,15 @@ extension ComponentStorageProfile {
         guard let account, Self.account(account) == self else { return [] }
         let scopes = Set(account.strings("scopes"))
         guard scopes.contains(required) else { return [] }
-        if self == .googledrive && !allows(account.strings("scopes")) { return [] }
+        if (self == .googledrive || self == .dropbox) && !allows(account.strings("scopes")) { return [] }
         let roles = fileRoles(account)
         return Set(operations.filter { op in
             guard let exec = op["execution"], exec.text("adapter") == "host",
                   exec["version"]?.intValue == 1 else { return false }
             let action = exec.text("action")
+            if self == .dropbox {
+                return permitsDropbox(op,execution:exec,account:account,roles:roles)
+            }
             if self == .googledrive {
                 guard op.strings("availability") == ["view"] else { return false }
                 if exec.text("capability") == "file" {
@@ -105,6 +118,37 @@ extension ComponentStorageProfile {
     }
 }
 
+extension ComponentStorageProfile {
+    /// The paired catalog reflects the signed action table and current account.
+    /// Local roles are additional grants, never inferred from a remote scope.
+    private func permitsDropbox(_ op: ComponentJSON, execution: ComponentJSON,
+                                account: ComponentJSON, roles: Set<String>) -> Bool {
+        let id = op.fieldID, action = execution.text("action")
+        let callers = Set(op.strings("availability"))
+        if execution.text("capability") == "file" {
+            guard op["connection"] == nil, execution["profile"] == nil, callers == ["view"],
+                  id == action, op.strings("effects") == ["read"], op.strings("resources") == ["folder"]
+            else { return false }
+            return id == "list" && !roles.isEmpty || id == "read" && roles.contains("source")
+        }
+        guard account.strings("serviceOperations").contains(id), op.text("connection") == "dropbox",
+              execution["profile"]?.fieldID == "dropbox" else { return false }
+        if id == "refresh" {
+            return callers == ["automation"] && execution.text("capability") == "sync" && action == "refresh"
+        }
+        guard execution.text("capability") == "service",
+              callers == ["view"] || (id == "recent" && callers == ["view","widget"]) else { return false }
+        let scopes = account.strings("scopes")
+        switch (action,id) {
+        case ("read","browse"), ("read","details"), ("read","versions"), ("read","recent"): return true
+        case ("read","preview"), ("create","download"): return scopes.contains("files.content.read")
+        case ("create","upload"), ("update","replace"): return roles.contains("source")
+        case ("create","mkdir"), ("update","rename"), ("update","move"): return scopes.contains("files.content.write")
+        default: return false
+        }
+    }
+}
+
 extension BindingDraft {
     mutating func selectStorage(_ profile: ComponentStorageProfile, account: String,
                                 folder: String? = nil, files: inout ComponentFileChoices) {
@@ -125,7 +169,7 @@ extension BindingDraft {
               ComponentStorageProfile.account(account) == profile, value.text("entry") == profile.rawValue,
               profile.acceptsResources(value.strings("resources")),
               !value.flag("eligible") || profile.allowsCloud(account) else { return false }
-        if profile == .onedrive {
+        if profile == .onedrive || profile == .dropbox {
             guard value.items("resources").count == 1, profile.allows(account.strings("scopes")) else { return false }
         }
         let roles = profile.fileRoles(account)
@@ -146,12 +190,17 @@ struct ComponentStorageResources: View {
     let account: ComponentJSON?
     @Binding var draft: BindingDraft
     @Binding var files: ComponentFileChoices
+    let client: ComponentClient
+    let revision: Int
 
     var body: some View {
         if let account {
             Text(verbatim:profile.title + " · " + account.fieldName + " · " + String(account.fieldID.prefix(8)))
                 .desktopUIFont(.headline).textSelection(.enabled)
-            if profile == .onedrive {
+            if profile == .dropbox {
+                DropboxResourcePicker(client:client,revision:revision,account:account,draft:$draft,files:$files)
+                    .id(account.fieldID + client.epoch.uuidString)
+            } else if profile == .onedrive {
                 TextField("",text:Binding(get:{ draft.value.strings("resources").joined(separator:", ") },set:{
                     draft.selectStorage(profile,account:account.fieldID,folder:$0,files:&files)
                 }),prompt:Text(verbatim:"drive-id/folder-item-id"))
