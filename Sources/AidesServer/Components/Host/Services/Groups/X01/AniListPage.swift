@@ -27,12 +27,13 @@ struct AniListPage: Sendable {
     static func decode(_ response: ServiceResponse, page: Int, selected: Int? = nil,
                        previous: Set<Int> = []) throws -> Self {
         let invalid = ComponentAdapterError.invalid
+        let delay = response.aniListDelay()
         switch response.status {
         case 200: break
         case 401: throw ComponentAdapterError.denied
         case 404 where selected != nil: return .init(status: "notFound")
         case 429, 503:
-            return .init(status: "rateLimited", retry: max(5, min(response.retryAfter ?? 60, 253_402_300_799)))
+            return .init(status: "rateLimited", retry: delay)
         default: return .init(status: "unavailable")
         }
         guard response.body.count <= 2 << 20 else { throw ComponentAdapterError.limit }
@@ -48,7 +49,7 @@ struct AniListPage: Sendable {
             if value == .null { return .init(status: "notFound") }
             guard value["id"] == .int(selected) else { throw invalid }
             guard let row = try project(value, id: selected) else { return .init(status: "notFound") }
-            return .init(status: "ok", rows: [row])
+            return .init(status: "ok", rows: [row], retry: delay)
         }
         guard (1...maximum).contains(page), let value = data["Page"], let info = value["pageInfo"],
               info["currentPage"] == .int(page), info["perPage"] == .int(size),
@@ -63,7 +64,7 @@ struct AniListPage: Sendable {
         }
         let atLimit = hasNext && page == maximum
         return .init(status: atLimit ? "limit" : rows.isEmpty ? "empty" : "ok",
-                     rows: rows, candidates: ids, more: hasNext && !atLimit)
+                     rows: rows, candidates: ids, more: hasNext && !atLimit, retry: delay)
     }
 
     private static func project(_ item: CJ, id: Int) throws -> CJ? {
