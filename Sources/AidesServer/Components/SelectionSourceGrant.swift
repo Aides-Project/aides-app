@@ -26,7 +26,7 @@ enum SelectionSourceGrant {
     static func mayRetain(_ binding:ComponentBinding, settings:CJ, original:CJ, in state:ServerState,
                           syncGrant: DataPurposeGrant? = nil) -> Bool {
         let blocked = ["gmail","gmailagent","googledrive","googledriveagent"]
-        guard !blocked.contains(binding.entry),
+        guard !LocalDatasetUse.applies(binding, in: state), !blocked.contains(binding.entry),
               !["apple.maps","apple.music","apple.weather"].contains(settings["apple"]?["profile"]?.text ?? ""),
               original["operations"]?.list.contains(where:{
                   guard let descriptor = $0["execution"] else { return false }

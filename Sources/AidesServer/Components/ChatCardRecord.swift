@@ -195,7 +195,7 @@ struct ChatCardRecord: Codable, Sendable {
                                                 documentSearch: grant.documents != nil, execution: grant.execution)
         let execution = grant.execution
         let lease = state.context.mail[request.taskID]
-        if ContentUse.privateTurn(execution) {
+        if grant.operation.privateTurn {
             guard receipt != nil, lease?.binding == source.id,
                   lease?.active(request.taskID, in: state) == true else { throw denied }
         } else if lease != nil { throw denied }
@@ -315,7 +315,7 @@ struct ChatCardRecord: Codable, Sendable {
         } else if fileChecks != nil { throw denied }
         try checkRecords(in: state, grant: grant)
         for reviewer in authorizedBy { try state.requirePairedDevice(reviewer) }
-        if ContentUse.privateTurn(grant.execution) {
+        if grant.operation.privateTurn {
             guard expires != nil, let lease = state.context.mail[task], lease.binding == source.id,
                   lease.active(task, in: state) else { throw denied }
         }

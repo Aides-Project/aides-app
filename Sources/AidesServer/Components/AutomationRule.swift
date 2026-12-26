@@ -232,7 +232,8 @@ extension ServerState {
     fileprivate func automationAuthority(binding: ComponentBinding, operation: String, input: CJ, device: UUID,
                                          model: UUID?, executor: UUID?, recipient: UUID?) throws -> AutomationAuthority {
         try requirePairedDevice(device)
-        guard binding.kind == .connector, binding.projects.isEmpty, binding.enabled,
+        guard !LocalDatasetUse.applies(binding, in: self),
+              binding.kind == .connector, binding.projects.isEmpty, binding.enabled,
               let package = installed?[binding.component], let generation = package.executionGeneration ?? package.generation,
               let settings = components.settings[binding.id], settings["operations"]?.strings.contains(operation) == true,
               let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == operation }),

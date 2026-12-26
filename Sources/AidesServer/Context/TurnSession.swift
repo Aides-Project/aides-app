@@ -220,7 +220,7 @@ struct TurnSession: Sendable {
         // An unrelated service may also name a tool "find". Never interpret
         // its response as a set of approved mail follow-up references.
         if catalog.operations.contains(where: {
-            $0.binding.id == item.source.id && $0.descriptor["execution"].map(DataPurposePolicy.managed) == true
+            $0.binding.id == item.source.id && $0.managedUse
         }) { return false }
         return item.source.position.hasPrefix("operation/find/") ||
             (item.source.position.hasPrefix("operation/details/") && isDrive(item)) ||
@@ -766,7 +766,7 @@ struct TurnSession: Sendable {
         let bytes = try JSONEncoder.sortedComponent(result)
         // Save a bounded private projection only while this task is live. The
         // checkpoint still contains no query, parameters or response body.
-        if let execution = operation.descriptor["execution"], ContentUse.privateTurn(execution) {
+        if operation.privateTurn {
             throw ComponentAdapterError.denied // Only approved, resumed receipts may supply private excerpts.
         }
         if !operation.mutatingAction, invocation.gitCapture == nil, projection != nil || input != .object([:]) || operation.effects.contains("outbound") {
@@ -873,7 +873,7 @@ struct TurnSession: Sendable {
             for (op,target) in zip(batch,targets) where [.invoke_operation,.read_operation].contains(op.op) {
                 guard let target else { throw LookupFailure.invalidResponse }
                 let action = try catalog.operation(target)
-                if action.descriptor["execution"].map(ContentUse.privateTurn) == true ||
+                if action.privateTurn ||
                     action.mutatingAction || (action.effects.contains("outbound") && op.input != .object([:])) {
                     throw LookupFailure.invalidResponse
                 }
@@ -954,7 +954,7 @@ struct TurnSession: Sendable {
         // Private evidence is replayable only from the live grant. Even a
         // content-derived digest or an opaque lookup key stays out of SQLite.
         let privateSources = mailSources.union(catalog.operations.compactMap { item in
-            item.descriptor["execution"].map(ContentUse.privateTurn) == true ? item.binding.id : nil
+            item.privateTurn ? item.binding.id : nil
         })
         let dictionary = Set(catalog.operations.filter { DictionaryChat.matches($0.descriptor["execution"]) }.map(\.location))
         return try VerifiedEvidence(request, consulted: consulted, operations: checked.filter {
@@ -1029,7 +1029,7 @@ extension TurnSession {
                        let target = read.target, row["binding"]?.uuid == target.id, let point = read.points.first,
                        let excerpt = row["preview"]?.stringValue {
                         let action = try current.catalog.operation(target)
-                        if let execution = action.descriptor["execution"], ContentUse.privateTurn(execution) { throw CheckpointError() }
+                        if action.privateTurn { throw CheckpointError() }
                         let text = excerpt + (read.outcome == .partial ? " [partial result]" : "")
                         guard Point(point.location, text) == point else { throw CheckpointError() }
                         restored.consulted.insert(action.dependency)
@@ -1175,15 +1175,15 @@ extension TurnSession {
             guard !DictionaryChat.matches(action.descriptor["execution"]) else { throw CheckpointError() }
             let digest: String
             if [DriveUse.agent,"gmailagent"].contains(action.binding.entry) ||
-                action.descriptor["execution"].map(DataPurposePolicy.managed) == true {
+                action.managedUse {
                 guard let turn = fresh.context.mail[request.taskID], turn.binding == binding,
                       turn.active(request.taskID,in:fresh), turn.evidence[id] == evidence else { throw CheckpointError() }
                 digest = try TaskBasis.fingerprint(evidence)
             } else if let saved = row["resultDigest"]?.stringValue {
                 digest = saved
             } else { throw UnconfirmedEffect() }
-            if let execution = action.descriptor["execution"], ContentUse.privateTurn(execution) {
-                if DataPurposePolicy.managed(execution) {
+            if let execution = action.descriptor["execution"], action.privateTurn {
+                if action.managedUse {
                     guard let use = fresh.context.mail[request.taskID]?.serviceUse, use.receipt == id,
                           use.operation == action.descriptor else { throw CheckpointError() }
                     serviceReceipt = id

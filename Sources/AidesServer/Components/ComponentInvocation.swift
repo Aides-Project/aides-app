@@ -76,6 +76,19 @@ struct ComponentInvocation: Sendable {
               let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == name }),
               OperationEligibility.permits(op,child ? "script" : source.name),
               let execution = op["execution"], let effects = op["effects"]?.strings, !effects.isEmpty else { throw invalid }
+        let privateDataset = LocalDatasetUse.applies(binding, in: state)
+        if privateDataset {
+            // Review a private script as one operation. Its dependencies are
+            // restricted again here, before and after each child execution.
+            guard source.name != "automation", payload["chatGesture"] == nil,
+                  payload["selectionSource"] == nil else { throw invalid }
+            if execution["adapter"] == .string("files") {
+                guard child, source.name == "view", payload["readOnly"] == .bool(false) else { throw invalid }
+            }
+            if ["commit", "delete"].contains(execution["action"]?.text ?? "") {
+                guard !child, source.name == "view", payload["readOnly"] == .bool(false) else { throw invalid }
+            }
+        }
         // A transfer continuation is private to a manually invoked View action.
         if execution["adapter"] == .string("host"), execution["capability"] == .string("file"),
            input["transfer"] == .bool(true) {
@@ -166,7 +179,7 @@ struct ComponentInvocation: Sendable {
                   NativePresentation.accepts(definition, capability: payload["presentationVersion"]) else { throw invalid }
             // Includes both sides of a joined widget read, even when this
             // caller did not perform the underlying network exchange.
-            if DataPurposePolicy.managed(execution) {
+            if privateDataset || DataPurposePolicy.managed(execution) {
                 _ = try ServiceDisplayUse(op, binding: binding, input: input, in: state)
             }
             if page.kind == .widget, ComponentCellMetric.supports(op) {
@@ -401,6 +414,12 @@ struct ComponentInvocation: Sendable {
                 _ = try resolve(current,name:name,child:child)
                 var set = try current.grantedDataset(binding,execution:execution)
                 guard current.components.receipts[id]?["status"]?.text == "dispatching" else { throw ComponentAdapterError.denied }
+                if record.manifest.id == "travel", binding.entry == "itinerary",
+                   set.definition["id"] == .string("itinerary") {
+                    try EcoN15.validate(input, execution: execution, dataset: set, binding: binding.id, in: current)
+                }
+                let display = try LocalDatasetUse.applies(binding, in: current)
+                    ? ServiceDisplayUse(op, binding: binding, input: input, in: current) : nil
                 let result = try set.perform(execution,input:input,effects:effects,installation:owner)
                 try ComponentSchema.check(result,output,strict:false)
                 if payload["chatGesture"] != nil {
@@ -427,7 +446,7 @@ struct ComponentInvocation: Sendable {
                     }
                     try current.completeAreaHandoff(request, receipt: id)
                 }
-                current.keepPageResult(result,id:id)
+                current.keepPageResult(result,id:id,serviceView:display)
                 current.contextRevision = (current.contextRevision ?? 0)+1
                 current.revise()
                 return result
@@ -531,7 +550,8 @@ struct ComponentInvocation: Sendable {
         }
         let grant = try op["execution"]?["adapter"] == .string("host") ? hostGrant(op,in:initial) : nil
         let effects = Set(op["effects"]?.strings ?? [])
-        let sensitive = Self.needsApproval(op,payload:payload)
+        let privateDataset = LocalDatasetUse.applies(binding, in: initial)
+        let sensitive = Self.needsApproval(op,payload:payload) || (privateDataset && source.name == "agent")
         let apple = AppleHost.matches(op["execution"])
         // A local draft can carry a selected address. It belongs in private
         // draft storage only after approval, never in the receipt journal.
@@ -541,7 +561,7 @@ struct ComponentInvocation: Sendable {
         // attachment names. Keep even remote drafts and sends off disk.
         let gmailView = source.name == "view" && binding.entry == "gmail"
         let serviceView: ServiceDisplayUse?
-        if source.name == "view", op["execution"].map(DataPurposePolicy.managed) == true {
+        if source.name == "view", privateDataset || op["execution"].map(DataPurposePolicy.managed) == true {
             if approval != nil {
                 guard let prior = initial.context.appleReviews[id]?.serviceView,
                       prior.bindingID == binding.id, prior.operation == op, prior.valid(in: initial) else {
@@ -564,7 +584,10 @@ struct ComponentInvocation: Sendable {
                 guard try resolve(state,name:name) == op else { throw Abort(.conflict) }
                 if let grant, try hostGrant(op,in:state) != grant { throw Abort(.conflict) }
                 let previous = state.components.receipts[id]
-                let stamp = try receipt("waiting",grant:grant)
+                // Local storage has no HostRequest. Pin its live source
+                // fingerprint in the same private page approval journal.
+                let reviewPin = try serviceView.map { try TaskBasis.fingerprint($0.grant.sources.sorted()) }
+                let stamp = try receipt("waiting", grant: grant ?? reviewPin)
                 if let previous {
                     guard previous["digest"] == stamp["digest"], previous["device"]?.uuid == device,
                           previous["generation"] == stamp["generation"], previous["hostGrant"] == stamp["hostGrant"] else { throw Abort(.conflict) }
@@ -690,8 +713,8 @@ struct ComponentInvocation: Sendable {
                           let attempt = request.attemptID, request.projectWork == nil else { throw Abort(.conflict) }
                     let owner = AttemptToken(workspaceID: request.scope.workspaceID, taskID: request.taskID, attemptID: attempt)
                     let claim = ClaimedReply(owner: owner, run: run, reviewModelID: request.reviewModelID)
-                    if let execution = op["execution"], ContentUse.privateTurn(execution) {
-                        let use = try DataPurposePolicy.managed(execution)
+                    if let execution = op["execution"], privateDataset || ContentUse.privateTurn(execution) {
+                        let use = try (privateDataset || DataPurposePolicy.managed(execution))
                             ? ServiceModelUse(receipt: id, operation: op, input: input, request: request,
                                               binding: binding, state: state) : nil
                         try state.retainMailReview(&pending, id: id, binding: binding, request: request,
@@ -726,7 +749,7 @@ struct ComponentInvocation: Sendable {
             if let decision {
                 if decision["status"] == .string("waiting") {
                     if apple || privateView { AppleReview.scheduleExpiry(id,store:store) }
-                    if case .agent(let request) = source, let execution = op["execution"], ContentUse.privateTurn(execution) {
+                    if case .agent(let request) = source, let execution = op["execution"], privateDataset || ContentUse.privateTurn(execution) {
                         MailTurn.scheduleExpiry(request.taskID,store:store)
                     }
                 }
@@ -737,9 +760,14 @@ struct ComponentInvocation: Sendable {
             }
         }
         do {
-            let data:CJ
-            if let grant { data = try await executeHost(op,state:initial,grant:grant) }
-            else { data = try await execute(name:name,args:input) }
+            let raw: CJ
+            if let grant { raw = try await executeHost(op,state:initial,grant:grant) }
+            else { raw = try await execute(name:name,args:input) }
+            let data: CJ
+            if privateDataset, case .agent = source {
+                data = try AgentProjection.localResult(raw)
+                guard try JSONEncoder.sortedComponent(data).count <= 8192 else { throw ComponentAdapterError.limit }
+            } else { data = raw }
             // Keep Apple Maps content out of *all* model evidence, including
             // recovery and local inference. Only the initiating native card
             // can ask for this short-lived projection.
@@ -757,10 +785,10 @@ struct ComponentInvocation: Sendable {
                     // A completed effect is final even if authority changed during delivery.
                     if state.components.receipts[id]?["status"] == .string("dispatching") {
                         var confirmation = try receipt("ok",result:answer,grant:grant,fileJournal:state.components.receipts[id]?["fileJournal"])
-                        if case .agent(let request) = source, let execution = op["execution"], ContentUse.privateTurn(execution) {
+                        if case .agent(let request) = source, let execution = op["execution"], privateDataset || ContentUse.privateTurn(execution) {
                             var fields = confirmation.objectValue ?? [:]
                             fields["evidence"] = nil
-                            if DataPurposePolicy.managed(execution) { fields["resultDigest"] = nil }
+                            if privateDataset || DataPurposePolicy.managed(execution) { fields["resultDigest"] = nil }
                             fields["mail"] = .bool(true)
                             confirmation = .object(fields)
                             if state.context.mail[request.taskID]?.active(request.taskID,in:state) == true {
