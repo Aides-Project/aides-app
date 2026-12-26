@@ -141,12 +141,20 @@ private struct ChatComponentResult: View {
                 ComponentApprovalSheet(source:card.component + " · " + card.source,
                     summary:item.reply.text("summary"),detail:item.reply["review"],
                     devices:DecisionDevices(item.reply).labels(in:workspace,reviewing:true)) { choice in
-                        guard review?.id == item.id, !busy else { return }
+                        guard review?.id == item.id, !busy, item.gesture.deadline > .now else { return }
                         review = nil
                         // A dismissed review must not leave a second pending edit.
                         let phase: ChatCardGesture.Phase = choice == true ? .confirm(item.digest) : .deny(item.digest)
                         issue(item.gesture,phase:phase,card:card)
                     }.interactiveDismissDisabled()
+                    .task(id:item.id) {
+                        do { try await Task.sleep(for:.seconds(max(0,item.gesture.deadline.timeIntervalSinceNow))) }
+                        catch { return }
+                        if review?.id == item.id {
+                            review = nil
+                            problem = L10n.text("This approval is no longer pending. Check Activity for the latest result.")
+                        }
+                    }
             }
         }
     }
@@ -194,7 +202,7 @@ private struct ChatComponentResult: View {
                 let response = try await gesture.send(phase) { body in
                     try await server.post(card.endpoint + ["action"],body:body)
                 }
-                if phase == .review, let pending = ChatCardReview(gesture,response) {
+                if phase == .review, gesture.deadline > .now, let pending = ChatCardReview(gesture,response) {
                     guard active else { return }
                     review = pending
                     return

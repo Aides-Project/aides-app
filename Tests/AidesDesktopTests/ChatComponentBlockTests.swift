@@ -106,5 +106,13 @@ struct ChatComponentBlockTests {
             Issue.record("A conflicting edit must not succeed.")
         } catch {}
         #expect(requests == [gesture.body(.confirm("digest"))])
+        requests = []
+        let unknown = try await gesture.send(.confirm("digest")) {
+            requests.append($0)
+            if requests.count == 1 { throw URLError(.networkConnectionLost) }
+            throw ServerError.response(status:409,message:"unavailable")
+        }
+        #expect(requests == [gesture.body(.confirm("digest")),gesture.body(.receipt)])
+        #expect(ChatCardReceipt(gesture,unknown).status == "unknown")
     }
 }

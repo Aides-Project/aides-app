@@ -45,6 +45,7 @@ extension ComponentChatCard {
 /// model-supplied record identifier, edited fields or arbitrary action name.
 struct ChatCardGesture: Identifiable, Equatable, Sendable {
     let id = UUID()
+    let deadline = Date.now.addingTimeInterval(300)
     let index: Int
 
     enum Phase: Equatable {
@@ -72,7 +73,9 @@ struct ChatCardGesture: Identifiable, Equatable, Sendable {
         } catch {
             try Task.checkCancellation()
             guard phase != .receipt else { throw error }
-            return try await request(body(.receipt))
+            // A lookup conflict after a lost POST is also uncertain. It
+            // does not prove whether the original action was committed.
+            return (try? await request(body(.receipt))) ?? .null
         }
     }
 }
