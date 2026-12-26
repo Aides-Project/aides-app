@@ -56,7 +56,9 @@ struct SelectionText: View {
             highlight:NSColor(palette.selection.background), formulas:formulas,
             actions:SelectionMenu(context:context,source:source,present:{ request = $0 }))
             .alignmentGuide(.firstTextBaseline) { _ in baseline }
-            .sheet(item:$request) { SelectionSheet(request:$0) }
+            .managementFocusRestore(coveredBy: request != nil)
+            .sheet(item: $request) { SelectionSheet(request: $0) }
+            .onChange(of: source) { request = nil }
             .onChange(of:text) { request = nil }
             .onDisappear { request = nil }
     }

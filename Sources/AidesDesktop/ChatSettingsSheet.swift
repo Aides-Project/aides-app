@@ -1,0 +1,205 @@
+import AidesCore
+import SwiftUI
+
+/// One scroll owner and persistent actions for short edits initiated from a chat.
+struct ChatEditSheet<Content: View>: View {
+    let title: String
+    let action: String
+    let dirty: Bool
+    let busy: Bool
+    let canSubmit: Bool
+    let submit: () -> Void
+    @ViewBuilder let content: () -> Content
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.desktopTypography) private var typography
+    @ViewState private var hasDraft = false
+    @ViewState private var blocked = false
+    @ViewState private var closing: Bool?
+
+    static func preferred(available: CGSize, font: CGFloat) -> CGSize {
+        let extra = max(0, font - 13)
+        return CGSize(width: min(available.width, 520 + extra * 15),
+                      height: min(available.height, 374 + extra * 18))
+    }
+
+    private var preferred: CGSize {
+        Self.preferred(available: ManagementLayout.preferred(NSApp?.keyWindow?.sheetParent ?? NSApp?.keyWindow),
+                       font: typography.uiSize)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            DesktopSectionHeader(title)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    content()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .disabled(busy)
+                .padding(2)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            Divider()
+            SettingsActions(alignment: .trailing) {
+                Button(L10n.text("Cancel")) {
+                    guard !busy, !composing else { return }
+                    if dirty { closing = true } else { dismiss() }
+                }
+                .buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction)
+                Button(action) {
+                    if canSubmit && !busy && !composing { submit() }
+                }
+                .buttonStyle(.desktopFlatProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canSubmit)
+                .accessibilityIdentifier("chat-editor-submit")
+            }
+            .disabled(busy)
+        }
+        .padding(16)
+        .desktopUIFont(.body)
+        .privacySensitive()
+        .preference(key: SettingsDraftKey.self, value: dirty)
+        .preference(key: SettingsBusyKey.self, value: busy)
+        .managementDraftGuard(dirty: $hasDraft, blocked: $blocked, pending: $closing) { _ in
+            if !busy { dismiss() }
+        }
+        .managementSheetSize(preferred)
+    }
+
+    private var composing: Bool { (NSApp?.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true }
+}
+
+/// Mirrors the server limits, including the byte bound on multi-scalar characters.
+enum ChatSettingEdit: Equatable {
+    case archive(chat: UUID, area: UUID?, project: UUID?)
+    case preference
+
+    var title: String {
+        switch self {
+        case .archive: L10n.text("Archive chat")
+        case .preference: L10n.text("Reply preferences")
+        }
+    }
+
+    var field: String {
+        switch self {
+        case .archive: L10n.text("Short report")
+        case .preference: L10n.text("Global reply preference")
+        }
+    }
+
+    var limit: Int { self == .preference ? 2_000 : 3_000 }
+
+    func withinLimit(_ text: String) -> Bool {
+        text.utf8.count <= limit * 4 && text.count <= limit
+    }
+
+    func accepts(_ draft: SettingsFieldDraft<String>) -> Bool {
+        let text = draft.value.trimmed
+        return !draft.conflict && text != draft.latest && withinLimit(text) && (self == .preference || !text.isEmpty)
+    }
+
+    func active(in state: AppState) -> Bool {
+        guard case let .archive(chat, area, project) = self else { return true }
+        return state.chats.contains { $0.id == chat && $0.areaID == area && $0.projectID == project && $0.archivedAt == nil }
+    }
+
+    func hasPendingTask(in state: AppState) -> Bool {
+        guard case let .archive(chat, _, _) = self else { return false }
+        return state.tasks.contains { $0.chatID == chat && !$0.status.isTerminal }
+    }
+}
+
+struct ChatSettingRequest: Identifiable {
+    let id = UUID()
+    let edit: ChatSettingEdit
+    let session: ChatSession
+    let workspaceID: UUID?
+
+    @MainActor init?(_ edit: ChatSettingEdit, in workspace: Workspace) {
+        guard let session = ChatSession(workspace), edit.active(in: workspace.state) else { return nil }
+        self.edit = edit
+        self.session = session
+        workspaceID = workspace.currentWorkspaceID
+    }
+
+    @MainActor func current(in workspace: Workspace) -> Bool {
+        session == ChatSession(workspace) && workspaceID == workspace.currentWorkspaceID && edit.active(in: workspace.state)
+    }
+}
+
+struct ChatSettingsSheet: View {
+    let workspace: Workspace
+    let request: ChatSettingRequest
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var draft = SettingsFieldDraft("")
+    @ViewState private var submitting = false
+    @ViewState private var failure: String?
+
+    private var edit: ChatSettingEdit { request.edit }
+    private var latest: String { edit == .preference ? workspace.state.settings.preference : "" }
+    private var current: Bool { request.current(in: workspace) }
+    private var canSubmit: Bool {
+        current && !submitting && !workspace.isWorking && !edit.hasPendingTask(in: workspace.state)
+            && draft.latest == latest && edit.accepts(draft)
+    }
+
+    var body: some View {
+        ChatEditSheet(title: edit.title, action: edit == .preference ? L10n.text("Save") : L10n.text("Archive"),
+                      dirty: draft.dirty, busy: submitting, canSubmit: canSubmit, submit: submit) {
+            if current {
+                switch edit {
+                case .archive(let id, _, _):
+                    if let chat = workspace.state.chats.first(where: { $0.id == id }) {
+                        SettingsDetail(L10n.text("Chat"), value: chatTitle(chat))
+                    }
+                    Text(L10n.text("Record the outcome and any work still outstanding."))
+                    if edit.hasPendingTask(in: workspace.state) {
+                        Text(L10n.text("Finish or cancel the chat’s work before archiving.")).foregroundStyle(DesktopWarning())
+                    }
+                case .preference:
+                    Text(L10n.text("This preference applies to future replies in every chat on all workspace devices."))
+                }
+                TextField("", text: $draft.value, axis: .vertical)
+                    .lineLimit(3...8)
+                    .desktopInput(.multiline, label: edit.field)
+                    .accessibilityIdentifier(edit == .preference ? "chat-reply-preference" : "chat-archive-report")
+                if !edit.withinLimit(draft.value.trimmed) {
+                    Text(L10n.text("Shorten this text to at most \(edit.limit) characters."))
+                        .foregroundStyle(DesktopWarning())
+                }
+                SettingsConflictNotice(field: $draft, label: edit.field, summary: draft.latest)
+                if let failure { Text(verbatim: failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning()) }
+                if submitting { ProgressView().controlSize(.small) }
+            }
+        }
+        .onChange(of: latest, initial: true) { _, value in draft.receive(value) }
+        .onChange(of: current, initial: true) { _, valid in if !valid { dismiss() } }
+    }
+
+    private func submit() {
+        guard canSubmit else { return }
+        submitting = true
+        failure = nil
+        let value = draft.value.trimmed
+        let base = SettingsBaseline(workspace.state.settings)
+        Task {
+            defer { submitting = false }
+            guard current, !workspace.isWorking, draft.latest == latest, !draft.conflict,
+                  !edit.hasPendingTask(in: workspace.state) else { return }
+            let saved: Bool
+            switch edit {
+            case .archive(let id, _, _): saved = await workspace.archive(id, report: value)
+            case .preference: saved = await workspace.saveReplyPreference(value, expected: base)
+            }
+            guard current else { return }
+            if saved { dismiss() }
+            else if let message = workspace.error {
+                workspace.error = nil
+                failure = L10n.error(message)
+            }
+        }
+    }
+}

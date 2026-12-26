@@ -12,10 +12,29 @@ struct ChatView: View {
     var chatJump: Binding<ChatMessageJump?> = .constant(nil)
 
     @ViewState private var modelDialog: ChatSession?
-    @ViewState private var nextSetup: ChatModelSetup?
+    @ViewState private var nextSetup: (action: ChatModelSetup, session: ChatSession)?
     @ViewState private var editor = ChatComposerFocus()
     @ViewState private var sources = ChatTurnSources()
-    @ViewState private var reviewTarget: TurnReview?
+    @ViewState private var contextRequest: ContextRequest?
+
+    private struct ContextRequest: Identifiable {
+        let id = UUID()
+        let target: ChatTurnTarget
+        let reference: Message?
+        let review: TurnReview?
+    }
+
+    private func reviewContext(reference: Message? = nil, review: TurnReview? = nil) {
+        guard let turnTarget, chat.archivedAt == nil, !workspace.isWorking else { return }
+        editor.save()
+        contextRequest = ContextRequest(target: turnTarget, reference: reference, review: review)
+    }
+
+    private func edit(_ action: ChatSettingEdit) {
+        guard let request = ChatSettingRequest(action, in: workspace) else { return }
+        editor.save()
+        settingRequest = request
+    }
 
     private var turnTarget: ChatTurnTarget? {
         guard !changedRoute else { return nil }
@@ -38,15 +57,12 @@ struct ChatView: View {
     private let headerHeight: CGFloat = 50
 
     @ViewState private var textRequest: SelectionRequest?
-    @ViewState private var showContext = false
     @ViewState private var remember: Message?
-    @ViewState private var reference: Message?
     @ViewState private var showsFilesMenu = false
     @ViewState private var devicePanel = false
     @ViewState private var importingJUnit = false
     @ViewState private var isPickingFiles = false
-    @ViewState private var showsArchive = false
-    @ViewState private var showsPreference = false
+    @ViewState private var settingRequest: ChatSettingRequest?
     private var availableModels: [ModelProfile] {
         workspace.state.chatModels
     }
@@ -109,38 +125,31 @@ struct ChatView: View {
         .sheet(item: $modelDialog, onDismiss: {
             if let nextSetup {
                 self.nextSetup = nil
-                manageModels(nextSetup)
+                guard nextSetup.session == ChatSession(workspace), chat.archivedAt == nil else { return }
+                manageModels(nextSetup.action)
             } else { editor.restore() }
         }) { session in
             ChatModelPicker(workspace: workspace, session: session, chat: chat, composition: composition) { action in
-                nextSetup = action
+                nextSetup = (action, session)
                 modelDialog = nil
             }.environment(\.desktopTypography, typography)
         }
-        .sheet(item: $remember) { message in
+        .sheet(item: $remember, onDismiss: editor.restore) { message in
             MemorySettingsView(workspace: workspace, initial: .chat(chat.id), message: message)
-                .frame(width: 490, height: 460)
         }
-        .sheet(isPresented: $showContext, onDismiss: {
-            reference = nil
-            reviewTarget = nil
-            editor.restore()
-        }) {
-            if let selectedModel, let turnTarget {
-                ChatContextPicker(workspace: workspace, chat: chat, model: selectedModel, target: turnTarget,
-                                  reference: reference, requested: reviewTarget, consume: editor.consume)
+        .sheet(item: $contextRequest, onDismiss: editor.restore) { request in
+            if let selectedModel, request.target == turnTarget, chat.archivedAt == nil {
+                ChatContextPicker(workspace: workspace, chat: chat, model: selectedModel, target: request.target,
+                                  reference: request.reference, requested: request.review, consume: editor.consume)
             } else {
                 VStack(spacing: 12) {
-                    Text(L10n.error(ChatModelProblem.changed.localizedDescription))
-                    Button(L10n.text("Cancel")) { showContext = false }.keyboardShortcut(.cancelAction)
+                    Text(L10n.text("Review sources after a model or permission change."))
+                    Button(L10n.text("Cancel")) { contextRequest = nil }.keyboardShortcut(.cancelAction)
                 }.padding(20)
             }
         }
-        .sheet(isPresented: $showsArchive) {
-            ArchiveChatSheet(workspace: workspace, chat: chat)
-        }
-        .sheet(isPresented: $showsPreference) {
-            ReplyPreferenceSheet(workspace: workspace)
+        .sheet(item: $settingRequest, onDismiss: editor.restore) { request in
+            ChatSettingsSheet(workspace: workspace, request: request)
         }
         .modifier(ChatComponentHost(workspace: workspace, chat: chat))
     }
@@ -154,10 +163,14 @@ struct ChatView: View {
             Spacer(minLength: 4)
             Menu {
                 if chat.archivedAt == nil {
-                    Button(L10n.text("Skills and references")) { showContext = true }.disabled(selectedModel == nil)
-                    Button(L10n.text("Archive chat")) { showsArchive = true }
+                    Button(L10n.text("Skills and references")) { reviewContext() }
+                        .disabled(turnTarget == nil || workspace.isWorking)
+                    Button(L10n.text("Archive chat")) {
+                        edit(.archive(chat: chat.id, area: chat.areaID, project: chat.projectID))
+                    }.disabled(ChatSession(workspace) == nil)
                 }
-                Button(L10n.text("Reply preferences…")) { showsPreference = true }
+                Button(L10n.text("Reply preferences…")) { edit(.preference) }
+                    .disabled(ChatSession(workspace) == nil)
             } label: {
                 // A borderless menu can announce the symbol's description before its SwiftUI label.
                 if let image = NSImage(systemSymbolName: "ellipsis.circle",
@@ -194,16 +207,17 @@ struct ChatView: View {
                                 ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming)
                                     .contextMenu {
                                         if !streaming && message.role != .system && message.privateReplyExpiry == nil && message.handoff == nil {
-                                            Button(L10n.text("Remember…")) { remember = message }
+                                            Button(L10n.text("Remember…")) { editor.save(); remember = message }
                                             if selectedModel?.kind.isLocal == true && chat.archivedAt == nil {
-                                                Button(L10n.text("Reference one message")) { reference = message; showContext = true }
+                                                Button(L10n.text("Reference one message")) { reviewContext(reference: message) }
+                                                    .disabled(turnTarget == nil || workspace.isWorking)
                                             }
                                         }
                                     }
                                 if let task = replies.byOrigin[message.id], message.handoff?.showsTask ?? true {
                                     ReplyProgressView(workspace: workspace, task: task, origin: message.id,
                                                       streaming: preview?.id == task.id, archived: chat.archivedAt != nil,
-                                                      canReview: selectedModel != nil, review: { showContext = true })
+                                                      canReview: turnTarget != nil && !workspace.isWorking, review: { reviewContext() })
                                         // The final message already owns the task UUID as a scroll target.
                                         .id(ReplyProgressView.Identity(taskID: task.id))
                                 }
@@ -317,8 +331,7 @@ struct ChatView: View {
                 documentRequest.wrappedValue?.chatID == chat.id {
                 ChatTurnBar(workspace: workspace, chat: chat, target: turnTarget, sources: sources,
                             editor: editor, document: documentRequest) { target in
-                    reviewTarget = target
-                    showContext = true
+                    reviewContext(review: target)
                 }
             }
             if let target = workspace.files.targets[chat.id] {
@@ -343,9 +356,10 @@ struct ChatView: View {
             ChatComposerInput(
                 text: $draft, placeholder: L10n.text("Message Aides ..."), fontSize: typography.contentSize,
                 send: sendDraft, focus: editor, sources: turnTarget == nil ? nil : sources,
-                presentSelection: { textRequest = $0 }
+                presentSelection: { editor.save(); textRequest = $0 }
             )
-                .sheet(item:$textRequest) { SelectionSheet(request:$0) }
+                .sheet(item: $textRequest, onDismiss: editor.restore) { SelectionSheet(request: $0) }
+                .onChange(of: draft) { textRequest = nil }
                 .padding(.vertical, 4)
                 .padding(.horizontal, 3)
             ChatComposerToolbar(minimumModelWidth: typography.uiSize * 7.5) {
@@ -400,7 +414,7 @@ struct ChatView: View {
     }
 
     private var contextButton: some View {
-        Button { showContext = true } label: {
+        Button { reviewContext() } label: {
             Image(systemName: "book.and.wrench")
                 .desktopUIFont(.title3).frame(width: 28, height: 28).contentShape(.rect)
         }
@@ -826,85 +840,6 @@ private struct ChatMessageView: View {
             return String(line)
         }
         return ([summary] + changes).joined(separator: "\n")
-    }
-}
-
-private struct ArchiveChatSheet: View {
-    let workspace: Workspace
-    let chat: Chat
-
-    @Environment(\.dismiss) private var dismiss
-    @ViewState private var report = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PageHeading(L10n.text("Archive chat"), description: L10n.text("Record the outcome and any work still outstanding."))
-            TextField(L10n.text("Short report"), text: $report, axis: .vertical)
-                .lineLimit(3...7)
-                .desktopInput(.multiline)
-            HStack {
-                Spacer()
-                Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(L10n.text("Archive")) {
-                    Task {
-                        if await workspace.archive(chat.id, report: report.trimmed) { dismiss() }
-                    }
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(report.trimmed.isEmpty || workspace.isWorking)
-            }
-        }
-        .padding(22)
-        .frame(width: 455)
-    }
-}
-
-private struct ReplyPreferenceSheet: View {
-    let workspace: Workspace
-
-    @Environment(\.dismiss) private var dismiss
-    @ViewState private var preference = SettingsFieldDraft("")
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PageHeading(L10n.text("Reply preferences"), description: L10n.text("Apply to future replies in every chat."))
-            TextField(L10n.text("Global reply preference"), text: $preference.value, axis: .vertical)
-                .lineLimit(3...8)
-                .desktopInput(.multiline)
-            SettingsConflictNotice(field: $preference, label: L10n.text("Global reply preference"),
-                                   summary: preference.latest)
-            if let error = workspace.error {
-                Text(L10n.error(error)).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-            }
-            HStack {
-                Spacer()
-                Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(L10n.text("Save")) {
-                    guard canSave, let session = ChatSession(workspace) else { return }
-                    let base = SettingsBaseline(workspace.state.settings)
-                    let text = preference.value.trimmed
-                    Task {
-                        guard session == ChatSession(workspace) else { return }
-                        if await workspace.saveReplyPreference(text, expected: base),
-                           session == ChatSession(workspace) { dismiss() }
-                    }
-                }
-                .buttonStyle(.desktopFlatProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(!canSave)
-            }
-        }
-        .padding(22)
-        .frame(width: 440)
-        .disabled(workspace.isWorking)
-        .onChange(of: workspace.state.settings.preference, initial: true) { _, value in preference.receive(value) }
-        .onChange(of: workspace.isConnected) { if !workspace.isConnected { dismiss() } }
-        .onChange(of: workspace.workspaceResetRevision) { dismiss() }
-    }
-
-    private var canSave: Bool {
-        preference.dirty && !preference.conflict && !workspace.isWorking
-            && preference.latest == workspace.state.settings.preference && ChatSession(workspace) != nil
     }
 }
 
