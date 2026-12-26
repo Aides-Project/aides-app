@@ -49,6 +49,7 @@ enum PublicServiceAPI {
         case "books.googleapis.com": guard path.hasPrefix("/books/v1/volumes") else { throw denied }
         case "eutils.ncbi.nlm.nih.gov":
             guard ["/entrez/eutils/esearch.fcgi", "/entrez/eutils/esummary.fcgi"].contains(path) else { throw denied }
+        case "api.openalex.org" where path == "/authors": break
         case "api.crossref.org", "api.openalex.org":
             guard path == "/works" || path.hasPrefix("/works/") else { throw denied }
         case "api.zotero.org":
