@@ -21,6 +21,9 @@ final class ComponentClient {
     private(set) var epoch = UUID()
     private var refreshID = UUID()
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
+    // A signed presentation must remain scoped to the same live connection
+    // even when a management sheet outlives the workspace that opened it.
+    @ObservationIgnored private(set) var mediaHost: (() -> ComponentUpdateHost?)?
     private let transport: @MainActor (Payload, Bool) async throws -> ComponentJSON
 
     convenience init(area: UUID?, project: UUID? = nil,
@@ -49,6 +52,10 @@ final class ComponentClient {
             if let id = result["workspaceID"]?.stringValue, let expected = workspace.currentWorkspaceID,
                UUID(uuidString: id) != expected { throw CancellationError() }
             return result
+        }
+        mediaHost = { [weak workspace] in
+            guard let workspace, workspace.workspaceResetRevision == reset else { return nil }
+            return ComponentUpdateHost.current(workspace)
         }
     }
 

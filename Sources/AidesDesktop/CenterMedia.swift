@@ -4,87 +4,304 @@ import ImageIO
 import Observation
 
 /// A presentation snapshot has no authority to create an entry, select a version or
-/// satisfy an install review. Only the original, authenticated index can do that.
+/// satisfy an install review. Only the authenticated catalog can do that.
 @MainActor
 @Observable
-final class CenterMedia {
-    private var snapshot: ComponentJSON?
-    var index: ComponentJSON? { client?.epoch == epoch ? snapshot : nil }
+final class CenterMedia: ImageSource {
+    private struct Location: Equatable {
+        let host: ComponentUpdateHost?
+        let workspace, device: UUID
+        let locale: String
+        let revision: Int
+        let modern: Bool
+    }
+
+    // Memory only. Never reuse installation data, authorization, or an image
+    // reference from a previous session. Project the copy again on every bind.
+    private struct Copy {
+        let location: Location
+        let content: ComponentJSON
+        let artwork: CenterArtworkIndex?
+        let checkedAt: String
+        var fresh: Bool {
+            guard let stamp = ISO8601DateFormatter().date(from: checkedAt) else { return false }
+            return (0..<300).contains(Date().timeIntervalSince(stamp))
+        }
+    }
+
+    private static var recent = [Copy]()
+    private var projection: CenterProjection?
+    private var frozen: ComponentJSON?
+    private var prior = [String: [ImageReference]]()
+    var index: ComponentJSON? { valid ? projection?.index : nil }
+    var layout: ComponentJSON? { valid ? frozen : nil }
     private(set) var cached = false
     private(set) var checkedAt = ""
     private(set) var failed = false
+    private(set) var loading = false
+    private(set) var retryID = UUID()
+
     private var catalog: ComponentJSON?
-    private var session = UUID()
-    private var locale = ""
+    private var location: Location?
     private var client: ComponentClient?
     private var epoch: UUID?
-    private var broken = Set<String>()
+    private var expiry: Date?
+    private var session = UUID()
+    private var locale: String { location?.locale ?? "" }
     @ObservationIgnored private let requests = CenterRequests()
-    @ObservationIgnored private let images = NSCache<NSString, CGImage>()
+    @ObservationIgnored let pipeline: ImagePipeline
+    @ObservationIgnored private let useSeed: Bool
+    @ObservationIgnored private var seeds = [String: CenterSeed]()
     @ObservationIgnored private var details = [String: ComponentJSON]()
+    @ObservationIgnored private var retryAfter = [ImageReference: ContinuousClock.Instant]()
+    @ObservationIgnored private var expiryTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshID = UUID()
+    @ObservationIgnored private var subscribers = [UUID: CheckedContinuation<Void, Never>]()
+    @ObservationIgnored private var binding = UUID()
+    @ObservationIgnored private var copy: Copy?
+    @ObservationIgnored private var forceRefresh = false
 
-    init() {
-        images.countLimit = 128
-        images.totalCostLimit = 24 * 1024 * 1024
+    init(pipeline: ImagePipeline = .shared, useSeed: Bool = true) {
+        self.pipeline = pipeline
+        self.useSeed = useSeed
+    }
+
+    private var valid: Bool {
+        guard let client, let catalog, let location, client.epoch == epoch,
+              expiry.map({ $0 > Date() }) ?? true, client.mediaHost?() == location.host else { return false }
+        if let live = client.catalog {
+            return live["workspaceID"] == catalog["workspaceID"] && live["revision"] == catalog["revision"]
+        }
+        return true
     }
 
     func reset() {
+        let previous = session
         session = UUID()
+        binding = UUID()
+        retryID = UUID()
+        endRefresh()
+        expiryTask?.cancel()
+        expiryTask = nil
         requests.cancel()
-        snapshot = nil
+        pipeline.invalidate(scope: previous)
+        projection = nil
+        frozen = nil
+        prior.removeAll()
         catalog = nil
         client = nil
         epoch = nil
+        location = nil
+        expiry = nil
+        copy = nil
         cached = false
         failed = false
+        loading = false
         checkedAt = ""
-        broken.removeAll()
-        images.removeAllObjects()
+        retryAfter.removeAll()
         details.removeAll()
     }
 
-    func load(client: ComponentClient, catalog: ComponentJSON, locale: String) async {
-        guard !Task.isCancelled else { return }
-        reset()
-        guard catalog["centerVersion"]?.intValue == 1, ["zh", "en"].contains(locale),
-              catalog["entries"]?.arrayValue != nil,
-              client.catalog == nil || client.catalog?["workspaceID"] == catalog["workspaceID"] else { return }
-        self.client = client
-        self.epoch = client.epoch
-        self.locale = locale
-        self.catalog = catalog
+    // React even when no view is currently reading the catalog. Synchronous
+    // permits() also checks the live scope before a lookup or a late response.
+    private func observeBinding() {
         let token = session
-        let reply = await fetch(["kind": .string("index")], key: "index")
-        guard token == session, !Task.isCancelled, client.epoch == epoch else { return }
-        guard let reply, let content = reply["content"], content["schemaVersion"]?.intValue == 1,
-              content.text("locale") == locale, let list = content["entries"]?.arrayValue,
-              reply["cached"]?.boolValue != nil else { failed = true; return }
-        let official = Dictionary(grouping: catalog.items("entries"), by: \.fieldID)
-        let records = Dictionary(grouping: list, by: \.fieldID)
-        let matched = list.filter { record in
-            let id = record.fieldID
-            guard let candidates = official[id], candidates.count == 1, records[id]?.count == 1,
-                  let entry = candidates.first, entry.text("repository") == "Aides-Project/comp-" + id,
-                  Self.matches(record, entry: entry) else { return false }
-            return true
+        let current = withObservationTracking {
+            valid
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.session == token else { return }
+                self.observeBinding()
+            }
         }
-        let ids = Set(matched.map(\.fieldID))
-        let features = content.items("features").filter { ids.contains($0.fieldID) }
-        let daily = content.items("daily").filter { ids.contains($0.stringValue ?? "") }
-        let topics = content.items("topics").compactMap { topic -> ComponentJSON? in
-            var seen = Set<String>()
-            let members = topic.strings("members").filter { ids.contains($0) && seen.insert($0).inserted }
-            guard !members.isEmpty else { return nil }
-            let image = members.contains(topic.text("imageID")) ? topic.text("imageID") : ""
-            return topic.updating("members", .array(members.map(ComponentJSON.string))).updating("imageID", .string(image))
-        }
-        cached = reply.flag("cached")
-        checkedAt = reply.text("checkedAt")
-        snapshot = content.updating("entries", .array(matched)).updating("daily", .array(daily))
-            .updating("features", .array(features)).updating("topics", .array(topics))
+        if !current { reset() }
     }
 
-    static func matches(_ content: ComponentJSON, entry: ComponentJSON) -> Bool {
+    func prepare(locale: String, scale: Int = 2) async {
+        guard useSeed, seeds[locale] == nil, ["en", "zh"].contains(locale), !Task.isCancelled else { return }
+        // Read public descriptors in parallel with the catalog. Pixels are
+        // looked up only after a matching live scope is available.
+        seeds[locale] = await CenterSeed.load(locale: locale)
+    }
+
+    func bind(client: ComponentClient, catalog: ComponentJSON, locale: String,
+              scale: Int = 2, force: Bool = false, preloadDiscovery: Bool = true) async {
+        guard !Task.isCancelled else { return }
+        let host = client.mediaHost?()
+        let expiry = ISO8601DateFormatter().date(from: catalog.text("expiresAt"))
+        guard catalog["centerVersion"]?.intValue == 1, ["zh", "en"].contains(locale),
+              catalog["entries"]?.arrayValue != nil,
+              let workspace = UUID(uuidString: catalog.text("workspaceID")),
+              let device = UUID(uuidString: catalog.text("deviceID")),
+              let revision = catalog["catalogRevision"]?.intValue, revision > 0,
+              catalog["expiresAt"] == nil || (expiry ?? .distantPast) > Date(),
+              client.mediaHost == nil || (host?.device == device && host?.workspace == workspace && expiry != nil),
+              client.catalog == nil || (client.catalog?["workspaceID"] == catalog["workspaceID"] &&
+                                        client.catalog?["revision"] == catalog["revision"]) else { reset(); return }
+        let place = Location(host: host, workspace: workspace, device: device, locale: locale,
+                             revision: revision, modern: catalog["artworkVersion"]?.intValue == 1)
+        let same = valid && self.client === client && self.location == place && self.expiry == expiry &&
+            self.catalog?["entries"] == catalog["entries"] && self.catalog?["selections"] == catalog["selections"]
+        if !same {
+            reset()
+            self.client = client
+            self.catalog = catalog
+            self.location = place
+            self.epoch = client.epoch
+            self.expiry = expiry
+            observeBinding()
+            if let expiry {
+                let token = session
+                expiryTask = Task { [weak self] in
+                    while expiry > Date() {
+                        do { try await Task.sleep(for: .seconds(min(86400, expiry.timeIntervalSinceNow))) }
+                        catch { return }
+                    }
+                    if self?.session == token { self?.reset() }
+                }
+            }
+        }
+        let id = UUID()
+        binding = id
+        loading = true
+        forceRefresh = force
+        if force {
+            retryID = UUID()
+            retryAfter.removeAll()
+        }
+        if !same || projection == nil {
+            let previous = Self.recent.first { $0.location == place }
+            let seed = useSeed ? seeds[locale] : nil
+            let content = previous?.content ?? seed?.index
+            if let content {
+                let current = await CenterProjection.make(content, catalog: catalog, locale: locale,
+                    artwork: previous == nil ? seed?.artwork : previous?.artwork, scope: session, expiry: expiry)
+                guard id == binding, valid, !Task.isCancelled else { return }
+                if let current, !current.records.isEmpty {
+                    projection = current
+                    frozen = current.index
+                    copy = previous
+                    checkedAt = previous?.checkedAt ?? ""
+                    cached = true
+                }
+            }
+        }
+        guard id == binding, valid, !Task.isCancelled else { return }
+        // No transport may delay publication of the catalog. Only warm the
+        // initial viewport, with the same pipeline and authorization as the view.
+        if preloadDiscovery, let projection {
+            await withTaskGroup(of: Void.self) { group in
+                for choices in projection.initialImages(scale: scale) {
+                    group.addTask { [self] in
+                        for file in choices {
+                            if Task.isCancelled { return }
+                            if await pipeline.load(file, from: self, localOnly: true) != nil { return }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func resumeLayout() { frozen = index }
+
+    func load(client: ComponentClient, catalog: ComponentJSON, locale: String) async {
+        let start = client.epoch, operation = binding
+        let host = client.mediaHost?()
+        await prepare(locale: locale)
+        guard !Task.isCancelled, operation == binding, start == client.epoch, host == client.mediaHost?() else { return }
+        await bind(client: client, catalog: catalog, locale: locale)
+        guard self.client === client, self.locale == locale, start == client.epoch else { return }
+        await refresh()
+    }
+
+    private func endRefresh() {
+        refreshID = UUID()
+        refreshTask?.cancel()
+        refreshTask = nil
+        loading = false
+        for waiter in subscribers.values { waiter.resume() }
+        subscribers.removeAll()
+    }
+
+    func refresh() async {
+        guard valid, !Task.isCancelled else { return }
+        if refreshTask == nil {
+            if !forceRefresh, copy?.fresh == true {
+                loading = false
+                return
+            }
+            forceRefresh = false
+            loading = true
+            let id = UUID()
+            refreshID = id
+            refreshTask = Task { [weak self] in
+                guard let self, self.refreshID == id else { return }
+                await self.update()
+                if self.refreshID == id { self.endRefresh() }
+            }
+        }
+        let waiter = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { subscribers[waiter] = $0 }
+        } onCancel: {
+            Task { @MainActor in
+                guard let pending = self.subscribers.removeValue(forKey: waiter) else { return }
+                pending.resume()
+                if self.subscribers.isEmpty { self.endRefresh() }
+            }
+        }
+    }
+
+    private func update() async {
+        guard let catalog, let location else { return }
+        let token = session
+        let reply = await fetch(["kind": .string("index")], key: "index")
+        guard token == session, valid, !Task.isCancelled else { return }
+        guard let reply, let content = reply["content"], let cached = reply["cached"]?.boolValue,
+              ISO8601DateFormatter().date(from: reply.text("checkedAt")) != nil,
+              content["schemaVersion"]?.intValue == 1, content.text("locale") == locale,
+              content["entries"]?.arrayValue != nil else { failed = true; return }
+        var artwork: CenterArtworkIndex?
+        if location.modern {
+            if let map = await fetch(["kind": .string("artworkIndex")], key: "artworkIndex")?["content"] {
+                artwork = await Self.mapping(map)
+            }
+        }
+        guard token == session, valid, !Task.isCancelled,
+              let next = await CenterProjection.make(content, catalog: catalog, locale: locale,
+                                                      artwork: artwork, scope: token, expiry: expiry),
+              token == session, valid, !Task.isCancelled else { return }
+        // Only retain already decoded predecessors with an authorized
+        // successor of the same kind and scale. Never download a retired file.
+        var retained = [String: [ImageReference]]()
+        for (id, files) in next.files {
+            let old = (projection?.files[id] ?? []) + (prior[id] ?? [])
+            for file in old where !files.contains(file) &&
+                files.contains(where: { $0.kind == file.kind && $0.scale == file.scale && $0.format == file.format }) &&
+                retained[id]?.contains(where: { $0.kind == file.kind && $0.scale == file.scale }) != true {
+                if pipeline.peek(file, from: self) != nil { retained[id, default: []].append(file) }
+            }
+        }
+        prior = retained
+        retryAfter = retryAfter.filter { $0.value > .now && next.files[$0.key.resource]?.contains($0.key) == true }
+        projection = next
+        failed = false
+        self.cached = cached
+        checkedAt = reply.text("checkedAt")
+        let current = Copy(location: location, content: next.index, artwork: artwork, checkedAt: checkedAt)
+        copy = current
+        Self.recent.removeAll { $0.location == location }
+        Self.recent.insert(current, at: 0)
+        Self.recent = Array(Self.recent.prefix(8))
+    }
+
+    @concurrent private static func mapping(_ content: ComponentJSON) async -> CenterArtworkIndex? {
+        try? CenterArtworkIndex(content)
+    }
+
+    nonisolated static func matches(_ content: ComponentJSON, entry: ComponentJSON) -> Bool {
         OfficialInstallRequest.validID(entry.fieldID) && entry["ownerID"]?.intValue == 368857922 &&
         (entry["repositoryID"]?.intValue ?? 0) > 0 &&
         entry.text("commit").wholeMatch(of: /[0-9a-f]{40}([0-9a-f]{24})?/) != nil &&
@@ -95,37 +312,48 @@ final class CenterMedia {
         }
     }
 
-    /// Compact entry points only know the installation. Do not grant the current
-    /// recommendation's artwork to a fork, damaged package or unrelated generation.
+    // Compact update windows do not necessarily hold a full workspace catalog.
+    // In that case only the host's exact installed selection may supply art.
     func entry(forInstallation id: String, generation: String? = nil) -> ComponentJSON? {
-        guard let catalog, index != nil, UUID(uuidString: id) != nil else { return nil }
+        guard valid, let catalog, let client, UUID(uuidString: id) != nil else { return nil }
         let entries = catalog.items("entries").filter { item in
             guard let selection = catalog["selections"]?[item.fieldID],
-                  selection.text("installation") == id, ["installed", "available"].contains(selection.text("status")),
+                  selection.text("installation") == id, selection.text("status") == "installed",
                   UUID(uuidString: selection.text("generation")) != nil else { return false }
             return generation == nil || generation == selection.text("generation")
         }
-        return entries.count == 1 ? entries.first : nil
+        guard entries.count == 1, let entry = entries.first, record(for: entry) != nil else { return nil }
+        if client.catalog != nil {
+            let items = client.installations.filter { $0.fieldID == id }
+            guard items.count == 1, let item = items.first, installed(item, matches: entry),
+                  catalog["selections"]?[entry.fieldID]?["generation"] == item["generation"] else { return nil }
+        }
+        return entry
+    }
+
+    private func installed(_ item: ComponentJSON, matches entry: ComponentJSON) -> Bool {
+        item.isOfficial && !item.flag("invalid") && entry.fieldID == item["manifest"]?.fieldID &&
+            entry["ownerID"] == item["ownerID"] && entry["repository"] == item["repository"] &&
+            entry["repositoryID"] == item["repositoryID"] && entry["version"] == item["manifest"]?["version"] &&
+            entry["digest"] == item["digest"]
     }
 
     func entry(for item: ComponentJSON) -> ComponentJSON? {
-        guard item.isOfficial, !item.flag("invalid"), let manifest = item["manifest"],
-              let entry = entry(forInstallation: item.fieldID, generation: item.text("generation")),
-              entry.fieldID == manifest.fieldID, entry["ownerID"] == item["ownerID"],
-              entry["repository"] == item["repository"],
-              entry["repositoryID"] == item["repositoryID"], entry["version"] == manifest["version"],
-              entry["digest"] == item["digest"] else { return nil }
+        guard let entry = entry(forInstallation: item.fieldID, generation: item.text("generation")),
+              installed(item, matches: entry) else { return nil }
         return entry
     }
 
     private func record(for entry: ComponentJSON?) -> ComponentJSON? {
-        guard let entry, let client, client.epoch == epoch, let index,
-              let record = index.items("entries").first(where: { $0.fieldID == entry.fieldID }),
-              Self.matches(record, entry: entry) else { return nil }
+        guard valid, let entry, entry.text("repository") == "Aides-Project/comp-" + entry.fieldID,
+              let record = projection?.records[entry.fieldID], Self.matches(record, entry: entry) else { return nil }
         return record
     }
 
     func detail(for entry: ComponentJSON) async -> ComponentJSON? {
+        let token = session
+        if loading { await refresh() }
+        guard token == session else { return nil }
         guard !Task.isCancelled, let descriptor = record(for: entry)?["detail"],
               let digest = descriptor["sha256"]?.stringValue, digest.wholeMatch(of: /[0-9a-f]{64}/) != nil,
               descriptor.text("path") == "/component-center/v1/details/" + digest + ".json",
@@ -135,6 +363,7 @@ final class CenterMedia {
         // The server verified the digest over the original bytes, before JSON projection.
         guard let reply = await fetch(["kind": .string("detail"), "component": .string(entry.fieldID),
                                       "sha256": .string(digest)], key: key),
+              record(for: entry)?["detail"] == descriptor,
               let content = reply["content"], content["schemaVersion"]?.intValue == 1,
               content.text("locale") == locale, Self.matches(content, entry: entry) else { return nil }
         let history = content.items("history").compactMap { row -> ComponentJSON? in
@@ -150,127 +379,82 @@ final class CenterMedia {
     }
 
     func hasArt(for entry: ComponentJSON?, kind: String) -> Bool {
-        asset(for: entry, kind: kind, scale: 2) != nil
+        !references(for: entry, kind: kind, scale: 2).isEmpty
     }
 
-    func asset(for entry: ComponentJSON?, kind: String, scale: Int) -> CenterAsset? {
-        guard let entry, let assets = record(for: entry)?["assets"] else { return nil }
-        let options = assets.items(kind).compactMap { item -> CenterAsset? in
-            guard !broken.contains(item.text("sha256")) else { return nil }
-            return CenterAsset(item, kind: kind, component: entry.fieldID, session: session)
-        }
-        return options.first { $0.scale == scale } ?? options.first
+    func references(for entry: ComponentJSON?, kind: String, scale: Int) -> [ImageReference] {
+        guard let entry, record(for: entry) != nil, let projection else { return [] }
+        let id = entry.fieldID
+        return projection.candidates(id, kind: kind, scale: scale) + (prior[id] ?? []).filter { $0.kind == kind }
     }
 
-    func image(for asset: CenterAsset) async -> CGImage? {
-        guard session == asset.session, let client, client.epoch == epoch, !Task.isCancelled else { return nil }
-        let key = (asset.digest + ":" + String(asset.bytes)) as NSString
-        if let result = images.object(forKey: key), result.width == asset.width, result.height == asset.height {
-            return result
+    func allows(_ reference: ImageReference) -> Bool {
+        guard valid, session == reference.scope else { return false }
+        return projection?.files[reference.resource]?.contains(reference) == true ||
+            prior[reference.resource]?.contains(reference) == true
+    }
+
+    nonisolated func bundledImage(for reference: ImageReference) -> URL? {
+        useSeed ? DesktopResources.bundledImage(for: reference) : nil
+    }
+
+    nonisolated func decode(_ data: Data, for reference: ImageReference) -> CGImage? {
+        switch reference.format {
+        case .png: try? CenterArtwork.checkPNG(data, width: reference.width, height: reference.height)
+        case .webp: try? CenterArtwork.checkWebP(data, width: reference.width, height: reference.height)
         }
-        let response = await fetch(asset.payload, key: asset.digest)
-        guard session == asset.session, client.epoch == epoch, !Task.isCancelled else { return nil }
-        guard let encoded = response?["content"]?.stringValue,
-              let image = await asset.decode(encoded) else {
-            if !Task.isCancelled, session == asset.session { broken.insert(asset.digest) }
-            return nil
+    }
+
+    func fetch(_ reference: ImageReference) async -> Data? {
+        func current() -> Bool {
+            !Task.isCancelled && permits(reference) && projection?.files[reference.resource]?.contains(reference) == true
         }
-        guard session == asset.session, client.epoch == epoch, !Task.isCancelled else { return nil }
-        images.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
-        return image
+        guard current() else { return nil }
+        if loading { await refresh() }
+        guard current(), let copy, copy.location == location,
+              (retryAfter[reference] ?? .now) <= .now else { return nil }
+        var payload: ComponentClient.Payload = [
+            "kind": .string("asset"), "component": .string(reference.resource), "asset": .string(reference.kind),
+            "scale": .number(Double(reference.scale)), "sha256": .string(reference.digest)
+        ]
+        if reference.format == .webp {
+            guard copy.location.modern else { return nil }
+            payload["kind"] = .string("artworkAsset")
+            payload["png"] = .string(reference.original)
+        }
+        let key = reference.resource + ":" + reference.cacheKey
+        let reply = await fetch(payload, key: key)
+        guard current() else { return nil }
+        // Apply a short backoff even to invalid static containers. A successful
+        // decode is reused by the pipeline and does not need the transport.
+        var data: Data?
+        if let encoded = reply?["content"]?.stringValue {
+            data = await Self.bytes(encoded, expected: reference.bytes)
+        }
+        guard current() else { return nil }
+        retryAfter[reference] = .now + .seconds(3)
+        return data
+    }
+
+    @concurrent private static func bytes(_ encoded: String, expected: Int) async -> Data? {
+        guard !Task.isCancelled, encoded.utf8.count == ((expected + 2) / 3) * 4,
+              let data = Data(base64Encoded: encoded), data.count == expected else { return nil }
+        return data
     }
 
     private func fetch(_ fields: ComponentClient.Payload, key: String) async -> ComponentJSON? {
-        guard let client, let catalog, client.epoch == epoch else { return nil }
+        guard valid, let client, let catalog else { return nil }
         let token = session
         var payload = fields
         payload["locale"] = .string(locale)
         payload["workspaceID"] = catalog["workspaceID"]
-        guard let reply = await requests.get(key, client: client, payload: payload),
-              !Task.isCancelled, token == session, client.epoch == epoch,
-              reply["workspaceID"] == nil || reply["workspaceID"] == catalog["workspaceID"],
-              reply["catalogRevision"] == nil || reply["catalogRevision"] == catalog["catalogRevision"]
-        else { return nil }
+        let result = await requests.get(key, client: client, payload: payload) { [weak self] in
+            guard let self else { return false }
+            return token == self.session && self.valid
+        }
+        guard let reply = result, !Task.isCancelled, token == session, valid,
+              reply["workspaceID"] == catalog["workspaceID"],
+              reply["catalogRevision"] == catalog["catalogRevision"] else { return nil }
         return reply
-    }
-}
-
-/// Coalesce visible consumers. Cancel queued and running work as soon as the
-/// last consumer leaves. The App Server maintains its own bounded cache.
-@MainActor
-private final class CenterRequests {
-    private final class Request {
-        var consumers = [UUID: CheckedContinuation<ComponentJSON?, Never>]()
-        var task: Task<Void, Never>?
-        let client: ComponentClient
-        let payload: ComponentClient.Payload
-        init(_ client: ComponentClient, _ payload: ComponentClient.Payload) {
-            self.client = client
-            self.payload = payload
-        }
-    }
-
-    private var requests = [String: Request]()
-    private var queue = [String]()
-    private var active = Set<ObjectIdentifier>()
-
-    func get(_ key: String, client: ComponentClient, payload: ComponentClient.Payload) async -> ComponentJSON? {
-        guard !Task.isCancelled else { return nil }
-        let id = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                if let request = requests[key] {
-                    request.consumers[id] = continuation
-                } else {
-                    let request = Request(client, payload)
-                    request.consumers[id] = continuation
-                    requests[key] = request
-                    queue.append(key)
-                    start()
-                }
-            }
-        } onCancel: {
-            Task { @MainActor in
-                guard let request = self.requests[key], let consumer = request.consumers.removeValue(forKey: id) else { return }
-                consumer.resume(returning: nil)
-                if request.consumers.isEmpty {
-                    request.task?.cancel()
-                    self.requests[key] = nil
-                    self.queue.removeAll { $0 == key }
-                    self.start()
-                }
-            }
-        }
-    }
-
-    private func start() {
-        while !queue.isEmpty, active.count < 4 {
-            let key = queue.removeFirst()
-            guard let request = requests[key] else { continue }
-            // Cancellation can arrive before the transport finishes. A disappearing
-            // row releases its consumer immediately, but keeps its slot until then.
-            let slot = ObjectIdentifier(request)
-            active.insert(slot)
-            request.task = Task {
-                defer {
-                    active.remove(slot)
-                    start()
-                }
-                let result = try? await request.client.request("center", request.payload)
-                guard requests[key] === request else { return }
-                requests[key] = nil
-                for consumer in request.consumers.values { consumer.resume(returning: result) }
-            }
-        }
-    }
-
-    func cancel() {
-        for request in requests.values {
-            request.task?.cancel()
-            for consumer in request.consumers.values { consumer.resume(returning: nil) }
-        }
-        requests.removeAll()
-        queue.removeAll()
-        active.removeAll()
     }
 }

@@ -6,7 +6,11 @@ import Testing
 
 @MainActor private final class MediaFixture {
     typealias Payload = ComponentClient.Payload
-    let media = CenterMedia()
+    let media = CenterMedia(pipeline: ImagePipeline(store: ImageStore(directory: nil)), useSeed: false)
+    let device = UUID().uuidString
+    var stamp = "2026-12-25T12:00:00Z"
+    var artwork: ComponentJSON?
+    var receipt = 1
     let workspace = UUID().uuidString
     let installation = UUID().uuidString
     let generation = UUID().uuidString
@@ -37,7 +41,7 @@ import Testing
         let selection = ComponentJSON.object(["status": .string("installed"),
             "installation": .string(installation), "generation": .string(generation)])
         return .object(["entries": .array([signed]), "workspaceID": .string(workspace),
-                        "centerVersion": .number(1), "catalogRevision": .number(1),
+                        "centerVersion": .number(1), "deviceID": .string(device), "catalogRevision": .number(1),
                         "selections": .object(["calendar": selection])])
     }
     var file: ComponentJSON {
@@ -71,6 +75,10 @@ import Testing
         let content: ComponentJSON
         switch payload["kind"]?.stringValue {
         case "index": content = index
+        case "artworkIndex":
+            guard let artwork else { throw ServerError.invalidResponse }
+            content = artwork
+        case "artworkAsset": content = .string("AAAA")
         case "detail": content = detail
         case "asset": content = .string(corrupt ? "AAAA" + png.dropFirst(4) : png)
         default: throw ServerError.invalidResponse
@@ -83,12 +91,16 @@ import Testing
             do { try await Task.sleep(for: delay) }
             catch { cancellations += 1; throw error }
         }
-        return .object(["content": content, "cached": .bool(true), "checkedAt": .string("2026-12-25T12:00:00Z"),
-                        "catalogRevision": .number(1), "workspaceID": .string(workspace)])
+        return .object(["content": content, "cached": .bool(true), "checkedAt": .string(stamp),
+                        "catalogRevision": .number(Double(receipt)), "workspaceID": .string(workspace)])
     }
 
     func load(_ override: ComponentJSON? = nil) async {
         await media.load(client: client, catalog: override ?? catalog, locale: "en")
+    }
+
+    func image(_ reference: ImageReference) async -> CGImage? {
+        await media.pipeline.load(reference, from: media)
     }
 
     func waitFor(_ condition: () -> Bool) async throws {
@@ -123,7 +135,8 @@ import Testing
         #expect(f.requests.count == 1)
         f.index = f.index.updating("locale", .string("zh"))
         await f.load()
-        #expect(f.media.index == nil && f.media.failed)
+        #expect(f.media.index != nil && f.media.failed)
+        #expect(f.media.index?.text("locale") == "en")
     }
 
     @Test func onlyMatchedOfficialInstallationAndCurrentEpochMayDisplayArt() async {
@@ -162,30 +175,155 @@ import Testing
     @Test func coalescedPNGReadCacheFallbackAndCorruption() async throws {
         let f = MediaFixture()
         await f.load()
-        let asset = try #require(f.media.asset(for: f.signed, kind: "color", scale: 2))
+        let asset = try #require(f.media.references(for: f.signed, kind: "color", scale: 2).first)
         #expect(asset.scale == 1)
         #expect(f.requests.count == 1)
         f.delay = .milliseconds(30)
-        async let first = f.media.image(for: asset)
-        async let second = f.media.image(for: asset)
+        async let first = f.image(asset)
+        async let second = f.image(asset)
         let pair = await (first, second)
         #expect(pair.0?.width == 72 && pair.1?.height == 72)
-        #expect(await f.media.image(for: asset) != nil)
+        #expect(await f.image(asset) != nil)
         #expect(f.requests.count == 2)
         #expect(f.requests.last?["sha256"] == f.file["sha256"])
         #expect(f.requests.last?["path"] == nil && f.requests.last?["url"] == nil)
         f.delay = .zero
         f.corrupt = true
         await f.load()
-        #expect(await f.media.image(for: asset) == nil)
-        let next = try #require(f.media.asset(for: f.signed, kind: "color", scale: 1))
-        #expect(await f.media.image(for: next) == nil)
-        #expect(!f.media.hasArt(for: f.signed, kind: "color"))
+        #expect(await f.image(asset) != nil)
+        #expect(f.requests.filter { $0["kind"] == .string("asset") }.count == 1)
+        f.media.pipeline.clearMemory()
+        await f.media.bind(client: f.client, catalog: f.catalog, locale: "en", force: true)
+        await f.media.refresh()
+        let next = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
+        #expect(await f.image(next) == nil)
+        let count = f.requests.count
+        #expect(await f.image(next) == nil)
+        #expect(f.requests.count == count)
+        // A corrupt transfer cannot collapse the reserved geometry.
+        #expect(f.media.hasArt(for: f.signed, kind: "color"))
         #expect(f.media.index != nil && !f.media.failed)
         for file in [f.file.updating("path", .string("https://invalid.test/icon.png")),
                      f.file.updating("bytes", .number(999999)), f.file.updating("height", .number(7000))] {
             #expect(CenterAsset(file, kind: "color", component: "calendar", session: UUID()) == nil)
         }
+    }
+
+    @Test func freshCopyIsReprojectedAndLateLayoutWaitsForNextVisit() async throws {
+        let f = MediaFixture()
+        f.stamp = ISO8601DateFormatter().string(from: Date())
+        await f.load()
+        #expect(f.media.layout == nil && f.media.index != nil)
+        f.media.resumeLayout()
+        #expect(f.media.layout?.strings("daily") == ["calendar"])
+        let old = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
+        await f.load()
+        #expect(f.requests.count == 1)
+        #expect(f.media.permits(old))
+        f.media.reset()
+        await f.load()
+        #expect(!f.media.permits(old))
+        #expect(f.media.layout?.strings("daily") == ["calendar"])
+        #expect(f.requests.count == 1)
+        f.receipt = 2
+        await f.media.bind(client: f.client, catalog: f.catalog, locale: "en", force: true)
+        await f.media.refresh()
+        #expect(f.media.failed && f.media.checkedAt == f.stamp && f.media.index != nil)
+        await f.load(f.catalog.updating("deviceID", .string(UUID().uuidString)))
+        #expect(f.media.index == nil && f.media.layout == nil)
+        #expect(f.requests.count == 3)
+        await f.load(f.catalog.updating("expiresAt", .string("2001-01-01T00:00:00Z")))
+        #expect(f.media.index == nil && f.requests.count == 3)
+    }
+
+    @Test func derivativeRequestsAreDigestBoundAndFallbackIsOrdered() async throws {
+        let f = MediaFixture()
+        let png = f.file.text("sha256")
+        let digest = String(repeating: "e", count: 64)
+        let file = f.file.updating("width", .number(128)).updating("height", .number(128))
+        let larger = file.updating("width", .number(256)).updating("height", .number(256)).updating("scale", .number(2))
+        let record = f.projected.updating("assets", .object(["illustration": .array([larger, file])]))
+        f.index = f.index.updating("entries", .array([record]))
+        let webp: ComponentJSON = .object(["png": .string(png), "kind": .string("illustration"),
+            "role": .string("final"), "format": .string("webp"), "bytes": .number(123),
+            "scale": .number(1), "width": .number(128), "height": .number(128), "sha256": .string(digest)])
+        f.artwork = .object(["schemaVersion": .number(1), "entries": .array([webp]),
+                             "center": .object(["en": .string(png), "zh": .string(png)])])
+        await f.load()
+        #expect(f.requests.count == 1)
+        #expect(f.media.references(for: f.signed, kind: "illustration", scale: 1).allSatisfy { $0.format == .png })
+        await f.load(f.catalog.updating("artworkVersion", .number(1)))
+        let files = f.media.references(for: f.signed, kind: "illustration", scale: 1)
+        #expect(files.map(\.format) == [.webp, .png, .png])
+        #expect(files.map(\.scale) == [1, 1, 2])
+        let fileToLoad = try #require(files.first)
+        #expect(await f.image(fileToLoad) == nil)
+        #expect(f.requests.last?["kind"] == .string("artworkAsset"))
+        #expect(f.requests.last?["png"] == .string(png) && f.requests.last?["sha256"] == .string(digest))
+        #expect(f.requests.last?["path"] == nil && f.requests.last?["url"] == nil)
+        f.client.invalidate()
+        #expect(!f.media.permits(fileToLoad) && f.media.layout == nil)
+    }
+
+    @Test func replacementKeepsVerifiedPixelsOnlyWhileStillListed() async throws {
+        let f = MediaFixture()
+        await f.load()
+        let old = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
+        #expect(await f.image(old) != nil)
+        let digest = String(repeating: "d", count: 64)
+        let file = f.file.updating("sha256", .string(digest))
+            .updating("path", .string("/component-center/v1/assets/" + digest + ".png"))
+        let next = f.projected.updating("assets", .object(["color": .array([file])]))
+        f.index = f.index.updating("entries", .array([next]))
+        await f.load()
+        let files = f.media.references(for: f.signed, kind: "color", scale: 1)
+        #expect(files.map(\.digest) == [digest, old.digest])
+        #expect(f.media.pipeline.peek(old, from: f.media) != nil)
+        let count = f.requests.count
+        #expect(await f.media.fetch(old) == nil)
+        #expect(f.requests.count == count)
+        f.index = f.index.updating("entries", .array([]))
+        await f.load()
+        #expect(f.media.references(for: f.signed, kind: "color", scale: 1).isEmpty)
+        #expect(f.media.pipeline.peek(old, from: f.media) == nil)
+        #expect(!f.media.permits(old))
+    }
+
+    @Test func resetDoesNotReleaseDrainingTransportSlots() async throws {
+        let f = MediaFixture()
+        f.hold = true
+        for n in 1...4 {
+            let task = Task { await f.load() }
+            try await f.waitFor { f.held.count == n }
+            f.media.reset()
+            await task.value
+        }
+        let current = Task { await f.load() }
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(f.peak == 4 && f.requests.count == 4)
+        f.hold = false
+        f.held.forEach { $0.resume() }
+        await current.value
+        #expect(f.requests.count == 5 && f.peak == 4 && f.media.index != nil)
+    }
+
+    @Test func lastIndexConsumerCancelsAndDoesNotMarkFailure() async throws {
+        let f = MediaFixture()
+        await f.media.bind(client: f.client, catalog: f.catalog, locale: "en")
+        f.delay = .seconds(5)
+        let first = Task { await f.media.refresh() }
+        let second = Task { await f.media.refresh() }
+        try await f.waitFor { f.active == 1 }
+        first.cancel()
+        await first.value
+        #expect(f.active == 1 && f.requests.count == 1)
+        second.cancel()
+        await second.value
+        try await f.waitFor { f.cancellations == 1 }
+        #expect(!f.media.failed && f.media.index == nil)
+        f.delay = .zero
+        await f.media.refresh()
+        #expect(f.media.index != nil)
     }
 
     @Test func boundedRequestsAndRepeatedConsumers() async throws {
@@ -226,9 +364,9 @@ import Testing
     @Test func disappearingConsumersCancelInFlightRequestsAndResetClearsState() async throws {
         let f = MediaFixture()
         await f.load()
-        let asset = try #require(f.media.asset(for: f.signed, kind: "color", scale: 1))
+        let asset = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
         f.delay = .seconds(5)
-        let task = Task { await f.media.image(for: asset) }
+        let task = Task { await f.image(asset) }
         try await f.waitFor { f.active == 1 }
         task.cancel()
         #expect(await task.value == nil)
