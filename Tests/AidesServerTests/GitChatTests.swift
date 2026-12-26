@@ -1,0 +1,184 @@
+#if DEBUG
+import AidesCore
+@testable import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct GitChatTests {
+    @Test(arguments: ["unborn", "loose", "packed", "detached", "branch", "directory", "symlink"])
+    func staleReferenceIsNotReused(_ kind: String) async throws {
+        let repo = try Repository()
+        defer { repo.remove() }
+        if kind != "unborn" { try repo.git("commit", "--allow-empty", "-m", "base") }
+        if kind == "packed" { try repo.git("pack-refs", "--all") }
+        if kind == "detached" { try repo.git("checkout", "--detach") }
+        let snapshot = try await repo.snapshot()
+        defer { snapshot.remove() }
+        let read = try await GitRead(snapshot: snapshot, alias: "Synthetic", check: {})
+        let query = try GitQuery(action: "status", input: .object([:]))
+        let result = try await read.read(query)
+        let pin = try GitChatPin(read, action: .status, result: result)
+        try pin.verify(folder: repo.folder)
+        try pin.checkPath(.string("docs/说明.md"), field: "items.path")
+        for path in ["/outside", "../other", "a/.GIT/b", "id_rsa", "a/.env", "a\nb", "a\\b", "a\u{202e}b"] {
+            #expect(throws: ComponentAdapterError.denied) { try pin.checkPath(.string(path), field: "items.path") }
+        }
+        let generic = CJ.object(["path":.string("docs/说明.md")])
+        let schema = CJ.object(["type":.string("object"),
+            "properties":.object(["path":.object(["type":.string("string")])])])
+        #expect(try AgentProjection.publicResult(generic) == .object([:]))
+        #expect(throws: ComponentAdapterError.denied) {
+            try ChatCardProjection(generic, fields: ["path"], schema: schema)
+        }
+        switch kind {
+        case "directory":
+            let prior = repo.root.appending(path: "previous")
+            try FileManager.default.moveItem(at: repo.folder, to: prior)
+            try LocalImport.makeDirectory(repo.folder)
+            try FileManager.default.moveItem(at: prior.appending(path: ".git"), to: repo.folder.appending(path: ".git"))
+        case "symlink":
+            let prior = repo.root.appending(path: "previous")
+            let refs = repo.folder.appending(path: ".git/refs")
+            try FileManager.default.moveItem(at: refs, to: prior)
+            try FileManager.default.createSymbolicLink(at: refs, withDestinationURL: prior)
+        case "branch":
+            try repo.git("checkout", "-b", "other")
+        default:
+            try repo.git("commit", "--allow-empty", "-m", "advance")
+        }
+        #expect(throws: (any Error).self) { try pin.verify(folder: repo.folder) }
+    }
+
+    private func archive() -> LocalImport {
+        let manifest = #"""
+        {"id":"synthetic","name":"Synthetic","schemaVersion":1,"minAidesVersion":"0.8.3","version":"1.0.0",
+         "connectors":[{"id":"source","name":"Source","entry":"connector/source.json"}],
+         "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:source"]}]}
+        """#
+        let connector = #"""
+        {"resources":[{"id":"repository","type":"directory"}],"operations":[
+         {"id":"status","name":"Status","effects":["read"],"availability":["view","agent"],"resources":["repository"],
+          "input":{"type":"object"},"output":{"type":"object","properties":{"items":{"type":"array",
+          "items":{"type":"object","properties":{"path":{"type":"string"},"index":{"type":"string"},
+          "worktree":{"type":"string"},"previous":{"type":"string"}}}}}},
+          "execution":{"adapter":"host","capability":"command","profile":{"id":"git"},"action":"status","version":1}},
+         {"id":"diff","name":"Diff","effects":["read"],"availability":["view","agent"],"resources":["repository"],
+          "input":{"type":"object","properties":{"path":{"type":"string"}}},"output":{"type":"object",
+          "properties":{"path":{"type":"string"},"kind":{"type":"string"},"text":{"type":"string"}}},
+          "execution":{"adapter":"host","capability":"command","profile":{"id":"git"},"action":"diff","version":1}}]}
+        """#
+        let page = #"""
+        {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],
+         "chat":[{"mode":"summary","connector":"source","operation":"status","layout":"table",
+                  "fields":["items.path","items.index","items.worktree","items.previous"]},
+                 {"mode":"summary","connector":"source","operation":"diff","layout":"text","fields":["path","kind","text"]}]}
+        """#
+        return LocalImport(source: "test", files: ["component.json":Data(manifest.utf8),
+            "connector/source.json":Data(connector.utf8), "views/panel.json":Data(page.utf8),
+            "locales/en.json":Data(#"{"title":"Repository"}"#.utf8)])
+    }
+
+    @Test(arguments: ["status", "diff"])
+    func localTurnReadAndNavigation(_ name: String) async throws {
+        let repo = try Repository()
+        defer { repo.remove() }
+        try repo.write("one.txt", "before\n")
+        try repo.git("add", "--", "one.txt")
+        try repo.git("commit", "-m", "base")
+        try repo.write("one.txt", "middle\n")
+        try repo.git("add", "--", "one.txt")
+        try repo.write("one.txt", "synthetic new line\n")
+        try repo.write(".env", "do not disclose")
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let registry = ComponentRegistry(workspace: service.host.directory)
+        try LocalImport.makeDirectory(registry.data)
+        let area = try #require(f.chat.areaID)
+        let package = archive()
+        let (binding, page) = try await service.store.update { state -> (UUID, UUID) in
+            var board = DeviceBoard()
+            board.host = f.owner
+            board.profiles = [DeviceProfile(f.owner, alias: "Host", enabled: true)]
+            state.devices = board
+            try registry.install(package, state: &state)
+            let id = try #require(state.installed?.keys.first)
+            state.components.areaMembers = [area:[id]]
+            state.contextRevision = state.contextRevision ?? 0
+            let token = UUID()
+            try JSONEncoder().encode(["path":repo.folder.path]).write(to: registry.data.appending(path:token.uuidString + ".directory"))
+            try state.saveBinding(.object(["installation":.string(id), "area":.id(area), "kind":.string("connector"),
+                "entry":.string("source"), "resources":.array([.string("repository")]), "directoryToken":.id(token),
+                "operations":.array([.string("status"),.string("diff")])]), registry:registry)
+            let binding = try #require(state.bindings?.last?.id)
+            try state.saveBinding(.object(["installation":.string(id), "area":.id(area), "kind":.string("view"),
+                "entry":.string("panel"), "connector":.id(binding)]), registry:registry)
+            return (binding, try #require(state.bindings?.last?.id))
+        }
+        let latest: @Sendable () async -> ServerState = { await service.store.snapshot() }
+        var choice = TurnSelection(revision: await latest().contextRevision ?? 0)
+        choice.lookup = true
+        choice.modelID = f.model.id
+        choice.approved = [binding]
+        let input = NewMessage(text: "Check repository status and diff for one.txt", modelID: f.model.id,
+            approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice)
+        _ = try await service.message(in: f.chat.id, input: input, deviceID: f.owner)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let task = claim.run.id
+        let initial = await latest()
+        let pin = try #require(initial.context.requests[task])
+        let context = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model, registry: registry,
+            base: context, componentStore: service.store, componentHost: service.host)
+        let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        let operation = try #require(turn.catalog.operations.first { $0.binding.id == binding && $0.id == name })
+        let range = try #require(prompt.range(of: operation.handle + "-[0-9A-Fa-f]{8}", options: .regularExpression))
+        let args = name == "status" ? "{}" : #"{"path":"one.txt"}"#
+        let command = #"{"requests":[{"op":"invoke_operation","handle":"\#(prompt[range])","input":\#(args)}]}"#
+        let observation = try await turn.evaluate(command, latest: latest)
+        #expect(observation.verified == 1)
+        let staged = await latest()
+        #expect(staged.context.gitPreviews[task]?.count == 1)
+        #expect(!staged.agentReceipts(task).contains { $0.1["status"] == .string("excerpt") })
+        let checkpoint = try turn.evidence()
+        var restored = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+            registry: registry, base: context, componentStore: service.store, componentHost: service.host,
+            delivery: .init(testHostHandler: { _ in
+                Issue.record("Restoring a read must never execute Git again")
+                throw ComponentAdapterError.denied
+            }))
+        try await restored.restore(checkpoint, latest: latest)
+        let plan = try turn.plan(.reply, model: f.model)
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: registry)
+        let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+            localModels: service.localModels, client: ModelClient())
+        let answer = try await gateway.invoke(policy)
+        try await service.store.update { state in
+            try state.completeReply(policy.claim, model: f.model, result: answer, trace: plan.trace)
+        }
+        let state = await latest()
+        #expect(state.context.gitPreviews[task] == nil)
+        #expect(try state.workspaceRows()["cards:" + task.uuidString] == nil)
+        let id = try #require(try state.temporaryChatCardIDs(task: task, device: f.owner).first)
+        let card = try state.chatCard(task: task, id: id, device: f.owner)
+        #expect(card.expires != nil && card.action == nil && card.page == page)
+        #expect(try state.temporaryChatCardIDs(task: task, device: f.peer).isEmpty)
+        #expect(throws: (any Error).self) { try state.chatCard(task: task, id: id, device: f.peer) }
+        if name == "diff" {
+            #expect(card.rows.first?["path"] == .string("one.txt"))
+            #expect(card.rows.first?["text"]?.text.contains("+synthetic new line") == true)
+        } else {
+            let row = try #require(card.rows.first { $0["items.path"] == .string("one.txt") })
+            #expect(row["items.index"] == .string("M") && row["items.worktree"] == .string("M"))
+            #expect(card.rows.contains { $0["items.path"] == .string("[sensitive]") && $0["items.previous"] == .string("") })
+        }
+        #expect(try state.chatCardDestination(task: task, id: id, device: f.owner, index: 0) == .object(["view":.id(page)]))
+        try repo.git("commit", "-m", "advance")
+        #expect(throws: (any Error).self) { try state.chatCard(task: task, id: id, device: f.owner) }
+        #expect(throws: (any Error).self) { try state.chatCardDestination(task: task, id: id, device: f.owner, index: 0) }
+        #expect(try state.temporaryChatCardIDs(task: task, device: f.owner).isEmpty)
+    }
+}
+#endif
