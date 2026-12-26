@@ -93,6 +93,7 @@ extension ServerState {
                 }
                 if kind == .connector {
                     var display = body.objectValue ?? [:]
+                    display["purposeUses"] = DataPurposePolicy.catalog(body, entry: entry.id, package: package, state: self)
                     display["supportsDocuments"] = .bool(body["resources"]?.list.contains { $0["type"] == .string("documents") } == true)
                     metadata[entry.id] = .object(display)
                     if let area, project == nil, componentsEnabled(area),
@@ -228,7 +229,7 @@ extension ServerState {
         let scopedAccounts = Set(rows.compactMap { $0["connection"]?.uuid })
         let connections = components.connections.compactMap { id,row -> CJ? in
             guard project == nil || scopedAccounts.contains(id) else { return nil }
-            if row["generation"] != nil { return try? HostAccount.decode(row).projection }
+            if row["generation"] != nil { return try? HostAccount.decode(row).catalogProjection(in:self) }
             return .object((row.objectValue ?? [:]).filter { ["id","name","entry","origin","installation"].contains($0.key) })
         }
         var catalog: [String:CJ] = ["hostCapabilities":HostCapability.advertisement, "activationVersion":.int(1),
@@ -386,6 +387,7 @@ extension ServerState {
         if let schema = definition?["configuration"] { try ComponentSchema.check(raw["configuration"] ?? .object([:]),schema) }
         var reservedGeneration: UUID?
         if kind == .connector {
+            try DataPurposeConsent.save(raw, previous: components.settings[b.id], into: &fields)
             try requireDriveAgentChoice(raw, binding:&b)
             reservedGeneration = try bindAppleSource(raw, to: b, definition: definition, device: device, fields: &fields)
             let ops = Set(definition?["operations"]?.list.compactMap { $0["id"]?.stringValue } ?? [])
@@ -401,6 +403,7 @@ extension ServerState {
                     }
                     for op in definition["operations"]?.list ?? [] where raw["operations"]?.strings.contains(op["id"]?.text ?? "") == true {
                         try checkConnection(owner,id:connection,operation:op,definition:definition)
+                        try ServiceSourceGrant.validateSelection(raw,operation:op,entry:entry)
                     }
                 }
             }
@@ -515,6 +518,7 @@ extension ServerState {
                 }
             }
         }
+        if kind == .connector { try requireDropboxChoice(fields,binding:b,device:device) }
         if kind == .connector { try requireDriveChoice(fields,binding:b,device:device) }
         if [.view,.widget].contains(kind), b.enabled {
             guard let definition else { throw Abort(.badRequest) }
@@ -560,7 +564,8 @@ extension ServerState {
                   let choices = package.definitions?[entry.entry]?["datasets"]?.list,
                   let schema = choices.first(where: { $0["id"] == payload["schema"] || (payload["schema"] == nil && choices.count == 1) })
             else { throw Abort(.badRequest) }
-            let set = ComponentDataset(area:area,name:try payload.field("name"),definition:schema,manager:installer,source:installer)
+            let set = ComponentDataset(area:area,name:try payload.field("name"),definition:schema,manager:installer,
+                                       source:installer,privateLocal:LocalDatasetUse.sensitive(package) ? true : nil)
             try set.validate()
             components.datasets[set.id] = set
             return .object(["dataset":.id(set.id)])
@@ -569,6 +574,10 @@ extension ServerState {
             try requireArea(area)
             guard let data = payload["data"], let definition = data["definition"] else { throw Abort(.badRequest) }
             var set = ComponentDataset(area:area,name:try data.field("name"),definition:definition)
+            if let marker = data["privateLocal"] {
+                guard marker == .bool(true), definition != ComponentDataset.documents else { throw Abort(.badRequest) }
+                set.privateLocal = true
+            }
             for (key,rows) in data["records"]?.objectValue ?? [:] {
                 guard let list = rows.arrayValue else { throw Abort(.badRequest) }
                 set.records[key] = list
@@ -608,8 +617,10 @@ extension ServerState {
                     guard LocalImport.digest(bytes) == doc.digest else { throw Abort(.conflict) }
                     return .object(["name":.string(doc.name),"content":.string(bytes.base64EncodedString()),"digest":.string(doc.digest),"version":.int(doc.version),"id":.id(doc.id)])
                 }
-                return .object(["data":.object(["definition":set.definition,"name":.string(set.name),
-                    "records":.object(set.records.mapValues(CJ.array)),"attachments":.array(attachments)])])
+                var copy: [String:CJ] = ["definition":set.definition, "name":.string(set.name),
+                    "records":.object(set.records.mapValues(CJ.array)), "attachments":.array(attachments)]
+                if LocalDatasetUse.sensitive(set, in: self) { copy["privateLocal"] = .bool(true) }
+                return .object(["data":.object(copy)])
             case "deleteDataset":
                 guard !components.settings.values.contains(where:{ Self.datasetIDs($0).contains(id) }) else { throw Abort(.conflict) }
                 components.datasets[id] = nil
@@ -631,6 +642,11 @@ extension ServerState {
                     if compatible { return .object(["compatible":.bool(true)]) }
                     let prepared = try preparedMigration(payload,source:set,package:package)
                     return .object(["migration":prepared.ticket])
+                }
+                if set.definition != ComponentDataset.documents,
+                   LocalDatasetUse.sensitive(package) || LocalDatasetUse.sensitive(set, in: self) {
+                    set.privateLocal = true
+                    set.ordinaryRecordScope = nil
                 }
                 let former = set.manager
                 let migrating = payload["migration"] != nil

@@ -46,12 +46,14 @@ struct ComponentFilePreview: Identifiable {
     let size:Int
     let content:Content
     let epoch:UUID
+    let serviceBitmap:ServiceBitmapPreview?
 
     static let transferLimit = 4 << 20
     static let textLimit = 128 << 10
 
-    init(_ value:ComponentJSON, action:String, epoch:UUID) throws {
+    init(_ value:ComponentJSON, action:String, epoch:UUID, serviceBitmap:ServiceBitmapPreview? = nil) throws {
         self.epoch = epoch
+        self.serviceBitmap = serviceBitmap
         let invalid = ServerError.invalidResponse
         guard let size = value["size"]?.intValue, size >= 0, size <= 1 << 30,
               let name = value["name"]?.stringValue, !name.isEmpty, name.utf8.count <= 1024,

@@ -94,8 +94,7 @@ struct HostAccount: Codable, Equatable, Sendable {
         // Also applies on rotation. The verified browser callback is the
         // only registration path, even when no provider is currently installed.
         if ComponentOAuthService.required(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint) {
-            guard oauth, endpoint == nil, !privateNetwork,
-                  declaration != "vercel" || VercelService.installed != nil,
+            guard oauth, declaration != "vercel" || VercelService.installed != nil,
                   ComponentOAuthService.matches(entry:entry,declaration:declaration,origin:origin)
             else { throw ComponentAdapterError.denied }
         }
@@ -127,18 +126,29 @@ struct HostAccount: Codable, Equatable, Sendable {
 
     /// A standard service remains OAuth-only even before first sync and
     /// after expiry or withdrawal. Recheck old rows as well as new grants.
-    func validateAuthorization(in state: ServerState) throws {
+    func validateAuthorization(in state: ServerState, operation: CJ? = nil) throws {
         guard let package = state.installed?[installation.uuidString],
               let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
               let body = package.definitions?[connector.entry] else { throw ComponentAdapterError.denied }
         let reserved = ComponentOAuthService.required(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint)
         // Old non-OAuth rows remain inspectable for removal. They cannot
         // register, rotate or authorize an OAuth-only ServiceRoute.
-        if reserved, endpoint != nil || privateNetwork { throw ComponentAdapterError.denied }
-        if reserved, method == "oauth" {
-            guard let service = ComponentOAuthService(rawValue:entry),
-                  declaration == entry, service.origin == origin,
-                  service.trusts(package,installation:installation),
+        if reserved {
+            guard method == "oauth",
+                  ComponentOAuthService.matches(entry:entry,declaration:declaration,origin:origin)
+            else { throw ComponentAdapterError.denied }
+            // Only a reviewed Assist instance can have an endpoint. Its
+            // resource, private-network consent and installer must still
+            // match current host pins, including after an account restore.
+            if ComponentOAuthService.mcpOrigins[entry] != nil {
+                guard let mcp = OAuthCoordinator.current.profile(origin:origin,declaration:entry)?.mcp,
+                      mcp.matches(self), mcp.trusts(package,installation:installation)
+                else { throw ComponentAdapterError.denied }
+            } else if endpoint != nil || privateNetwork { throw ComponentAdapterError.denied }
+        }
+        let shared = Self.sharedOAuthOrigin(entry:entry,declaration:declaration,origin:origin)
+        if let service = ComponentOAuthService(rawValue:entry) {
+            guard service.trusts(package,installation:installation),
                   body["connections"]?.list.filter({ $0["id"] == .string(declaration) }).map({ $0["origin"] }) == [.string(origin)],
                   body["operations"]?.list.contains(where:{
                       $0["execution"]?["adapter"] == .string("host") && $0["connection"] == .string(declaration)
@@ -155,7 +165,7 @@ struct HostAccount: Codable, Equatable, Sendable {
             guard GoogleDriveContract.trusted(package,installation:installation),
                   method == "oauth", endpoint == nil, !privateNetwork, declaration == entry,
                   origin == purpose.origin, purpose.permits(scopes) else { throw ComponentAdapterError.denied }
-        } else if GoogleDriveContract.reserves(origin) || GoogleDriveContract.reserves(endpoint) {
+        } else if (GoogleDriveContract.reserves(origin) && !shared) || GoogleDriveContract.reserves(endpoint) {
             throw ComponentAdapterError.denied
         }
         if entry == "vercel", method == "oauth" {
@@ -165,19 +175,24 @@ struct HostAccount: Codable, Equatable, Sendable {
                   VercelOAuth.permits(scopes), subject == "oauth" || VercelOAuth.validUser(subject)
             else { throw ComponentAdapterError.denied }
         }
-        if Self.referencesStandard(body) ||
+        try validateService(in:package,body:body,operation:operation)
+        if OAuthServiceProfile.requiresNative(entry) || Self.referencesStandard(body) ||
            OAuthProvider.requiresStandard(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint,in:state) {
             guard method == "oauth", endpoint == nil, !privateNetwork,
                   let profile = OAuthProvider.standardProfile(installation:installation,entry:entry,in:state)?.standard,
                   profile.declaration == declaration, profile.origin == origin,
-                  scopes == Set(profile.scopes.keys)
+                  profile.permits(scopes)
             else { throw ComponentAdapterError.denied }
+            if let operation {
+                guard profile.permits(scopes,for:operation) else { throw ComponentAdapterError.denied }
+            }
         }
     }
 
     static func referencesStandard(_ definition: CJ) -> Bool {
         definition["operations"]?.list.contains {
-            $0["execution"]?["profile"]?["id"]?.text.hasPrefix("oauth.") == true
+            guard let id = $0["execution"]?["profile"]?["id"]?.stringValue else { return false }
+            return id.hasPrefix("oauth.") || OAuthServiceProfile.requiresNative(id)
         } == true
     }
 

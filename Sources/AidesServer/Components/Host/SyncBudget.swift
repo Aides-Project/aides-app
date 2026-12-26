@@ -22,7 +22,14 @@ actor SyncBudget {
     }
 
     func check() async throws {
+        try Task.checkCancellation()
         try await request.check()
+        // A paused or expired rule may retain its connector grant. Verify
+        // event ownership as well, even for child requests without a page.
+        let state = await request.store.snapshot()
+        guard let owner = try? state.ownedRule(rule, event: request.id), owner.binding == request.binding.id else {
+            throw ComponentAdapterError.denied
+        }
         if let throttle { throw SyncFailure.rateLimited(seconds: throttle) }
         guard ContinuousClock.now < deadline else { throw ComponentAdapterError.limit }
     }

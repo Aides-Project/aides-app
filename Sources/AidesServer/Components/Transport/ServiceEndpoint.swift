@@ -16,7 +16,7 @@ struct ServiceEndpoint: Sendable {
     let authority: String
     private let base: URLComponents
     private let root: [String]
-    private let privatePeer = OSAllocatedUnfairLock<SocketAddress?>(initialState: nil)
+    private var privatePeer = OSAllocatedUnfairLock<SocketAddress?>(initialState: nil)
 
     /// Reuse this endpoint across a sequence of pages/requests. A private DNS
     /// name must resolve to one unambiguous peer throughout the operation.
@@ -32,6 +32,16 @@ struct ServiceEndpoint: Sendable {
             }
         }
         return selected
+    }
+
+    /// Narrow the root without losing the private peer pin shared by a
+    /// multi-step authorization. Neither authority nor tenant may change.
+    func sharingPeer(at url: String) throws -> ServiceEndpoint {
+        _ = try validate(url)
+        var child = try ServiceEndpoint(bound: url, privateNetwork: privateNetwork)
+        guard child.authority == authority else { throw ServiceTransportError.endpoint }
+        child.privatePeer = privatePeer
+        return child
     }
 
     init(official: String) throws {
@@ -65,7 +75,7 @@ struct ServiceEndpoint: Sendable {
         base = parts
     }
 
-    func url(segments: [String] = [], query: [URLQueryItem] = []) throws -> URL {
+    func url(segments: [String] = [], query: [URLQueryItem] = [], trailingSlash: Bool = false) throws -> URL {
         var target = base
         for segment in segments {
             guard !segment.isEmpty, let encoded = segment.addingPercentEncoding(
@@ -74,6 +84,7 @@ struct ServiceEndpoint: Sendable {
             if !target.percentEncodedPath.hasSuffix("/") { target.percentEncodedPath += "/" }
             target.percentEncodedPath += encoded
         }
+        if trailingSlash, !target.percentEncodedPath.hasSuffix("/") { target.percentEncodedPath += "/" }
         if !query.isEmpty {
             target.queryItems = query
             target.percentEncodedQuery = target.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")

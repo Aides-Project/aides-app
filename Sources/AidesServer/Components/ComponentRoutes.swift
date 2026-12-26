@@ -328,11 +328,14 @@ extension OperationGateway {
             return try await manageActivation(p, device:device, service:service, state:state, scope:principal)
         case "githubRepositories":
             return try await gitHubRepositories(p,device:device,service:service)
+        case "dropboxChoices":
+            return try await dropboxChoices(p,device:device,service:service)
         case "googleDriveChoices":
             return try await googleDriveChoices(p,device:device,service:service)
         case "appleSelect", "applePoll", "appleCancel", "appleGrants":
             return try await appleSelection(p, device: device, service: service)
-        case "googleDrivePickerStart","googleDrivePickerFinish","googleDrivePickerCancel":
+        case "googleDrivePickerStart","googleDrivePickerFinish","googleDrivePickerCancel",
+             "ecosystemPickerStart","ecosystemPickerFinish","ecosystemPickerCancel":
             return try await GoogleDrivePickerFlows.shared.manage(p,gateway:self,device:device,service:service)
         case "oauthProfiles","oauthBegin","oauthPoll","oauthCancel":
             return try await OAuthCoordinator.current.manage(p,gateway:self,device:device,service:service)
@@ -378,6 +381,16 @@ extension OperationGateway {
             try package.requireClient(p)
             try state.requirePageProject(page, payload:p)
             try state.checkPageDependencies(page,definition:definition)
+            if p["comparisonExport"] != nil || p["serviceLink"] != nil {
+                guard page.kind == .view, p["comparisonExport"] == nil || p["serviceLink"] == nil else { throw Abort(.forbidden) }
+                return try await service.store.update { current in
+                    guard try policy.page(device, in: current) == principal,
+                          try TaskBasis.fingerprint(current.activeBinding(page.id)) == TaskBasis.fingerprint(page) else { throw Abort(.forbidden) }
+                    try current.checkPageDependencies(page, definition: definition)
+                    if p["serviceLink"] != nil { return try current.authorizeServiceLink(p, device: device) }
+                    return try current.authorizeComparisonExport(p, device: device)
+                }
+            }
             if p["checkMetric"] == .bool(true) {
                 try WorkbookMetric.checkCurrent(page, in: state)
                 return .object(["current":.bool(true)])
@@ -482,7 +495,8 @@ extension OperationGateway {
                 // Resolve identity inside the installation transaction. A later catalog
                 // may contain another installation with the same short manifest ID.
                 let record = try registry.install(source.batch, state: &current, using: grant,
-                                                  replacing: p["installation"]?.uuid, origin: source.origin)
+                                                  replacing: p["installation"]?.uuid, origin: source.origin,
+                                                  advertised: p["hostCapabilities"])
                 guard let instance = record.installation, let generation = record.generation else {
                     throw Abort(.conflict)
                 }
@@ -680,6 +694,9 @@ extension OperationGateway {
             let value = try p.field("secret")
             guard ManualConnectionPolicy.validSecret(value, declaration:account.declaration, subject:account.subject)
             else { throw ComponentAdapterError.invalid }
+            if account.declaration == "youtubepublic" {
+                try YouTubeSearchApproval.current().requireKey(value)
+            }
             secret = try HostAccountSecret(access:value,expiresAt:p["expiresAt"]?.intValue)
         }
         let vault = HostAccountVault(host:service.host)

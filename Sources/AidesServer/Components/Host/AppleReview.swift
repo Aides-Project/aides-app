@@ -7,11 +7,12 @@ import Foundation
 /// A restart or expiry cannot recreate a user's decision or replay the action.
 struct AppleReview: Sendable {
     static func isPrivate(_ row: CJ) -> Bool {
-        row["apple"] == .bool(true) || row["driveView"] == .bool(true) ||
+        row["apple"] == .bool(true) || row["driveView"] == .bool(true) || row["serviceView"] == .bool(true) ||
             row["draftView"] == .bool(true) || row["gmailView"] == .bool(true)
     }
 
     func validSource(in state: ServerState) -> Bool {
+        if let serviceView, !serviceView.valid(in: state) { return false }
         guard let payload = fields["payload"], payload["operation"] == .string("localdraft"),
               payload["selectionSource"] != nil else { return true }
         return (try? SelectionSourceGrant.check(payload, in: state)) != nil
@@ -21,6 +22,7 @@ struct AppleReview: Sendable {
     let fields: [String:CJ]
     let expires: Date
     let pin: String
+    var serviceView: ServiceDisplayUse?
 
     static func scheduleExpiry(_ id: UUID, store: StateStore<ServerState>) {
         Task { [weak store] in
@@ -43,7 +45,8 @@ struct AppleReview: Sendable {
 extension ServerState {
     private func appleReviewPin(_ row: CJ) throws -> String {
         let gmail = row["gmailView"] == .bool(true)
-        if row["draftView"] == .bool(true) || gmail {
+        let service = row["serviceView"] == .bool(true)
+        if row["draftView"] == .bool(true) || gmail || service {
             // Legacy mail installations do not require Apple provenance.
             // The existing page grant pins the host, package, account and
             // both binding generations even for a local-only workspace.
@@ -56,7 +59,7 @@ extension ServerState {
             let page = try activeBinding(pageID)
             let connector = try pageConnector(page)
             let grant = try pageGrant(page, connector)
-            guard gmail ? connector.entry == "gmail" : row["operation"] == .string("localdraft"),
+            guard service || (gmail ? connector.entry == "gmail" : row["operation"] == .string("localdraft")),
                   row["binding"] == .id(connector.id), row["pageGrant"] == .string(grant)
             else { throw ComponentAdapterError.denied }
             return try TaskBasis.fingerprint([origin.uuidString, digest, hostGrant, grant])
@@ -85,7 +88,13 @@ extension ServerState {
         return try TaskBasis.fingerprint(fields)
     }
 
-    mutating func retainAppleReview(_ row: inout [String:CJ], id: UUID, map: CJ? = nil) throws {
+    mutating func retainAppleReview(_ row: inout [String:CJ], id: UUID, map: CJ? = nil,
+                                    serviceView: ServiceDisplayUse? = nil) throws {
+        guard (row["serviceView"] == .bool(true)) == (serviceView != nil) else { throw ComponentAdapterError.denied }
+        if let serviceView {
+            guard row["binding"] == .id(serviceView.bindingID), row["operation"] == serviceView.operation["id"],
+                  serviceView.valid(in: self) else { throw ComponentAdapterError.denied }
+        }
         guard context.appleReviews.count < 32 || context.appleReviews[id] != nil else {
             throw ComponentAdapterError.limit
         }
@@ -94,7 +103,8 @@ extension ServerState {
         fields["map"] = map
         guard !fields.isEmpty else { throw ComponentAdapterError.denied }
         let pin = try appleReviewPin(.object(row))
-        context.appleReviews[id] = AppleReview(fields:fields, expires:.now.addingTimeInterval(300), pin:pin)
+        let expiry = min(Date.now.addingTimeInterval(300), serviceView?.grant.expiresAt ?? .distantFuture)
+        context.appleReviews[id] = AppleReview(fields: fields, expires: expiry, pin: pin, serviceView: serviceView)
     }
 
     func appleReview(_ row: CJ, id: UUID) -> CJ {

@@ -76,6 +76,35 @@ struct ComponentInvocation: Sendable {
               let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == name }),
               OperationEligibility.permits(op,child ? "script" : source.name),
               let execution = op["execution"], let effects = op["effects"]?.strings, !effects.isEmpty else { throw invalid }
+        let privateDataset = LocalDatasetUse.applies(binding, in: state)
+        if privateDataset {
+            // Review a private script as one operation. Its dependencies are
+            // restricted again here, before and after each child execution.
+            guard source.name != "automation", payload["chatGesture"] == nil,
+                  payload["selectionSource"] == nil else { throw invalid }
+            if execution["adapter"] == .string("files") {
+                guard child, source.name == "view", payload["readOnly"] == .bool(false) else { throw invalid }
+            }
+            if ["commit", "delete"].contains(execution["action"]?.text ?? "") {
+                guard !child, source.name == "view", payload["readOnly"] == .bool(false) else { throw invalid }
+            }
+        }
+        if let preview = ServiceBitmapPreview(op) {
+            guard !child, case .page(let page) = source, page.kind == .view,
+                  payload["readOnly"] == .bool(false), payload["chatGesture"] == nil,
+                  payload["selectionSource"] == nil, package.manifest.id == preview.component,
+                  preview.permits(op,connector:binding.entry,view:page.entry,source:payload["source"]),
+                  package.definition(page)?["actions"]?.list.contains(where: {
+                      $0["id"] == .string(name) && $0["operation"] == .string(name)
+                  }) == true else { throw invalid }
+        }
+        if ServiceLinks.privateOutput(op) {
+            guard !child, case .page(let page) = source, page.kind == .view, payload["readOnly"] == .bool(false),
+                  payload["chatGesture"] == nil, payload["source"] == .string(name),
+                  package.definition(page)?["actions"]?.list.contains(where: {
+                      $0["id"] == .string(name) && $0["operation"] == .string(name)
+                  }) == true else { throw invalid }
+        }
         // A transfer continuation is private to a manually invoked View action.
         if execution["adapter"] == .string("host"), execution["capability"] == .string("file"),
            input["transfer"] == .bool(true) {
@@ -87,6 +116,11 @@ struct ComponentInvocation: Sendable {
                   package.definition(page)?["actions"]?.list.contains(where: {
                       $0["id"] == .string(action) && $0["operation"] == .string(name) && $0["input"]?["transfer"] == .bool(true)
                   }) == true else { throw invalid }
+        }
+        // Flight status can incur charges. Never run it during automatic page loads.
+        if execution["profile"]?["id"] == .string("aeroapi") {
+            guard !child, source.name == "view", payload["readOnly"] == .bool(false),
+                  payload["chatGesture"] == nil else { throw invalid }
         }
         if LogHost.handles(execution) {
             guard !child, LogHost.permits(execution, caller: source.name, automatic: payload["readOnly"] == .bool(true)),
@@ -164,6 +198,11 @@ struct ComponentInvocation: Sendable {
                   try state.pageConnector(page).id == binding.id,
                   let definition = package.definition(page),
                   NativePresentation.accepts(definition, capability: payload["presentationVersion"]) else { throw invalid }
+            // Includes both sides of a joined widget read, even when this
+            // caller did not perform the underlying network exchange.
+            if privateDataset || DataPurposePolicy.managed(execution) {
+                _ = try ServiceDisplayUse(op, binding: binding, input: input, in: state)
+            }
             if page.kind == .widget, ComponentCellMetric.supports(op) {
                 guard payload["readOnly"] == .bool(true), page.projects.isEmpty,
                       state.components.widgetLayout?[page.id]?["hidden"] != .bool(true),
@@ -177,7 +216,7 @@ struct ComponentInvocation: Sendable {
                 let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0] }
                 guard !ContentUse.isolated(execution,account:account),
                       package.definition(binding)?["operations"]?.list.contains(where: {
-                          $0["execution"].map { ContentUse.isolated($0) } == true
+                          $0["execution"].map { ContentUse.isolated($0) || DataPurposePolicy.managed($0) } == true
                       }) != true else { throw invalid }
             }
             // OCR is an explicit page action, never an automatic data source.
@@ -396,6 +435,12 @@ struct ComponentInvocation: Sendable {
                 _ = try resolve(current,name:name,child:child)
                 var set = try current.grantedDataset(binding,execution:execution)
                 guard current.components.receipts[id]?["status"]?.text == "dispatching" else { throw ComponentAdapterError.denied }
+                if record.manifest.id == "travel", binding.entry == "itinerary",
+                   set.definition["id"] == .string("itinerary") {
+                    try EcoN15.validate(input, execution: execution, dataset: set, binding: binding.id, in: current)
+                }
+                let display = try LocalDatasetUse.applies(binding, in: current)
+                    ? ServiceDisplayUse(op, binding: binding, input: input, in: current) : nil
                 let result = try set.perform(execution,input:input,effects:effects,installation:owner)
                 try ComponentSchema.check(result,output,strict:false)
                 if payload["chatGesture"] != nil {
@@ -415,14 +460,14 @@ struct ComponentInvocation: Sendable {
                 current.recordOutcome(confirmation, id:id)
                 if case .agent(let request) = source, request.handoffDigest != nil {
                     guard let record = current.handoff(forTargetTask: request.taskID),
-                          case .shiftEvent = record.proposal.action, record.receipt == id,
+                          record.proposal.action.calendar, record.receipt == id,
                           record.proposal.source.id == set.id, result["changed"] == .int(1),
                           result["revision"] == .int(record.proposal.source.version + 1) else {
                         throw ComponentAdapterError.conflict
                     }
                     try current.completeAreaHandoff(request, receipt: id)
                 }
-                current.keepPageResult(result,id:id)
+                current.keepPageResult(result,id:id,serviceView:display)
                 current.contextRevision = (current.contextRevision ?? 0)+1
                 current.revise()
                 return result
@@ -497,7 +542,8 @@ struct ComponentInvocation: Sendable {
 
     static func needsApproval(_ op:CJ, payload:CJ) -> Bool {
         let effects = Set(op["effects"]?.strings ?? [])
-        if let execution = op["execution"], LogHost.extract(execution) { return true }
+        if let execution = op["execution"], LogHost.extract(execution) ||
+            (DataPurposePolicy.managed(execution) && payload["requestDigest"] != nil) { return true }
         return !effects.isSubset(of:["read","outbound"]) || op["execution"]?["adapter"]?.text == "mcp" ||
             (effects.contains("outbound") && payload["readOnly"] != .bool(true))
     }
@@ -525,7 +571,8 @@ struct ComponentInvocation: Sendable {
         }
         let grant = try op["execution"]?["adapter"] == .string("host") ? hostGrant(op,in:initial) : nil
         let effects = Set(op["effects"]?.strings ?? [])
-        let sensitive = Self.needsApproval(op,payload:payload)
+        let privateDataset = LocalDatasetUse.applies(binding, in: initial)
+        let sensitive = Self.needsApproval(op,payload:payload) || (privateDataset && source.name == "agent")
         let apple = AppleHost.matches(op["execution"])
         // A local draft can carry a selected address. It belongs in private
         // draft storage only after approval, never in the receipt journal.
@@ -534,7 +581,20 @@ struct ComponentInvocation: Sendable {
         // Gmail View approvals include full addresses, quoted messages and
         // attachment names. Keep even remote drafts and sends off disk.
         let gmailView = source.name == "view" && binding.entry == "gmail"
-        let privateView = gmailView || draftView || (source.name == "view" && binding.entry == DriveUse.view)
+        let serviceView: ServiceDisplayUse?
+        if source.name == "view", privateDataset || op["execution"].map(DataPurposePolicy.managed) == true {
+            if approval != nil {
+                guard let prior = initial.context.appleReviews[id]?.serviceView,
+                      prior.bindingID == binding.id, prior.operation == op, prior.valid(in: initial) else {
+                    throw ComponentAdapterError.denied
+                }
+                serviceView = prior
+            } else {
+                serviceView = try ServiceDisplayUse(op, binding: binding, input: input, in: initial)
+            }
+        } else { serviceView = nil }
+        let privateView = serviceView != nil || gmailView || draftView ||
+            (source.name == "view" && binding.entry == DriveUse.view)
         if !sensitive && approval != nil { throw Abort(.conflict) }
         if sensitive {
             let fileDetails = approval == nil && initial.components.receipts[id] == nil
@@ -545,7 +605,10 @@ struct ComponentInvocation: Sendable {
                 guard try resolve(state,name:name) == op else { throw Abort(.conflict) }
                 if let grant, try hostGrant(op,in:state) != grant { throw Abort(.conflict) }
                 let previous = state.components.receipts[id]
-                let stamp = try receipt("waiting",grant:grant)
+                // Local storage has no HostRequest. Pin its live source
+                // fingerprint in the same private page approval journal.
+                let reviewPin = try serviceView.map { try TaskBasis.fingerprint($0.grant.sources.sorted()) }
+                let stamp = try receipt("waiting", grant: grant ?? reviewPin)
                 if let previous {
                     guard previous["digest"] == stamp["digest"], previous["device"]?.uuid == device,
                           previous["generation"] == stamp["generation"], previous["hostGrant"] == stamp["hostGrant"] else { throw Abort(.conflict) }
@@ -671,8 +734,12 @@ struct ComponentInvocation: Sendable {
                           let attempt = request.attemptID, request.projectWork == nil else { throw Abort(.conflict) }
                     let owner = AttemptToken(workspaceID: request.scope.workspaceID, taskID: request.taskID, attemptID: attempt)
                     let claim = ClaimedReply(owner: owner, run: run, reviewModelID: request.reviewModelID)
-                    if let execution = op["execution"], ContentUse.privateTurn(execution) {
-                        try state.retainMailReview(&pending,id:id,binding:binding,request:request,log:LogHost.extract(execution))
+                    if let execution = op["execution"], privateDataset || ContentUse.privateTurn(execution) {
+                        let use = try (privateDataset || DataPurposePolicy.managed(execution))
+                            ? ServiceModelUse(receipt: id, operation: op, input: input, request: request,
+                                              binding: binding, state: state) : nil
+                        try state.retainMailReview(&pending, id: id, binding: binding, request: request,
+                                                   log: LogHost.extract(execution), serviceUse: use)
                     }
                     pending["attempt"] = .id(attempt)
                     pending["operationID"] = .id(id)
@@ -692,9 +759,10 @@ struct ComponentInvocation: Sendable {
                     response["originDevice"] = .id(device)
                 }
                 if privateView {
-                    let marker = gmailView ? "gmailView" : (draftView ? "draftView" : "driveView")
+                    let marker = serviceView != nil ? "serviceView" :
+                        (gmailView ? "gmailView" : (draftView ? "draftView" : "driveView"))
                     pending[marker] = .bool(true)
-                    try state.retainAppleReview(&pending,id:id)
+                    try state.retainAppleReview(&pending, id: id, serviceView: serviceView)
                 }
                 state.components.receipts[id] = .object(pending)
                 return .object(response)
@@ -702,7 +770,7 @@ struct ComponentInvocation: Sendable {
             if let decision {
                 if decision["status"] == .string("waiting") {
                     if apple || privateView { AppleReview.scheduleExpiry(id,store:store) }
-                    if case .agent(let request) = source, let execution = op["execution"], ContentUse.privateTurn(execution) {
+                    if case .agent(let request) = source, let execution = op["execution"], privateDataset || ContentUse.privateTurn(execution) {
                         MailTurn.scheduleExpiry(request.taskID,store:store)
                     }
                 }
@@ -713,9 +781,17 @@ struct ComponentInvocation: Sendable {
             }
         }
         do {
-            let data:CJ
-            if let grant { data = try await executeHost(op,state:initial,grant:grant) }
-            else { data = try await execute(name:name,args:input) }
+            let raw: CJ
+            if let grant { raw = try await executeHost(op,state:initial,grant:grant) }
+            else { raw = try await execute(name:name,args:input) }
+            if let preview = ServiceBitmapPreview(op) {
+                guard serviceView != nil, preview.accepts(raw) else { throw ComponentAdapterError.denied }
+            }
+            let data: CJ
+            if privateDataset, case .agent = source {
+                data = try AgentProjection.localResult(raw)
+                guard try JSONEncoder.sortedComponent(data).count <= 8192 else { throw ComponentAdapterError.limit }
+            } else { data = raw }
             // Keep Apple Maps content out of *all* model evidence, including
             // recovery and local inference. Only the initiating native card
             // can ask for this short-lived projection.
@@ -733,9 +809,10 @@ struct ComponentInvocation: Sendable {
                     // A completed effect is final even if authority changed during delivery.
                     if state.components.receipts[id]?["status"] == .string("dispatching") {
                         var confirmation = try receipt("ok",result:answer,grant:grant,fileJournal:state.components.receipts[id]?["fileJournal"])
-                        if case .agent(let request) = source, let execution = op["execution"], ContentUse.privateTurn(execution) {
+                        if case .agent(let request) = source, let execution = op["execution"], privateDataset || ContentUse.privateTurn(execution) {
                             var fields = confirmation.objectValue ?? [:]
                             fields["evidence"] = nil
+                            if privateDataset || DataPurposePolicy.managed(execution) { fields["resultDigest"] = nil }
                             fields["mail"] = .bool(true)
                             confirmation = .object(fields)
                             if state.context.mail[request.taskID]?.active(request.taskID,in:state) == true {
@@ -753,7 +830,7 @@ struct ComponentInvocation: Sendable {
                             try state.retainAppleReview(&fields,id:id,map:map ? data : nil)
                             state.components.receipts[id] = .object(fields)
                         }
-                        state.keepPageResult(data,id:id)
+                        state.keepPageResult(data, id: id, serviceView: serviceView)
                     }
                 }
             }
@@ -772,6 +849,7 @@ struct ComponentInvocation: Sendable {
                 return .object(["status": .string("ok"), "data": .object([:])])
             }
             _ = try resolve(latest,name:name)
+            if let serviceView, !serviceView.valid(in: latest) { throw ComponentAdapterError.denied }
             if (ModelHost.supports(op) || (apple && sensitive)), latest.components.receipts[id]?["status"] != .string("ok") {
                 throw ComponentAdapterError.denied
             }
@@ -909,10 +987,11 @@ extension ServerState {
         var fields = receipt.objectValue ?? [:]
         if let previous = components.receipts[id] {
             if previous["mail"] == .bool(true) { fields["mail"] = .bool(true) }
-            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","driveView","draftView","gmailView","project","githubComment","githubStamp","githubMatch"] {
+            for key in ["approver","executionDevice","decisionTime","serviceApprovals","serviceApprovers","pageGrant","apple","driveView","draftView","gmailView","serviceView","project","githubComment","githubStamp","githubMatch"] {
                 fields[key] = previous[key]
             }
         }
+        if fields["serviceView"] == .bool(true) { fields["resultDigest"] = nil }
         components.receipts[id] = .object(fields)
     }
 

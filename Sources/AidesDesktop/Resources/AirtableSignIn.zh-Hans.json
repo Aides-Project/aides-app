@@ -1,0 +1,8 @@
+{
+  "Airtable sign-in requires local port 43827. If another sign-in is in progress, finish or cancel it and try again.": "Airtable 登录需要本机端口 43827。如果有其他登录正在进行，请完成或取消后重试。",
+  "Read Airtable base structure": "读取 Airtable 数据库结构",
+  "Verify your Zoom account": "验证你的 Zoom 账户",
+  "To revoke access later, open your Airtable profile menu, choose Integrations → Third-party integrations, select this integration and choose Revoke access.": "如需撤权，请打开 Airtable 头像菜单，选择 Integrations → Third-party integrations，再选中对应的集成并点击 Revoke access。",
+  "Copy the base, table and view IDs from the Airtable view address. Append one to eight distinct field IDs from the field menus. Separate IDs with slashes.": "从 Airtable 视图网址复制数据库、表和视图的 ID。再从字段菜单复制 1 至 8 个不同的字段 ID，依次追加到末尾。各 ID 之间用斜杠分隔。",
+  "Airtable view and fields": "Airtable 视图和字段"
+}

@@ -210,6 +210,7 @@ struct PresentationResult: View {
     let columns: [PageColumn]
     let query: String
     let reference: ((ComponentJSON) -> (() -> Void)?)?
+    var serviceLinks: ComponentServiceLinks?
 
     var body: some View {
         let items = ComponentPage.rows(node["itemsKey"] == nil ? result : result[node.text("itemsKey")])
@@ -221,7 +222,11 @@ struct PresentationResult: View {
                 let item = items[index]
                 if index > 0 { Divider() }
                 ForEach(columns,id:\.key) { column in
-                    if let entry = item[column.key] {
+                    if let serviceLinks,
+                       let target = serviceLinks.destination(column: column.key, item: item, index: index) {
+                        ServiceLinkButton(context: serviceLinks, target: target)
+                            .id(serviceLinks.approval + target.serviceLinkDigest)
+                    } else if let entry = item[column.key] {
                         if let strings = entry.arrayValue {
                             field(column, value:strings.isEmpty ? "—" : strings.map(\.printable).joined(separator:", "))
                         } else { field(column, value:column.display(entry)) }

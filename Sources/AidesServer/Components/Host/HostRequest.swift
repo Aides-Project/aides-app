@@ -25,6 +25,8 @@ struct HostRequest: Sendable {
     let check: @Sendable () async throws -> Void
     let credential: @Sendable () async throws -> String?
 
+    // Computed by the gateway. Never decode an authority from input or output.
+    var purposeGrant: DataPurposeGrant?
     var gitCapture: GitChatCapture?
     var apple: AppleHost?
     var mailBasis: TaskBasis?
@@ -86,10 +88,63 @@ extension ComponentInvocation {
                   connection.stringValue != nil else { throw ComponentAdapterError.denied }
             try state.checkConnection(account,id:key,operation:op,definition:definition)
         }
-        _ = try hostSelector(op)
+        let selector = try hostSelector(op)
         var pins = [workspace.uuidString, generation.uuidString, package.manifest.version, package.digest ?? "",
                     state.devices?.host?.uuidString ?? "", device.uuidString, source.name, areaEpoch?.uuidString ?? "",
                     try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(binding), try state.agentGrant(binding,settings)]
+        if GoogleOfficeFile(rawValue:binding.entry)?.agent == false {
+            guard case .page(let page) = source, page.kind == .view,
+                  payload["chatGesture"] == nil, payload["selectionSource"] == nil,
+                  payload["selectionGrant"] == nil else { throw ComponentAdapterError.denied }
+            if op["id"] == .string("export") {
+                guard WorkspaceOffice.isExport(op,binding:binding), payload["readOnly"] == .bool(false),
+                      let action = payload["source"]?.stringValue,
+                      package.definition(page)?["actions"]?.list.contains(where:{
+                          $0["id"] == .string(action) && $0["operation"] == .string("export")
+                      }) == true else { throw ComponentAdapterError.denied }
+                try WorkspaceOffice.verifyOutput(settings,binding:binding,target:state.devices?.host)
+            }
+        }
+        if let product = GoogleOfficeFile(rawValue:binding.entry), execution["capability"] == .string("file") {
+            guard !product.agent, case .page(let page) = source, page.kind == .view,
+                  WorkspaceOffice.isOutputList(op), let selector,
+                  let export = definition["operations"]?.list.first(where:{ WorkspaceOffice.isExport($0,binding:binding) }),
+                  // Preflight the export ceiling without issuing an export
+                  // grant to this local directory listing.
+                  let grant = try DataPurposePolicy.grant(for:export,binding:binding,state:state,resource:selector),
+                  ManualServiceCopy.permitted(grant)
+            else { throw ComponentAdapterError.denied }
+            try WorkspaceOffice.verifyOutput(settings,binding:binding,target:state.devices?.host)
+            pins += grant.sources.sorted()
+        }
+        if ["dropbox","immich"].contains(binding.entry), execution["capability"] == .string("file") {
+            guard case .page(let page) = source, page.kind == .view, !binding.eligible,
+                  let selector, settings["resources"] == .array([.string(selector)]),
+                  let connection = settings["connection"]?.uuid, let row = state.components.connections[connection],
+                  let browse = definition["operations"]?.list.first(where:{ $0["id"] == .string("browse") }),
+                  settings["operations"]?.strings.contains("browse") == true,
+                  let grant = try purposeGrant(browse,in:state,selector:selector), grant.allowed.contains(.display),
+                  let action = execution["action"]?.stringValue, ["list","read"].contains(action)
+            else { throw ComponentAdapterError.denied }
+            try state.checkConnection(row,id:connection,operation:browse,definition:definition)
+            let account = try HostAccount.decode(row)
+            guard account.installation.uuidString == binding.component, account.entry == binding.entry
+            else { throw ComponentAdapterError.denied }
+            if binding.entry == "immich" {
+                try EcoE07.localGrant(selector,action:action,account:account)
+            } else {
+                guard EcoN09.content.isSubset(of:account.scopes),
+                      action == "list" || EcoN09.write.isSubset(of:account.scopes)
+                else { throw ComponentAdapterError.denied }
+                _ = try DropboxRoot(selector,subject:account.subject)
+            }
+            pins += grant.sources.sorted()
+        }
+        if let authority = try purposeGrant(op, in: state, selector: selector) {
+            // Exclude the rolling retention deadline from the approval digest.
+            // Lease expiry is checked separately against the original request.
+            pins += authority.sources.sorted() + authority.allowed.map(\.rawValue).sorted()
+        }
         if AppleHost.matches(execution) {
             let apple = try AppleHost(self,op:op,grant:"",state:state)
             pins += [try package.appleProvenance(), apple.source.grant.uuidString,
@@ -155,11 +210,14 @@ extension ComponentInvocation {
         else { throw ComponentAdapterError.invalid }
         _ = try ComponentRead.entry(record,path:"component.json",registry:gateway.registry)
         _ = try ComponentRead.entry(record,path:entry.entry,registry:gateway.registry)
+        let selector = try hostSelector(op)
+        let authority = try purposeGrant(op, in: state, selector: selector)
         let check: @Sendable () async throws -> Void = {
             try Task.checkCancellation()
             try await additionalCheck?()
             let current = await store.snapshot()
-            guard try resolve(current,name:name) == op, try hostGrant(op,in:current) == grant else {
+            guard (authority?.expiresAt ?? .distantFuture) > .now,
+                  try resolve(current,name:name) == op, try hostGrant(op,in:current) == grant else {
                 throw ComponentAdapterError.denied
             }
             if let appleTransfer {
@@ -181,13 +239,13 @@ extension ComponentInvocation {
             action:action, capability:kind.rawValue, caller:source.name, profile:execution["profile"]?["id"]?.stringValue,
             binding:binding, device:device, id:id, target:target,
             directory:state.components.directories[binding.id].map { URL(fileURLWithPath:$0,isDirectory:true) },
-            host:host, store:store, selector:try hostSelector(op), localModel:basis?.target.provider.isLocal, conditional:delivery.conditional,
+            host:host, store:store, selector:selector, localModel:basis?.target.provider.isLocal, conditional:delivery.conditional,
             check:check, credential:{
                 try await check()
                 guard op["connection"] != nil else { return nil }
                 // Host adapters must request explicit scopes via accountSecret.
                 throw ComponentAdapterError.denied
-            }, apple:apple, mailBasis:basis, modelGateway:kind == .model ? modelGateway : nil)
+            }, purposeGrant:authority, apple:apple, mailBasis:basis, modelGateway:kind == .model ? modelGateway : nil)
         if source.name == "view", kind == .service,
            MailComposeService.providers[request.profile ?? ""] != nil ||
             (name == "localdraft" && ContentUse.mail(execution) && payload["selectionSource"] != nil) {
@@ -218,7 +276,7 @@ extension ComponentInvocation {
                              check:@escaping @Sendable () async throws -> Void) throws -> HostRequest {
         guard case .page(let page) = source, page.kind == .view, let execution = op["execution"],
               execution["adapter"] == .string("host"), execution["capability"] == .string("service"),
-              ["onedrive", "webdav", "googledrive"].contains(execution["profile"]?["id"]?.stringValue),
+              ["onedrive", "webdav", "googledrive", "dropbox"].contains(execution["profile"]?["id"]?.stringValue),
               try resolve(state,name:op.field("id")) == op else { throw ComponentAdapterError.denied }
         return try hostRequest(op,state:state,grant:hostGrant(op,in:state),reviewing:true,additionalCheck:check)
     }
@@ -237,6 +295,63 @@ extension ComponentInvocation {
         if op["execution"]?["capability"] == .string("service"),
            op["execution"]?["profile"]?["id"] == .string("googledrive") {
             return try await GoogleDrive.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("canva") {
+            return try await EcoN10.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("paperless") {
+            return try await EcoN18.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("wordpress") {
+            return try await EcoN11.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           ["zoom", "zoomagent"].contains(op["execution"]?["profile"]?["id"]?.stringValue) {
+            return try await EcoN19.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("googlebookslibrary") {
+            return try await EcoN20b.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("outlookcalendar") {
+            return try await EcoE01b.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           ["googledocs","googlesheets","googleslides"].contains(op["execution"]?["profile"]?["id"]?.stringValue ?? ""),
+           op["id"] == .string("export") {
+            return try await WorkspaceOffice.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           ["googlecalendar","googlecalendaragent"].contains(op["execution"]?["profile"]?["id"]?.stringValue ?? "") {
+            return try await EcoE01a.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("immich") {
+            return try await EcoE07.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("toggl") {
+            return try await EcoE08.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           ["googledocs","googledocsagent"].contains(op["execution"]?["profile"]?["id"]?.stringValue ?? "") {
+            return try await EcoE04.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           ["googlesheets","googlesheetsagent"].contains(op["execution"]?["profile"]?["id"]?.stringValue ?? "") {
+            return try await EcoE05.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           ["googleslides","googleslidesagent"].contains(op["execution"]?["profile"]?["id"]?.stringValue ?? "") {
+            return try await EcoE06.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("dropbox") {
+            return try await EcoN09.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
         if op["execution"]?["capability"] == .string("service"),
            op["execution"]?["profile"]?["id"] == .string("onedrive") {

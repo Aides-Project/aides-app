@@ -189,9 +189,12 @@ struct ComponentEntrySettings: View {
 
 struct BindingDraft: Identifiable {
     let id = UUID()
-    var value: ComponentJSON
+    var value: ComponentJSON {
+        didSet { value = ComponentDataPurposeSelection.restrictAfterChange(from: oldValue, to: value) }
+    }
     var sourceDefaults: AdditionalSourceDefaults?
     var vercelTarget: VercelTarget?
+    var ecosystemFile: EcosystemPickedFile?
     var appleTarget: UUID?
     var appleTicket: AppleSourceTicket?
     init(existing: ComponentJSON) {
@@ -275,7 +278,7 @@ struct ComponentBindingEditor: View {
     private var directorySelected: Bool { directory != nil || remoteDirectory != nil }
     private var fileBinding: ComponentJSON {
         var resources = draft.value.strings("resources").map(\.trimmed).filter { !$0.isEmpty }
-        if storage == nil && offersFilePicker && resources.isEmpty {
+        if storage == nil && serviceResources == nil && offersFilePicker && resources.isEmpty {
             resources = [connector?.items("resources").first?.fieldID ?? "files"]
         }
         return draft.value.updating("resources",.array(resources.map(ComponentJSON.string)))
@@ -303,8 +306,28 @@ struct ComponentBindingEditor: View {
         guard let driveSelection, driveSelection.matches(driveScope,binding:draft.value) else { return nil }
         return driveSelection
     }
+    private var officeOutput: Bool {
+        GoogleOfficeFile(rawValue:entry.fieldID)?.agent == false && kind == "connector"
+    }
+    private var officeFolderChosen: Bool {
+        if fileChoices.roles.contains("output") { return true }
+        guard !fileChoices.removed.contains("output"), let prior = draft.value["fileSelections"]?["output"],
+              prior.strings("actions") == ["create"], let file = draft.ecosystemFile else { return false }
+        return prior.text("resource") == file.id
+    }
     private var storageRoles: Set<String>? {
+        if officeOutput {
+            return draft.ecosystemFile?.operations.contains("export") == true ? ["output"] : []
+        }
+        if let serviceResources, serviceResources.uploadSource {
+            if serviceResources.profile == "immich" {
+                return ImmichSelection.fileRoles(draft.value,allowed:serviceResources.permitted(selectedAccount))
+            }
+            return ServiceUploadSelection.resource(draft.value) != nil &&
+                ServiceUploadSelection.transfer.isSubset(of:serviceResources.permitted(selectedAccount)) ? ["source"] : []
+        }
         if TranslationSession.recognizes(connector) { return ["source","output"] }
+        if serviceResources?.entry == "canva" { return ["output"] }
         if storage == .googledrive { return checkedDriveItem?.roles(selectedAccount) ?? [] }
         return storage.map { $0.acceptsResources(draft.value.strings("resources")) ? $0.fileRoles(selectedAccount) : [] }
     }
@@ -348,6 +371,10 @@ struct ComponentBindingEditor: View {
         guard kind == "connector" else { return nil }
         return ComponentMailProfile.connector(entry:entry.fieldID,choices:ComponentAccountDraft.declarations(connector))
     }
+    private var serviceResources: ServiceResourceSelection? {
+        guard kind == "connector", storage == nil else { return nil }
+        return ServiceResourceSelection(connector:connector,entry:entry.fieldID,installation:item.fieldID)
+    }
     private var gmailAgent: Bool { kind == "connector" && entry.fieldID == GmailAgentPermissions.entry }
     private var gmailView: Bool { kind == "connector" && entry.fieldID == MailConsent.gmail.rawValue }
     private var gmail: Bool { gmailView || gmailAgent }
@@ -357,6 +384,8 @@ struct ComponentBindingEditor: View {
     private var driveAgent: Bool { kind == "connector" && entry.fieldID == GoogleDrivePurpose.agent.rawValue }
     private var allowsCloud: Bool {
         if driveAgent || gmail { return false }
+        if let connector, let choice = ComponentDataPurposeSelection(connector:connector, draft:draft.value),
+           !choice.selected.contains(.cloudModel) || !choice.available.contains(.cloudModel) { return false }
         return storage?.allowsCloud(selectedAccount) != false
     }
     private var oauthMail: MailOAuthProvider? {
@@ -389,6 +418,7 @@ struct ComponentBindingEditor: View {
             }
         }
         if let standard { return client.availableAccounts.filter(standard.accepts) }
+        if let serviceResources { return client.availableAccounts.filter(serviceResources.accepts) }
         if cloudflare {
             return client.availableAccounts.filter {
                 CloudflareConnection.account($0,installation:item.fieldID,official:item.isOfficial)
@@ -421,6 +451,23 @@ struct ComponentBindingEditor: View {
             return gitHubDirectory?.selection(draft.value,epoch:client.epoch)?.allowed(account:selectedAccount) ?? []
         }
         if let standard { return selectedAccount == nil ? [] : [standard.operation] }
+        if let serviceResources {
+            let all = serviceResources.permitted(selectedAccount)
+            if serviceResources.profile == "immich" {
+                return ImmichSelection.available(draft.value,allowed:all,files:fileChoices)
+            }
+            if serviceResources.uploadSource {
+                return ServiceUploadSelection.chosen(draft.value,files:fileChoices) ? all : all.subtracting(ServiceUploadSelection.transfer)
+            }
+            guard EcosystemFilePicker.handles(entry.fieldID) else { return all }
+            if let pick = draft.ecosystemFile {
+                let allowed = all.intersection(pick.operations)
+                return officeOutput && !officeFolderChosen ? allowed.subtracting(["list","export"]) : allowed
+            }
+            // A newly selected file expands this set, so the existing activation
+            // observer can reapply the requested actions except those switched off.
+            return all.intersection(serviceResources.unscopedCreation)
+        }
         if cloudflare {
             return CloudflareBinding.permitted(connector,binding:draft.value,account:selectedAccount,official:item.isOfficial)
         }
@@ -438,6 +485,7 @@ struct ComponentBindingEditor: View {
             guard let selectedAccount, oauthMail.matches(selectedAccount) else { return [] }
             return InboxAccount.authorized(Set(operations.map(\.fieldID)),scopes:selectedAccount.strings("scopes"))
         }
+        if storage == .dropbox, !ComponentStorageProfile.dropbox.acceptsResources(draft.value.strings("resources")) { return [] }
         if storage == .googledrive {
             guard let choice = checkedDriveItem else { return [] }
             let available = ComponentStorageProfile.googledrive.permitted(operations,account:selectedAccount)
@@ -457,6 +505,20 @@ struct ComponentBindingEditor: View {
             return draft.value["githubRepository"] != nil
         }
         if let standard { return !standard.valid(draft.value,account:selectedAccount) }
+        if let serviceResources {
+            if serviceResources.uploadSource {
+                guard ServiceUploadSelection.validFiles(draft.value,files:fileChoices,allowed:serviceResources.permitted(selectedAccount)),
+                      let permitted, Set(draft.value.strings("operations")).isSubset(of:permitted) else { return true }
+            }
+            if officeOutput {
+                let selected = Set(draft.value.strings("operations"))
+                guard selected.contains("list") == selected.contains("export"),
+                      officeFolderChosen == selected.contains("export") else { return true }
+            }
+            if EcosystemFilePicker.handles(entry.fieldID),
+               !EcosystemFilePicker.valid(draft,account:selectedAccount) { return true }
+            return !serviceResources.valid(fileBinding,account:selectedAccount)
+        }
         if cloudflare {
             let selected = Set(draft.value.strings("operations"))
             return selected.isEmpty || !selected.isSubset(of:permitted ?? [])
@@ -495,14 +557,14 @@ struct ComponentBindingEditor: View {
         if draft.value.flag("enabled") && invalidReferences { return true }
         if draft.value.flag("enabled") && (VercelBinding.previewOnly(item,kind:kind) ||
             (vercelRequest != nil && vercelGrant == nil)) { return true }
-        if storage == .googledrive && choosingDrive { return true }
+        if choosingDrive { return true }
         if appleProfile != nil && !draft.canSaveAppleSource(connector) { return true }
         if staleScope { return true }
         if gitAccess { return !draft.canSaveRepository(selected: directory != nil, local: workspace.isLocalMode,
                                                       remote: remoteDirectory) }
         if kind == "connector", RSSBinding.matches(connector), draft.value.flag("enabled"),
            RSSBinding.source(draft.value) == nil { return true }
-        if storage != nil && !fileChoices.roles.isEmpty { return invalidAccountSelection }
+        if (storage != nil || serviceResources?.uploadSource == true) && !fileChoices.roles.isEmpty { return invalidAccountSelection }
         return draft.value.flag("enabled") && (missing || invalidAccountSelection)
     }
     private var requiresConnector: Bool { entry.strings("requires").contains { $0.hasPrefix("connector:") } }
@@ -557,6 +619,7 @@ struct ComponentBindingEditor: View {
                 if kind == "connector", let connector {
                     if WeatherSetup.usesOpenMeteo(connector) { OpenMeteoTerms() }
                     access(connector)
+                    ComponentDataPurposeSection(connector: connector, draft: $draft.value, selectingSource: activation != nil)
                 }
                 if let profile = appleProfile, let connector {
                     AppleSourcePicker(workspace: workspace, client: client, revision: revision,
@@ -601,7 +664,23 @@ struct ComponentBindingEditor: View {
                                             allowed: scope.allowed, switchedOff: switchedOff)
             put("operations", .array(scope.withDependencies(wanted).sorted().map(ComponentJSON.string)))
         }
+        .onChange(of: draft.value["resources"]) { _, _ in
+            if officeOutput { ServiceUploadSelection.clearFiles(draft.value,files:&fileChoices) }
+        }
         .onChange(of: permitted) { _, allowed in
+            if officeOutput, let allowed, !allowed.contains("export") {
+                let current = draft.value.items("operations")
+                let retained = current.filter { !["list","export"].contains($0.stringValue ?? "") }
+                if current != retained { put("operations",.array(retained)) }
+            }
+            if let serviceResources, serviceResources.uploadSource, let allowed, activation == nil {
+                let selected = draft.value.items("operations")
+                let retained = selected.filter {
+                    let id = $0.stringValue ?? ""
+                    return !(serviceResources.fileOperations.contains(id) || (serviceResources.profile == "immich" && id == "add")) || allowed.contains(id)
+                }
+                if selected != retained { put("operations",.array(retained)) }
+            }
             guard let activation, let allowed else { return }
             let wanted = activation.requested.union(draft.value.strings("operations")).subtracting(switchedOff)
             put("operations", .array(allowed.intersection(wanted).sorted().map(ComponentJSON.string)))
@@ -742,7 +821,8 @@ struct ComponentBindingEditor: View {
                             .desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
                 } else if let storage {
-                    ComponentStorageResources(profile:storage,account:selectedAccount,draft:$draft,files:$fileChoices)
+                    ComponentStorageResources(profile:storage,account:selectedAccount,draft:$draft,files:$fileChoices,
+                                              client:client,revision:revision)
                 }
                 if mail != nil || oauthMail != nil || gmail {
                     if let mail { Text(mail.title).desktopUIFont(.headline) }
@@ -758,6 +838,13 @@ struct ComponentBindingEditor: View {
                     if NotionTarget(resources: draft.value.strings("resources")) != nil {
                         Text(L10n.text("Choose at least one available operation for this Notion resource."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    }
+                } else if let serviceResources {
+                    if accounts.isEmpty && serviceResources.origin != nil {
+                        Text(L10n.text("No eligible connection. Check this component’s access in Settings → Accounts.")).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    } else if selectedAccount != nil {
+                        Text(L10n.text("Changing accounts clears resource and permission choices for this source."))
+                            .desktopUIFont(.caption).foregroundStyle(.secondary)
                     }
                 } else if !gitHub && storage != .googledrive && standard == nil && invalidAccountSelection && (selectedAccount == nil || storage?.acceptsResources(draft.value.strings("resources")) != false) {
                     Text(L10n.text("Select the matching account and turn off operations outside its permissions."))
@@ -783,6 +870,18 @@ struct ComponentBindingEditor: View {
                 }.desktopSelectionControl()
             }
             if offersFilePicker {
+                if officeOutput, storageRoles == ["output"] {
+                    Text(ccText("To export a copy, choose an output folder and enable export. After setup, allow storage under Source data use.",
+                                "如需导出副本，请选择输出文件夹并启用导出。设置完成后，在来源数据用途里允许保存副本。"))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+                if serviceResources?.profile == "immich", storageRoles?.isEmpty == false {
+                    Text(L10n.text("For uploads, allow reading the source and listing its folder. For downloads, choose an output folder and allow listing. Each download creates a new JPEG."))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                } else if storageRoles == ["source"], serviceResources?.uploadSource == true {
+                    Text(L10n.text("Allow reading for a selected file. For a folder, also allow listing. Review each upload separately."))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
                 ComponentFilePicker(workspace:workspace, binding:fileBinding, metricOnly:metricOnly,
                                     current: storage == .googledrive && checkedDriveItem == nil ? .object([:]) :
                                         draft.value["fileSelections"] ?? .object([:]),
@@ -801,6 +900,26 @@ struct ComponentBindingEditor: View {
             } else if cloudflare {
                 if let selectedAccount {
                     CloudflareResource(account:selectedAccount,draft:$draft).id(selectedAccount.fieldID)
+                }
+            } else if let serviceResources {
+                if EcosystemFilePicker.handles(entry.fieldID) {
+                    if let selectedAccount {
+                        EcosystemFilePicker(workspace:workspace, client:client, revision:revision, account:selectedAccount,
+                                            draft:$draft, choosing:$choosingDrive)
+                            .id(selectedAccount.fieldID + client.epoch.uuidString)
+                    }
+                } else if !serviceResources.resourceOperations.isEmpty &&
+                    (selectedAccount != nil || !serviceResources.resourceOperations.isDisjoint(with:serviceResources.permitted(nil))) {
+                    ServiceResourceEditor(service:serviceResources,
+                        hint:item.componentCopy.message("connector." + entry.fieldID + ".resourceHint"),
+                        value:Binding(get:{ draft.value }, set:{ next in
+                            if serviceResources.uploadSource, next["resources"] != draft.value["resources"] {
+                                ServiceUploadSelection.clearFiles(draft.value,files:&fileChoices)
+                                draft.value = next.updating("operations",.array(draft.value.items("operations").filter {
+                                    !serviceResources.fileOperations.contains($0.stringValue ?? "")
+                                }))
+                            } else { draft.value = next }
+                        }))
                 }
             } else if (!gitHub || (selectedAccount != nil && !gitHubApp)) && standard == nil && !notion && storage == nil && !offersFilePicker && connector.items("resources").contains(where: { $0.text("type") != "documents" && (appleProfile == nil || $0.fieldID != "apple") }) {
                 TextField("", text: Binding(
@@ -962,6 +1081,14 @@ struct ComponentBindingEditor: View {
                 draft.value = standard.selecting(value,in:draft.value)
                 return
             }
+            if key == "connection", let serviceResources {
+                guard value != draft.value.text("connection") else { return }
+                fileChoices = ComponentFileChoices()
+                fileChoices.removed = Set(draft.value["fileSelections"]?.objectValue?.keys.map { $0 } ?? [])
+                draft.ecosystemFile = nil
+                draft.value = serviceResources.switching(draft.value,to:value)
+                return
+            }
             if key == "connection", cloudflare {
                 draft.selectCloudflareAccount(value)
                 return
@@ -1002,7 +1129,16 @@ struct ComponentBindingEditor: View {
             if (activation != nil || draft.sourceDefaults != nil) && key == "operations" {
                 if value { switchedOff.remove(id) } else { switchedOff.insert(id) }
             }
-            if value { set.insert(id) } else { set.remove(id) }
+            if key == "operations", officeOutput, ["list","export"].contains(id) {
+                if value {
+                    set.formUnion(["list","export"])
+                    switchedOff.subtract(["list","export"])
+                } else {
+                    set.subtract(["list","export"])
+                    switchedOff.formUnion(["list","export"])
+                    ServiceUploadSelection.clearFiles(draft.value,files:&fileChoices)
+                }
+            } else if value { set.insert(id) } else { set.remove(id) }
             if key == "operations", !value, let scope = additionalScope { set = scope.withDependencies(set) }
             put(key, .array(set.sorted().map(ComponentJSON.string)))
         })
@@ -1149,6 +1285,9 @@ extension ComponentClient {
             if NotionConnection.matches(account), let target = NotionTarget(resources: row.strings("resources")) {
                 return [target.label, identity, target.item].joined(separator: " · ")
             }
+            if account["serviceOperations"] != nil && ComponentStorageProfile.account(account) == nil {
+                return identity + " · " + account.text("declaration")
+            }
             let title = ComponentMailProfile.account(account)?.title ?? ComponentStorageProfile.account(account)?.title
             guard let title else { return label }
             return identity + " · " + title
@@ -1156,6 +1295,7 @@ extension ComponentClient {
         let folder = account.flatMap { account -> String? in
             guard let profile = ComponentStorageProfile.account(account), profile != .webdav else { return nil }
             if profile == .onedrive { return row.strings("resources").joined(separator:", ") }
+            if profile == .dropbox { return row.strings("resources").first?.split(separator:"/").last.map(String.init) }
             return row.strings("resources").first
         }
         return [accountName, folder, names.isEmpty ? nil : names, row["directoryName"]?.stringValue]

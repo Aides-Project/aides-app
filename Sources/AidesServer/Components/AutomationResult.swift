@@ -12,9 +12,14 @@ extension AutomationRule {
               let definition = state.installed?[grant.component]?.definition(grant),
               let operations = definition["operations"]?.list,
               let op = operations.first(where: { $0["id"] == .string(operation) }),
-              let execution = op["execution"], let schema = op["output"],
-              SelectionSourceGrant.mayRetain(grant, settings: settings, original: definition, in: state)
-        else { throw denied }
+              let execution = op["execution"], let schema = op["output"] else { throw denied }
+        if purposeGrant != nil {
+            let auth = try validate(state)
+            guard isSync(in: state), let live = auth.grant,
+                  purposeGrant?.permits(.display, current: live.sources) == true else { throw denied }
+        }
+        guard SelectionSourceGrant.mayRetain(grant, settings: settings, original: definition, in: state,
+                                              syncGrant: purposeGrant) else { throw denied }
 
         if model == nil {
             try ComponentSchema.check(value, schema, strict: false)
@@ -58,7 +63,7 @@ extension AutomationRule {
                           $0.action == "refresh" && $0.callers.contains("automation") }
                   }),
                   let saved = try state.components.checkpoint(id), saved.lock == lock,
-                  saved.mode == .snapshot, saved.committed != nil else { throw denied }
+                  saved.committed != nil, saved.mode == .snapshot || purposeGrant != nil else { throw denied }
             pins += [String(time), saved.queryVersion, saved.selector ?? ""]
         default: throw denied
         }
@@ -70,7 +75,10 @@ extension AutomationRule {
     func visibleResult(in state: ServerState, to reader: UUID?) -> CJ? {
         guard let reader, let result, (try? Policy().page(reader, in: state).workspace) == workspace,
               state.componentsEnabled(area), state.connectionEnabled(for: binding),
-              (try? validate(state)) != nil else { return nil }
+              let auth = try? validate(state) else { return nil }
+        if let live = auth.grant {
+            guard purposeGrant?.permits(.display, current: live.sources) == true else { return nil }
+        }
         guard let workspaceResultPin else { return reader == device ? result : nil }
         return (try? resultPin(in: state)) == workspaceResultPin ? result : nil
     }

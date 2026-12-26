@@ -36,6 +36,7 @@ struct PlanDependencies: Sendable {
     var local = true
     var deviceOperation = false
     var mail = false
+    var serviceReceipt: UUID?
     var canvasRevision: CanvasRevisionGrant?
     var scopeRevision: Int?
     var taskID: UUID?

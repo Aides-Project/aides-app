@@ -47,6 +47,9 @@ package enum ManualConnectionPolicy {
               value.trimmingCharacters(in: .whitespacesAndNewlines) == value,
               value.rangeOfCharacter(from: .controlCharacters) == nil,
               !value.contains(where: \.isNewline) else { return false }
+        if let source = ComponentServiceSource.source(declaration) {
+            return source.permitsSecret(value, subject: subject)
+        }
         switch declaration {
         case "notion": return value.utf8.allSatisfy { (33...126).contains($0) }
         case "icloud", "imap": return value.utf8.count <= 1024

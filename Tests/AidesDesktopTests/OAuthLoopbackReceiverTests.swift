@@ -1,3 +1,4 @@
+import AidesCore
 import Darwin
 import Foundation
 import Testing
@@ -262,5 +263,129 @@ extension OAuthLoopbackReceiverTests {
         #expect(response.contains("200 OK") && !response.contains("Ab_cd") && !response.contains("synthetic"))
         #expect(try await listener.receive().rawTarget == target)
         #expect(browser.get(target)?.contains("200 OK") != true)
+    }
+}
+
+extension OAuthLoopbackReceiverTests {
+    @Test func officePickerRejectsOtherProjectsAndDriveConsent() async throws {
+        for product in GoogleOfficeFile.allCases {
+            let listener = try await Listener(.officePicker(product),timeout:.seconds(10))
+            defer { listener.close() }
+            let scope = "https://www.googleapis.com/auth/drive.file"
+            let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=72001-test.apps.googleusercontent.com&state=" + state +
+                "&response_type=code&code_challenge_method=S256&code_challenge=" + String(repeating:"a",count:43) +
+                "&redirect_uri=http://127.0.0.1:\(listener.port)" + product.callback + "&scope=" + scope +
+                "&prompt=consent&trigger_onepick=true&allow_folder_selection=false" +
+                "&access_type=online&allow_multiple=false&include_granted_scopes=false&mimetypes=" + product.mime
+            for bad in [url.replacingOccurrences(of:product.mime,with:"text/plain"),
+                        url.replacingOccurrences(of:product.callback,with:"/oauth/googledrive-picker"),
+                        url.replacingOccurrences(of:"allow_folder_selection=false",with:"allow_folder_selection=true"),
+                        url.replacingOccurrences(of:scope,with:scope + "+openid")] {
+                let target = try #require(URL(string:bad))
+                #expect(throws:Listener.Failure.invalidRequest) { try listener.arm(authorizationURL:target) }
+            }
+            try listener.arm(authorizationURL:#require(URL(string:url)))
+            let browser = Browser(port:listener.port)
+            let query = "?state=" + state + "&scope=" + scope + "&code=ok&picked_file_ids=Ab_cd"
+            #expect(browser.get("/oauth/googledrive-picker" + query)?.contains("400") == true)
+            #expect(browser.get(product.callback + query)?.contains("200 OK") == true)
+            #expect(try await listener.receive().rawTarget == product.callback + query)
+        }
+    }
+}
+
+extension OAuthLoopbackReceiverTests {
+    private func registration(_ id: String) -> ComponentJSON {
+        let airtable = id == "airtable"
+        let origin = airtable ? "https://api.airtable.com" : "https://api.zoom.us"
+        let login = airtable ? "https://airtable.com/oauth2/v1/authorize" : "https://zoom.us/oauth/authorize"
+        let local = airtable ? "schema" : "identity"
+        let remote = airtable ? "schema.bases:read" : "user:read:user"
+        return .object(["id":.string(id),"origin":.string(origin),"declaration":.string(id),
+                        "name":.string(id),"standard":.bool(true),"native":.bool(true),
+                        "verifiesIdentity":.bool(true),"minimumCapability":.number(2),
+                        "profileEpoch":.number(1),"semanticDigest":.string("synthetic"),
+                        "scopes":.array([.string(local)]),"scopeMap":.object([local:.string(remote)]),
+                        "externalScopes":.array([.string(remote)]),"callbackPath":.string("/oauth/" + id),
+                        "authorizationURL":.string(login)])
+    }
+
+    @Test func onlyReviewedNativeAirtableCanSelectTheFixedPort() throws {
+        for id in ["airtable","zoom"] {
+            let profile = registration(id)
+            let expected: Listener.Kind = id == "airtable" ? .airtable : .component
+            #expect(try Listener.Kind.service(profile,entry:id) == expected)
+            for bad in [profile.updating("native",.bool(false)),profile.updating("issuer",.string("https://airtable.com")),
+                        profile.updating("callbackPath",.string("/oauth/other")),profile.updating("standard",nil),
+                        profile.updating("authorizationURL",.string("https://other.example/authorize")),
+                        profile.updating("origin",.string("https://other.example"))] {
+                #expect(throws:Listener.Failure.invalidRequest) { try Listener.Kind.service(bad,entry:id) }
+            }
+            #expect(throws:Listener.Failure.invalidRequest) { try Listener.Kind.service(nil,entry:id) }
+            #expect(throws:Listener.Failure.invalidRequest) { try Listener.Kind.service(profile,entry:id + "agent") }
+            let agent = ComponentJSON.object(["id":.string(id + "agent"),"mcp":.bool(true)])
+            #expect(try Listener.Kind.service(agent,entry:id + "agent") == .component)
+        }
+        #expect(try Listener.Kind.service(nil,entry:"legacy") == nil)
+    }
+
+    // Keep both attempts in this test. Two parallel tests must not
+    // contend for the fixed registration or depend on socket teardown timing.
+    @MainActor @Test func airtableDoesNotFallbackOnOccupiedPortAndRequiresExactRedirect() async throws {
+        let profile = registration("airtable")
+        let listener = try await Listener(.airtable,timeout:.seconds(15))
+        defer { listener.close() }
+        #expect(listener.port == 43827)
+        #expect(listener.port == AirtableOAuth.callbackPort)
+        let workspace = ComponentJSON.string(UUID().uuidString)
+        let client = ComponentClient(area:nil) { payload in
+            #expect(payload["action"] == .string("catalog"))
+            return .object(["workspaceID":workspace,"revision":.number(1),"installations":.array([])])
+        }
+        await client.refresh(force:true)
+        let fields: ComponentClient.Payload = ["entry":.string("airtable"),"method":.string("oauth"),
+            "declaration":.string("airtable"),"origin":.string("https://api.airtable.com"),"workspaceID":workspace]
+        await #expect(throws:Listener.Failure.airtablePortUnavailable) {
+            try await client.signIn(fields,at:1,profile:profile) { _ in
+                Issue.record("The browser opened despite the occupied callback port.")
+                return false
+            }
+        }
+        #expect(!client.busy)
+        let path = "/oauth/airtable"
+        let challenge = try authorization(listener).absoluteString
+            .replacingOccurrences(of:issuer + "/authorize",with:profile.text("authorizationURL"))
+            .replacingOccurrences(of:self.path,with:path)
+        for bad in [challenge.replacingOccurrences(of:"43827",with:"43828"),
+                    challenge.replacingOccurrences(of:"127.0.0.1",with:"localhost"),
+                    challenge.replacingOccurrences(of:path,with:"/oauth/airtableagent"),
+                    challenge.replacingOccurrences(of:"airtable.com/",with:"other.example/")] {
+            let url = try #require(URL(string:bad))
+            #expect(throws:Listener.Failure.invalidRequest) { try listener.arm(authorizationURL:url,callbackPath:path) }
+        }
+        let url = try #require(URL(string:challenge))
+        #expect(throws:Listener.Failure.invalidRequest) {
+            try listener.arm(authorizationURL:url,callbackPath:path,issuer:"https://airtable.com")
+        }
+        try listener.arm(authorizationURL:url,callbackPath:path)
+        let browser = Browser(port:listener.port)
+        let target = path + "?code=demo&state=" + state
+        #expect(browser.get(target + "&iss=https://airtable.com")?.contains("400") == true)
+        #expect(browser.get(target,host:"127.0.0.1:43828")?.contains("400") == true)
+        #expect(browser.get(target)?.contains("200 OK") == true)
+        let response = try await listener.receive()
+        #expect(response.code == "demo" && response.issuer == nil)
+
+        // The first listener has accepted its sole callback. A second attempt
+        // may now reuse the fixed port, but must authenticate its own state.
+        let retry = try await Listener(.airtable,timeout:.seconds(15))
+        defer { retry.close() }
+        let fresh = String(repeating:"t",count:64)
+        let secondURL = try #require(URL(string:challenge.replacingOccurrences(of:state,with:fresh)))
+        try retry.arm(authorizationURL:secondURL,callbackPath:path)
+        #expect(browser.get(target)?.contains("400") == true)
+        #expect(browser.get(path + "?error=access_denied&state=" + fresh)?.contains("200 OK") == true)
+        let denied = try await retry.receive()
+        #expect(denied.denied && denied.code == nil && denied.issuer == nil)
     }
 }

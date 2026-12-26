@@ -21,9 +21,8 @@ final class OAuthDelivery: Sendable, Codable {
     static func referenced(by manifest: ComponentManifest, definitions: [String:CJ]?, entry: String? = nil) -> Bool {
         manifest.connectors?.contains { connector in
             guard entry == nil || connector.id == entry else { return false }
-            return definitions?[connector.entry]?["operations"]?.list.contains {
-                $0["execution"]?["profile"]?["id"]?.text.hasPrefix("oauth.") == true
-            } == true
+            guard let definition = definitions?[connector.entry] else { return false }
+            return HostAccount.referencesStandard(definition)
         } == true
     }
 
@@ -138,6 +137,8 @@ fileprivate extension OAuthDelivery {
             let semanticDigest: String
             let name: String
             let nameZh: String?
+            // Nil keeps the existing v1 watermark byte-compatible on reopen.
+            let tableVersion: Int?
         }
         let workspace: UUID
         let revision: Int
@@ -158,9 +159,11 @@ fileprivate extension OAuthDelivery {
                 let prior = previous?.profiles[profile.id]
                 let epoch = prior.flatMap { $0.semanticDigest == profile.semanticDigest ? $0.epoch : nil }
                 let mark = Mark(revision: profile.revision, epoch: epoch ?? profile.revision,
-                                semanticDigest: profile.semanticDigest, name: profile.name, nameZh: profile.nameZh)
+                                semanticDigest: profile.semanticDigest, name: profile.name, nameZh: profile.nameZh,
+                                tableVersion: profile.actions.isEmpty ? nil : 2)
                 if let prior {
                     guard prior.epoch > 0, prior.epoch <= prior.revision,
+                          prior.tableVersion == nil || mark.tableVersion == prior.tableVersion,
                           mark.revision > prior.revision || mark == prior else { throw changed }
                 }
                 profiles[profile.id] = mark

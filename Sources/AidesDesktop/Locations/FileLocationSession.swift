@@ -63,7 +63,7 @@ final class FileLocationSession {
     /// The source's specialized page handles exports. Navigation hands it
     /// neither the selected ticket nor content from this session.
     var sourceView: String? {
-        guard current, let location, [.onedrive,.webdav,.googledrive].contains(location.provider),
+        guard current, let location, [.onedrive,.webdav,.googledrive,.dropbox].contains(location.provider),
               let page = try? scope.reviewPage(location.id.page,location:location,client:client) else { return nil }
         return page.fieldID
     }
@@ -341,7 +341,7 @@ final class FileLocationSession {
             }
         }
         if call.action == .versions {
-            guard let records = data["items"]?.arrayValue, records.count <= 50 else { throw ServerError.invalidResponse }
+            guard let records = data["items"]?.arrayValue, let location, records.count <= location.provider.versionLimit else { throw ServerError.invalidResponse }
             for row in records {
                 let version = row.text("version")
                 guard row.text("type") == "version", LocationDirectory.validName(version) else { throw ServerError.invalidResponse }

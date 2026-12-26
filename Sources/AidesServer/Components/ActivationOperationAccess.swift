@@ -58,6 +58,9 @@ extension ActivationSource {
                   row["entry"] == .string(binding.entry), row["installation"] == .string(binding.component),
                   (try? state.checkConnection(row,id:id,operation:operation,definition:definition)) != nil
             else { return "account" }
+            if (try? ServiceSourceGrant.validateSelection(settings,operation:operation,entry:binding.entry)) == nil {
+                return "resource"
+            }
             if let url = execution["url"]?.stringValue, let origin = row["origin"]?.stringValue,
                !url.hasPrefix(origin + "/") { return "authorization" }
             if row["origin"] == .string(GitHubAppOAuth.origin), row["generation"] != nil {
@@ -114,6 +117,9 @@ extension ActivationSource {
         guard routes.count == 1, let route = routes.first, operation["execution"]?["action"] == .string(route.action),
               !route.callers.isDisjoint(with:operation["availability"]?.strings ?? []) else { return "unavailable" }
         if route.requiresResource && resources.isEmpty { return "resource" }
+        if case .publicAPI = route.endpoint {
+            return (try? route.publicEndpoint(for: operation)) == nil ? "authorization" : nil
+        }
         if case .anonymous = route.endpoint {
             guard profile == "rss", row == nil, !resources.isEmpty,
                   resources.allSatisfy({ (try? RSSSource($0)) != nil }) else { return "resource" }
@@ -148,6 +154,9 @@ extension ActivationSource {
                 return parts.first == account.subject && parts.count == (page ? 3 : 4) &&
                     parts[1] == (page ? "page" : "source") && parts.dropFirst(2).allSatisfy(NotionAPI.valid)
             }) else { return "resource" }
+        case "dropbox":
+            guard resources.count == 1, let resource = resources.first,
+                  (try? DropboxRoot(resource,subject:account.subject)) != nil else { return "resource" }
         case "onedrive":
             guard resources.allSatisfy({ raw in
                 let parts = raw.components(separatedBy:"/")

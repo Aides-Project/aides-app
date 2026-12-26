@@ -7,6 +7,7 @@ struct MailTurn: Sendable {
     // The existing private receipt marker is shared with log excerpts.
     // This flag is set only by the gateway, never decoded from payloads.
     let log: Bool
+    let serviceUse: ServiceModelUse?
     let binding: UUID
     var driveUse: DriveTurn?
     private let gmailAgent: Bool
@@ -21,7 +22,9 @@ struct MailTurn: Sendable {
     var drive = DriveAgentReferences()
     let workspaceMail = WorkspaceMailIndex()
 
-    init(_ binding: ComponentBinding, request: ContextRequest, state: ServerState, log: Bool = false) throws {
+    init(_ binding: ComponentBinding, request: ContextRequest, state: ServerState, log: Bool = false,
+         serviceUse: ServiceModelUse? = nil) throws {
+        self.serviceUse = serviceUse
         self.log = log
         self.binding = binding.id
         gmailAgent = binding.entry == "gmailagent"
@@ -39,6 +42,7 @@ struct MailTurn: Sendable {
            let expiry = state.components.connections[id]?["expiresAt"]?.intValue {
             end = min(end,Date(timeIntervalSince1970:Double(expiry)))
         }
+        if let serviceUse { end = min(end, serviceUse.grant.expiresAt) }
         expires = end
         deadline = .now + .seconds(max(0,end.timeIntervalSince(now)))
     }
@@ -78,6 +82,11 @@ struct MailTurn: Sendable {
               basis.bindings[binding.id.uuidString] == (try? TaskBasis.fingerprint(binding)),
               basis.operationGrants?[binding.id.uuidString] == (try? state.agentGrant(binding,settings)),
               stamp == (try? state.actionStamp(pin)) else { return false }
+        if let serviceUse {
+            guard !gmailAgent, driveUse == nil, !log,
+                  (try? serviceUse.check(binding, basis: basis, in: state)) != nil else { return false }
+            if settings["connection"] == nil { return serviceUse.operation["connection"] == nil }
+        }
         if (gmailAgent || driveUse != nil) && !ContentUse.localGoogleModel(basis) { return false }
         if log {
             return state.devices?.host != nil && (try? state.requirePairedDevice(pin.deviceID)) != nil &&
@@ -105,7 +114,7 @@ struct MailTurn: Sendable {
     }
 
     func permits(_ binding: UUID, operation: String, input: CJ) -> Bool {
-        guard !log, self.binding == binding else { return false }
+        guard serviceUse == nil, !log, self.binding == binding else { return false }
         if let driveUse { return pending.isEmpty && driveUse.permits(operation,input:input,evidence:evidence) }
         // A model that saw mail may only refer to exact versions from this
         // approved result. No arbitrary strings to another service or dataset.
@@ -147,9 +156,14 @@ struct MailTurn: Sendable {
 
 extension ServerState {
     mutating func retainMailReview(_ pending: inout [String:CJ], id: UUID, binding: ComponentBinding,
-                                   request: ContextRequest, log: Bool = false) throws {
+                                   request: ContextRequest, log: Bool = false,
+                                   serviceUse: ServiceModelUse? = nil) throws {
         let task = request.taskID
-        var turn = try context.mail[task] ?? MailTurn(binding,request:request,state:self,log:log)
+        if context.mail[task] != nil && (serviceUse != nil || context.mail[task]?.serviceUse != nil) {
+            throw ComponentAdapterError.denied
+        }
+        var turn = try context.mail[task] ?? MailTurn(binding, request: request, state: self,
+                                                     log: log, serviceUse: serviceUse)
         guard turn.log == log, turn.active(task,in:self), turn.binding == binding.id else { throw ComponentAdapterError.denied }
         if turn.driveUse != nil || binding.entry == "gmailagent" {
             // Recheck in the transaction that reserves the approval. Two

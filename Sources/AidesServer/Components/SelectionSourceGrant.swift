@@ -23,12 +23,18 @@ enum SelectionSourceGrant {
 
     /// Apply the same source policy to the catalog (including a draft
     /// attachment) and to every subsequent gateway authorization.
-    static func mayRetain(_ binding:ComponentBinding, settings:CJ, original:CJ, in state:ServerState) -> Bool {
+    static func mayRetain(_ binding:ComponentBinding, settings:CJ, original:CJ, in state:ServerState,
+                          syncGrant: DataPurposeGrant? = nil) -> Bool {
         let blocked = ["gmail","gmailagent","googledrive","googledriveagent"]
-        guard !blocked.contains(binding.entry),
+        guard !LocalDatasetUse.applies(binding, in: state), !blocked.contains(binding.entry),
               !["apple.maps","apple.music","apple.weather"].contains(settings["apple"]?["profile"]?.text ?? ""),
               original["operations"]?.list.contains(where:{
                   guard let descriptor = $0["execution"] else { return false }
+                  // A verified sync projection does not replay a private
+                  // model turn. User selections never carry a sync grant.
+                  if syncGrant != nil && DataPurposePolicy.managed(descriptor) {
+                      return ContentUse.isolated(descriptor) || LogHost.extract(descriptor)
+                  }
                   return ContentUse.privateTurn(descriptor)
               }) != true else { return false }
         if let account = settings["connection"] {
@@ -66,6 +72,11 @@ enum SelectionSourceGrant {
                   $0["id"] == .string(operation)
               })?["execution"] else { throw denied }
 
+        if action == "new", operation == "commit", execution["adapter"] == .string("storage"),
+           execution["action"] == .string("commit"), execution["slot"] == .string("calendar"),
+           execution["collection"] == .string("events"), target.entry == "calendar" {
+            return try TravelCalendarHandoff.localPin(travel:binding,calendar:receiver,page:page,input:input,state:state)
+        }
         guard mayRetain(binding,settings:settings,original:original,in:state) else { throw denied }
 
         switch execution["adapter"]?.text {

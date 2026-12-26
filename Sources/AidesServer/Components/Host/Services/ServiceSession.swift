@@ -11,6 +11,31 @@ struct ServiceSession: Sendable {
     private let account: HostAccount?
     private let target: ServiceEndpoint?
     let syncLeases = OSAllocatedUnfairLock(initialState: [UUID:SyncLease]())
+    private let credentials = OSAllocatedUnfairLock(initialState: Set<String>())
+
+    func protectCredential(_ secret: String, authorization: String?) {
+        credentials.withLock { values in
+            values.insert(secret)
+            if let basic = authorization, basic.hasPrefix("Basic ") {
+                values.insert(String(basic.dropFirst(6)))
+                values.insert(secret.replacingOccurrences(of: " ", with: ""))
+            }
+        }
+    }
+
+    private func rejectReflection() throws -> Never {
+        // A malformed provider response is not a revocation of the account.
+        if route.action == "refresh" { throw SyncCredentialReflection() }
+        throw ComponentAdapterError.denied
+    }
+
+    func checkProjection(_ result: @autoclosure () throws -> CJ) throws {
+        let protected = credentials.withLock { $0 }
+        guard !protected.isEmpty else { return }
+        let value = try result()
+        guard !protected.contains(where: { value.containsCredential($0) }) else { try rejectReflection() }
+    }
+
     private enum Mutation { case none, dispatched, conflict, unknown }
     private let mutation = OSAllocatedUnfairLock(initialState: Mutation.none)
 
@@ -49,28 +74,92 @@ struct ServiceSession: Sendable {
     }
 
     func send(_ command: ServiceCommand, path: [String], query: [URLQueryItem] = [],
-              headers: [String: String] = [:], limit: Int = 2_097_152) async throws -> ServiceResponse {
-        let endpoint = try endpoint()
-        let url = try endpoint.url(segments: path, query: query)
-        let plan = try command.prepare(on: endpoint, path: path, action: route.action, headers: headers)
-        return try await deliver(plan, url: url, limit: limit)
+              headers: [String: String] = [:], limit: Int = 2_097_152,
+              trailingSlash: Bool = false) async throws -> ServiceResponse {
+        var endpoint = try endpoint()
+        if route.profile == "trakt" {
+            guard case .official(TraktHTTP.api) = route.endpoint, route.origin == TraktHTTP.api,
+                  try principal().method == "oauth", !trailingSlash else { throw ComponentAdapterError.denied }
+            switch command {
+            case .get: break
+            case .traktUndo(let id):
+                guard route.operation == "undo", request.input["play"] == .string(String(id)),
+                      request.caller == "view", query.isEmpty
+                else { throw ComponentAdapterError.denied }
+            case .post:
+                let resource = try endpoint.url(segments: path).path(percentEncoded: true)
+                guard TraktHTTP.writes[resource]?.operation == route.operation,
+                      request.caller == "view", query.isEmpty
+                else { throw ComponentAdapterError.denied }
+            default: throw ComponentAdapterError.denied
+            }
+        }
+        switch command {
+        case .dropboxDownload, .dropboxUpload:
+            guard route.profile == "dropbox", route.origin == "https://api.dropboxapi.com",
+                  endpoint.authority == "api.dropboxapi.com", !endpoint.privateNetwork,
+                  query.isEmpty, !trailingSlash, try principal().method == "oauth" else {
+                throw ComponentAdapterError.denied
+            }
+            endpoint = try ServiceEndpoint(official: "https://content.dropboxapi.com")
+        case .wordpressUpload:
+            guard case .bound = route.endpoint, route.operation == "upload",
+                  route.scopes.contains("media.upload"), request.caller == "view",
+                  query.isEmpty, !trailingSlash else { throw ComponentAdapterError.denied }
+        case .query, .graphqlMutation, .postBatch, .paperlessUpload:
+            guard query.isEmpty else { throw ComponentAdapterError.denied }
+        default: break
+        }
+        let url = try endpoint.url(segments: path, query: query, trailingSlash: trailingSlash)
+        let plan = try command.prepare(on: endpoint, path: path, action: route.action, headers: headers,
+                                       profile: route.profile)
+        if route.profile == "immich", plan.mutating {
+            guard query.isEmpty, !trailingSlash else { throw ComponentAdapterError.denied }
+            try ImmichWrite.authorize(command, route: route, caller: request.caller, selector: request.selector, path: path)
+        }
+        return try await deliver(plan, url: url, limit: limit, destinationEndpoint: endpoint)
     }
 
-    private func deliver(_ plan: ServicePlan, url: URL, limit: Int) async throws -> ServiceResponse {
+    private func deliver(_ plan: ServicePlan, url: URL, limit: Int,
+                         destinationEndpoint: ServiceEndpoint? = nil) async throws -> ServiceResponse {
         guard (0...ServiceTransport.maximum).contains(limit),
               (plan.body?.count ?? 0) <= ServiceTransport.maximum else { throw ComponentAdapterError.limit }
-        let endpoint = try endpoint()
+        let endpoint = try destinationEndpoint ?? endpoint()
+        if case .publicAPI = route.endpoint {
+            let expected = try route.publicEndpoint(for: request.operation)
+            guard account == nil, try expected.url() == endpoint.url() else { throw ComponentAdapterError.denied }
+            try PublicServiceAPI.check(plan, endpoint: endpoint, url: url, limit: limit)
+            try await check()
+            let result = try await transport.send(endpoint, url: url, method: "GET", headers: plan.headers,
+                                                  limit: limit, timeout: 15, beforeWrite: { try await check() })
+            try await check()
+            return result
+        }
         let account = try principal()
         var fields = plan.headers
         let secret = try await request.accountSecret(account, requiring: route.scopes)
-        switch account.method {
-        case "appPassword":
-            guard !account.subject.contains(":") else { throw ComponentAdapterError.denied }
-            fields["Authorization"] = "Basic " + Data((account.subject + ":" + secret).utf8).base64EncodedString()
-        case "token", "oauth": fields["Authorization"] = "Bearer " + secret
-        default: throw ComponentAdapterError.denied
+        var destination = url
+        try ServiceCredentials.apply(secret, account: account, endpoint: endpoint, url: &destination, headers: &fields, method: plan.method)
+        let reviewed = HostCapability.isEcosystemProfile(route.profile)
+        if reviewed {
+            protectCredential(secret, authorization: fields["Authorization"])
         }
-        try await check()
+        let recheck: @Sendable () async throws -> Void = {
+            try await check()
+            if reviewed {
+                guard let host = request.host else { throw ComponentAdapterError.denied }
+                let live = try HostAccountVault(host: host).read(account)
+                if route.profile == "trakt" {
+                    guard let client = live.oauth?.client, client == plan.headers["trakt-api-key"]
+                    else { throw ComponentAdapterError.denied }
+                }
+                guard !live.expired, live.refreshPending != true, live.access == secret else {
+                    throw ComponentAdapterError.denied
+                }
+            }
+        }
+        if route.profile == "trakt" { try await recheck() }
+        else { try await check() }
         if plan.mutating {
             try mutation.withLock {
                 guard $0 == .none else { throw ComponentAdapterError.denied }
@@ -78,17 +167,28 @@ struct ServiceSession: Sendable {
             }
         }
         do {
-            let result = try await transport.send(endpoint, url: url, method: plan.method,
+            var result = try await transport.send(endpoint, url: destination, method: plan.method,
                                                   headers: fields, body: plan.body, limit: limit,
                                                   beforeWrite: {
-                try await check()
+                try await recheck()
                 if route.profile == "googledrive" { try GoogleDriveService.requireView(account) }
             })
             if plan.mutating {
                 if [409, 412].contains(result.status) { mutation.withLock { $0 = .conflict } }
                 if result.status >= 500 || result.status == 408 { throw ComponentAdapterError.unknown }
             }
-            try await check()
+            try await recheck()
+            if route.profile == "toggl", account.declaration == "toggl", account.method == "token",
+               route.scopes.contains("entries.read"), result.status == 200, destination.path == "/api/v9/me" {
+                result = try TogglIdentity.project(result, method: plan.method,
+                                                   destination: destination.absoluteString, subject: account.subject)
+            }
+            if reviewed {
+                let protected = credentials.withLock { $0 }
+                guard !protected.contains(where: { token in
+                    result.body.range(of: Data(token.utf8)) != nil || result.headers.values.contains { $0.contains(token) }
+                }) else { try rejectReflection() }
+            }
             return result
         } catch {
             if plan.mutating {
@@ -168,8 +268,21 @@ extension ServiceSession {
     /// change. Reserve once just before the first frame with possible effects.
     /// Success stays dispatched so a failed read-back cannot look like refusal.
     func beginSpecializedMutation() async throws {
-        guard case .specialized = route.endpoint,
-              ["create", "update", "send", "delete"].contains(route.action)
+        guard case .specialized = route.endpoint else { throw ComponentAdapterError.denied }
+        try await reserveMutation()
+    }
+
+    func beginRemoteMCPMutation() async throws {
+        switch route.endpoint {
+        case .official, .bound: break
+        default: throw ComponentAdapterError.denied
+        }
+        guard try principal().method == "oauth", route.methods == ["oauth"] else { throw ComponentAdapterError.denied }
+        try await reserveMutation()
+    }
+
+    private func reserveMutation() async throws {
+        guard ["create", "update", "send", "delete"].contains(route.action)
         else { throw ComponentAdapterError.denied }
         try await check()
         try mutation.withLock {
@@ -295,5 +408,48 @@ extension ServiceSession {
         let url = try target.url(segments:["upload","drive","v3","files"],
             query:GoogleDriveCatalog.metadata + [.init(name:"uploadType",value:"multipart")])
         return try await deliver(GoogleDriveUpload.multipart(parent:parent,name:name,data:data),url:url,limit:65_536)
+    }
+}
+
+extension ServiceSession {
+    /// Drive is a second authority only for these closed, single-file GETs.
+    /// deliver() retains the original account, grant, transport and token checks.
+    @discardableResult
+    func workspaceFile(id: String, editing: Bool) async throws -> String {
+        let office = try WorkspaceOffice(self,id:id)
+        let downloading = route.operation == "export"
+        if downloading {
+            try WorkspaceOffice.requireExport(self)
+            try await WorkspaceOffice.approved(request)
+        }
+        let (target,url) = try office.drive(id:id,exporting:false)
+        let plan = ServicePlan(method:"GET",headers:["Accept":"application/json"],body:nil,mutating:false)
+        let response = try await deliver(plan,url:url,limit:32 << 10,destinationEndpoint:target)
+        return try office.version(response,id:id,editing:editing,downloading:downloading)
+    }
+
+    func workspaceBatchUpdate(id: String, body: CJ) async throws -> ServiceResponse {
+        let office = try WorkspaceOffice(self,id:id)
+        guard route.action == "update", request.conditional == nil, body["requests"]?.arrayValue?.isEmpty == false
+        else { throw ComponentAdapterError.denied }
+        try await WorkspaceOffice.approved(request)
+        let target = try endpoint()
+        let url = try office.batch(id:id,target:target)
+        let plan = try ServiceCommand.post(body).prepare(on:target,path:[],action:route.action,headers:[:])
+        return try await deliver(plan,url:url,limit:2 << 20)
+    }
+
+    func workspaceExport(id: String) async throws -> CJ {
+        let office = try WorkspaceOffice(self,id:id)
+        try WorkspaceOffice.requireExport(self)
+        try await WorkspaceOffice.approved(request)
+        _ = try await office.destination(self)
+        let before = try await workspaceFile(id:id,editing:false)
+        let (target,url) = try office.drive(id:id,exporting:true)
+        let plan = ServicePlan(method:"GET",headers:["Accept":office.mime],body:nil,mutating:false)
+        let response = try await deliver(plan,url:url,limit:WorkspaceOffice.limit,destinationEndpoint:target)
+        try office.validate(response)
+        guard try await workspaceFile(id:id,editing:false) == before else { throw ComponentAdapterError.conflict }
+        return try await office.save(response.body,session:self)
     }
 }

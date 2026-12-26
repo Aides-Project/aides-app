@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 import NIOCore
 import NIOHTTP1
@@ -7,11 +8,35 @@ import os
 /// One browser handoff on the initiating Mac. No verifier or tokens live here.
 /// The workspace must recheck the callback before exchanging the code.
 final class OAuthLoopbackReceiver: Sendable {
-    enum Kind {
-        case component, chatGPT, googleDrivePicker, googleDriveAgentPicker
-        var isPicker: Bool { self == .googleDrivePicker || self == .googleDriveAgentPicker }
+    enum Kind: Equatable {
+        case component, airtable, chatGPT, googleDrivePicker, googleDriveAgentPicker
+        case officePicker(GoogleOfficeFile)
+        var isPicker: Bool {
+            switch self {
+            case .googleDrivePicker, .googleDriveAgentPicker, .officePicker: true
+            default: false
+            }
+        }
+
+        /// Only a reviewed native registration can reserve a fixed listener.
+        /// An MCP connection is a separate provider with its own entry ID.
+        static func service(_ profile: ComponentJSON?, entry: String?) throws -> Self? {
+            if entry == "trakt" || profile?.fieldID == "trakt" || profile?["appLink"] != nil {
+                guard entry == "trakt", let profile, profile.fieldID == entry,
+                      ReviewedAccountConsent(profile) != nil else { throw Failure.invalidRequest }
+                return nil
+            }
+            let native = ["airtable", "zoom"]
+            if native.contains(entry ?? "") || native.contains(profile?.fieldID ?? "") {
+                guard let profile, profile.fieldID == entry, profile.flag("standard"),
+                      profile.flag("native"), ReviewedAccountConsent(profile) != nil
+                else { throw Failure.invalidRequest }
+                return entry == "airtable" ? .airtable : .component
+            }
+            return profile == nil ? nil : .component
+        }
     }
-    enum Failure: Error { case unavailable, invalidRequest, timedOut }
+    enum Failure: Error { case unavailable, airtablePortUnavailable, invalidRequest, timedOut }
 
     struct Response: Sendable {
         let rawTarget: String
@@ -42,13 +67,21 @@ final class OAuthLoopbackReceiver: Sendable {
                     session.track(channel)
                 }
             }
+        let requested = kind == .airtable ? AirtableOAuth.callbackPort : 0
+        if kind == .airtable {
+            // A just-closed browser callback may still be in TIME_WAIT.
+            // Reuse that address, never share an active listener with SO_REUSEPORT.
+            _ = server.serverChannelOption(.socketOption(.so_reuseaddr),value:1)
+        }
+        let unavailable: Failure = kind == .airtable ? .airtablePortUnavailable : .unavailable
         let listener: Channel
         do {
-            listener = try await server.bind(to: SocketAddress(ipAddress: "127.0.0.1", port: 0)).get()
-        } catch { throw Failure.unavailable }
-        guard let port = listener.localAddress?.port, (1024...65535).contains(port) else {
-            listener.close(promise: nil)
-            throw Failure.unavailable
+            listener = try await server.bind(to: SocketAddress(ipAddress:"127.0.0.1",port:requested)).get()
+        } catch { throw unavailable }
+        guard let port = listener.localAddress?.port, (1024...65535).contains(port),
+              requested == 0 || port == requested else {
+            listener.close(promise:nil)
+            throw unavailable
         }
         self.session = session
         self.kind = kind
@@ -64,8 +97,9 @@ final class OAuthLoopbackReceiver: Sendable {
     deinit { close() }
 
     /// Verify the authenticated host's challenge before opening the system browser.
-    func arm(authorizationURL: URL, callbackPath: String? = nil, issuer: String? = nil) throws {
-        let challenge = try Challenge(kind: kind, port: port, url: authorizationURL, path: callbackPath, issuer: issuer)
+    func arm(authorizationURL: URL, callbackPath: String? = nil, issuer: String? = nil,
+             reviewedMCP: String? = nil) throws {
+        let challenge = try Challenge(kind: kind, port: port, url: authorizationURL, path: callbackPath, issuer: issuer, reviewedMCP: reviewedMCP)
         try session.slot.withLock { slot in
             if let error = slot.error { throw error }
             guard ContinuousClock.now < session.expiry else { throw Failure.timedOut }
@@ -179,11 +213,11 @@ private extension OAuthLoopbackReceiver {
         let state: String
         let issuer: String?
 
-        init(kind: Kind, port: Int, url: URL, path: String?, issuer: String?) throws {
+        init(kind: Kind, port: Int, url: URL, path: String?, issuer: String?, reviewedMCP: String? = nil) throws {
             let authority = "127.0.0.1:\(port)"
             guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   parts.scheme == "https", let host = parts.host, !host.isEmpty,
-                  parts.user == nil, parts.password == nil, parts.fragment == nil, parts.port == nil,
+                  parts.user == nil, parts.password == nil, parts.fragment == nil, parts.port == nil || (kind == .component && reviewedMCP != nil),
                   let fields = Self.fields(parts), fields["response_type"] == "code",
                   fields["client_id"]?.isEmpty == false, fields["response_mode"] ?? "query" == "query",
                   fields["code"] == nil, fields["access_token"] == nil, fields["id_token"] == nil,
@@ -203,10 +237,11 @@ private extension OAuthLoopbackReceiver {
                 else { throw Failure.invalidRequest }
                 self.path = "/auth/callback"
                 self.issuer = "https://auth.openai.com"
-            case .googleDrivePicker, .googleDriveAgentPicker:
-                let fixed = ["scope":"https://www.googleapis.com/auth/drive.file",
+            case .googleDrivePicker, .googleDriveAgentPicker, .officePicker:
+                var fixed = ["scope":"https://www.googleapis.com/auth/drive.file",
                              "prompt":"consent","trigger_onepick":"true",
-                             "allow_folder_selection":kind == .googleDriveAgentPicker ? "false" : "true"]
+                             "allow_folder_selection":kind == .googleDrivePicker ? "true" : "false"]
+                if case .officePicker(let product) = kind { fixed["mimetypes"] = product.mime }
                 let limits = ["access_type":"online","include_granted_scopes":"false","allow_multiple":"false"]
                 let keys: Set<String> = ["response_type","client_id","state","code_challenge","code_challenge_method","redirect_uri"]
                 guard path == nil, issuer == nil,
@@ -216,14 +251,36 @@ private extension OAuthLoopbackReceiver {
                       limits.allSatisfy({ fields[$0.key] == $0.value }),
                       Set(fields.keys).isSubset(of:keys.union(fixed.keys).union(limits.keys))
                 else { throw Failure.invalidRequest }
-                self.path = kind == .googleDriveAgentPicker ? "/oauth/googledriveagent-picker" : "/oauth/googledrive-picker"
+                if case .officePicker(let product) = kind {
+                    self.path = product.callback
+                } else {
+                    self.path = kind == .googleDriveAgentPicker ? "/oauth/googledriveagent-picker" : "/oauth/googledrive-picker"
+                }
                 self.issuer = "https://accounts.google.com"
+            case .airtable:
+                guard port == AirtableOAuth.callbackPort, path == "/oauth/airtable",
+                      issuer == nil, reviewedMCP == nil,
+                      url.absoluteString.hasPrefix("https://airtable.com/oauth2/v1/authorize?")
+                else { throw Failure.invalidRequest }
+                self.path = "/oauth/airtable"
+                self.issuer = nil
             case .component:
-                guard let path, path.hasPrefix("/oauth/"),
+                guard let path, path.hasPrefix("/oauth/"), path != "/oauth/airtable", path != TraktAppLink.path,
+                      !GoogleOfficeFile.allCases.contains(where:{ $0.callback == path }),
                       !["/oauth/googledrive-picker","/oauth/googledriveagent-picker"].contains(path),
                       path.dropFirst(7).wholeMatch(of: /[a-z][a-z0-9-]{0,62}/) != nil,
-                      issuer == nil || issuer == "https://\(host)"
+                      issuer == nil || issuer == "https://\(host)" || reviewedMCP != nil
                 else { throw Failure.invalidRequest }
+                // A reviewed MCP instance can include a port and tenant path.
+                // Bind both its audience and the issuer used for callback checks.
+                if let reviewedMCP {
+                    guard let issuer, ReviewedAccountConsent.https(issuer),
+                          fields["resource"] == reviewedMCP else { throw Failure.invalidRequest }
+                    if path == "/oauth/homeassistant" {
+                        guard reviewedMCP == issuer + "/api/mcp/assist",
+                              url.absoluteString.hasPrefix(issuer + "/auth/authorize?") else { throw Failure.invalidRequest }
+                    }
+                }
                 self.path = path
                 self.issuer = issuer
             }

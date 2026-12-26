@@ -1,0 +1,15 @@
+{
+  "Immich user and album IDs": "Immich 用户和相册 ID",
+  "Enter the Immich user ID and album ID separated by a slash. To add photos to a different album, append a slash and its ID. Use lowercase UUIDs. Changing IDs clears file access.": "输入 Immich 用户 ID 和相册 ID，用斜杠分隔。若要将照片加入另一个相册，再追加斜杠和目标相册 ID。请使用小写 UUID。更改 ID 会清除文件授权。",
+  "Browse photos in the selected album": "浏览所选相册中的照片",
+  "Create a new Immich album": "新建 Immich 相册",
+  "Add a photo to the chosen destination album": "将照片加入选定的目标相册",
+  "Remove a photo from the album and keep the original": "从相册中移出照片，保留原件",
+  "Preview individual photos on request": "按需预览单张照片",
+  "Upload a reviewed JPEG to this account": "向此账户上传已复核的 JPEG 副本",
+  "Save a JPEG copy in the chosen folder": "将 JPEG 副本保存到所选文件夹",
+  "Allow a local model to read photo dates in a private album": "允许本地模型读取私有相册中的照片日期",
+  "For uploads, allow reading the source and listing its folder. For downloads, choose an output folder and allow listing. Each download creates a new JPEG.": "上传时请允许读取所选文件。若选择了文件夹，还需允许列出文件。下载时请选择输出文件夹并开启列表操作。每次下载都会新建 JPEG 副本。",
+  "Select an Immich account and album in Area Settings. Allow browsing and display.": "请在领域设置中选择 Immich 账户和相册，并允许浏览和显示。",
+  "Choose an upload source or a download folder in Area Settings. Allow listing and the matching transfer actions.": "请在领域设置中选择上传来源或下载文件夹，并允许列表和相应的传输操作。"
+}

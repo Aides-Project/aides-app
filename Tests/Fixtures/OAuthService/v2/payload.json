@@ -1,0 +1,102 @@
+{
+  "kind": "aides.oauth",
+  "schemaVersion": 2,
+  "revision": 1,
+  "issuedAt": "2026-12-23T00:00:00Z",
+  "expiresAt": "2026-12-30T00:00:00Z",
+  "profiles": [
+    {
+      "id": "demo",
+      "revision": 1,
+      "status": "active",
+      "name": "Demo",
+      "nameZh": "示例",
+      "minimumCapability": 2,
+      "component": "demo",
+      "repository": "Aides-Project/comp-demo",
+      "repositoryID": 123456,
+      "ownerID": 368857922,
+      "entry": "demo",
+      "declaration": "demo",
+      "origin": "https://api.example.com",
+      "clientType": "public",
+      "clientID": "public-demo",
+      "issuer": "https://auth.example.com",
+      "authorizationURL": "https://auth.example.com/authorize",
+      "tokenURL": "https://api.example.com/token",
+      "revocationURL": "https://auth.example.com/revoke",
+      "callbackType": "loopback",
+      "callbackPath": "/oauth/demo",
+      "identityPath": "/v1/me",
+      "identityField": "id",
+      "apiRoot": "/v1",
+      "scopes": {
+        "read": "items.read",
+        "write": "items.write"
+      },
+      "refreshPolicy": "retainIfOmitted",
+      "actions": [
+        {
+          "operation": "items",
+          "action": "read",
+          "method": "GET",
+          "path": "/v1/items",
+          "parameters": {
+            "cursor": "query",
+            "limit": "query"
+          },
+          "pagination": {
+            "cursor": "cursor",
+            "next": "next",
+            "limit": "limit",
+            "maximum": 50
+          },
+          "result": "items",
+          "fields": [
+            "id",
+            "title"
+          ],
+          "maxBytes": 262144,
+          "scopes": [
+            "read"
+          ],
+          "callers": [
+            "view",
+            "agent",
+            "widget"
+          ],
+          "uses": [
+            "display",
+            "localModel"
+          ]
+        },
+        {
+          "operation": "rename",
+          "action": "update",
+          "method": "PATCH",
+          "path": "/v1/items/{id}",
+          "parameters": {
+            "id": "path",
+            "title": "body"
+          },
+          "pagination": null,
+          "result": null,
+          "fields": [
+            "id",
+            "title"
+          ],
+          "maxBytes": 65536,
+          "scopes": [
+            "write"
+          ],
+          "callers": [
+            "view"
+          ],
+          "uses": [
+            "display"
+          ]
+        }
+      ]
+    }
+  ]
+}

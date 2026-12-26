@@ -23,7 +23,7 @@ keyUsage = critical, keyCertSign, cRLSign
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
-subjectAltName = DNS:api.vercel.com
+subjectAltName = DNS:api.vercel.com,DNS:vercel.invalid
 """)
 openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "2",
         "-config", "config", "-extensions", "root", "-subj", "/CN=Fixture CA",
@@ -109,7 +109,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         wire = unquote_plus(self.path) + self.headers.as_string()
         for marker in ("private-marker", "neighbor-only", "run-deploy", "missing compiler module", "never-raw"):
             assert marker not in wire
-        assert self.headers["Host"] == "api.vercel.com"
+        oauth = self.headers["Authorization"] == "Bearer synthetic-next"
+        assert self.headers["Host"] == ("api.vercel.com" if oauth else "vercel.invalid")
         query = parse_qs(url.query)
         mode = pathlib.Path("mode").read_text() if pathlib.Path("mode").exists() else ""
         if url.path == "/v2/teams/team_alpha":

@@ -10,7 +10,10 @@ package enum HostCapability: String, CaseIterable, Sendable {
     // A shipped client and its server must both use the actual product release.
     package static let componentVersion: String = {
         #if DEBUG
-        if !supportsHost(AidesVersion.current, minimum: chatFloor) { return chatMinimum }
+        let preview = chatFloor.lexicographicallyPrecedes(ecosystemFloor) ? ecosystemFloor : chatFloor
+        if !supportsHost(AidesVersion.current, minimum: preview) {
+            return preview.map(String.init).joined(separator: ".")
+        }
         #endif
         return AidesVersion.current
     }()
@@ -32,6 +35,26 @@ package enum HostCapability: String, CaseIterable, Sendable {
     static let chatFloor = [0, 8, 3]
     package static let chatMinimum = chatFloor.map(String.init).joined(separator: ".")
 
+    // Service profiles that require the reviewed operation and data-use
+    // protocol. This is a wire marker, never an execution capability or grant.
+    package static let ecosystemServices = "ecosystemServices"
+    package static let ecosystemVersion = 2
+    private static let ecosystemFloor = [0, 8, 3]
+    package static let ecosystemMinimum = ecosystemFloor.map(String.init).joined(separator: ".")
+    private static let ecosystemProfiles: Set<String> = [
+        "homeassistant", "homehistory", "zotero", "openalex", "crossref", "pubmed", "readwise", "reader", "raindrop",
+        "todoist", "linear", "airtable", "dropbox", "canva", "wordpress", "youtube", "youtubepublic",
+        "trakt", "tmdb", "usda", "aeroapi", "gtfs", "worldbank", "sec", "paperless", "zoom", "googlebooks", "googlebookslibrary",
+        "openlibrary", "googlecalendar", "outlookcalendar", "googletasks", "mstodo", "onenote",
+        "googledocs", "googlesheets", "googleslides", "immich", "toggl"
+    ]
+
+    package static func isEcosystemProfile(_ profile: String?) -> Bool {
+        guard let profile else { return false }
+        if profile.hasPrefix("oauth.v2.") || ecosystemProfiles.contains(profile) { return true }
+        return profile.hasSuffix("agent") && ecosystemProfiles.contains(String(profile.dropLast("agent".count)))
+    }
+
     package static let advertisement = capabilities(for: componentVersion)
 
     package static func capabilities(for release: String) -> ComponentJSON {
@@ -46,6 +69,9 @@ package enum HostCapability: String, CaseIterable, Sendable {
         if supportsHost(release, minimum: chatFloor) {
             result[chatSummary] = .number(Double(version))
         }
+        if supportsHost(release, minimum: ecosystemFloor) {
+            result[ecosystemServices] = .number(Double(ecosystemVersion))
+        }
         return .object(result)
     }
 
@@ -57,7 +83,10 @@ package enum HostCapability: String, CaseIterable, Sendable {
     package static func accepts(_ requirements: ComponentJSON, advertised: ComponentJSON?) -> Bool {
         guard let fields = requirements.objectValue else { return false }
         return fields.allSatisfy { key, value in
-            (HostCapability(rawValue: key) != nil || [driveView, plotView, chatSummary].contains(key)) &&
+            if key == ecosystemServices {
+                return value.intValue == ecosystemVersion && advertised?[key] == value
+            }
+            return (HostCapability(rawValue: key) != nil || [driveView, plotView, chatSummary].contains(key)) &&
                 value.intValue == version && advertised?[key] == value
         }
     }

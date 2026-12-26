@@ -60,6 +60,12 @@ struct AreaDashboard: View {
                                client.rssConnector(for:selected) != nil {
                                 RSSGroups(client:client,current:selected) { show(.component($0)) }.id(client.epoch)
                             }
+                            if workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition {
+                                AgendaPicker(client: client, selected: selected,
+                                             configure: { configure(selected.text("installation")) },
+                                             open: { show(.component($0)) })
+                                    .id(client.epoch)
+                            }
                             panel(selected, scroll:proxy)
                         } else if workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition {
                             InboxGroup(accounts:accounts) { panel($0.binding, inbox:$0, scroll:proxy) }
@@ -411,8 +417,25 @@ struct ComponentPanel: View {
     let navigate: (String) -> Bool
     @Binding var daySelection: WidgetDaySelection?
     var continuedMail: MailReplyDraft? = nil
+    var requestedDay: String? = nil
     @ViewState private var page: ComponentPage?
     @ViewState private var form = ComponentActionForm()
+    @ViewState private var serviceDraft: ComponentServiceDraft?
+    private var draftExpired: Bool {
+        guard let serviceDraft, let page else { return false }
+        return !serviceDraft.current(client,binding:binding,page:page,online:online)
+    }
+
+    @ViewState private var comparisonApproval: ComponentJSON?
+
+    private var comparison: ComponentComparison? {
+        guard let key = comparisonApproval, let result = form.result,
+              let action = form.actionID.flatMap({ page?.action($0) }) else { return nil }
+        return ComponentComparison(workspace: workspace, client: client, binding: binding,
+                                   action: action, result: result, approval: key)
+    }
+
+    @ViewState private var serviceLinks: ComponentServiceLinks?
     @ViewState private var drivePaging = ComponentDrivePaging()
     @ViewState private var data = [String: ComponentJSON]()
     @ViewState private var offers = [String: [ComponentJSON]]()
@@ -503,6 +526,12 @@ struct ComponentPanel: View {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
                 }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || (isMetric && !canRead))
             }.buttonStyle(.plain)
+            if !isWidget && online && page != nil {
+                ComponentCollaborationPanel(workspace:workspace,client:client,binding:binding)
+            }
+            if let requestedDay, let forecast = data["forecast"] {
+                ForecastCoverage(day:requestedDay, dates:(0...2).map { forecast.text("day" + String($0)) })
+            }
             if let inbox = inbox ?? standaloneWriter, continuedMail == nil {
                 Label(inbox.label,systemImage:"person.crop.circle").desktopUIFont(.headline)
                     .textSelection(.enabled)
@@ -540,6 +569,11 @@ struct ComponentPanel: View {
                 }
             } else if let page, !isMetric || canRead {
                 let driveActions = client.driveActions(binding)
+                let documents = client.serviceDocuments(binding)
+                if let notice = documents?.notice(on:binding), !busy {
+                    Label(notice,systemImage:"lock").desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
                 let issues: Set<ExternalServiceState> = accountBound && inbox == nil && standaloneWriter == nil
                     ? Set(data.values.compactMap(ExternalServiceState.notice)) : []
                 if message == nil && !busy {
@@ -548,7 +582,7 @@ struct ComponentPanel: View {
                             .fixedSize(horizontal:false,vertical:true)
                     }
                 }
-                let allowsEmptyMessage = issues.isEmpty && (driveActions == nil || ["ok","empty"].contains(data["browse"]?.text("status") ?? ""))
+                let allowsEmptyMessage = documents?.notice(on:binding) == nil && issues.isEmpty && (driveActions == nil || ["ok","empty"].contains(data["browse"]?.text("status") ?? ""))
                 if allowsEmptyMessage && inbox == nil && standaloneWriter == nil && !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
@@ -592,12 +626,14 @@ struct ComponentPanel: View {
                                   openDay:dayAction,
                                   clearReceipt:clearReceipt, scroll:scroll, git:gitPage(page,data:data), github:githubPulls(page),
                                   completedAppleWrite:completedAppleWrite, templates:templateControls, mailReplyMenu:mailReplyMenu,
-                                  driveActions:driveActions, storage:storage, driveLabels:client.driveWidgetLabels(binding),
+                                  driveActions:driveActions, serviceDocuments:documents, storage:storage, driveLabels:client.driveWidgetLabels(binding),
                                   webDAVOperations:client.webDAVOperations(binding),
                                   cloudflareOperations:client.cloudflareOperations(binding),
                                   vercelOperations:client.vercelOperations(binding),
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
-                                    ? form.stagedMailRow(page) : nil, locationContext:locationContext, openMeteo:credit)
+                                    ? form.stagedMailRow(page) : nil, locationContext:locationContext, openMeteo:credit,
+                                  comparison: comparison, serviceLinks: serviceLinks,
+                                  userEdited: serviceDraft == nil ? nil : { form.userEdited($0) })
                     .disabled(busy || waiting != nil || uncertain)
                 if let credit { credit }
                 if let output = form.result, !page.rendersResult {
@@ -616,7 +652,7 @@ struct ComponentPanel: View {
         }
     }
 
-    var body: some View {
+    private var presentedPanel: some View {
         panelContent
         .sheet(isPresented: Binding(get: { waiting != nil }, set: { if !$0 { waiting = nil } })) {
             if let approval = waiting {
@@ -627,9 +663,13 @@ struct ComponentPanel: View {
                     .task {
                         guard let result = await client.pickup(approval, binding: binding, visible: {
                             waiting == approval && online && client.bindings.contains(binding)
+                        }, accessLost: {
+                            if serviceDraft != nil { discardPage() }
                         }), waiting == approval else { return }
                         waiting = nil
-                        if let notice = result.pickupNotice {
+                        if serviceDraft != nil && result.text("status") == "denied" {
+                            if !rejectServiceAction(result) { discardPage() }
+                        } else if let notice = result.pickupNotice {
                             checkTemplateAccess(result)
                             message = notice
                             if result.text("status") == "ok" { rememberAppleWrite() }
@@ -643,7 +683,9 @@ struct ComponentPanel: View {
         .sheet(item:$filePreview) { item in
             ComponentFilePreviewSheet(item:item, host:workspace.deviceLabel(workspace.files.board.host),
                 active:item.epoch == client.epoch && filePreview?.id == item.id &&
-                    client.bindings.contains(binding) && !client.pagePresentation(binding).needsReview && online,
+                    client.bindings.contains(binding) && !client.pagePresentation(binding).needsReview && online &&
+                    client.permitsOpenBitmap(item,page:binding) &&
+                    client.serviceDocuments(binding)?.allowed.contains("preview") != false,
                 server:try? workspace.authenticated())
                 .managementSheetSize()
         }
@@ -666,11 +708,18 @@ struct ComponentPanel: View {
         }
         .environment(\.selectionSource,binding)
         .environment(\.plotExportLease, PlotExportLease(workspace:workspace,client:client,binding:binding))
+    }
+
+    private var monitoredPanel: some View {
+        presentedPanel
         .onChange(of:visibleMailSources) { updateMailReads() }
         .onChange(of: templateSource) { before, after in
             guard let before, before != after else { return }
             templateChoice.invalidate(before.field, form: &form)
             waiting = nil
+        }
+        .onChange(of:client.serviceDocuments(binding)) { previous, current in
+            if previous != nil && previous != current { clearDriveAccess() }
         }
         .onChange(of:driveListing) { previous, current in
             if page != nil && previous != nil && current != previous { clearDriveAccess() }
@@ -687,9 +736,21 @@ struct ComponentPanel: View {
         .onChange(of:workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition) {
             clearReceived(revoke:true)
             fileCopy = nil
-            if !online && driveListing != nil { clearDriveAccess() }
+            if !online && (driveListing != nil || client.serviceDocuments(binding) != nil) { clearDriveAccess() }
+        }
+        .onChange(of:draftExpired) {
+            if draftExpired { work?.cancel(); discardPage() }
+        }
+        .task(id:serviceDraft?.deadline(in:client)) {
+            guard let deadline = serviceDraft?.deadline(in:client) else { return }
+            do { try await Task.sleep(for:.seconds(max(0,deadline.timeIntervalSinceNow))) } catch { return }
+            if !Task.isCancelled, deadline == serviceDraft?.deadline(in:client) {
+                work?.cancel()
+                discardPage()
+            }
         }
         .onChange(of:ChatSession(workspace)) {
+            if serviceDraft != nil { work?.cancel(); discardPage() }
             clearLocationPicks()
             filePreview = nil
             contentPreview = nil
@@ -709,6 +770,10 @@ struct ComponentPanel: View {
             fileCopy = nil
             contentPreview = nil
         }
+    }
+
+    var body: some View {
+        monitoredPanel
         .onScrollVisibilityChange(threshold: 0.01) { visible in
             if isWidget { inViewport = visible }
         }
@@ -980,6 +1045,9 @@ struct ComponentPanel: View {
     }
 
     private func clearDriveAccess() {
+        serviceDraft = nil
+        comparisonApproval = nil
+        serviceLinks = nil
         drivePaging = ComponentDrivePaging()
         stopReading()
         work?.cancel()
@@ -1127,6 +1195,9 @@ struct ComponentPanel: View {
                 guard (editor.keys + [editor.show]).allSatisfy({ binding["configuration"]?[$0] == nil })
                 else { throw ComponentPage.Invalid.unsupported }
             }
+            if let serviceDraft, !serviceDraft.current(client,binding:binding,page:loaded,online:online) {
+                discardPage()
+            }
             fileSources = files
             let opening = page == nil ? continuedMail : nil
             if let continuedMail {
@@ -1178,6 +1249,7 @@ struct ComponentPanel: View {
             let actions = client.driveActions(binding)
             if actions?.canBrowse == false { throw ServerError.response(status:403,message:L10n.text("Permission denied.")) }
             let generation = drivePaging.generation
+            let draft = ComponentServiceDraft(client,binding:binding,page:loaded)
             var batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
                 only:sources?.initial(on:loaded,fields:form.fields,continuing:opening != nil) ?? client.storageSources(loaded,binding:binding),
                 drive:listing, driveActions:actions, accountBound:accountBound, invoke: { source in
@@ -1233,6 +1305,11 @@ struct ComponentPanel: View {
                 }
                 form.fields = fields
             }
+            guard !draftExpired, draft?.current(client,binding:binding,page:loaded,online:online) != false else {
+                discardPage()
+                return
+            }
+            serviceDraft = draft
             data = batch.data
             if opening != nil, let identity = data.removeValue(forKey:"identities") {
                 // Reuse the exact identity verified above. A second read can rotate its token.
@@ -1277,6 +1354,7 @@ struct ComponentPanel: View {
             if error is CancellationError { return }
             if isRSS { rss = nil; contentPreview = nil }
             if driveListing != nil { data = [:]; offers = [:]; clearReceipt() }
+            if client.serviceDocuments(binding) != nil { clearDriveAccess() }
             if inbox != nil {
                 data = [:]
                 form.result = nil
@@ -1288,6 +1366,17 @@ struct ComponentPanel: View {
     }
 
     private func revoke() async {
+        discardPage()
+        await client.refresh(force:true)
+    }
+
+    private func discardPage() {
+        serviceDraft = nil
+        serviceLinks = nil
+        comparisonApproval = nil
+        fileSources = nil
+        highlight = nil
+        templateChoice = IWorkTemplateChoice()
         drivePaging = ComponentDrivePaging()
         review = nil
         clearReceived(revoke:true)
@@ -1305,7 +1394,28 @@ struct ComponentPanel: View {
         page = nil
         waiting = nil
         message = L10n.text("Permission denied.")
-        await client.refresh(force:true)
+    }
+
+    // Only called for a negative decision from this sheet or the matching
+    // paired pickup. A policy refusal during invoke/allow still revokes.
+    private func rejectServiceAction(_ response: ComponentJSON) -> Bool {
+        guard let page, let serviceDraft,
+              serviceDraft.rejecting(response,client:client,binding:binding,page:page,online:online,
+                                     form:&form,data:&data) else { return false }
+        stopReading()
+        clearReceived(revoke:true)
+        comparisonApproval = nil
+        serviceLinks = nil
+        offers = [:]
+        fileReceipt = nil
+        filePreview = nil
+        fileCopy = nil
+        contentPreview = nil
+        appleWrite = nil
+        highlight = nil
+        waiting = nil
+        message = L10n.text("Permission denied.")
+        return true
     }
 
     private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool,
@@ -1337,6 +1447,10 @@ struct ComponentPanel: View {
                 values["filelist"] = .object(["directory":.string(directory)])
             }
         }
+        if client.privateBitmap(action,page:binding) != nil {
+            guard !readOnly, online, action == page?.action(action.fieldID),
+                  client.storageRead(action,page:binding) else { throw ComponentPage.Invalid.unsupported }
+        }
         if action.text("operation") == "previewfile", client.isDrivePreview(action,page:binding) {
             guard let storage = client.storageContext(binding),
                   storage.canPreviewWebDAV(row,listing:values["browse"],fields:form.fields) else {
@@ -1345,7 +1459,9 @@ struct ComponentPanel: View {
         }
         var input: ComponentJSON
         let driveActions = client.driveActions(binding)
+        let documents = client.serviceDocuments(binding)
         if readOnly {
+            guard documents?.permitsSource(action) != false else { throw ComponentPage.Invalid.unsupported }
             guard driveActions?.permitsSource(action) != false else { throw ComponentPage.Invalid.unsupported }
             input = try readInput ?? ComponentPage.parameters(action,state:form.fields,row:row)
         } else if isRSS {
@@ -1354,6 +1470,9 @@ struct ComponentPanel: View {
             // Keep the standard pending approval and H4 flow. Never evaluate
             // external text or record values as declarative input expressions.
             _ = try form.begin(action.updating("input",nil),row:row,data:[:])
+        } else if let documents, let page {
+            guard online else { throw CancellationError() }
+            input = try documents.request(action,row:row,data:values,page:page,form:&form)
         } else if let driveActions, let page {
             input = try driveActions.request(action,row:row,data:values,page:page,form:&form)
         } else {
@@ -1402,6 +1521,17 @@ struct ComponentPanel: View {
             "input": input, "source": .string(action.fieldID),
             "requestID": .string(UUID().uuidString), "readOnly": .bool(readOnly)
         ])
+        if let documents {
+            guard online, client.serviceDocuments(binding) == documents else { throw CancellationError() }
+            if response["data"]?["preview"] != nil && !client.isDrivePreview(action,page:binding) {
+                throw ServerError.invalidResponse
+            }
+            // Restrict both the initial list and any focused follow-up before
+            // directory handles become available to page expressions.
+            if readOnly, let value = response["data"] {
+                return response.updating("data",documents.projection(value,source:action.fieldID))
+            }
+        }
         guard transfer, response.text("status") == "ok", let fileAction, let value = response["data"] else {
             return response
         }
@@ -1489,13 +1619,22 @@ struct ComponentPanel: View {
         let submitted = form.fields
         let epoch = client.epoch
         let originalTemplates = templateSource
+        let documents = client.serviceDocuments(binding)
         message = nil
         do {
             let response = try await operation()
             try Task.checkCancellation()
             busy = false
             if let originalTemplates, originalTemplates != templateSource { return }
+            if let documents {
+                guard online, documents == client.serviceDocuments(binding),
+                      let id = form.actionID, let action = page?.action(id),
+                      documents.allowed.contains(action.text("operation")),
+                      response["data"]?["preview"] == nil || client.isDrivePreview(action,page:binding)
+                else { clearDriveAccess(); return }
+            }
             form.result = nil
+            serviceLinks = nil
             let route = inbox == nil ? nil : form.actionID.flatMap(InboxAttachmentAction.init(rawValue:))
             if route != nil {
                 guard submitted == form.fields, epoch == client.epoch, client.bindings.contains(binding),
@@ -1504,6 +1643,7 @@ struct ComponentPanel: View {
                 if !["waiting","ok","success","empty"].contains(response.text("status")) { clearReceived() }
             }
             if response.text("status") == "denied" {
+                if rejected && rejectServiceAction(response) { return }
                 if rejected && (review != nil || page?.editor != nil || page.flatMap({ gitPage($0,data:data) }) != nil) {
                     message = L10n.text("Permission denied.")
                     return
@@ -1534,8 +1674,13 @@ struct ComponentPanel: View {
                         message = L10n.text("File preview unavailable. Reload and try again.")
                         return
                     }
-                    form.result = output
+                    if documents == nil, output != .null { form.result = output }
                     return
+                }
+                // A late bitmap whose triggering action disappeared must not
+                // fall through to the editor, clipboard or generic result.
+                if response["data"]?["preview"]?["type"] == .string("bitmap") {
+                    throw ServerError.invalidResponse
                 }
                 if var output = response["data"], output["contentPreview"] != nil {
                     guard submitted == form.fields, epoch == client.epoch,
@@ -1557,14 +1702,26 @@ struct ComponentPanel: View {
                         form.result = result
                         return
                     }
+                    var visible = response["data"]
+                    if let action, let output = visible {
+                        serviceLinks = ComponentServiceLinks(workspace: workspace, client: client, binding: binding,
+                                                             action: action, result: output, approval: approval)
+                        if let op = client.nativeHostOperation(action, page: binding), ServiceLinks.privateOutput(op) {
+                            visible = ComponentServiceLinks.pageOutput(output)
+                        }
+                    }
                     if let editor = page?.editor, let action {
-                        guard form.submittedFields == submitted, let output = response["data"] else { return }
+                        guard form.submittedFields == submitted, let output = visible else { return }
                         form.fields = try editor.applying(action.fieldID,output:output,to:submitted,data:actionData)
                     }
-                    if let page, let action, let output = response["data"], let git = gitPage(page,data:data) {
+                    if let page, let action, let output = visible, let git = gitPage(page,data:data) {
                         form.fields = git.clearSelections(after:action,output:output,page:page,fields:form.fields)
                     }
-                    form.result = response["data"]
+                    form.result = visible
+                    comparisonApproval = form.actionID == "compare" ? approval : nil
+                    // A new list request can replace the selected row and its
+                    // one-shot button. Keep it after a read, refresh after a write.
+                    if comparison != nil || serviceLinks?.links.readOnly == true { return }
                     rememberAppleWrite()
                 }
                 // Loading an editor or staging an attachment changes only its
@@ -1576,6 +1733,9 @@ struct ComponentPanel: View {
                 if action?.text("operation") == "draft", form.result?.text("status") == "verified",
                    ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true,
                    client.mailOperation("draft",action:"create",view:binding) != nil { return }
+                // The task reference belongs to this row. Listing again issues
+                // fresh file handles and would hide the pending import receipt.
+                if documents != nil, action?.text("operation") == "upload" { return }
                 if let action, client.storageRead(action,page:binding) { return }
                 // A detail read cannot change the list. Re-reading it here could
                 // collapse the selected row and discard a successful sibling read.
@@ -1597,6 +1757,10 @@ struct ComponentPanel: View {
             clearReceived()
             form.result = nil
             guard !Task.isCancelled else { return }
+            if serviceDraft != nil && (rejected || draftExpired) {
+                await revoke()
+                return
+            }
             if case let ServerError.response(status, _) = error, [401, 403, 404].contains(status) {
                 await revoke()
                 return

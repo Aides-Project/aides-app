@@ -25,7 +25,7 @@ struct AreaHandoffExecution: Sendable {
             let record = try state.checkedHandoff(for: claim)
             try Self.checkSource(record, in: state)
             let receipt = try await perform(record, request: request)
-            if case .shiftEvent = record.proposal.action { return .completed }
+            if record.proposal.action.calendar { return .completed }
             try await store.update { current in
                 if current.handoff(forTargetTask: claim.run.id)?.status == .completed {
                     guard current.handoff(forTargetTask: claim.run.id)?.receipt == receipt else { throw ObsoleteAttempt() }
@@ -63,7 +63,7 @@ struct AreaHandoffExecution: Sendable {
 
     private func perform(_ record: AreaHandoffRecord, request: ContextRequest) async throws -> UUID {
         switch record.proposal.action {
-        case .shiftEvent: return try await CalendarHandoff.execute(self, record: record, request: request)
+        case .shiftEvent, .addTravelEvent: return try await CalendarHandoff.execute(self, record: record, request: request)
         case .markRead: return try await MailHandoff.execute(self, record: record, request: request)
         case .rename: return try await FileHandoff.execute(self, record: record, request: request)
         case .pauseRule: return try await RuleHandoff.execute(self, record: record, request: request)
@@ -71,7 +71,8 @@ struct AreaHandoffExecution: Sendable {
     }
 
     static func checkSource(_ record: AreaHandoffRecord, in state: ServerState) throws {
-        guard let pin = state.context.requests[record.sourceTaskID],
+        guard state.context.mail[record.sourceTaskID] == nil,
+              let pin = state.context.requests[record.sourceTaskID],
               pin.handoffDigest == nil, pin.needsNewApproval != true,
               let work = state.runs.first(where: { $0.id == record.sourceTaskID }),
               let model = state.app.models.first(where: { $0.id == pin.modelID }),
@@ -93,7 +94,7 @@ struct AreaHandoffExecution: Sendable {
         let record = try state.checkedHandoff(for: claim)
         try checkSource(record, in: state)
         switch record.proposal.action {
-        case .shiftEvent:
+        case .shiftEvent, .addTravelEvent:
             let move = try CalendarHandoff(record, binding: binding, request: request, in: state)
             try move.check(payload: payload, id: id, request: request, binding: binding, in: state)
         case .markRead:

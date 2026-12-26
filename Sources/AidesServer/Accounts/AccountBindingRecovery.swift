@@ -22,7 +22,9 @@ extension ServerState {
         for name in allowed {
             guard let op = definition["operations"]?.list.first(where:{ $0["id"] == .string(name) }),
                   (try? checkConnection(try CJ.encoding(account),id:account.id,operation:op,definition:definition)) != nil,
-                  AccountRecovery.permits(op,old:prior.scopes,new:account.scopes,agent:binding.eligible)
+                  (try? ServiceSourceGrant.validateSelection(settings,operation:op,entry:account.entry)) != nil,
+                  AccountRecovery.permits(op,old:prior.scopes,new:account.scopes,agent:binding.eligible,
+                    standard:oauthIdentity(account.entry)?.profile)
             else { return "scope" }
         }
         return nil

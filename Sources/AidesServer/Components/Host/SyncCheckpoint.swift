@@ -13,6 +13,9 @@ struct ServiceSyncCursor: Equatable, Sendable {
 enum SyncChange: Sendable {
     case upsert(String, CJ)
     case delete(String)
+    /// Monotonic provider revision per ID. Nil is a tombstone. Opaque
+    /// cursors and ETags are never ordered as numbers or strings.
+    case versioned(String, CJ?, revision: Int)
 }
 
 enum ServiceSyncPage: Sendable {
@@ -37,6 +40,44 @@ struct SyncCheckpoint: Codable, Sendable {
     struct RecordSet: Codable, Sendable {
         var rows: [String:CJ] = [:]
         var token: String?
+        // Optional for pre-upgrade snapshots and cursor-only providers.
+        // Deleted rows keep just the version until the next full scan.
+        var revisions: [String:Int]?
+
+        mutating func apply(_ change: SyncChange) throws {
+            let id: String, value: CJ?, revision: Int?
+            switch change {
+            case let .upsert(key, row): (id, value, revision) = (key, row, nil)
+            case let .delete(key): (id, value, revision) = (key, nil, nil)
+            case let .versioned(key, row, version): (id, value, revision) = (key, row, version)
+            }
+            guard SyncCheckpoint.validID(id), revision.map({ $0 >= 0 }) != false else {
+                throw ComponentAdapterError.invalid
+            }
+            // Canonically equivalent Swift strings can be different provider IDs.
+            if let index = rows.index(forKey: id), !rows[index].key.utf8.elementsEqual(id.utf8) {
+                throw ComponentAdapterError.conflict
+            }
+            if let index = revisions?.index(forKey: id), let previous = revisions?[index] {
+                guard previous.key.utf8.elementsEqual(id.utf8), let revision else {
+                    throw ComponentAdapterError.conflict
+                }
+                if revision < previous.value { return }
+                if revision == previous.value {
+                    guard rows[id] == value else { throw ComponentAdapterError.conflict }
+                    return
+                }
+            } else if revision != nil, rows[id] != nil {
+                // Changing revision semantics requires a new queryVersion.
+                throw ComponentAdapterError.conflict
+            }
+            if let revision {
+                if revisions == nil { revisions = [:] }
+                revisions?[id] = revision
+            }
+            rows[id] = value
+            guard rows.count <= 2048 else { throw ComponentAdapterError.limit }
+        }
     }
     struct Round: Codable, Sendable {
         var data: RecordSet
@@ -89,21 +130,15 @@ struct SyncCheckpoint: Codable, Sendable {
                 round.complete = true
             }
             round.next = next
-            for change in changes {
-                let id: String, value: CJ?
-                switch change {
-                case let .upsert(key, row): id = key; value = row
-                case let .delete(key): id = key; value = nil
+            for change in changes { try round.data.apply(change) }
+            // A small, frequently edited library can accumulate more deleted
+            // IDs than live records. Compact only via a complete fresh scan,
+            // never by dropping individual fences from an active delta.
+            if (round.data.revisions?.count ?? 0) > 4096 {
+                guard mode == .delta, cursor.baseline != nil, !round.rebuilding, round.pages < 31 else {
+                    throw ComponentAdapterError.limit
                 }
-                guard (1...512).contains(id.utf8.count), !id.contains(where: { $0.isNewline || $0 == "\0" }) else {
-                    throw ComponentAdapterError.invalid
-                }
-                // Swift keys compare canonically equivalent Unicode strings as equal.
-                // Never silently conflate two byte-distinct remote identifiers.
-                if let index = round.data.rows.index(forKey: id),
-                   !round.data.rows[index].key.utf8.elementsEqual(id.utf8) { throw ComponentAdapterError.conflict }
-                round.data.rows[id] = value
-                guard round.data.rows.count <= 2048 else { throw ComponentAdapterError.limit }
+                round = Round(data: RecordSet(), pages: round.pages, rebuilding: true)
             }
         }
         round.pages += 1
@@ -116,9 +151,34 @@ struct SyncCheckpoint: Codable, Sendable {
         self.draft = nil
     }
 
+    static func sameSelector(_ lhs: String?, _ rhs: String?) -> Bool {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        return lhs.utf8.elementsEqual(rhs.utf8)
+    }
+
+    static func validID(_ id: String) -> Bool {
+        (1...512).contains(id.utf8.count) && !id.contains(where: { $0.isNewline || $0 == "\0" })
+    }
+
     private static func validToken(_ token: String) -> Bool {
         (1...4096).contains(token.utf8.count) && !token.contains("://") &&
             !token.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    }
+}
+
+/// Check and store the same bounded bytes. An existing checkpoint can also
+/// be retained verbatim for rollback without accepting arbitrary frame data.
+struct EncodedSyncCheckpoint: Sendable {
+    let bytes: Data
+
+    init(_ checkpoint: SyncCheckpoint) throws {
+        bytes = try JSONEncoder().encode(checkpoint)
+        guard bytes.count <= 512 << 10 else { throw ComponentAdapterError.limit }
+    }
+
+    init?(storedIn workspace: ComponentWorkspace, for id: UUID) {
+        guard let stored = workspace.sync?[id], stored.count <= 512 << 10 else { return nil }
+        bytes = stored
     }
 }
 
@@ -129,9 +189,12 @@ extension ComponentWorkspace {
     }
 
     mutating func saveCheckpoint(_ checkpoint: SyncCheckpoint, for id: UUID) throws {
-        let bytes = try JSONEncoder().encode(checkpoint)
-        guard bytes.count <= 512 << 10,
-              (sync ?? [:]).reduce(bytes.count, { $0 + ($1.key == id ? 0 : $1.value.count) }) <= 8 << 20 else {
+        try saveCheckpoint(EncodedSyncCheckpoint(checkpoint), for: id)
+    }
+
+    mutating func saveCheckpoint(_ encoded: EncodedSyncCheckpoint, for id: UUID) throws {
+        let bytes = encoded.bytes
+        guard (sync ?? [:]).reduce(bytes.count, { $0 + ($1.key == id ? 0 : $1.value.count) }) <= 8 << 20 else {
             throw ComponentAdapterError.limit
         }
         if sync == nil { sync = [:] }

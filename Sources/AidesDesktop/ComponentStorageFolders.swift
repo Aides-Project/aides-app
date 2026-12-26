@@ -37,6 +37,10 @@ struct ComponentStorageFolders: Equatable {
         }
         let parts = current.isEmpty ? [] : current.components(separatedBy:"/")
         guard parts.allSatisfy(safe) else { return nil }
+        let dropbox = storage.profile == .dropbox
+        if dropbox && (parts.count > 5 || !parts.allSatisfy({ $0.wholeMatch(of:/id:[A-Za-z0-9_-]{1,128}/) != nil })) {
+            return nil
+        }
         self.source = source.fieldID
         self.field = key
         self.current = current
@@ -49,6 +53,7 @@ struct ComponentStorageFolders: Equatable {
             guard row.text(drive ? "type" : "kind") == "folder", safe(name),
                   steps.count == parts.count + 1, let leaf = steps.last, safe(leaf),
                   path.utf8.elementsEqual(((current.isEmpty ? "" : current + "/") + row.text(drive ? "id" : "name")).utf8),
+                  !dropbox || (parts.count < 5 && leaf.wholeMatch(of:/id:[A-Za-z0-9_-]{1,128}/) != nil),
                   seen.insert(path).inserted else { return nil }
             return Child(name:name,path:path)
         }
@@ -69,6 +74,9 @@ struct ComponentStorageFolders: Equatable {
             for key in ["item","etag"] where fields[key]?.stringValue != nil {
                 next = next.updating(key,.string(""))
             }
+        }
+        if fields["replaceid"] != nil && fields["replaceversion"] != nil {
+            next = next.updating("replaceid",.string("")).updating("replaceversion",.string(""))
         }
         return next
     }
@@ -95,7 +103,7 @@ struct ComponentStorageToolbar: View {
                 Text(L10n.text("Download folder") + " · " + output).desktopUIFont(.callout).textSelection(.enabled)
             }
             if !Set(storage.binding.strings("operations")).isDisjoint(with:["upload","replace"]) {
-                Text(storage.profile != .webdav ? L10n.text("Uploads create new files only. A name conflict stops the upload.") :
+                Text(storage.profile != .webdav && storage.profile != .dropbox ? L10n.text("Uploads create new files only. A name conflict stops the upload.") :
                         L10n.text("New uploads stop on conflict. Replacing a file requires its current version and approval."))
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
             }

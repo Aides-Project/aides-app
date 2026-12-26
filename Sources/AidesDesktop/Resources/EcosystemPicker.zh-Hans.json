@@ -1,0 +1,12 @@
+{
+  "Choose one file with the connected Google account. Google may grant edit access. Aides uses only the operations you allow.": "请用已连接的 Google 账户选择一个文件。Google 可能授予编辑权限，Aides 仅执行你允许的操作。",
+  "This grant is for the separate Agent project. Approved Agent actions use Google Workspace MCP.": "本次授权仅用于独立的智能体项目。已获准的智能体操作通过 Google Workspace MCP 执行。",
+  "Google allows edits to this file.": "Google 允许编辑此文件。",
+  "This file is read-only. Select a read operation or choose another file.": "此文件为只读。请选择读取操作或改选其他文件。",
+  "Choose the file again to verify access before saving.": "请重新选择文件以核验权限，然后保存。",
+  "To create new files only, leave the file empty and select only Create.": "如只需新建文件，请留空文件选项，仅勾选新建操作。",
+  "Choose a Google file…": "选择 Google 文件…",
+  "Clear file selection": "清除文件选择",
+  "This host has no approved Google Picker configuration for this connection.": "此主机尚无适用于该连接且已通过审核的 Google 文件选择器配置。",
+  "Could not verify the file. Check your account and choose a matching Docs, Sheets or Slides file again.": "无法验证文件。请检查账户，重新选择与当前来源匹配的 Google 文档、表格或幻灯片文件。"
+}

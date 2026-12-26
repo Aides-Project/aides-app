@@ -43,26 +43,26 @@ actor OAuthCoordinator {
     }
 
     private enum ReturnChannel: Sendable {
-        case loopback(OAuthCallback)
+        case browser(OAuthCallback)
         case device(GitHubDeviceFlow)
 
         var onClient: Bool {
             switch self {
-            case .loopback(let callback): callback.onClient
+            case .browser(let callback): callback.onClient
             case .device: true
             }
         }
 
         func checkActive() throws {
             switch self {
-            case .loopback(let callback): try callback.checkActive()
+            case .browser(let callback): try callback.checkActive()
             case .device(let flow): try flow.checkActive()
             }
         }
 
         func close() {
             switch self {
-            case .loopback(let callback): callback.close()
+            case .browser(let callback): callback.close()
             case .device(let flow): flow.close()
             }
         }
@@ -169,6 +169,7 @@ actor OAuthCoordinator {
 
     private func presentation(_ provider: OAuthProvider) -> [String:CJ] {
         var row: [String:CJ] = ["id":.string(provider.id),"callbackPath":.string(provider.callbackPath)]
+        if provider.id == "trakt" { row["appLink"] = .bool(true) }
         if let github = provider.github {
             row["callbackPath"] = nil
             row.merge(github.presentation) { _,v in v }
@@ -193,10 +194,32 @@ actor OAuthCoordinator {
         if provider.id == "cloudflare" {
             row["externalScopes"] = .array(CloudflareOAuth.externalScopes(provider.scopes).map(CJ.string))
         }
-        if let service = provider.standard {
-            // The UI reviews the exact provider scope, not only the local
-            // permission name. The signed v1 contract has one read mapping.
-            row["externalScopes"] = .array(service.scopes.values.sorted().map(CJ.string))
+        if let review = provider.ecosystem {
+            if GoogleOfficeFile(rawValue:provider.id) != nil, review.family == .google {
+                row["pickerEnabled"] = .bool(provider.registeredClientID != nil)
+                row["pickerClientID"] = provider.registeredClientID.map(CJ.string)
+            }
+            row["ecosystem"] = .string(review.family.rawValue)
+            row["scopeMap"] = .object(review.scopeMap.mapValues(CJ.string))
+            row["requiredScopes"] = .array(review.requiredScopes.sorted().map(CJ.string))
+            let external = Set(review.scopeMap.values).union(review.requiredScopes)
+            row["externalScopes"] = .array(external.sorted().map(CJ.string))
+        }
+        if let scopes = provider.standard?.scopes ?? provider.mcp?.scopes {
+            // Discovery shows the ceiling. Begin shows only the selected
+            // permissions translated through the trusted provider mapping.
+            row["externalScopes"] = .array(Set(scopes.values).sorted().map(CJ.string))
+            if provider.mcp != nil || provider.standard?.minimumCapability == 2 {
+                row["scopeMap"] = .object(scopes.mapValues(CJ.string))
+                if let profile = provider.standard {
+                    row["minimumCapability"] = .int(profile.minimumCapability)
+                    row["native"] = .bool(profile.native)
+                    row["scopeSeparator"] = .string(profile.scopeSeparator)
+                } else {
+                    row["mcp"] = .bool(true)
+                    row["resource"] = provider.mcp.map { .string($0.resource) }
+                }
+            }
         }
         return row
     }
@@ -209,7 +232,7 @@ actor OAuthCoordinator {
         // A dedicated client and its identity hints are visible only on
         // the corresponding connector of its verified installation.
         var available = providers.filter {
-            ComponentOAuthService(rawValue:$0.id) == nil && $0.id != "cloudflare" && $0.github == nil
+            ComponentOAuthService(rawValue:$0.id) == nil && $0.id != "cloudflare" && $0.github == nil && $0.mcp == nil && $0.ecosystem == nil
                 && profile(origin:$0.origin,declaration:$0.declaration) != nil
         }
         if p["installation"] != nil || p["entry"] != nil {
@@ -253,8 +276,20 @@ actor OAuthCoordinator {
                 } else {
                     availability = "missingReview"
                 }
+            } else if let origin = identitiesFor?.origins.first?.stringValue,
+                      identitiesFor?.origins.count == 1,
+                      let provider = profile(origin:origin,declaration:entry), provider.mcp != nil || provider.ecosystem != nil {
+                if provider.mcp?.trusts(package,installation:id) == true ||
+                   provider.ecosystem?.trusts(provider,package:package,installation:id) == true {
+                    available.append(provider)
+                    availability = "available"
+                } else {
+                    availability = "untrustedComponent"
+                }
             } else if let standard = OAuthProvider.standardProfile(installation:id,entry:entry,in:state) {
                 available.append(standard)
+            } else if EcosystemOAuthReview.requiresReview(entry) || entry == "homeassistant" {
+                availability = "missingReview"
             }
         }
         // A PAT and an App account intentionally use the same declaration.
@@ -298,6 +333,7 @@ actor OAuthCoordinator {
             "profileStatus":.string(state.oauthProfileStatus),"refreshStatus":.string(state.oauthRefreshStatus)
         ]
         response["availability"] = availability.map(CJ.string)
+        response["manualScopes"] = state.manualServiceScopes(p)
         return .object(response)
     }
 
@@ -340,7 +376,7 @@ actor OAuthCoordinator {
             case .device(let attempt):
                 guard p["response"] == nil else { throw ComponentAdapterError.denied }
                 return try await pollDevice(id,flow:flow,attempt:attempt,gateway:gateway,service:service)
-            case .loopback(let listener): callback = listener
+            case .browser(let listener): callback = listener
             }
             let target = try p["response"].map { _ in try p.field("response") }
             guard let result = try callback.consume(target) else { return waiting }
@@ -353,15 +389,31 @@ actor OAuthCoordinator {
         }
     }
 
+    /// Explicit opt-in from the initiating device. Neither local workspaces
+    /// nor legacy paired clients may silently downgrade to a listener.
+    static func usesAppLink(_ p: CJ) throws -> Bool {
+        guard p["entry"] == .string("trakt") else {
+            guard p["appLink"] == nil else { throw ComponentAdapterError.denied }
+            return false
+        }
+        guard TraktAppLink.isEnabled, p["appLink"] == .bool(true),
+              p["port"] == nil, p["deviceFlow"] == nil,
+              p["declaration"] == .string("trakt"), p["origin"] == .string("https://api.trakt.tv")
+        else { throw ComponentAdapterError.denied }
+        return true
+    }
+
     private func begin(_ p: CJ, gateway: OperationGateway, device: UUID, service: AidesService,
                        state: ServerState) async throws -> CJ {
-        try p.fields("action revision workspaceID hostCapabilities installation entry name origin declaration method subject scopes port profileEpoch semanticDigest identity reauthorizeConnection drivePurpose deviceFlow","oauthBegin")
+        try p.fields("action revision workspaceID hostCapabilities installation entry name origin declaration method subject scopes endpoint privateNetwork port profileEpoch semanticDigest identity reauthorizeConnection drivePurpose deviceFlow appLink","oauthBegin")
+        let appLink = try Self.usesAppLink(p)
         let owner = try HostAccount.custodian(in:state)
         guard let revision = p["revision"]?.intValue, revision == state.contextRevision,
-              p["port"] == nil ? (Self.permitsServerCallback(device,in:state) || p["deviceFlow"] == .bool(true)) : p["port"]?.intValue != nil
+              p["port"] == nil ? (appLink || Self.permitsServerCallback(device,in:state) || p["deviceFlow"] == .bool(true)) : p["port"]?.intValue != nil
         else { throw ComponentAdapterError.denied }
         var fields = p.objectValue ?? [:]
         fields["port"] = nil
+        fields["appLink"] = nil
         fields["deviceFlow"] = nil
         fields["identity"] = nil
         fields["drivePurpose"] = nil
@@ -371,9 +423,21 @@ actor OAuthCoordinator {
         let registration = CJ.object(fields)
         let account = try HostAccount(registration:registration,id:UUID(),generation:UUID(),owner:owner,state:state,
                                       oauth:true,authorizedBy:device)
-        guard let provider = profile(for:account,in:state),
+        guard let provider = profile(for:account,in:state), (provider.id == "trakt") == appLink,
               let package = state.installed?[account.installation.uuidString], let generation = package.generation
         else { throw ComponentAdapterError.denied }
+        if provider.ecosystem != nil {
+            guard account.subject == "oauth", p["port"] != nil else { throw ComponentAdapterError.denied }
+            try provider.requireCurrent(for:account,in:state)
+        }
+        if let mcp = provider.mcp {
+            guard account.subject == "oauth", p["port"] != nil, mcp.matches(account),
+                  mcp.trusts(package,installation:account.installation) else { throw ComponentAdapterError.denied }
+            try provider.requireCurrent(for:account,in:state)
+        }
+        if p["endpoint"] != nil || p["privateNetwork"] != nil {
+            guard provider.mcp != nil, account.entry == "homeassistant" else { throw ComponentAdapterError.denied }
+        }
         if let purpose = GoogleDrivePurpose(rawValue:account.entry) {
             guard p["drivePurpose"] == .string(purpose.rawValue), p["port"] != nil,
                   account.subject == "oauth", provider.driveReviewValid(purpose)
@@ -454,7 +518,9 @@ actor OAuthCoordinator {
         }
         let expiry = ContinuousClock.now + .seconds(300)
         let callback: OAuthCallback
-        if let port = p["port"]?.intValue {
+        if appLink {
+            callback = try OAuthCallback(provider:provider,appLink:true,expiry:expiry)
+        } else if let port = p["port"]?.intValue {
             callback = try OAuthCallback(provider:provider,port:port,expiry:expiry)
         } else {
             callback = try await OAuthCallback(provider:provider,expiry:expiry)
@@ -464,9 +530,17 @@ actor OAuthCoordinator {
             // Revocation must close even that still-unadvertised listener.
             guard starting[id] != nil else { throw ComponentAdapterError.denied }
             starting[id]?.callback = callback
-            let (url,client) = try await provider.begin(account,callback:callback,transport:transport)
+            let (url,client) = try await provider.begin(account,callback:callback,transport:transport) {
+                let latest = await service.store.snapshot()
+                try session.check(latest)
+                try login.check(latest)
+                try recovery?.check(latest)
+                try provider.requireCurrent(for:account,in:latest)
+                guard latest.installed?[account.installation.uuidString]?.generation == generation,
+                      await self.isStarting(id) else { throw ComponentAdapterError.denied }
+            }
             let flow = Pending(session:session,account:account,fields:registration,generation:generation,
-                               profile:provider,registration:client,login:login,recovery:recovery,callback:.loopback(callback))
+                               profile:provider,registration:client,login:login,recovery:recovery,callback:.browser(callback))
             try flow.check(await service.store.snapshot())
             guard starting[id] != nil else { throw ComponentAdapterError.denied }
             pending[id] = flow
@@ -477,6 +551,12 @@ actor OAuthCoordinator {
             var result = presentation(provider)
             result["flow"] = .id(id)
             result["authorization"] = .string(url.absoluteString)
+            if let review = provider.ecosystem {
+                result["externalScopes"] = .array(try review.requested(account.scopes).sorted().map(CJ.string))
+            }
+            if let scopes = provider.standard?.scopes ?? provider.mcp?.scopes {
+                result["externalScopes"] = .array(Set(account.scopes.compactMap { scopes[$0] }).sorted().map(CJ.string))
+            }
             return .object(result)
         } catch {
             callback.close()
@@ -518,7 +598,7 @@ actor OAuthCoordinator {
             guard let package = state.installed?[flow.account.installation.uuidString]
             else { throw ComponentAdapterError.denied }
             try gateway.registry.verifyContents(package)
-            guard case .loopback(let callback) = flow.callback else { throw ComponentAdapterError.denied }
+            guard case .browser(let callback) = flow.callback else { throw ComponentAdapterError.denied }
             secret = try await flow.profile.exchange(.code(code,callback),account:flow.account,
                                                      registration:flow.registration,transport:transport) {
                 try flow.check(await service.store.snapshot())

@@ -36,7 +36,8 @@ extension HostRequest {
         else { throw ComponentAdapterError.denied }
         let account = try HostAccount.decode(row)
         try account.validateOwner(in:state)
-        try account.validateAuthorization(in:state)
+        try account.validateAuthorization(in:state,operation:operation)
+        try ServiceSourceGrant.validateSelection(settings,operation:operation,entry:account.entry)
         guard target == state.devices?.host, (credentialOwner ?? target) == account.owner,
               id == account.id, .string(account.declaration) == declaration,
               account.installation.uuidString == binding.component, account.entry == binding.entry
@@ -47,17 +48,32 @@ extension HostRequest {
     /// Only a trusted service adapter can request the already selected grant.
     /// Callers must separately enforce the profile, destination and provider's
     /// resource identity, and re-check the lease at each network boundary.
-    func accountSecret(_ principal: HostAccount, requiring scopes: Set<String>) async throws -> String {
+    func accountSecret(_ principal: HostAccount, requiring scopes: Set<String>,
+                       workspace: WorkspaceMCPClient.DrivePermit? = nil) async throws -> String {
+        guard WorkspaceMCPProduct.permitsCredential(entry:principal.entry,profile:profile,
+            caller:caller,capability:capability,localModel:localModel,specialized:workspace != nil)
+        else { throw ComponentAdapterError.denied }
         guard ["service","sync"].contains(capability), let host, !scopes.isEmpty,
               scopes.isSubset(of:principal.scopes), try await account() == principal
         else { throw ComponentAdapterError.denied }
         let secret: HostAccountSecret
         if principal.method == "oauth" {
+            // The generic REST and sync path has no exact MCP resource URL.
+            // Only MCPAuthorization.bearer may release a resource-bound token.
+            let provider = await OAuthCoordinator.current.profile(for:principal,in:store.snapshot())
+            guard provider?.mcp == nil else { throw ComponentAdapterError.denied }
             secret = try await OAuthCoordinator.current.credential(principal,host:host,store:store,check:check)
         } else {
             secret = try HostAccountVault(host:host).read(principal)
         }
         guard !secret.expired else { throw ComponentAdapterError.unavailable }
+        if HostCapability.isEcosystemProfile(profile) {
+            // A paused or replaced connection must not disclose a credential
+            // to an adapter resumed after refresh, even with an old lease.
+            guard try await account() == principal, !principal.expired, secret.refreshPending != true,
+                  try HostAccountVault(host:host).read(principal).version == secret.version
+            else { throw ComponentAdapterError.denied }
+        }
         try await check()
         return secret.access
     }
@@ -116,13 +132,15 @@ extension ServerState {
             else { throw ComponentAdapterError.denied }
         }
         let key = try row.identifier("installation"), entry = try row.field("entry"), origin = try row.field("origin")
-        guard !ComponentOAuthService.required(entry:entry,declaration:"",origin:origin),
+        guard !HostAccount.reservedService(entry:entry,declaration:"",origin:origin),
+              !ComponentOAuthService.required(entry:entry,declaration:"",origin:origin),
               !OAuthProvider.requiresStandard(entry:entry,declaration:"",origin:origin,in:self),
               let package = installed?[key.uuidString],
               let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
               let body = package.definitions?[connector.entry], !HostAccount.referencesStandard(body),
               body["operations"]?.list.contains(where: {
                   guard let declaration = $0["connection"]?.stringValue,
+                        !HostAccount.reservedService(entry:entry,declaration:declaration,origin:origin),
                         !ComponentOAuthService.required(entry:entry,declaration:declaration,origin:origin),
                         !OAuthProvider.requiresStandard(entry:entry,declaration:declaration,origin:origin,in:self)
                   else { return false }
@@ -153,7 +171,9 @@ extension ServerState {
         if row["generation"] == nil && !host {
             // Existing legacy HTTP accounts remain removable, but cannot
             // supply a raw API key to an OAuth-only host.
-            guard !ComponentOAuthService.required(entry:row["entry"]?.text ?? "",declaration:declaration.text,
+            guard !HostAccount.reservedService(entry:row["entry"]?.text ?? "",declaration:declaration.text,
+                                               origin:row["origin"]?.text ?? ""),
+                  !ComponentOAuthService.required(entry:row["entry"]?.text ?? "",declaration:declaration.text,
                                                    origin:row["origin"]?.text ?? ""),
                   !OAuthProvider.requiresStandard(entry:row["entry"]?.text ?? "",declaration:declaration.text,
                                                   origin:row["origin"]?.text ?? "",in:self),
@@ -164,7 +184,7 @@ extension ServerState {
         }
         let account = try HostAccount.decode(row)
         try account.validateOwner(in:self)
-        try account.validateAuthorization(in:self)
+        try account.validateAuthorization(in:self,operation:operation)
         guard host, account.id == id, declaration == .string(account.declaration),
               !account.expired || operation["execution"]?["capability"] == .string("account"),
               definition["connections"]?.list.first(where:{ $0["id"] == declaration })?["origin"] == .string(account.origin)

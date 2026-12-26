@@ -47,6 +47,7 @@ struct ModelGateway: Sendable {
             try await store.update { state in
                 try policy.validate(state, verifyFiles: false)
                 try policy.validateMaterial(state)
+                try policy.checkServiceDestination(model, purpose: purpose, in: state)
                 try policy.checkDeadline()
                 try state.reserveCall(id, for: policy.claim, purpose: purpose, modelID: model.id,
                                       reviewing: purpose == .review ? policy.plan.purpose : nil)

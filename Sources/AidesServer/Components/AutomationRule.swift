@@ -58,6 +58,9 @@ struct AutomationRule: Codable, Sendable {
     var status = Status.ready
     var result: CJ?
     var workspaceResultPin: String?
+    // Server-only, pinned at the first queued event. Never renew the deadline
+    // while retaining a checkpoint, even if the next refresh succeeds.
+    var purposeGrant: DataPurposeGrant?
     var call: UUID?
     var modelCalls = 0
     var tokens = 0
@@ -137,17 +140,21 @@ struct AutomationRule: Codable, Sendable {
         return Int(date.timeIntervalSince1970)
     }
 
-    func validate(_ state: ServerState) throws {
+    @discardableResult
+    func validate(_ state: ServerState, now: Date = .now) throws -> AutomationAuthority {
         let grant = try state.activeBinding(binding)
         if let approvedBy { try state.requirePairedDevice(approvedBy) }
         if let current, let actor = events.first(where: { $0.id == current })?.requestedBy {
             try state.requirePairedDevice(actor)
         }
         guard enabled, workspace == state.workspaceID, bindingVersion == grant.version, grant.area == area,
-              (trigger == .record) == (notification != nil),
-              lock == (try state.automationLock(binding: grant, operation: operation, input: input, device: device, model: model,
-                                                 executor: executor, recipient: recipient))
-        else { throw Abort(.forbidden) }
+              (trigger == .record) == (notification != nil) else { throw Abort(.forbidden) }
+        let auth = try state.automationAuthority(binding: grant, operation: operation, input: input, device: device,
+                                                 model: model, executor: executor, recipient: recipient)
+        guard lock == auth.lock else { throw Abort(.forbidden) }
+        let retained = current != nil || !pending.isEmpty || result != nil || state.components.sync?[id] != nil
+        try auth.check(purposeGrant, retained: retained, now: now)
+        return auth
     }
 
     func checkEdit(_ payload: CJ) throws {
@@ -173,7 +180,7 @@ struct AutomationRule: Codable, Sendable {
 
     func due(in state: ServerState, now: Int) -> Bool {
         guard enabled, state.componentsEnabled(area), state.connectionEnabled(for: binding), current == nil, spent < budget else { return false }
-        if trigger == .record { return false }
+        if trigger == .record || syncInFlight(in: state) { return false }
         if let retryAfter, now < retryAfter { return false }
         if let throttle = syncThrottle(in: state), now < throttle { return false }
         if !pending.isEmpty { return true }
@@ -185,7 +192,7 @@ struct AutomationRule: Codable, Sendable {
     mutating func claim(in state: ServerState, at date: Date) throws -> UUID? {
         let now = Int(date.timeIntervalSince1970)
         guard due(in: state, now: now) else { return nil }
-        try validate(state)
+        let auth = try validate(state, now: date)
         if !pending.isEmpty, let next, next <= now, let schedule, isSync(in: state) {
             // One already queued read covers a coincident retry or calendar slot.
             self.next = try Self.nextTime(schedule, zone: timeZone, weekday: weekday, after: date)
@@ -202,6 +209,7 @@ struct AutomationRule: Codable, Sendable {
             try enqueue(key: "data-\(revision)", now: now)
         }
         guard !pending.isEmpty else { return nil }
+        if purposeGrant == nil { purposeGrant = auth.grant }
         let event = pending.removeFirst()
         if let actor = event.requestedBy { try state.requirePairedDevice(actor) }
         spent += 1
@@ -217,8 +225,15 @@ struct AutomationRule: Codable, Sendable {
 extension ServerState {
     func automationLock(binding: ComponentBinding, operation: String, input: CJ, device: UUID, model: UUID?,
                         executor: UUID?, recipient: UUID?) throws -> String {
+        try automationAuthority(binding: binding, operation: operation, input: input, device: device,
+                                model: model, executor: executor, recipient: recipient).lock
+    }
+
+    fileprivate func automationAuthority(binding: ComponentBinding, operation: String, input: CJ, device: UUID,
+                                         model: UUID?, executor: UUID?, recipient: UUID?) throws -> AutomationAuthority {
         try requirePairedDevice(device)
-        guard binding.kind == .connector, binding.projects.isEmpty, binding.enabled,
+        guard !LocalDatasetUse.applies(binding, in: self),
+              binding.kind == .connector, binding.projects.isEmpty, binding.enabled,
               let package = installed?[binding.component], let generation = package.executionGeneration ?? package.generation,
               let settings = components.settings[binding.id], settings["operations"]?.strings.contains(operation) == true,
               let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == operation }),
@@ -261,7 +276,20 @@ extension ServerState {
             }
             pins.append(try TaskBasis.fingerprint(TaskBasis.Model(selected)))
         }
-        return try TaskBasis.fingerprint(pins)
+        var selector: String?
+        if let execution = op["execution"], DataPurposePolicy.managed(execution),
+           op["resources"]?.arrayValue?.isEmpty == false {
+            // Match the host's single-resource choice before pinning the rule.
+            let resources = AppleSourceGrant.ordinaryResources(settings)
+            selector = input["resource"] == nil && resources.count == 1 ? resources.first : input["resource"]?.stringValue
+            guard let selector, resources.contains(where: { $0.utf8.elementsEqual(selector.utf8) }) else { throw ComponentAdapterError.denied }
+        }
+        var selection: Set<DataPurpose> = [.storage, .automation, .display, .index, .vector]
+        if model != nil { selection.insert(.localModel) }
+        let live = try DataPurposePolicy.grant(for: op, binding: binding, state: self, resource: selector)?
+            .restricted(to: selection)
+        pins += try AutomationAuthority.pins(live, summarizing: model != nil)
+        return try AutomationAuthority(lock: TaskBasis.fingerprint(pins), grant: live)
     }
 
     func automation(_ raw: CJ) throws -> AutomationRule {
@@ -364,6 +392,7 @@ extension ServerState {
         rule.current = nil
         components.sync?[id] = nil
         rule.clearSync()
+        rule.purposeGrant = nil
         rule.notification?.reset(at:.now)
         rule.status = enabled ? .ready : .paused
         components.rules[id] = try .encoding(rule)

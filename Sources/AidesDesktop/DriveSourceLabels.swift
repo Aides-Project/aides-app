@@ -36,7 +36,7 @@ struct DriveSourceLabels {
 
     init?(id: String, definition: ComponentJSON, caller: String) {
         guard let profile = ComponentStorageProfile.binding(entry:id,choices:definition.items("connections")),
-              profile != .webdav, caller == "view" || (caller == "widget" && profile == .onedrive) else { return nil }
+              profile != .webdav, caller == "view" || (caller == "widget" && [.onedrive,.dropbox].contains(profile)) else { return nil }
         let operations = definition.items("operations")
         func host(_ id: String) -> ComponentJSON? {
             let matches = operations.filter { $0.fieldID == id }
@@ -76,15 +76,16 @@ extension ComponentClient {
         guard page.text("kind") == "widget", page.flag("enabled"), bindings.contains(page),
               !pagePresentation(page).needsReview, let id = page["connector"]?.stringValue,
               let connector = bindings.first(where:{ $0.fieldID == id }),
-              connector.text("entry") == "onedrive", connector.strings("operations").contains("recent"),
-              ComponentStorageProfile.onedrive.acceptsResources(connector.strings("resources")),
+              let profile = ComponentStorageProfile(rawValue:connector.text("entry")), [.onedrive,.dropbox].contains(profile),
+              connector.strings("operations").contains("recent"), profile.acceptsResources(connector.strings("resources")),
               let connection = connector["connection"]?.stringValue, !connection.isEmpty,
               let account = connections.first(where:{
                   $0.fieldID == connection && $0["installation"] == connector["installation"]
-              }), ComponentStorageProfile.account(account) == .onedrive,
-              account.strings("scopes").contains(ComponentStorageProfile.onedrive.required),
+              }), ComponentStorageProfile.account(account) == profile,
+              account.strings("scopes").contains(profile.required),
+              profile != .dropbox || (profile.allows(account.strings("scopes")) && account.strings("serviceOperations").contains("recent")),
               let package = installations.first(where:{ $0.fieldID == page.text("installation") }),
-              let definition = package["connectors"]?["onedrive"] else { return nil }
-        return DriveSourceLabels(id:"onedrive",definition:definition,caller:"widget")
+              let definition = package["connectors"]?[profile.rawValue] else { return nil }
+        return DriveSourceLabels(id:profile.rawValue,definition:definition,caller:"widget")
     }
 }

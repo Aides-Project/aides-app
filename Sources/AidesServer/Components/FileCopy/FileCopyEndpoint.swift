@@ -41,7 +41,7 @@ struct FileCopyEndpoint: Sendable {
         switch location.provider {
         case .host: result = try await local(operation, at:location)
         case .apple: result = try await apple(operation,at:location,info:operationInfo)
-        case .onedrive,.googledrive,.webdav:
+        case .onedrive,.googledrive,.webdav,.dropbox:
             result = try await external(operation,at:location,info:operationInfo)
         }
         try check(await service.store.snapshot())

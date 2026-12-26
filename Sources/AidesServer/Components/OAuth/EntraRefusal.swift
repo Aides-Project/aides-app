@@ -23,7 +23,8 @@ enum EntraRefusal: String, Error {
     }
 
     static func callback(path: String, fields: [String: String]) -> Self? {
-        guard path == "/oauth/outlook" || path == "/oauth/onedrive",
+        let graph = EcosystemGraphOAuth.Product.allCases.contains { path == "/oauth/" + $0.rawValue }
+        guard graph || path == "/oauth/outlook" || path == "/oauth/onedrive",
               fields["error"]?.isEmpty == false, fields["code"] == nil,
               let description = fields["error_description"],
               let diagnostic = description.prefixMatch(of: /^AADSTS([0-9]{5,6}):/),

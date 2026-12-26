@@ -55,6 +55,7 @@ struct ComponentRenderer: View {
     var templates: IWorkTemplateControls?
     var mailReplyMenu: MailReplyMenu?
     var driveActions: ComponentDriveActions?
+    var serviceDocuments: ServiceDocumentAccess?
     var storage: ComponentStorageContext?
     var driveLabels: DriveSourceLabels?
     var webDAVOperations: Set<String> = []
@@ -63,6 +64,9 @@ struct ComponentRenderer: View {
     var stagedMailRow: ComponentJSON?
     var locationContext: PageLocationContext?
     var openMeteo: OpenMeteoAttribution?
+    var comparison: ComponentComparison?
+    var serviceLinks: ComponentServiceLinks?
+    var userEdited: ((ComponentJSON) -> Void)?
     struct Replacement {
         let action: String?
         let row, fields: ComponentJSON
@@ -133,6 +137,9 @@ struct ComponentRenderer: View {
         .onChange(of: binding) { replacement = nil }
         .onChange(of: page.content) { replacement = nil }
         .onChange(of:drive?.paging.generation) { submittedRow = nil }
+        .onChange(of: resultAction) {
+            if userEdited != nil && resultAction == nil { submittedRow = nil; replacement = nil }
+        }
         .onChange(of: result) {
             if let editor = page.editor, let resultAction, editor.fill.contains(resultAction), result != nil {
                 scroll?.scrollTo("component-editor-" + (binding?.fieldID ?? ""),anchor:.top)
@@ -180,32 +187,71 @@ struct ComponentRenderer: View {
         "group", "form", "multiselect", "segmented", "dateRange", "file", "search"
     ]
 
-    private func controls(_ nodes: [ComponentJSON], row: ComponentJSON, inForm: Bool = false) -> some View {
+    // Only rows and stacks are transparent layout wrappers. Forms, groups,
+    // sheets and record editors each start a new set of submit controls.
+    static func hasSubmitButton(_ action: String, in nodes: [ComponentJSON],
+                                visible: (ComponentJSON) -> Bool) -> Bool {
+        nodes.contains { node in
+            switch node.text("type") {
+            case "button": return node.text("action") == action && visible(node)
+            case "row", "stack":
+                return visible(node) && hasSubmitButton(action, in: node.items("children"), visible: visible)
+            default: return false
+            }
+        }
+    }
+
+    private func visible(_ node: ComponentJSON, row: ComponentJSON) -> Bool {
+        guard node["visibleWhen"] == nil || state.flag(node.text("visibleWhen")),
+              github?.shows(node) != false,
+              driveActions?.shows(node,page:page,row:row,data:data,fields:state) != false else { return false }
+        if node.text("type") == "button", let storage, storage.profile == .webdav,
+           page.action(node.text("action"))?.text("operation") == "previewfile" {
+            return storage.canPreviewWebDAV(row,listing:data["browse"],fields:state)
+        }
+        return true
+    }
+
+    private func controls(_ nodes: [ComponentJSON], row: ComponentJSON, inForm: Bool = false,
+                          scope: [ComponentJSON]? = nil) -> some View {
         ForEach(nodes.indices, id: \.self) { index in
             let node = nodes[index]
-            if node["visibleWhen"] == nil || state.flag(node.text("visibleWhen")) {
+            if visible(node, row: row) {
+                let view = control(node, row: row, inForm: inForm, scope: scope ?? nodes)
                 if let label = node["accessibility"]?.stringValue {
-                    if Self.groupedAccessibilityTypes.contains(node.text("type")) {
-                        control(node, row:row, inForm:inForm)
+                    if Self.groupedAccessibilityTypes.contains(node.text("type")) ||
+                        (node.text("type") == "input" && node["action"] != nil) {
+                        view
                             .accessibilityElement(children: .contain)
                             .accessibilityLabel(page.localize(label))
                     } else {
-                        control(node, row:row, inForm:inForm).accessibilityLabel(page.localize(label))
+                        view.accessibilityLabel(page.localize(label))
                     }
                 } else {
-                    control(node, row:row, inForm:inForm)
+                    view
                 }
             }
         }
     }
 
-    private func value(_ key: String) -> Binding<String> {
-        Binding(get: { state[key]?.printable ?? "" }, set: { state = state.updating(key, .string($0)) })
+    private func userInput(_ node: ComponentJSON) -> Binding<ComponentJSON> {
+        guard let userEdited else { return inputState }
+        return Binding(get: { state }, set: { next in
+            let changed = state[node.fieldID] != next[node.fieldID]
+            inputState.wrappedValue = next
+            if changed { userEdited(node) }
+        })
     }
 
-    private func control(_ node: ComponentJSON, row: ComponentJSON, inForm: Bool) -> AnyView {
-        guard github?.shows(node) != false,
-              driveActions?.shows(node,page:page,row:row,data:data,fields:state) != false else { return AnyView(EmptyView()) }
+    private func value(_ node: ComponentJSON) -> Binding<String> {
+        let key = node.fieldID
+        return Binding(get: { state[key]?.printable ?? "" }, set: {
+            state = state.updating(key, .string($0))
+            userEdited?(node)
+        })
+    }
+
+    private func control(_ node: ComponentJSON, row: ComponentJSON, inForm: Bool, scope: [ComponentJSON]) -> AnyView {
         let title = page.localize(node.text("title"))
         if ["plot","formula"].contains(node.text("type")) {
             guard row == .null || node["source"] != nil || row == submittedRow else { return AnyView(EmptyView()) }
@@ -239,6 +285,10 @@ struct ComponentRenderer: View {
         let action = node.text("action")
         let children = node.items("children")
         let kind = node.text("type")
+        if let driveActions,
+           let picker = driveActions.replacementPicker(for:node,page:page,data:data,state:$state) {
+            return AnyView(picker)
+        }
         if let templates, kind == "input", key == templates.source.field {
             return AnyView(IWorkTemplateField(title: title, controls: templates))
         }
@@ -262,7 +312,7 @@ struct ComponentRenderer: View {
             return AnyView(EmptyView())
         }
         if kind == "search" && action.isEmpty, let refresh {
-            return AnyView(PageSearch(title:title,label:L10n.text("Search"),text:value(key),search:refresh,
+            return AnyView(PageSearch(title:title,label:L10n.text("Search"),text:value(node),search:refresh,
                                       inbox:inbox != nil && key == "keyword",
                                       directory:drive?.listing.allowsBlank(key) == true))
         }
@@ -278,7 +328,7 @@ struct ComponentRenderer: View {
             kind != "toggle" && !(["input","search"].contains(kind) && !action.isEmpty) {
             return AnyView(PresentationField(node:node,label:title,
                 choices:options(node),
-                documents:allowedDocuments,state:inputState))
+                documents:allowedDocuments,state:userInput(node)))
         }
         switch kind {
         case "map":
@@ -299,10 +349,10 @@ struct ComponentRenderer: View {
             return AnyView(ProgressView(title,value:fraction.map { min(1,max(0,$0)) }))
         case "row":
             return AnyView(ViewThatFits(in:.horizontal) {
-                HStack(alignment:.top,spacing:16) { controls(children,row:row,inForm:inForm) }.fixedSize(horizontal:true,vertical:false)
-                VStack(alignment:.leading,spacing:10) { controls(children,row:row,inForm:inForm) }
+                HStack(alignment:.top,spacing:16) { controls(children,row:row,inForm:inForm,scope:scope) }.fixedSize(horizontal:true,vertical:false)
+                VStack(alignment:.leading,spacing:10) { controls(children,row:row,inForm:inForm,scope:scope) }
             })
-        case "stack": return AnyView(VStack(alignment:.leading,spacing:12) { controls(children,row:row,inForm:inForm) })
+        case "stack": return AnyView(VStack(alignment:.leading,spacing:12) { controls(children,row:row,inForm:inForm,scope:scope) })
         case "group", "form":
             return AnyView(VStack(alignment:.leading,spacing:10) {
                 if kind == "form", page.editor?.form == key {
@@ -365,21 +415,47 @@ struct ComponentRenderer: View {
             }.padding(.trailing,12))
         case "input","search":
             if let entry = page.action(action) {
-                return AnyView(PageSearch(title:title, label:page.localize(entry.fieldName), text:value(key)) {
-                    guard valid(action) else { return }
-                    if drive != nil { submit(action,row:row) }
-                    else { perform(action,row) }
-                })
+                let explicit = Self.hasSubmitButton(action, in: scope) { visible($0, row: row) }
+                let label = explicit ? nil : page.localize(entry.fieldName)
+                let send: () -> Void = {
+                    guard !buttonLocked(action, row: row) else { return }
+                    if explicit {
+                        // Return follows the declared button's review and row checks.
+                        guard buttonEnabled(action, row: row) else { return }
+                        submit(action, row: row)
+                    } else if valid(action) {
+                        if drive != nil { submit(action,row:row) }
+                        else { perform(action,row) }
+                    }
+                }
+                if kind == "input" {
+                    // An action adds Return handling, not search chrome or initial focus.
+                    let text = value(node)
+                    func blank() -> Bool {
+                        text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    }
+                    return AnyView(VStack(alignment: .leading, spacing: 6) {
+                        TextField("", text: text)
+                            .desktopInput(label: title + (node.flag("required") ? " *" : ""))
+                            .accessibilityIdentifier("component-field-" + key)
+                            .onSubmit { if !blank() { send() } }
+                        if let label {
+                            Button(label, action: send).buttonStyle(.desktopFlat).disabled(blank())
+                                .accessibilityIdentifier("component-action-" + action)
+                        }
+                    })
+                }
+                return AnyView(PageSearch(title: title, label: label, text: value(node), search: send))
             }
             if editing != nil {
-                return AnyView(PageMultilineField(title: title, text: value(key)))
+                return AnyView(PageMultilineField(title: title, text: value(node)))
             }
-            return AnyView(TextField(title,text:value(key),axis:.vertical)
+            return AnyView(TextField(title,text:value(node),axis:.vertical)
                 .lineLimit(2...8).desktopInput(.multiline).accessibilityLabel(title))
         case "toggle":
-            return AnyView(Toggle(title,isOn:Binding(get:{state.flag(key)},set:{state = state.updating(key,.bool($0))})).toggleStyle(.switch))
+            return AnyView(Toggle(title,isOn:Binding(get:{state.flag(key)},set:{state = state.updating(key,.bool($0)); userEdited?(node)})).toggleStyle(.switch))
         case "picker":
-            return AnyView(Picker(title,selection:value(key)) {
+            return AnyView(Picker(title,selection:value(node)) {
                 Text(L10n.text("None")).tag("")
                 ForEach(Array(node.strings("options").enumerated()),id:\.offset) { index, value in
                     let labels = node.strings("optionLabels")
@@ -387,38 +463,13 @@ struct ComponentRenderer: View {
                 }
             }.desktopSelectionControl().fixedSize())
         case "button":
-            if let storage, storage.profile == .webdav, page.action(action)?.text("operation") == "previewfile",
-               !storage.canPreviewWebDAV(row,listing:data["browse"],fields:state) { return AnyView(EmptyView()) }
-            if let entry = page.action(action),
-                cloudflareOperations?.contains(entry.text("operation")) == false ||
-                vercelOperations?.contains(entry.text("operation")) == false ||
-                templates?.permits(action) == false ||
-                inbox?.operations.contains(entry.text("operation")) == false || git?.allows(entry) == false {
+            if buttonLocked(action, row: row) {
                 return AnyView(Label(title,systemImage:"lock").foregroundStyle(.secondary)
                     .accessibilityHint(L10n.text("Permission denied.")).help(L10n.text("Permission denied.")))
             }
-            let incoming = inbox != nil ? InboxAttachmentAction(rawValue:action) : nil
-            let ready = page.action(action).map { entry in
-                guard incoming == .save || ComponentActionForm.ready(entry,result:result,data:data) else { return false }
-                guard let incoming else { return true }
-                guard incoming.matches(entry) else { return false }
-                if incoming == .list { return true }
-                guard received?.selected(state,row:row) != nil else { return false }
-                if incoming == .preview { return (state["attachmentPage"]?.intValue ?? 0) >= 1 }
-                guard let inbox else { return false }
-                let sources = InboxSources(page:page,account:inbox)
-                guard sources.directory != nil else { return false }
-                if let listing = data["filelist"] { return listing.text("directory").utf8.count == 64 }
-                return !sources.visible(on:page,fields:state).contains("filelist")
-            } ?? false
-            let review = page.action(action).map { !ComponentActionForm.ready($0,result:nil) } ?? false
-            let previousRow = submittedRow ?? (action == "send" ? stagedMailRow : nil)
-            let repeatable = incoming != nil || (github?.canInspect == true && action == "inspect")
             return AnyView(Button(title) { submit(action,row:row) }
                 .buttonStyle(.desktopFlat)
-                .disabled(!ready || !valid(action) || (review && previousRow != row) ||
-                          (row == .null && action == completedAppleWrite) ||
-                          (!repeatable && row != .null && result != nil && resultAction == action && submittedRow == row))
+                .disabled(!buttonEnabled(action, row: row))
                 .accessibilityIdentifier("component-action-"+action))
         case "navigation":
             return AnyView(Button { navigate(node.text("target")) } label: {
@@ -447,6 +498,20 @@ struct ComponentRenderer: View {
             return AnyView(PresentationBars(title:title,rows:rows,columns:columns))
         case "result":
             guard let result, resultAction == action, row == .null || row == submittedRow else { return AnyView(EmptyView()) }
+            if let comparison, action == "compare" {
+                let source = comparison.report.source
+                if node.text("itemsKey") == source.key {
+                    let heading = title.isEmpty ? page.action(action).map { page.localize($0.fieldName) } ?? page.title : title
+                    return AnyView(ComparisonPanel(context: comparison, serviceLinks: serviceLinks, columns: columns, title: heading,
+                                                   chinese: page.copy.languages.first == "zh-Hans")
+                        .id(comparison.approval))
+                }
+                if node["itemsKey"] == nil, Set(fields).isSubset(of: source.metadata),
+                   page.controls.contains(where: {
+                       $0.text("type") == "result" && $0.text("action") == action &&
+                       $0.text("itemsKey") == source.key && $0["visibleWhen"] == nil
+                   }) { return AnyView(EmptyView()) }
+            }
             if github?.independent == true, action == "inspect" {
                 return AnyView(GitHubInspectionResult(result:result,copy:page.copy))
             }
@@ -454,7 +519,7 @@ struct ComponentRenderer: View {
                 return AnyView(IWorkTemplateRows(title: title, controls: templates))
             }
             return AnyView(PresentationResult(node:node,title:title,result:result,columns:columns,
-                query:state.text(node.text("highlight")),reference:useReference(node)))
+                query:state.text(node.text("highlight")),reference:useReference(node), serviceLinks: serviceLinks))
         case "image":
             if let value = page.assets[node.text("asset")]?.stringValue, value.utf8.count <= 700_000,
                let bytes = Data(base64Encoded: value), bytes.starts(with: [137,80,78,71,13,10,26,10]),
@@ -495,6 +560,41 @@ struct ComponentRenderer: View {
 
     private func options(_ node: ComponentJSON) -> [(String,String)] {
         git?.choices(node,page:page) ?? PageField.options(node,page:page,data:data,documents:allowedDocuments)
+    }
+
+    private func buttonLocked(_ action: String, row: ComponentJSON) -> Bool {
+        guard let entry = page.action(action) else { return false }
+        return serviceDocuments?.allowed.contains(entry.text("operation")) == false ||
+            serviceDocuments?.allowsImmichRow(entry.text("operation"),row:row) == false ||
+            (serviceDocuments?.service == "paperless" && ["compare","update"].contains(entry.text("operation")) && !row.flag("editable")) ||
+            cloudflareOperations?.contains(entry.text("operation")) == false ||
+            vercelOperations?.contains(entry.text("operation")) == false ||
+            templates?.permits(action) == false ||
+            inbox?.operations.contains(entry.text("operation")) == false || git?.allows(entry) == false
+    }
+
+    private func buttonEnabled(_ action: String, row: ComponentJSON) -> Bool {
+        let incoming = inbox != nil ? InboxAttachmentAction(rawValue:action) : nil
+        let ready = page.action(action).map { entry in
+            guard incoming == .save || ComponentActionForm.ready(entry,result:result,data:data) else { return false }
+            guard let incoming else { return true }
+            guard incoming.matches(entry) else { return false }
+            if incoming == .list { return true }
+            guard received?.selected(state,row:row) != nil else { return false }
+            if incoming == .preview { return (state["attachmentPage"]?.intValue ?? 0) >= 1 }
+            guard let inbox else { return false }
+            let sources = InboxSources(page:page,account:inbox)
+            guard sources.directory != nil else { return false }
+            if let listing = data["filelist"] { return listing.text("directory").utf8.count == 64 }
+            return !sources.visible(on:page,fields:state).contains("filelist")
+        } ?? false
+        let review = page.action(action).map { !ComponentActionForm.ready($0,result:nil) } ?? false
+        let previousRow = submittedRow ?? (action == "send" ? stagedMailRow : nil)
+        let repeatable = (serviceDocuments?.service == "paperless" && page.action(action)?.text("operation") == "task") ||
+            incoming != nil || (github?.canInspect == true && action == "inspect")
+        return ready && valid(action) && (!review || previousRow == row) &&
+            !(row == .null && action == completedAppleWrite) &&
+            !(!repeatable && row != .null && result != nil && resultAction == action && submittedRow == row)
     }
 
     private func valid(_ action: String) -> Bool {
@@ -558,7 +658,7 @@ struct InitialPageFocus {
 
 private struct PageSearch: View {
     let title: String
-    let label: String
+    let label: String?
     @Binding var text: String
     let search: () -> Void
     var inbox = false
@@ -577,7 +677,7 @@ private struct PageSearch: View {
                     .onSubmit { if !blank { search() } }.accessibilityLabel(title)
                 DesktopClearSearch(text: $text) { focused = true }
             }.desktopInput(.search)
-            Button(label,action:search).buttonStyle(.desktopFlat).disabled(blank)
+            if let label { Button(label,action:search).buttonStyle(.desktopFlat).disabled(blank) }
         }
         .task(id: enabled) {
             guard enabled && !inbox else { return }

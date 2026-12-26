@@ -70,13 +70,14 @@ extension ServiceTransport {
         guard (0...Self.maximum).contains(limit), (body?.count ?? 0) <= Self.maximum else {
             throw ServiceTransportError.limit
         }
-        guard ["drivemcp.googleapis.com", "gmailmcp.googleapis.com"].contains(endpoint.host) == (drivePermit != nil)
+        guard WorkspaceMCPClient.reserves(host:endpoint.host) == (drivePermit != nil)
         else { throw ServiceTransportError.request }
         let checked = try endpoint.validate(url.absoluteString)
         let path = checked.path(percentEncoded: true)
         let uri = (path.isEmpty ? "/" : path) + (checked.query(percentEncoded: true).map { "?" + $0 } ?? "")
         let fields = try Self.fields(endpoint, url: checked, method: method, headers: headers, size: body?.count)
         let head = HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: method), uri: uri, headers: fields)
+        let mcp = drivePermit == nil && fields.first(name:"accept") == "application/json, text/event-stream"
         let budget = SyncBudget.current
         let grant = try await budget?.reserve(sending: body?.count ?? 0, timeout: timeout)
         let response: ServiceResponse
@@ -93,8 +94,8 @@ extension ServiceTransport {
                 try await beforeWrite?()
                 try Task.checkCancellation()
                 try await Self.writeRequest(head, body: body) { try await output.write(contentsOf: $0) }
-                return try await Self.receive(input, options: method == "OPTIONS",
-                                              github: endpoint.authority == "api.github.com" && !endpoint.privateNetwork,
+                return try await Self.receive(input, mcp: mcp, options: method == "OPTIONS",
+                                              trakt: endpoint.authority == "api.trakt.tv",
                                               limit: min(limit, grant?.bytes ?? limit))
             }
         } catch let error as ComponentAdapterError { throw error }
@@ -129,7 +130,7 @@ extension ServiceTransport {
         try await flush(parts)
     }
 
-    private static func fields(_ endpoint: ServiceEndpoint, url: URL, method: String, headers: [String: String],
+    static func fields(_ endpoint: ServiceEndpoint, url: URL, method: String, headers: [String: String],
                                size: Int?) throws -> HTTPHeaders {
         let methods = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE", "PROPFIND", "MKCOL", "COPY", "MOVE"]
         var allowed: Set<String> = [
@@ -137,14 +138,32 @@ extension ServiceTransport {
             "range", "content-range", "prefer", "consistencylevel", "notion-version", "depth", "destination",
             "overwrite", "mcp-protocol-version", "mcp-session-id", "idempotency-key"
         ]
+        if endpoint.authority == "content.dropboxapi.com", method == "POST", !endpoint.privateNetwork,
+           ["/2/files/download", "/2/files/upload"].contains(url.path) { allowed.insert("dropbox-api-arg") }
+        allowed.insert("x-api-key") // Immich instance or USDA, injected only by the host.
+        if endpoint.authority == "aeroapi.flightaware.com" { allowed.insert("x-apikey") }
+        if endpoint.authority == "youtube.googleapis.com", endpoint.scheme == "https", !endpoint.privateNetwork,
+           method == "GET", headers.count == 1,
+           url.absoluteString.hasPrefix("https://youtube.googleapis.com/youtube/v3/search?") {
+            allowed.insert("x-goog-api-key")
+        }
+        if endpoint.authority == "api.zotero.org" {
+            allowed.formUnion(["zotero-api-key", "zotero-write-token", "if-unmodified-since-version"])
+        }
+        if ["data.sec.gov", "www.sec.gov", "openlibrary.org"].contains(endpoint.authority), method == "GET", !endpoint.privateNetwork {
+            allowed.insert("user-agent")
+        }
         // Workspace MCP is never a generic HTTP resource. Limit both the exact
         // endpoint and mirrored headers, even for callers outside the adapter.
-        let drive = endpoint.host == "drivemcp.googleapis.com"
-        if drive || endpoint.host == "gmailmcp.googleapis.com" {
-            let tools: Set<String> = drive
-                ? ["search_files", "get_file_metadata", "read_file_content"]
-                : GmailAgentReview.tools
-            guard url.absoluteString == "https://" + endpoint.host + "/mcp/v1",
+        if WorkspaceMCPClient.reserves(host:endpoint.host) {
+            let product = WorkspaceMCPProduct.allCases.first { $0.host == endpoint.host }
+            let tools: Set<String>
+            if let product { tools = Set(product.tools.keys) }
+            else if endpoint.host == "drivemcp.googleapis.com" {
+                tools = ["search_files", "get_file_metadata", "read_file_content"]
+            } else { tools = GmailAgentReview.tools }
+            let urlPin = product?.url ?? "https://" + endpoint.host + "/mcp/v1"
+            guard url.absoluteString == urlPin,
                   method == "POST", !endpoint.privateNetwork,
                   headers["MCP-Protocol-Version"] == "2026-07-28",
                   let rpc = headers["Mcp-Method"], ["server/discover","tools/list","tools/call"].contains(rpc),
@@ -156,11 +175,21 @@ extension ServiceTransport {
         guard methods.contains(method), size == nil || !["GET", "HEAD"].contains(method),
               headers.values.reduce(0, { $0 + $1.utf8.count }) <= 32_768 else { throw ServiceTransportError.request }
         var fields: HTTPHeaders = ["Host": endpoint.authority, "Accept-Encoding": "identity", "Connection": "close"]
-        // Pin product and version at the transport boundary. OAuth token
-        // endpoints are not REST endpoints and do not take an API version.
-        if endpoint.authority == "api.github.com", !endpoint.privateNetwork {
+        // The two Trakt OAuth POSTs share the reviewed client headers, but
+        // never the API's bearer grant or pagination.
+        if ["api.trakt.tv", "auth.trakt.tv"].contains(endpoint.authority) {
+            guard !endpoint.privateNetwork, endpoint.scheme == "https",
+                  TraktHTTP.permits(authority: endpoint.authority, url: url, method: method,
+                                    headers: headers, size: size) else { throw ServiceTransportError.request }
+            allowed.formUnion(TraktHTTP.required)
+            fields.add(name: "User-Agent", value: "Aides")
+        } else if endpoint.authority == "api.github.com", !endpoint.privateNetwork {
             fields.add(name: "User-Agent", value: "Aides")
             fields.add(name: "X-GitHub-Api-Version", value: "2026-03-10")
+        } else if method == "GET", endpoint.authority == "api.crossref.org", !endpoint.privateNetwork {
+            fields.add(name: "User-Agent", value: "Aides/Research")
+        } else if endpoint.authority == "api.zotero.org", !endpoint.privateNetwork {
+            fields.add(name: "Zotero-API-Version", value: "3")
         } else if method == "POST", !endpoint.privateNetwork,
                   ["https://github.com/login/device/code", "https://github.com/login/oauth/access_token"]
                     .contains(url.absoluteString) {
@@ -180,10 +209,11 @@ extension ServiceTransport {
     }
 
     private static func receive(_ input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
-                                options: Bool, github: Bool, limit: Int) async throws -> ServiceResponse {
+                                mcp: Bool, options: Bool, trakt: Bool, limit: Int) async throws -> ServiceResponse {
         var status: Int?
         var fields = [String: String]()
         var bytes = Data()
+        var events: RemoteMCPResponse?
         for try await part in input {
             try Task.checkCancellation()
             switch part {
@@ -194,17 +224,24 @@ extension ServiceTransport {
                     let key = name.lowercased()
                     if options && key == "allow" {
                         fields[key] = [fields[key], value].compactMap { $0 }.joined(separator: ",")
-                    } else if ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
-                        "transfer-encoding", "content-type", "mcp-session-id"].contains(key) ||
-                        (github && key == "x-ratelimit-remaining") {
+                    } else if (trakt && TraktHTTP.pagination.contains(key)) ||
+                        ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
+                        "transfer-encoding", "content-type", "mcp-session-id", "www-authenticate"].contains(key) ||
+                        ["last-modified-version", "backoff", "total-results", "x-ratelimit-remaining",
+                         "x-wp-totalpages", "x-api-version", "x-version", "dropbox-api-result"].contains(key) {
                         guard fields.updateValue(value, forKey: key) == nil else { throw ServiceTransportError.response }
                     }
                 }
                 guard fields["content-encoding"]?.lowercased() ?? "identity" == "identity",
                       fields["transfer-encoding"]?.lowercased() ?? "chunked" == "chunked"
                 else { throw ServiceTransportError.response }
+                if mcp, status == 200, let type = fields["content-type"]?.split(separator:";").first,
+                   type.trimmingCharacters(in:.whitespaces).lowercased() == "text/event-stream" {
+                    events = try RemoteMCPResponse(mime:"text/event-stream")
+                }
             case .body(let chunk):
                 guard chunk.readableBytes <= limit - bytes.count else { throw ServiceTransportError.limit }
+                try events?.feed(Data(chunk.readableBytesView))
                 bytes.append(contentsOf: chunk.readableBytesView)
             case .end:
                 guard let status else { throw ServiceTransportError.response }

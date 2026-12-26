@@ -1,0 +1,86 @@
+import Foundation
+
+/// Credential shape shared by the account form and server. This table never
+/// grants network permission. Each operation still needs a matching host route.
+package struct ComponentServiceSource: Equatable, Sendable {
+    package let id: String
+    package let component: String
+    package let origin: String
+    package let method: String
+    package let bound: Bool
+
+    private init(_ id: String, _ component: String, _ host: String? = nil, method: String = "token") {
+        self.id = id
+        self.component = component
+        self.origin = "https://" + (host ?? id + ".invalid")
+        self.method = method
+        self.bound = host == nil
+    }
+
+    private static let sources: [Self] = [
+        .init("homeassistant", "home-assistant", method: "oauth"),
+        .init("homehistory", "home-assistant"),
+        .init("paperless", "paperless"),
+        .init("immich", "photos"),
+        .init("wordpress", "wordpress", method: "appPassword"),
+        .init("zotero", "zotero", "api.zotero.org"),
+        .init("readwise", "readwise", "readwise.io"),
+        .init("reader", "readwise", "readwise.io"),
+        .init("raindrop", "bookmarks", "api.raindrop.io"),
+        .init("openalex", "research", "api.openalex.org"),
+        .init("pubmed", "research", "eutils.ncbi.nlm.nih.gov"),
+        .init("usda", "nutrition", "api.nal.usda.gov"),
+        .init("aeroapi", "travel", "aeroapi.flightaware.com"),
+        .init("tmdb", "movies", "api.themoviedb.org"),
+        .init("toggl", "time-tracker", "api.track.toggl.com"),
+        .init("googlebooks", "books", "books.googleapis.com"),
+        .init("youtubepublic", "youtube", "youtube.googleapis.com")
+    ]
+
+    package static func source(_ id: String) -> Self? {
+        sources.first { $0.id == id }
+    }
+
+    /// WordPress.com REST needs a confidential exchange. The self-hosted
+    /// application-password flow must never send a secret to these hosts.
+    package static func isWordPressCom(_ host: String) -> Bool {
+        let name = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return name == "wordpress.com" || name.hasSuffix(".wordpress.com")
+    }
+
+    package static func reserves(_ address: String?) -> Bool {
+        guard let address, let host = URLComponents(string: address)?.host?.lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".")) else { return false }
+        return isWordPressCom(host) || sources.contains { $0.origin == "https://" + host }
+    }
+
+    /// No account grouping based on this string. Most manual services do
+    /// not expose stable identity evidence, so use a connection-local UUID.
+    package func validSubject(_ subject: String) -> Bool {
+        switch id {
+        case "zotero", "toggl":
+            return subject.wholeMatch(of: /[1-9][0-9]{0,18}/) != nil && Int(subject) != nil
+        case "wordpress":
+            return subject.wholeMatch(of: /[a-zA-Z0-9_@. -]{1,60}/) != nil &&
+                subject == subject.trimmingCharacters(in: .whitespaces)
+        case "homeassistant":
+            return !subject.isEmpty && subject.utf8.count <= 512
+        default:
+            return UUID(uuidString: subject) != nil
+        }
+    }
+
+    func permitsSecret(_ value: String, subject: String) -> Bool {
+        guard validSubject(subject), !value.isEmpty, value != subject else { return false }
+        switch method {
+        case "token":
+            return value.utf8.count <= 8192 && value.utf8.allSatisfy { (33...126).contains($0) } &&
+                (id != "toggl" || !value.contains(":"))
+        case "appPassword":
+            // WordPress displays application passwords in six groups of
+            // four. Never accept an arbitrary site password in this field.
+            return value.wholeMatch(of: /(?:[a-zA-Z0-9]{4} ){5}[a-zA-Z0-9]{4}|[a-zA-Z0-9]{24}/) != nil
+        default: return false
+        }
+    }
+}

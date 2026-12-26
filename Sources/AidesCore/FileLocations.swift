@@ -3,7 +3,9 @@ import Foundation
 /// The trusted native picker speaks this protocol. No paths, provider
 /// selectors, credentials, bookmarks or source operations cross this boundary.
 package enum FileLocationProvider: String, Codable, Sendable, CaseIterable {
-    case host, apple, onedrive, webdav, googledrive
+    case host, apple, onedrive, webdav, googledrive, dropbox
+
+    package var versionLimit: Int { self == .dropbox ? 100 : 50 }
 }
 
 package enum FileLocationAction: String, Codable, Sendable, CaseIterable {
@@ -128,6 +130,13 @@ package struct FileLocationRequest: Codable, Equatable, Sendable {
     package let query: String
     package let name, destination: String?
     package let requestID: UUID
+    // Older clients decode provider as a closed enum. This marker changes
+    // presentation only. It cannot authorize an operation or a transfer.
+    package let ecosystemVersion: Int?
+
+    package func supports(_ provider: FileLocationProvider) -> Bool {
+        provider != .dropbox || ecosystemVersion == HostCapability.ecosystemVersion
+    }
 
     package init(workspace: UUID, area: UUID, project: UUID? = nil, reference: FileLocationReference? = nil,
                  action: FileLocationAction? = nil, item: String? = nil, offset: Int = 0, query: String = "",
@@ -143,6 +152,7 @@ package struct FileLocationRequest: Codable, Equatable, Sendable {
         self.name = name
         self.destination = destination
         self.requestID = requestID
+        self.ecosystemVersion = HostCapability.advertisement[HostCapability.ecosystemServices]?.intValue
     }
 }
 

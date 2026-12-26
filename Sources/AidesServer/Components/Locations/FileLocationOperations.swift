@@ -35,7 +35,7 @@ extension ResolvedFileLocation {
             values = ["folder":.string(directory), "offset":.int(request.offset), "limit":.int(100), "query":.string(request.query)]
         case .webdav:
             values = ["path":.string(directory), "offset":.int(request.offset)]
-        case .onedrive, .googledrive:
+        case .onedrive, .googledrive, .dropbox:
             values = ["resource":.string(resource), "folder":.string(directory), "query":.string(request.query)]
             if fields?["offset"] != nil { values["offset"] = .int(request.offset) }
             else if request.offset != 0 { throw ComponentAdapterError.invalid }
@@ -78,7 +78,7 @@ extension ResolvedFileLocation {
                 if action == .rename, let name = request.name { args["destination"] = try join(item.folder,name) }
                 if action == .preview { args["page"] = .int(max(1,request.offset)) }
             }
-        case .onedrive, .googledrive:
+        case .onedrive, .googledrive, .dropbox:
             args = ["resource":.string(resource)]
             if action == .mkdir, let name = request.name {
                 guard let version = item?.version ?? rootVersion, !version.isEmpty else { throw ComponentAdapterError.conflict }
@@ -122,7 +122,7 @@ enum FileLocationProjection {
             guard output["path"]?.stringValue?.utf8.elementsEqual(resolved.directory.utf8) == true else {
                 throw ComponentAdapterError.denied
             }
-        case .onedrive, .googledrive:
+        case .onedrive, .googledrive, .dropbox:
             guard output["resource"] == .string(resolved.resource),
                   output["folder"]?.stringValue?.utf8.elementsEqual(resolved.directory.utf8) == true,
                   resolved.item == nil || output["version"] == resolved.item.map({ .string($0.version) }) else {
@@ -177,13 +177,14 @@ enum FileLocationProjection {
             return .init(status:status,preview:preview)
         }
         if action == .versions {
-            let rows = try (output["items"]?.list ?? []).prefix(50).map { row -> FileLocationItem in
+            let revisions = output["items"]?.list ?? []
+            let rows = try revisions.prefix(provider.versionLimit).map { row -> FileLocationItem in
                 let version = try row.field("version")
                 guard row["type"] == .string("version"), ResolvedLocationItem.leaf(version) else { throw ComponentAdapterError.invalid }
                 return FileLocationItem(id:version,name:version,kind:"version",version:version,
                                         size:row["size"]?.intValue,actions:[])
             }
-            return .init(status:status,items:rows)
+            return .init(status:revisions.count > rows.count ? .partial : status,items:rows)
         }
         if action == .details, let item, let ticket {
             let row = output["items"]?.list.first ?? output

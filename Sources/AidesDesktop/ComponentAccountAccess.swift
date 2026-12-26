@@ -15,6 +15,7 @@ struct ComponentAccountAccess {
     var profileStatus = ""
     var availability: String?
     var refreshStatus = "idle"
+    var manualScopes: [String] = []
 
     @MainActor
     static func discover(client: ComponentClient, installation: String, entry: String, workspace: ComponentJSON,
@@ -35,7 +36,8 @@ struct ComponentAccountAccess {
         return Self(pairedCallbacks:current,profiles:result.items("profiles"),
                     reservedOrigins:Set(result.strings("reservedOrigins")),reservedIDs:Set(result.strings("reservedIDs")),
                     profileStatus:result.text("profileStatus"),
-                    availability:result["availability"]?.stringValue,refreshStatus:result.text("refreshStatus"))
+                    availability:result["availability"]?.stringValue,refreshStatus:result.text("refreshStatus"),
+                    manualScopes:current ? ReviewedAccountConsent.scopes(result["manualScopes"]) ?? [] : [])
     }
 
     static func requiresStandardProfile(_ connector: ComponentJSON?) -> Bool {
@@ -56,21 +58,29 @@ struct ComponentAccountAccess {
         // Older hosts omit availability for their built-in services.
         guard let choice, availability == nil || availability == "available" else { return nil }
         let matches = profiles.filter { $0["origin"] == choice["origin"] && $0["declaration"] == choice["id"] }
-        guard matches.count == 1, let profile = matches.first, profile.flag("standard") == standard,
+        guard matches.count == 1, let profile = matches.first,
+              profile.flag("standard") == (standard || profile.flag("native")),
               !profile.strings("scopes").isEmpty else { return nil }
         if let purpose = GoogleDrivePurpose(rawValue:entry) {
             guard pairedCallbacks, availability == "available", purpose.validProfile(profile) else { return nil }
         }
-        if standard {
+        let reviewed = ReviewedAccountConsent.applies(profile)
+        if reviewed {
+            guard pairedCallbacks, availability == "available", profile.fieldID == entry,
+                  choice.fieldID == entry, ReviewedAccountConsent(profile) != nil else { return nil }
+        }
+        if profile.flag("standard") {
             guard pairedCallbacks,
                   profileStatus.isEmpty || profileStatus == "available",
                   profile.fieldID == entry, choice.fieldID == entry,
                   profile.text("callbackPath") == "/oauth/" + entry,
                   let epoch = profile["profileEpoch"]?.intValue, epoch > 0, !profile.text("semanticDigest").isEmpty,
-                  !profile.text("name").trimmed.isEmpty, profile["scopes"] == .array([.string("read")]),
-                  Self.externalScope(profile) != nil,
-                  let issuer = profile["issuer"]?.stringValue, issuer.hasPrefix("https://"),
-                  profile.text("authorizationURL").hasPrefix(issuer + "/") else { return nil }
+                  !profile.text("name").trimmed.isEmpty else { return nil }
+            if !reviewed {
+                guard profile["scopes"] == .array([.string("read")]), Self.externalScope(profile) != nil,
+                      let issuer = profile["issuer"]?.stringValue, issuer.hasPrefix("https://"),
+                      profile.text("authorizationURL").hasPrefix(issuer + "/") else { return nil }
+            }
         }
         return profile
     }
@@ -88,17 +98,27 @@ struct ComponentAccountAccess {
         return language.resolved == .simplifiedChinese && !chinese.isEmpty ? chinese : profile.fieldName
     }
 
-    static func verifiedAuthorization(_ response: ComponentJSON, profile: ComponentJSON?) throws -> URL {
+    static func verifiedAuthorization(_ response: ComponentJSON, profile: ComponentJSON?,
+                                      selected: ComponentJSON? = nil) throws -> URL {
         guard let url = URL(string:response.text("authorization"),encodingInvalidCharacters:false),
               url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
               url.fragment == nil else { throw Failure.invalidService }
+        if url.host?.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:".")) == "auth.trakt.tv" ||
+            response["appLink"] != nil || profile?.fieldID == "trakt" {
+            guard let profile, TraktSignIn.accepts(profile), response.flag("appLink")
+            else { throw Failure.invalidService }
+        }
         guard let profile else { return url } // Local pre-callback server.
         var endpoint = URLComponents(url:url,resolvingAgainstBaseURL:false)
         if let purpose = GoogleDrivePurpose(rawValue:profile.fieldID) {
             guard purpose.validProfile(profile), purpose.verifies(response,profile:profile,query:endpoint?.queryItems ?? [])
             else { throw Failure.invalidService }
         }
-        if profile.flag("standard") {
+        if ReviewedAccountConsent.applies(profile) {
+            guard let reviewed = ReviewedAccountConsent(profile),
+                  reviewed.verifies(profile:profile,response:response,selected:selected,query:endpoint?.queryItems ?? [])
+            else { throw Failure.invalidService }
+        } else if profile.flag("standard") {
             let scopes = endpoint?.queryItems?.filter { $0.name == "scope" } ?? []
             guard let scope = externalScope(profile), scope == externalScope(response),
                   scopes.count == 1, scopes[0].value == scope else { throw Failure.invalidService }

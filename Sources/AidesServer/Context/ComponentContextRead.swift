@@ -27,6 +27,13 @@ struct ComponentContextRead: Sendable {
     let effects: String
     let descriptor: CJ
     let explicit: Bool
+    var privateDataset = false
+    var managedUse: Bool {
+        privateDataset || descriptor["execution"].map(DataPurposePolicy.managed) == true
+    }
+    var privateTurn: Bool {
+        privateDataset || descriptor["execution"].map(ContentUse.privateTurn) == true
+    }
 
     var location: SourceLocation { .init(binding.id, version: binding.version, position: id) }
     var dependency: SourceUse { .operation(location, revision) }
@@ -52,6 +59,8 @@ struct ComponentContextRead: Sendable {
             let stamp = try basis.agentVersion == 1 ? state.agentGrant(binding, settings) : TaskBasis.fingerprint(settings)
             guard basis.operationGrants?[binding.id.uuidString] == stamp else { return [] }
         }
+        let privateDataset = LocalDatasetUse.applies(binding, in: state)
+        guard !privateDataset || (explicit && local) else { return [] }
         let current = basis == nil || basis?.agentVersion == 1
         let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0] }
         if settings["connection"] != nil {
@@ -73,7 +82,8 @@ struct ComponentContextRead: Sendable {
                   let effects = op["effects"]?.strings, !effects.isEmpty,
                   (op["connection"] == nil || account != nil),
                   OperationEligibility.permits(op, child ? "script" : "agent"),
-                  ContentUse.permits(op, account: account, basis: basis, explicit: explicit) else { return false }
+                  ContentUse.permits(op, account: account, basis: basis, explicit: explicit),
+                  (privateDataset && child) || ServiceModelUse.eligible(op, binding: binding, state: state, basis: basis, settings: settings) else { return false }
             if let account, let key = settings["connection"]?.uuid {
                 do { try state.checkConnection(account,id:key,operation:op,definition:definition) }
                 catch { return false }
@@ -160,7 +170,7 @@ struct ComponentContextRead: Sendable {
             result.append(Self(binding: binding, id: id, handle: "o" + String(offset + result.count + 1),
                 title: title, parameters: String(fields.joined(separator: ",").prefix(240)), revision: revision,
                 choiceTitle: display, component: component, searchable: searchable,
-                effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit))
+                effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset))
         }
         return result
     }

@@ -15,8 +15,8 @@ struct OAuthServiceProfileTests {
         try JSONDecoder().decode(CJ.self, from: fixture(name))
     }
 
-    private func installed(_ connector: CJ, _ source: CJ) throws -> InstalledComponent {
-        let files = try ["component.json": fixture("component"), "connector/demo.json": JSONEncoder().encode(connector)]
+    private func installed(_ connector: CJ, _ source: CJ, prefix: String = "") throws -> InstalledComponent {
+        let files = try ["component.json": fixture(prefix + "component"), "connector/demo.json": JSONEncoder().encode(connector)]
         let (manifest, definitions) = try PackageContract(files: files).validate()
         let digest = try TaskBasis.fingerprint(files)
         let origin = try ComponentOrigin(repository: source.field("repository"), ownerID: #require(source["ownerID"]?.intValue),
@@ -66,13 +66,16 @@ struct OAuthServiceProfileTests {
         #expect(throws: StorageError.self) { try snapshot.checkTime(snapshot.expiresAt) }
     }
 
-    @Test func sharedInvalidVectors() throws {
-        let payload = try object("payload")
-        let connector = try object("connector")
+    @Test(arguments:["","v2/"])
+    func sharedInvalidVectors(_ prefix: String) throws {
+        let payload = try object(prefix + "payload")
+        let connector = try object(prefix + "connector")
         let source = try object("source")
-        let snapshot = try OAuthServiceSnapshot(payload: fixture("payload"))
+        let snapshot = try OAuthServiceSnapshot(payload: fixture(prefix + "payload"))
         let profile = try #require(snapshot.profiles.first)
-        let examples = try object("invalid").list
+        let valid = try installed(connector,source,prefix:prefix)
+        #expect(profile.matches(valid))
+        let examples = try object(prefix + "invalid").list
         #expect(examples.count >= 50)
         for (index, row) in examples.enumerated() {
             let target = try row.field("target")
@@ -84,12 +87,12 @@ struct OAuthServiceProfileTests {
                 let bytes = try JSONEncoder().encode(changed)
                 #expect(throws: StorageError.self, "payload case \(index)") { try OAuthServiceSnapshot(payload: bytes) }
             case "connector":
-                #expect(throws: StorageError.self, "connector case \(index)") { try installed(changed, source) }
+                #expect(throws: StorageError.self, "connector case \(index)") { try installed(changed, source,prefix:prefix) }
             case "source":
-                let package = try installed(connector, changed)
+                let package = try installed(connector, changed,prefix:prefix)
                 #expect(!profile.matches(package), "source case \(index)")
             case "match":
-                let package = try installed(changed, source)
+                let package = try installed(changed, source,prefix:prefix)
                 #expect(!profile.matches(package), "reference case \(index)")
             default: Issue.record("Unknown fixture target")
             }

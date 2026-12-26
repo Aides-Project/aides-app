@@ -239,6 +239,7 @@ extension FileLocation {
         case .host: L10n.text("Workspace host")
         case .apple: L10n.text("Selected Mac")
         case .onedrive: "OneDrive"
+        case .dropbox: "Dropbox"
         case .webdav: "WebDAV"
         case .googledrive: "Google Drive"
         }

@@ -100,10 +100,10 @@ extension OperationGateway {
         guard registry.testImports else { throw Abort(.forbidden) }
         let batch: LocalImport
         if let token = request["token"]?.uuid {
-            try request.fields(common + " token", "stage")
+            try request.fields(common + " token hostCapabilities", "stage")
             batch = try registry.staged(token)
         } else if let zip = request["zip"]?.stringValue, let bytes = Data(base64Encoded: zip) {
-            try request.fields(common + " zip", "zip")
+            try request.fields(common + " zip hostCapabilities", "zip")
             batch = try ComponentArchive.unpack(bytes)
         } else { throw Abort(.badRequest) }
         return ComponentInstallSource(batch: batch, origin: nil, catalog: nil)

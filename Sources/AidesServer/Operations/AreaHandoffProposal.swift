@@ -88,6 +88,7 @@ struct AreaHandoffProposal: Codable, Equatable, Sendable {
 extension AreaHandoffIntent {
     var deictic: Bool {
         switch action {
+        case .addTravelEvent: false
         case .markRead: ["这封邮件","这封","this email","this message"].contains(query.lowercased())
         case .rename: ["这个文件","此文件","this file"].contains(query.lowercased())
         case .pauseRule: ["这条规则","此规则","this rule"].contains(query.lowercased())

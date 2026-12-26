@@ -63,6 +63,19 @@ extension Policy {
             try AreaHandoffIntent.checkLocalAction(request, in: state)
         }
         let execution = item.descriptor["execution"]
+        // resolve() calls this at request, approval, the host transport's
+        // final check, and delivery. A private tool must never relay its
+        // result through a different action, even on the same binding.
+        let turn = state.context.mail[request.taskID]
+        if let use = turn?.serviceUse {
+            guard turn?.binding == binding.id, use.receipt == id, use.operation == item.descriptor,
+                  turn?.active(request.taskID, in: state) == true else { throw denied }
+        } else if item.managedUse {
+            guard turn == nil, state.components.receipts[id] == nil, payload["readOnly"] == .bool(false),
+                  let input = payload["input"] else { throw denied }
+            _ = try ServiceModelUse(receipt: id, operation: item.descriptor, input: input,
+                                    request: request, binding: binding, state: state)
+        }
         if AppleHost.matches(execution) {
             guard let settings = state.components.settings[binding.id] else { throw denied }
             _ = try AppleHost.selection(item.descriptor, caller:"agent", binding:binding, settings:settings,
@@ -98,7 +111,7 @@ extension ComponentInvocation {
             let dataset = try state.grantedDataset(binding, execution: execution)
             target = dataset.name + " · " + dataset.id.uuidString + " · " + (execution["collection"]?.text ?? "")
                 + " · v" + String(dataset.revision)
-            if let record = state.handoff(forTargetTask: request.taskID), case .shiftEvent = record.proposal.action {
+            if let record = state.handoff(forTargetTask: request.taskID), record.proposal.action.calendar {
                 let move = try CalendarHandoff(record, binding: binding, request: request, in: state)
                 target += "\n" + move.preview
             }
@@ -124,6 +137,25 @@ extension ComponentInvocation {
                 return execution["reads"]?.strings.contains(name) == true && available?.contains(name) != false
             }
                 .compactMap { $0["execution"]?["url"]?.stringValue }.joined(separator: "\n")
+        }
+        let localDataset = LocalDatasetUse.applies(binding, in: state)
+        if localDataset, execution["adapter"] == .string("javascript") {
+            let ids = ServerState.datasetIDs(settings)
+            target = ids.compactMap { state.components.datasets[$0] }.map {
+                $0.name + " · " + $0.id.uuidString + " · v" + String($0.revision)
+            }.sorted().joined(separator: "\n")
+        }
+        if localDataset || DataPurposePolicy.managed(execution), let basis = request.basis {
+            let local = basis.target.provider.isLocal
+            let chinese = request.componentLocale?.lowercased().hasPrefix("zh") == true
+            let destination = local ? (chinese ? "本地" : "Local") : basis.target.provider.rawValue
+            let notice = localDataset
+                ? (chinese ? "\n仅本轮读取私密资料，交给 " : "\nOne-turn private records → ")
+                : (chinese ? "\n本轮服务结果将发送至 " : "\nOne-turn service result → ")
+            target += notice + destination + " · " + basis.target.identifier
+            if let reviewer = basis.reviewer, !local {
+                target += (chinese ? " · 本地审核 " : " · Local review ") + reviewer.identifier
+            }
         }
         if DriveUse.matches(execution), let basis = request.basis {
             target += "\nOne-turn Google Drive access → Local · " + basis.target.identifier
@@ -187,7 +219,7 @@ extension OperationGateway {
                   chat.messages.contains(where: { $0.id == request.origin && $0.role == .user && $0.text.contains(reference) })
             else { throw ComponentAdapterError.denied }
         }
-        let review = ContentUse.privateTurn(execution) || (item.mutatingAction && execution["proposes"] == nil) || (outbound && !values.isEmpty)
+        let review = item.privateTurn || (item.mutatingAction && execution["proposes"] == nil) || (outbound && !values.isEmpty)
         if review {
             guard request.basis?.agentVersion == 1, request.projectWork == nil, requestKey != nil,
                   try JSONEncoder.sortedComponent(input).count <= 8192 else { throw ComponentAdapterError.denied }
@@ -196,7 +228,7 @@ extension OperationGateway {
         if !AppleHost.matches(execution), resources.count > 1, item.descriptor["resources"]?.list.isEmpty == false {
             guard let resource = values["resource"]?.stringValue, resources.contains(resource) else { throw ComponentAdapterError.denied }
         }
-        if execution["adapter"] == .string("storage"), review {
+        if execution["adapter"] == .string("storage"), item.mutatingAction, review {
             let data = try state.grantedDataset(binding, execution: execution)
             guard data.manager?.uuidString == binding.component,
                   input["revision"]?.intValue == data.revision else { throw ComponentAdapterError.conflict }
