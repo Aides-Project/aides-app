@@ -1,4 +1,5 @@
 {
+  "Review the selected CSV summary and canvas request.": "请核对所选 CSV 汇总表，并明确要求创建交互看板。",
   "Choose a supported image under 32 MiB.": "请选择小于 32 MiB 的受支持图片。",
   "Attach only one image per message.": "每条消息只能附加一张图片。",
   "Attach up to five items per message.": "每条消息最多可附加五项。",

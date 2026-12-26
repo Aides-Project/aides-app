@@ -19,6 +19,46 @@ struct DesktopLocalizationTests {
         }
     }
 
+    @Test func everyBundledInterfaceTableIsRegisteredExactlyOnce() throws {
+        let base = try #require(Bundle.module.url(forResource: "zh-Hans", withExtension: "json"))
+        let resources = try FileManager.default.contentsOfDirectory(atPath: base.deletingLastPathComponent().path)
+        let tables = resources.filter { $0.hasSuffix(".zh-Hans.json") && $0 != "Errors.zh-Hans.json" }
+        #expect(L10n.interfaceFiles.map { $0 + ".json" } == ["zh-Hans.json"] + tables.sorted())
+    }
+
+    @Test func richChatActionLabelsAndRecoveryMessagesUseTheInterfaceLanguage() {
+        for (key, value) in [
+            "Rotate camera left": "向左旋转镜头",
+            "Show all results": "显示全部结果",
+            "Expand canvas": "展开画布",
+            "Copy full diff": "复制完整差异",
+            "Export or import a canvas": "导出或导入画布",
+            "Analyze with two agents": "使用两位助手分别分析",
+            "Review the selected CSV summary and canvas request.": "请核对所选 CSV 汇总表，并明确要求创建交互看板。"
+        ] {
+            #expect(L10n.lookup(key, language: .english) == key)
+            #expect(L10n.lookup(key, language: .simplifiedChinese) == value)
+        }
+    }
+
+    #if DEBUG
+    @Test func richChatLanguageChangesPreserveLiteralFilenamesAndAgentCounts() throws {
+        let name = "rich-chat-localization-" + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: name))
+        defer { preferences.removePersistentDomain(forName: name) }
+        let localization = DesktopLocalization(preferences: preferences)
+        DesktopLocalization.$shared.withValue(localization) {
+            let filename = "分析 · [[2]].swift"
+            localization.language = .simplifiedChinese
+            #expect(L10n.text("View diff for \(filename)") == "查看 分析 · [[2]].swift 的差异")
+            #expect(L10n.text("Document agents · \(1) of 2 completed") == "文档分析助手 · 已完成 1 / 2")
+            localization.language = .english
+            #expect(L10n.text("View diff for \(filename)") == "View diff for 分析 · [[2]].swift")
+            #expect(L10n.text("Document agents · \(1) of 2 completed") == "Document agents · 1 of 2 completed")
+        }
+    }
+    #endif
+
     @Test func chineseResourcesHaveUniqueKeysAndKeepAllPlaceholders() throws {
         var seen = Set<String>()
         for name in L10n.interfaceFiles + ["Errors.zh-Hans"] {

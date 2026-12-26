@@ -106,7 +106,19 @@ enum L10n {
     }
 
     private static let placeholder = try! NSRegularExpression(pattern: #"\[\[([1-9][0-9]*)\]\]"#)
-    static let interfaceFiles = ["zh-Hans", "Models.zh-Hans", "Chat.zh-Hans", "AreaNavigation.zh-Hans", "Renderer.zh-Hans", "Storage.zh-Hans", "Notion.zh-Hans", "ManualAccounts.zh-Hans", "Decisions.zh-Hans", "ResourceChoices.zh-Hans", "ComponentSignIn.zh-Hans", "DeviceAccess.zh-Hans", "DataAccess.zh-Hans", "AccountSignIn.zh-Hans", "AppleFileRoots.zh-Hans", "AccountRecovery.zh-Hans", "Accounts.zh-Hans", "AppleGateway.zh-Hans", "AppleSources.zh-Hans", "AccountMetadata.zh-Hans", "Reminders.zh-Hans", "AppleDictionary.zh-Hans", "CalendarSource.zh-Hans", "Contacts.zh-Hans", "FileCopy.zh-Hans", "AppleWeather.zh-Hans", "AppleTranslation.zh-Hans", "WeatherPanel.zh-Hans", "FileLocations.zh-Hans", "ContactHandoff.zh-Hans", "GoogleDrivePicker.zh-Hans", "Selection.zh-Hans", "GoogleDriveConsent.zh-Hans", "IWork.zh-Hans", "NotesSource.zh-Hans", "Shortcuts.zh-Hans", "DriveAgentPicker.zh-Hans", "NotesPanel.zh-Hans", "Maps.zh-Hans", "ApplePhotos.zh-Hans", "Plots.zh-Hans", "AppleImpact.zh-Hans", "CalendarReminder.zh-Hans", "GitHubAccount.zh-Hans", "ExternalServiceState.zh-Hans", "GoogleAgentPrivacy.zh-Hans", "AppleMusic.zh-Hans", "MailConsent.zh-Hans", "Cloudflare.zh-Hans", "Vercel.zh-Hans", "ManualConnections.zh-Hans", "MicrosoftAccounts.zh-Hans", "OpenMeteo.zh-Hans"]
+    private static let resources: Bundle = {
+        // Only the desktop's own bundled resources can supply app UI strings.
+        let packaged = Bundle.main.url(forResource: "Aides_AidesDesktop", withExtension: "bundle")
+        return packaged.flatMap(Bundle.init(url:)) ?? Bundle.module
+    }()
+
+    // SwiftPM flattens .process("Resources") into this bundle. Keep the base
+    // table first and server error templates separate from UI translations.
+    static let interfaceFiles = ["zh-Hans"] + resources.paths(forResourcesOfType: "json", inDirectory: nil)
+        .map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
+        .filter { $0.hasSuffix(".zh-Hans") && $0 != "Errors.zh-Hans" }
+        .sorted()
+
     private static let interface = interfaceFiles.reduce(into: [String: String]()) { result, file in
         result.merge(load(file)) { first, _ in first }
     }
@@ -136,10 +148,7 @@ enum L10n {
     }
 
     private static func load(_ name: String) -> [String: String] {
-        // SwiftPM's development bundle and the installed app carry the same resources.
-        let packaged = Bundle.main.url(forResource: "Aides_AidesDesktop", withExtension: "bundle").flatMap(Bundle.init(url:))
-        let bundle = packaged ?? Bundle.module
-        guard let file = bundle.url(forResource: name, withExtension: "json"),
+        guard let file = resources.url(forResource: name, withExtension: "json"),
               let data = try? Data(contentsOf: file) else { return [:] }
         return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
     }
