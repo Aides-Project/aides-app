@@ -68,7 +68,12 @@ struct HostWorkspace {
     /// Local maintenance only. Match both the selected path and the database
     /// seen by the owner before handing out a one-time pairing code.
     func localInvitation(host: Host, proof: String) throws -> String {
-        guard directory.path == host.directory.path, try identity().proof == proof else {
+        let target = try identity()
+        // Foundation can shorten /private/tmp to /tmp when resolving the
+        // host URL. Compare the pinned directory, not the URL spelling.
+        var info = stat()
+        guard target.proof == proof, stat(host.directory.path, &info) == 0,
+              info.st_dev == target.volume, info.st_ino == target.directory else {
             throw StorageError("Local workspace changed before pairing.")
         }
         return try host.createInvite()

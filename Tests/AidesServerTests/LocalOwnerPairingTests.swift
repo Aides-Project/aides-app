@@ -44,7 +44,7 @@ struct LocalOwnerPairingTests {
         let url = root
         defer { try? FileManager.default.removeItem(at: url) }
         let host = try Host(environment: ["AIDES_DATA_DIR": url.path])
-        let workspace = HostWorkspace(directory: host.directory)
+        let workspace = HostWorkspace(directory: url)
         let marker = host.directory.appending(path: "credentials")
         try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: false)
         #expect(try workspace.initializeIfNew() == nil)
