@@ -167,13 +167,19 @@ enum PrivateAgentRetention {
         #expect(done.context.traces[task]?.restricted == true)
         #expect(done.context.notes[task] == nil && done.context.summaries[task] == nil)
         #expect(done.context.mail[task]?.evidence.isEmpty == true)
-        #expect(done.chatState.chats.flatMap(\.messages).contains { $0.text == marker })
+        ChatProjection.$enabled.withValue(true) {
+            #expect(done.chatState(for: request.deviceID).chats.flatMap(\.messages).contains { $0.text == marker })
+            #expect(!done.chatState.chats.flatMap(\.messages).contains { $0.text == marker })
+            #expect(!done.chatState(for: UUID()).chats.flatMap(\.messages).contains { $0.text == marker })
+        }
         for bytes in try [done.workspaceSnapshot()] + Array(done.workspaceRows().values) {
             #expect(!String(decoding:bytes,as:UTF8.self).contains(marker))
         }
         done.retireAccount(connection)
         #expect(done.context.mail[task] == nil)
-        #expect(!done.chatState.chats.flatMap(\.messages).contains { $0.text == marker })
+        ChatProjection.$enabled.withValue(true) {
+            #expect(!done.chatState(for: request.deviceID).chats.flatMap(\.messages).contains { $0.text == marker })
+        }
     }
 
     static func verify(_ state: ServerState, task: UUID, connection: UUID) async throws {

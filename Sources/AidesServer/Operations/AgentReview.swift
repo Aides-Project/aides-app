@@ -62,7 +62,7 @@ extension AidesService {
             } else {
                 _ = try next.cancelReply(id)
             }
-            return next.chatState
+            return next.chatState(for: device)
         }
     }
 }

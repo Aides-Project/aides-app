@@ -25,7 +25,7 @@ extension AidesService {
                     }
                 }
             }
-            var snapshot = state.chatState
+            var snapshot = state.chatState(for: deviceID)
             snapshot.metrics.processMemoryBytes = metrics.memory
             snapshot.metrics.storageBytes = metrics.storage
             return SyncBootstrap(state: snapshot, cursor: cursor, progress: active,
@@ -91,7 +91,7 @@ extension AidesService {
             for row in rows {
                 guard let entry = try? ledger.decoder.decode(JournalEntry.self, from: row),
                       entry.position == position + 1 else { return reset() }
-                let commit = state.project(entry)
+                let commit = state.project(entry, deviceID: deviceID)
                 size += try ledger.encoder.encode(commit).count + 1
                 if size > 4 * 1024 * 1024 {
                     if commits.isEmpty { return reset() }
@@ -135,7 +135,7 @@ private extension ServerState {
             app.chats.contains { $0.id == item.chatID }
     }
 
-    func project(_ entry: JournalEntry) -> SyncCommit {
+    func project(_ entry: JournalEntry, deviceID: UUID) -> SyncCommit {
         let events = entry.events.filter(visible)
         var patches = [ReplyPatch]()
         var invalidate = entry.invalidate
@@ -159,7 +159,7 @@ private extension ServerState {
                     invalidate = true
                     continue
                 }
-                body = mailDisplay(message)
+                body = projectedMessage(message, chatID: chat.id, deviceID: deviceID)
             }
             patches.append(.init(task: summary, chatID: change.chatID, originMessageID: change.origin,
                                  message: body, title: change.title, modelID: change.modelID))

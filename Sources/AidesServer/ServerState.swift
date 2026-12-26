@@ -72,7 +72,10 @@ struct ServerState: Codable, Sendable {
             hasWorkspaceContent || hasPairingsOrActivity
     }
 
-    var chatState: AppState {
+    /// Without a known recipient only the compatibility snapshot is safe.
+    var chatState: AppState { chatState(for: nil) }
+
+    func chatState(for deviceID: UUID?) -> AppState {
         var chat = app
         chat.supportsExtendedAreaAppearance = true
         chat.areas = app.areas
@@ -82,11 +85,13 @@ struct ServerState: Codable, Sendable {
             return result
         }
         chat.tasks = runs.map { $0.summary() }
-        if !context.mail.isEmpty {
-            for i in chat.chats.indices {
-                for j in chat.chats[i].messages.indices where context.mail[chat.chats[i].messages[j].id] != nil {
-                    chat.chats[i].messages[j] = mailDisplay(chat.chats[i].messages[j])
-                }
+        for i in chat.chats.indices {
+            let chatID = chat.chats[i].id
+            for j in chat.chats[i].messages.indices {
+                let message = chat.chats[i].messages[j]
+                guard message.role == .assistant || message.privateReplyExpiry != nil else { continue }
+                let output = projectedMessage(message, chatID: chatID, deviceID: deviceID)
+                if output != message { chat.chats[i].messages[j] = output }
             }
         }
         return chat

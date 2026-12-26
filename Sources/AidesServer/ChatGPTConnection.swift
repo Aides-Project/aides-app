@@ -357,7 +357,7 @@ actor ChatGPTConnection {
             state.app.cloudConnections?.removeAll { $0.method == .chatGPTSubscription }
             state.app.chatGPTAccount = nil
             state.revise()
-            return state.chatState
+            return state.chatState(for: deviceID)
         }
         generation = UUID()
         refreshTask = nil
@@ -413,7 +413,7 @@ actor ChatGPTConnection {
             }
             state.app.cloudConnections = connections
             state.revise()
-            return state.chatState
+            return state.chatState(for: deviceID)
         }
     }
 

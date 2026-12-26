@@ -1,0 +1,58 @@
+import AidesCore
+import Foundation
+import Vapor
+
+enum ChatProjection {
+    // Only the display version is ambient. The requesting device always
+    // comes from the authenticated service argument, never a wire field.
+    @TaskLocal static var enabled = false
+
+    static func withRequest(_ request: Request, respond: () async throws -> Response) async throws -> Response {
+        let negotiated = request.headers[ChatPresentationProtocol.header] == [ChatPresentationProtocol.version]
+        return try await $enabled.withValue(negotiated) {
+            let response = try await respond()
+            if negotiated {
+                response.headers.replaceOrAdd(name: ChatPresentationProtocol.header, value: ChatPresentationProtocol.version)
+            }
+            return response
+        }
+    }
+}
+
+extension ServerState {
+    /// Shared by complete snapshots (including mutation responses) and journal
+    /// deltas. Never reuse another caller's projection or fetch artifact bytes.
+    func projectedMessage(_ original: Message, chatID: UUID, deviceID: UUID?) -> Message {
+        var message = original
+        message.discardPrivateReply()
+        guard message.role == .assistant, let deviceID, ChatProjection.enabled,
+              (try? requirePairedDevice(deviceID)) != nil else {
+            message.presentation = nil
+            return message
+        }
+        if context.mail[message.id] != nil {
+            // A private turn remains text-only. Its durable placeholder must
+            // survive missing authority, expiry and replacement of the source.
+            message.presentation = nil
+            return mailDisplay(message, chatID: chatID, deviceID: deviceID)
+        }
+
+        message = projectChatCards(message, device: deviceID)
+        guard let presentation = message.presentation else { return message }
+        var blocks = presentation.blocks
+        var changed = false
+        for index in blocks.indices {
+            let block = blocks[index]
+            guard let ref = block.artifact,
+                  !canDisplayArtifact(ref, chatID: chatID, messageID: message.id, deviceID: deviceID) else { continue }
+            // Never send a denied block's metadata, inline body or locator.
+            blocks[index] = MessageBlock(id: block.id, kind: "fallback", fallback: block.fallback)
+            changed = true
+        }
+        if changed {
+            message.presentation = MessagePresentation(version: presentation.version, revision: presentation.revision,
+                                                       blocks: blocks)
+        }
+        return message
+    }
+}

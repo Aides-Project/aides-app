@@ -112,11 +112,34 @@ extension FastmailTests {
         for hidden in ["tracker.example","bad()","api.fastmail.com","Agenda m0","Agenda m5","Hidden mailbox alias","synthetic-model-token"] {
             #expect(!body.contains(hidden))
         }
+        let cursor = try await service.bootstrap(deviceID: device).cursor
         try await store.update { state in
             try state.completeReply(policy.claim,model:model,result:result,trace:plan.trace)
         }
         let done = await latest()
-        #expect(done.chatState.chats.first?.messages.last?.text == "Private derived answer")
+        let other = try #require(done.app.devices.first { $0.id != device }?.id)
+        let marker = "Private derived answer"
+        #expect(done.chatState.chats.first?.messages.last?.text != marker)
+        #expect(try await service.state(deviceID: device).chats.first?.messages.last?.text != marker)
+        try await ChatProjection.$enabled.withValue(true) {
+            for reader in [device, other] {
+                let state = try await service.state(deviceID: reader)
+                let full = try await service.bootstrap(deviceID: reader)
+                let delta = try await service.changes(after: cursor, deviceID: reader, timeout: .zero)
+                let patch = try #require(delta.commits.flatMap(\.patches).compactMap(\.message).first { $0.id == task })
+                let answer = try #require(state.chats.first?.messages.last)
+                #expect(patch == answer && full.state.chats.first?.messages.last == answer)
+                #expect((answer.text == marker) == (reader == device))
+                #expect(answer.presentation == nil)
+                if reader != device {
+                    for bytes in try [AppJSON.encoder().encode(state), AppJSON.encoder().encode(full),
+                                      AppJSON.encoder().encode(delta)] {
+                        let wire = String(decoding: bytes, as: UTF8.self)
+                        #expect(!wire.contains(marker) && !wire.contains("privateReply"))
+                    }
+                }
+            }
+        }
         #expect(done.context.summaries[task] == nil && done.context.notes[task] == nil)
         #expect(done.context.traces[task]?.restricted == true)
         let finished = try #require(done.runs.first { $0.id == claim.run.id })
@@ -138,7 +161,11 @@ extension FastmailTests {
             }
         }
         try await store.update { state in state.retireAccount(account.id); state.revise() }
-        #expect(await latest().chatState.chats.first?.messages.last?.text != "Private derived answer")
+        try await ChatProjection.$enabled.withValue(true) {
+            let revoked = try await service.changes(after: cursor, deviceID: device, timeout: .zero)
+            #expect(!String(decoding: try AppJSON.encoder().encode(revoked), as: UTF8.self).contains(marker))
+            #expect(try await service.state(deviceID: device).chats.first?.messages.last?.text != marker)
+        }
     }
 }
 #endif

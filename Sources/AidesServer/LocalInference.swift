@@ -41,7 +41,7 @@ extension AidesService {
                 throw Abort(.badRequest, reason: error.localizedDescription)
             }
         }
-        let result = try await change { state in
+        let result = try await change(deviceID: deviceID) { state in
             try state.requirePairedDevice(deviceID)
             guard let index = state.app.models.firstIndex(where: { $0.id == input.id && $0.supportsLocalFiles }) else {
                 throw Abort(.notFound, reason: "The MLX model is unavailable.")

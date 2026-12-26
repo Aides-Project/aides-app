@@ -5,7 +5,7 @@ import Vapor
 extension AidesService {
     func createArea(_ input: AreaDetails, deviceID: UUID) async throws -> AppState {
         let name = try Self.required(input.name, max: 80)
-        return try await change { state in
+        return try await change(deviceID: deviceID) { state in
             try state.requirePairedDevice(deviceID)
             let id = input.id ?? UUID()
             guard !state.app.areas.contains(where: { $0.id == id }) else {
@@ -19,7 +19,7 @@ extension AidesService {
 
     func editArea(_ id: UUID, input: AreaDetails, deviceID: UUID) async throws -> AppState {
         let name = try Self.required(input.name, max: 80)
-        return try await change { state in
+        return try await change(deviceID: deviceID) { state in
             try state.requirePairedDevice(deviceID)
             guard let index = state.app.areas.firstIndex(where: { $0.id == id }) else {
                 throw Abort(.notFound, reason: "This Area no longer exists.")
@@ -30,7 +30,7 @@ extension AidesService {
     }
 
     func moveArea(_ move: AreaMove, deviceID: UUID) async throws -> AppState {
-        try await change { state in
+        try await change(deviceID: deviceID) { state in
             try state.requirePairedDevice(deviceID)
             guard let areas = move.applying(to: state.app.areas) else {
                 throw Abort(.conflict, reason: "Area order changed. Try again.")
@@ -41,7 +41,7 @@ extension AidesService {
 
     func createProject(_ input: NewProject, deviceID: UUID) async throws -> AppState {
         let name = try Self.required(input.name, max: 120)
-        return try await change { state in
+        return try await change(deviceID: deviceID) { state in
             try state.requirePairedDevice(deviceID)
             try state.requireArea(input.areaID)
             let id = input.id ?? UUID()
@@ -53,7 +53,7 @@ extension AidesService {
     }
 
     func adoptProject(_ id: UUID, into areaID: UUID, deviceID: UUID) async throws -> AppState {
-        try await change { state in
+        try await change(deviceID: deviceID) { state in
             try state.requirePairedDevice(deviceID)
             try state.requireArea(areaID)
             guard let project = state.app.projects.firstIndex(where: { $0.id == id }) else {

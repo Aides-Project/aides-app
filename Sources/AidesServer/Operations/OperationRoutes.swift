@@ -29,7 +29,7 @@ func registerProjectOperations(_ api: RoutesBuilder, service: AidesService) {
 
 extension AidesService {
     func setApproval(_ chat: UUID, change edit: ChangeApproval, device: UUID) async throws -> AppState {
-        try await change { state in
+        try await change(deviceID: device) { state in
             try state.requirePairedDevice(device)
             guard let index = state.app.chats.firstIndex(where: { $0.id == chat && $0.archivedAt == nil }),
                   state.app.chats[index].approval?.version == edit.previous else { throw Abort(.conflict) }
@@ -40,7 +40,7 @@ extension AidesService {
 
     func setFolder(_ project: UUID, change edit: BindingChange, device: UUID) async throws -> AppState {
         let gateway = OperationGateway(registry: ComponentRegistry(workspace: host.directory))
-        return try await change { state in
+        return try await change(deviceID: device) { state in
             let scope = try gateway.policy.page(device, in: state)
             let replacement: ProjectGrant?
             let previous: UUID?

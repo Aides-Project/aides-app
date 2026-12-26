@@ -84,12 +84,12 @@ extension AidesService {
             state.runs[index].error = nil
             state.runs[index].updatedAt = .now
             state.revise()
-            return state.chatState
+            return state.chatState(for: deviceID)
         }
     }
 
     func rebindTaskModel(_ id: UUID, to modelID: UUID, deviceID: UUID) async throws -> AppState {
-        try await change { state in
+        try await change(deviceID: deviceID) { state in
             try state.requirePairedDevice(deviceID)
             guard let index = state.runs.firstIndex(where: { $0.id == id }) else {
                 throw Abort(.notFound)
@@ -137,7 +137,7 @@ private extension StateStore where State == ServerState {
         }) { state in
             try state.requirePairedDevice(deviceID)
             let wasRunning = try state.cancelReply(id)
-            return (state.chatState, wasRunning)
+            return (state.chatState(for: deviceID), wasRunning)
         }
     }
 }

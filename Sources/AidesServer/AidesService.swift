@@ -85,9 +85,12 @@ struct AidesService: Sendable {
                 state.revise()
             }
         }
+        _ = try? await store.collectArtifactFiles(directory: host.directory)
     }
 
     func start() async {
+        let artifactMaintenance = Task { await monitorArtifactRemovals() }
+        defer { artifactMaintenance.cancel() }
         let updater = Task { await monitorComponentUpdates() }
         await jobs.start { gateway in try await automationTick(gateway: gateway) }
         updater.cancel()
@@ -154,7 +157,7 @@ struct AidesService: Sendable {
             state.revokeReplies(from: id)
             let running = active.compactMap { state.runs[$0].status == .cancelled ? state.runs[$0].id : nil }
             state.revise()
-            return (id == deviceID ? AppState() : state.chatState, running, accounts)
+            return (id == deviceID ? AppState() : state.chatState(for: deviceID), running, accounts)
         }
         // Only invalidate pending work after the membership change has committed.
         // Late callbacks also re-check the pairing in their own transaction.
@@ -178,7 +181,7 @@ struct AidesService: Sendable {
             snapshot = await store.snapshot()
         }
         guard snapshot.app.devices.contains(where: { $0.id == deviceID }) else { throw Abort(.unauthorized) }
-        var app = snapshot.chatState
+        var app = snapshot.chatState(for: deviceID)
         let metrics = liveMetrics()
         app.metrics.storageBytes = metrics.storage
         app.metrics.processMemoryBytes = metrics.memory
@@ -206,7 +209,7 @@ struct AidesService: Sendable {
         guard input.role == .task || (input.role == .project && input.projectID != nil) else {
             throw Abort(.badRequest, reason: "Create a regular chat instead.")
         }
-        return try await change { state in
+        return try await change(deviceID: deviceID) { state in
             try state.requirePairedDevice(deviceID)
             let areaID = try state.chatArea(input.areaID, projectID: input.projectID)
             let id = input.id ?? UUID()
@@ -222,7 +225,7 @@ struct AidesService: Sendable {
 
     func archive(id: UUID, report: String?, deviceID: UUID) async throws -> AppState {
         let report = try report.map { try Self.required($0, max: 3_000) }
-        return try await change { state in
+        return try await change(deviceID: deviceID) { state in
             try state.requirePairedDevice(deviceID)
             guard let index = state.app.chats.firstIndex(where: { $0.id == id }) else {
                 throw Abort(.notFound)
@@ -238,7 +241,7 @@ struct AidesService: Sendable {
 
     func selectChatModel(_ modelID: UUID, in chatID: UUID, deviceID: UUID,
                          expecting route: ChatModelRoute? = nil, previous: UUID? = nil) async throws -> AppState {
-        try await change { state in
+        try await change(deviceID: deviceID) { state in
             guard state.app.devices.contains(where: { $0.id == deviceID }) else { throw Abort(.unauthorized) }
             guard let index = state.app.chats.firstIndex(where: { $0.id == chatID && $0.archivedAt == nil }) else {
                 throw Abort(.notFound)
@@ -266,7 +269,7 @@ struct AidesService: Sendable {
         }
         let labels = attachments.map(\.label)
         let message = Message(text, role: .user, attachments: labels.isEmpty ? nil : labels)
-        return try await change { state in
+        return try await change(deviceID: deviceID) { state in
             guard let index = state.app.chats.firstIndex(where: { $0.id == id && $0.archivedAt == nil }) else {
                 throw Abort(.notFound)
             }
@@ -379,7 +382,7 @@ struct AidesService: Sendable {
         let name = try Self.required(input.name, max: 80)
         let model = try Self.required(input.model, max: 200)
         let profile = ModelProfile(name: name, kind: .mock, endpoint: "", model: model)
-        return try await change { state in
+        return try await change(deviceID: deviceID) { state in
             try state.requirePairedDevice(deviceID)
             state.app.models.append(profile)
             if input.kind.isLocal && state.app.settings.defaultModelID == nil {
@@ -401,7 +404,7 @@ struct AidesService: Sendable {
         } else {
             nil as Int?
         }
-        let result = try await change { state in
+        let result = try await change(deviceID: deviceID) { state in
             try state.requirePairedDevice(deviceID)
             let before = current.app.settings
             let latest = state.app.settings
@@ -440,11 +443,11 @@ struct AidesService: Sendable {
         return result
     }
 
-    func change(_ body: @Sendable (inout ServerState) throws -> Void) async throws -> AppState {
+    func change(deviceID: UUID, _ body: @Sendable (inout ServerState) throws -> Void) async throws -> AppState {
         try await store.update { state in
             try body(&state)
             state.revise()
-            return state.chatState
+            return state.chatState(for: deviceID)
         }
     }
 

@@ -334,14 +334,20 @@ extension GmailMCPTests {
                 let done = await latest()
                 #expect(done.context.traces[task]?.restricted == true)
                 #expect(done.context.traces[task]?.sources.isEmpty == true)
-                #expect(done.chatState.chats.first?.messages.last?.text == result.output.text)
+                ChatProjection.$enabled.withValue(true) {
+                    #expect(done.chatState(for: remote.id).chats.first?.messages.last?.text == result.output.text)
+                    #expect(done.chatState(for: owner.id).chats.first?.messages.last?.privateReplyExpiry == nil)
+                }
                 #expect(done.context.notes[task] == nil && done.context.summaries[task] == nil)
                 let disk = try #require(try StateStore<ServerState>.readExisting(directory:service.host.directory))
                 for data in try [disk.workspaceSnapshot()] + Array(disk.workspaceRows().values) {
                     #expect(!String(decoding:data,as:UTF8.self).contains("Safe message"))
                 }
                 try await store.update { next in next.retireAccount(id); next.revise() }
-                #expect(await latest().chatState.chats.first?.messages.last?.text != result.output.text)
+                let revoked = await latest()
+                ChatProjection.$enabled.withValue(true) {
+                    #expect(revoked.chatState(for: remote.id).chats.first?.messages.last?.text != result.output.text)
+                }
             }
             if name == "draft" {
                 let plan = try #require(try turn.planningItems().first?.text)

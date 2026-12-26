@@ -164,8 +164,11 @@ extension ServerState {
         pending["mail"] = .bool(true)
     }
 
-    func mailDisplay(_ message: Message) -> Message {
+    func mailDisplay(_ message: Message, chatID: UUID, deviceID: UUID) -> Message {
         guard message.role == .assistant, let turn = context.mail[message.id], let text = turn.reply,
+              context.requests[message.id]?.deviceID == deviceID,
+              runs.contains(where: { $0.id == message.id && $0.chatID == chatID && $0.status == .completed }),
+              (try? requirePairedDevice(deviceID)) != nil,
               turn.active(message.id, in:self) else { return message }
         return message.displaying(text,until:turn.expires)
     }
