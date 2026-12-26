@@ -425,15 +425,23 @@ final class CenterMedia: ImageSource {
         let key = reference.resource + ":" + reference.cacheKey
         let reply = await fetch(payload, key: key)
         guard current() else { return nil }
-        // Apply a short backoff even to invalid static containers. A successful
-        // decode is reused by the pipeline and does not need the transport.
         var data: Data?
         if let encoded = reply?["content"]?.stringValue {
             data = await Self.bytes(encoded, expected: reference.bytes)
         }
         guard current() else { return nil }
-        retryAfter[reference] = .now + .seconds(3)
+        guard let data else {
+            rejectedDownload(reference)
+            return nil
+        }
+        // Memory can be evicted immediately and persistence is best-effort.
+        // The pipeline reports a later digest or decode failure separately.
+        retryAfter[reference] = nil
         return data
+    }
+
+    func rejectedDownload(_ reference: ImageReference) {
+        retryAfter[reference] = .now + .seconds(3)
     }
 
     @concurrent private static func bytes(_ encoded: String, expected: Int) async -> Data? {

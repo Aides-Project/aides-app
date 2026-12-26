@@ -209,6 +209,57 @@ import Testing
         }
     }
 
+    @Test func successfulDownloadCanReloadImmediatelyAfterMemoryPressure() async throws {
+        let f = MediaFixture()
+        await f.load()
+        let file = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
+        #expect(await f.image(file)?.width == 72)
+        f.media.pipeline.clearMemory()
+        #expect(await f.image(file)?.width == 72)
+        #expect(f.requests.filter { $0["kind"] == .string("asset") }.count == 2)
+    }
+
+    @Test func interruptedDownloadCanRetryImmediately() async throws {
+        let f = MediaFixture()
+        await f.load()
+        let file = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
+        f.delay = .seconds(5)
+        let first = Task { await f.image(file) }
+        try await f.waitFor { f.active == 1 }
+        first.cancel()
+        #expect(await first.value == nil)
+        try await f.waitFor { f.cancellations == 1 }
+        f.delay = .zero
+        #expect(await f.image(file)?.width == 72)
+        #expect(f.requests.filter { $0["kind"] == .string("asset") }.count == 2)
+    }
+
+    @Test func downloadFailuresBackOffUntilManualRefresh() async throws {
+        let f = MediaFixture()
+        await f.load()
+        let file = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
+        f.receipt = 2
+        #expect(await f.image(file) == nil)
+        f.receipt = 1
+        #expect(await f.image(file) == nil)
+        #expect(f.requests.filter { $0["kind"] == .string("asset") }.count == 1)
+        await f.media.bind(client: f.client, catalog: f.catalog, locale: "en", force: true)
+        await f.media.refresh()
+        #expect(await f.image(file)?.width == 72)
+    }
+
+    @Test func decodedSizeMismatchBacksOffEvenWithMatchingDigest() async throws {
+        let f = MediaFixture()
+        let descriptor = f.file.updating("width", .number(128)).updating("height", .number(128))
+        let record = f.projected.updating("assets", .object(["illustration": .array([descriptor])]))
+        f.index = f.index.updating("entries", .array([record]))
+        await f.load()
+        let file = try #require(f.media.references(for: f.signed, kind: "illustration", scale: 1).first)
+        #expect(await f.image(file) == nil)
+        #expect(await f.image(file) == nil)
+        #expect(f.requests.filter { $0["kind"] == .string("asset") }.count == 1)
+    }
+
     @Test func freshCopyIsReprojectedAndLateLayoutWaitsForNextVisit() async throws {
         let f = MediaFixture()
         f.stamp = ISO8601DateFormatter().string(from: Date())

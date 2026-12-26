@@ -226,8 +226,12 @@ final class ImagePipeline {
         if let image = cached(reference) { return image }
         guard let data = await source.fetch(reference), !Task.isCancelled, source.permits(reference) else { return nil }
         record("network", reference)
-        guard let image = await Self.decode(data, for: reference, from: source),
-              !Task.isCancelled, source.permits(reference) else { return nil }
+        let decoded = await Self.decode(data, for: reference, from: source)
+        guard !Task.isCancelled, source.permits(reference) else { return nil }
+        guard let image = decoded else {
+            source.rejectedDownload(reference)
+            return nil
+        }
         record("decode", reference)
         if reference.policy == .publicCache {
             await store.save(data, for: reference, source: source)

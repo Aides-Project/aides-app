@@ -112,6 +112,10 @@ protocol ImageSource: AnyObject, Sendable {
     /// Fetch only the named candidate through the adapter's authenticated transport.
     func fetch(_ reference: ImageReference) async -> Data?
 
+    /// A fetched payload failed verification or decode. Never called for
+    /// local misses, cancelled work or a revoked candidate.
+    func rejectedDownload(_ reference: ImageReference)
+
     /// Strict format, size and single-frame validation and complete decode, off main.
     nonisolated func decode(_ data: Data, for reference: ImageReference) -> CGImage?
 }
@@ -124,4 +128,5 @@ extension ImageSource {
 
     nonisolated func bundledImage(for reference: ImageReference) -> URL? { nil }
     func fetch(_ reference: ImageReference) async -> Data? { nil }
+    func rejectedDownload(_ reference: ImageReference) {}
 }
