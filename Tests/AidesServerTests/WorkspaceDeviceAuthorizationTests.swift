@@ -277,24 +277,34 @@ extension WorkspaceDeviceAuthorizationTests {
 }
 
 extension WorkspaceDeviceAuthorizationTests {
-    @Test func revocationRemovesOnlySharesFromThatDeviceAndInvalidatesOpenProjections() async throws {
+    @Test func revocationBlocksOldSharingRequestsAndLeavesHistoricalDataAlone() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let server = try await service(at: root)
         let a = try await server.pair(code: server.host.createInvite(), name: "A").deviceID
         let b = try await server.pair(code: server.host.createInvite(), name: "B").deviceID
         let c = try await server.pair(code: server.host.createInvite(), name: "C").deviceID
-        let shared = UUID(), separate = UUID()
+        let area = Area(name: "History", icon: .folder, sortOrder: 0)
+        let gateway = OperationGateway(registry: ComponentRegistry(workspace: server.host.directory))
+        let listing = CJ.object(["action": .string("shares"), "area": .id(area.id)])
         let before = try await server.store.update { state in
-            state.components.shares = [shared: .object(["grantor": .id(b)]), separate: .object(["grantor": .id(a)])]
+            state.app.areas.append(area)
+            state.legacy.fields["components.shares"] = .array([
+                .string(UUID().uuidString), .object(["grantor": .string(b.uuidString)])
+            ])
             return state.contextRevision ?? 0
         }
+        let empty = try await gateway.manage(listing, device: b, service: server)
+        #expect(empty["outgoing"] == .array([]))
         _ = try await server.revoke(b, deviceID: c)
         let state = await server.store.snapshot()
-        #expect(state.components.shares?[shared] == nil)
-        #expect(state.components.shares?[separate]?["grantor"] == .id(a))
-        #expect(state.contextRevision == before + 1)
-        _ = try await server.revoke(c, deviceID: a)
-        #expect(await server.store.snapshot().contextRevision == before + 1)
+        #expect(state.components.shares == nil)
+        #expect((state.contextRevision ?? 0) == before)
+        #expect(state.legacy.fields["components.shares"]?.hasContent == true)
+        do {
+            _ = try await gateway.manage(listing, device: b, service: server)
+            Issue.record("A revoked device opened the retired index.")
+        } catch let error as Abort { #expect(error.status == .unauthorized) }
+        #expect(try await gateway.manage(listing, device: a, service: server) == empty)
     }
 }
