@@ -1,0 +1,18 @@
+{
+  "three": {
+    "url": "https://registry.npmjs.org/three/-/three-0.180.0.tgz",
+    "integrity": "sha512-o+qycAMZrh+TsE01GqWUxUIKR1AL0S8pq7zDkYOQw8GqfX8b8VoCKYUoHbhiX5j+7hr8XsuHDVU6+gkQJQKg9w==",
+    "version": "0.180.0",
+    "commit": "0af9729d0c143a86a1d725d6e2c3ad83301f3f34"
+  },
+  "esbuild": {
+    "url": "https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.25.10.tgz",
+    "integrity": "sha512-JC74bdXcQEpW9KkV326WpZZjLguSZ3DfS8wrrvPMHgQOIEIG/sPXEN/V8IssoJhbefLRcRqw6RQH2NnpdprtMA==",
+    "version": "0.25.10",
+    "commit": "d6b668f96fb00d6a6d035f058e38b6bd2507beb6"
+  },
+  "sha256": {
+    "Three-License.txt": "bfe119ea4fd413f5f7ca3fcd63adb0c4a073ed39daa2fe7d3e6b769e21272601",
+    "Three.js": "e188fac96983c087c1adca1fb0af796bb8069be0bf27948ef7d179ffcacd1033"
+  }
+}
