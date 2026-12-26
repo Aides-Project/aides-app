@@ -240,8 +240,8 @@ struct ServiceResourceSelection {
     var help: String {
         switch profile {
         case "xero":
-            ccText("Copy each connected organisation’s lowercase tenant ID from Organisations. To stop using an organisation in this Area, remove its ID.",
-                   "从组织列表复制已连接组织的小写租户 ID。要在此领域停用某个组织，请移除其 ID。")
+            ccText("To add a company, enable Organisations and save. Open Xero in this Area, load organisations and review access for a demo company. Removing an ID here only affects this Area.",
+                   "要添加公司，请启用组织列表并保存。在此领域打开 Xero，载入组织列表并为演示公司复核权限。在此移除租户 ID 仅影响当前领域。")
         case "ga4", "ga4agent":
             ccText("Enter the account ID and GA4 property ID separated by a slash, such as 123/456. Use the property list to find them.",
                    "请用斜杠分隔账户 ID 和 GA4 属性 ID，例如 123/456。可从属性列表中获取。")
@@ -316,6 +316,17 @@ struct ServiceResourceEditor: View {
                         .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 }
             }
+        } else if service.profile == "xero" {
+            ForEach(selection, id: \.self) { tenant in
+                HStack {
+                    Text(verbatim:tenant).desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
+                    Spacer()
+                    Button(ccText("Remove","移除")) { update(selection.filter { $0 != tenant }) }
+                        .accessibilityHint(Text(verbatim:tenant))
+                }
+            }
+            Text(verbatim:service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal:false,vertical:true)
         } else if service.profile == "immich" {
             TextField("",text:Binding(get:{ selection.joined(separator:", ") },set:{ update([$0]) }),
                       axis:.vertical).lineLimit(2...5)
