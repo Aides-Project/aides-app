@@ -96,7 +96,11 @@ struct ServerPresentationModeTests {
         #expect(state.pendingChatAttachments?[task] == nil)
         #expect(state.runs.first { $0.id == task }?.status == .completed)
         #expect(state.app.metrics.requests == 1)
-        #expect(state.artifacts[object.record.blobID] == object.record)
-        #expect(try files.read(object.record) == bytes)
+        // The persisted creation timestamp has second precision.
+        let saved = try #require(state.artifacts[object.record.blobID])
+        #expect(saved.ref == ref && saved.messageID == task && saved.workspaceID == cursor.workspaceID)
+        #expect(saved.source == .generated && saved.expiresAt == nil)
+        #expect(saved.sha256 == object.record.sha256)
+        #expect(try files.read(saved) == bytes)
     }
 }
