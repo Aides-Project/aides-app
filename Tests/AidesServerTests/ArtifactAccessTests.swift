@@ -122,6 +122,14 @@ struct ArtifactAccessTests {
             state.artifacts[id] = record(source)
             #expect(!visible(device.id))
         }
+        let binding = UUID()
+        let restricted = ArtifactSource.component(installationID: UUID(), bindingID: binding, operationID: UUID())
+        let limit = Int(Date.now.timeIntervalSince1970) + 300
+        state.components.settings[binding] = .object(["expires": .int(limit)])
+        #expect(state.artifactDeadline(record(restricted, expires: .distantFuture)) ==
+                Date(timeIntervalSince1970: Double(limit)))
+        #expect(state.artifactDeadline(record(restricted, expires: .distantPast)) == .distantPast)
+        #expect(state.artifactDeadline(record(.generated)) == nil)
         state.artifacts[id] = record(.generated, expires: .distantPast)
         #expect(!visible(device.id))
         state.pruneUnownedArtifacts()

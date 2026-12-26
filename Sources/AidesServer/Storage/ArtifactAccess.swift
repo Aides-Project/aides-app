@@ -76,6 +76,39 @@ extension ServerState {
         return record
     }
 
+    /// A connector may expire while the current view is open and no sync
+    /// events are being sent. The client needs the earlier of both deadlines.
+    func artifactDeadline(_ record: ArtifactRecord) -> Date? {
+        func expiry(_ id: UUID) -> Date? {
+            guard let field = components.settings[id]?["expires"] else { return nil }
+            guard let limit = field.intValue else { return .distantPast }
+            return Date(timeIntervalSince1970: Double(limit))
+        }
+        let source: Date?
+        switch record.source {
+        case .component(_, let binding, _):
+            source = expiry(binding)
+        case .document(let document, let version):
+            let pin = context.requests[record.messageID]
+            if let choice = pin?.selection?.scopedCanvasSummary, record.format == .canvas {
+                source = expiry(choice.bindingID)
+            } else {
+                guard let basis = pin?.basis else { return .distantPast }
+                source = bindings?.compactMap { binding -> Date? in
+                    guard binding.area == record.areaID, binding.kind == .connector,
+                          let deadline = expiry(binding.id), deadline > .now,
+                          basis.bindings[binding.id.uuidString] != nil,
+                          contextDocuments(binding, local: basis.target.provider.isLocal).contains(where: {
+                              $0.id == document && $0.version == version
+                          }) else { return nil }
+                    return deadline
+                }.min()
+            }
+        case .generated, .operation: source = nil
+        }
+        return [source, record.expiresAt].compactMap { $0 }.min()
+    }
+
     /// Only workspace-owned generated work is independent of a source.
     /// Keep archived references while cutting off their active use.
     private func retainsArtifactSource(_ record: ArtifactRecord) -> Bool {
@@ -108,6 +141,12 @@ extension ServerState {
         }
     }
 
+    fileprivate var needsArtifactPruning: Bool {
+        artifacts.values.contains {
+            ($0.expiresAt.map { $0 <= .now } ?? false) || !retainsArtifactSource($0)
+        }
+    }
+
     /// Runs only inside the workspace commit. Losing a network lease, closing
     /// a window or archiving a chat does not delete a user's independent work.
     mutating func pruneUnownedArtifacts(now: Date = .now) {
@@ -133,10 +172,10 @@ extension ServerState {
 }
 
 extension AidesService {
-    private func currentArtifact(_ access: ArtifactAccess, deviceID: UUID) async throws -> ArtifactRecord {
+    private func currentArtifact(_ access: ArtifactAccess, deviceID: UUID) async throws -> (ArtifactRecord, Date?) {
         let state = await store.snapshot()
         let record = try state.requireArtifact(access, deviceID: deviceID)
-        guard case .operation(let operation) = record.source else { return record }
+        guard case .operation(let operation) = record.source else { return (record, state.artifactDeadline(record)) }
         // Operation receipts live in a separate SQLite table. A planned step
         // or model's assertion alone cannot authorize its output.
         return try await store.inspect { current, tx in
@@ -145,20 +184,21 @@ extension AidesService {
                   try TaskLedger(tx).operations(run, in: current).entries.contains(where: {
                       $0.operation.id == operation && $0.status == .verified
                   }) else { throw ArtifactFileError.unavailable }
-            return record
+            return (record, current.artifactDeadline(record))
         }
     }
 
     func authorizedArtifact(_ access: ArtifactAccess, deviceID: UUID) async throws -> ArtifactDownload {
         try Task.checkCancellation()
-        let record = try await currentArtifact(access, deviceID: deviceID)
+        let (record, deadline) = try await currentArtifact(access, deviceID: deviceID)
         let data = try ArtifactFiles(directory: host.directory).read(record)
         try Task.checkCancellation()
-        guard try await currentArtifact(access, deviceID: deviceID) == record else {
+        guard try await currentArtifact(access, deviceID: deviceID) == (record, deadline),
+              deadline.map({ $0 > .now }) ?? true else {
             throw ArtifactFileError.unavailable
         }
         let descriptor = ArtifactDescriptor(access: access, format: record.format, byteCount: record.byteCount,
-                                            sha256: record.sha256, expiresAt: record.expiresAt)
+                                            sha256: record.sha256, expiresAt: deadline)
         return ArtifactDownload(descriptor: descriptor, data: data)
     }
 
@@ -175,9 +215,7 @@ extension AidesService {
                     _ = try? await store.collectArtifactFiles(directory: host.directory)
                     ticks = 0
                 }
-                if await store.snapshot().artifacts.values.contains(where: {
-                    $0.expiresAt.map { $0 <= .now } ?? false
-                }) {
+                if await store.snapshot().needsArtifactPruning {
                     try? await store.update { state in
                         state.pruneUnownedArtifacts()
                         state.revise()
