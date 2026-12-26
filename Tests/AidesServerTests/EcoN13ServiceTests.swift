@@ -156,6 +156,36 @@ struct EcoN13ServiceTests {
         #expect(await fixture.writes == 0)
     }
 
+    @Test func watchlistAndRatingRequireMatchingReadback() async throws {
+        func snapshot(_ listed: Bool, _ rated: Bool = false) -> [Fixture.Step] {
+            let movie = #"[{"type":"movie","movie":\#(Fixture.film)}]"#
+            let rating = #"[{"type":"movie","rating":9,"movie":\#(Fixture.film)}]"#
+            return [.init("movies/31",Fixture.film),.init("sync/watchlist/movies",listed ? movie : "[]"),
+                    .init("sync/ratings/movies",rated ? rating : "[]"),.init("sync/history/movies/31","[]")]
+        }
+        for (operation, old, new, path) in [("add",false,true,"sync/watchlist"),
+                                            ("remove",true,false,"sync/watchlist/remove"),
+                                            ("rate",false,false,"sync/ratings")] {
+            let ack = operation == "remove" ? #"{"deleted":{"movies":1},"not_found":{}}"# :
+                #"{"added":{"movies":1},"not_found":{}}"#
+            let steps = snapshot(old) + snapshot(old) + [.init(path,ack,status:operation == "remove" ? 200 : 201)]
+            let fixture = Fixture(steps + snapshot(new, operation == "rate"))
+            let api = fixture.api()
+            var input = try await api.detail(.init("movie:31"))
+            if operation == "rate" { input["score"] = .string("9") }
+            let receipt = try await api.write(operation,.object(input))
+            #expect(receipt["status"] == .string("verified"))
+            #expect(await fixture.finished())
+            #expect(await fixture.writes == 1)
+        }
+    }
+
+    @Test func wrappedArraysRejectDuplicateMembersAndTrailingPayloads() throws {
+        for malformed in [#"[{"id":1,"id":2}]"#, #"[],"extra":{}"#, #"[{"id":1.1}]"#, "null"] {
+            #expect(throws: (any Error).self) { try TraktAPI.decode(Fixture.response(malformed)) }
+        }
+    }
+
     @Test func accountAndPaginationFailuresNeverBecomeEmptyPages() async throws {
         for status in [401,403,420,423,426,429,502] {
             #expect(throws: (any Error).self) { try TraktAPI.decode(Fixture.response("[]",status)) }

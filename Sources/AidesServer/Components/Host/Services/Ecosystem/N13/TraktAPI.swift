@@ -20,8 +20,15 @@ struct TraktAPI: Sendable {
         default: try reply.requireSuccess(); throw invalid
         }
         guard OAuthStandardService.isJSON(reply) else { throw invalid }
-        let value = try ComponentJSONDocument.decode(reply.body, path: "trakt", maxDepth: 24,
+        // ComponentJSONDocument accepts only object roots. Keep its duplicate
+        // member and numeric checks for both Trakt arrays and objects.
+        var envelope = Data(#"{"payload":"#.utf8)
+        envelope.append(reply.body)
+        envelope.append(125)
+        let document = try ComponentJSONDocument.decode(envelope, path: "trakt", maxDepth: 24,
             unsignedNumberKeys: ["trakt","id","season","number","play_count"])
+        guard document.objectValue?.count == 1, let value = document["payload"],
+              value.arrayValue != nil || value.objectValue != nil else { throw invalid }
         guard history else { return value }
         // CJ stores numbers as Double. Decode IDs again without rounding, then
         // keep them as decimal strings until the dedicated undo command.
