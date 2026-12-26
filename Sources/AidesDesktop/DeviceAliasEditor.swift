@@ -41,8 +41,8 @@ struct DeviceAliasEditor: View {
                 draft = previous
                 editing = previous != nil
             })
-            .accessibilityIdentifier("device-alias-edit")
-            .disabled(saving || files.changingAccess)
+            .accessibilityIdentifier(editing ? "device-alias-input" : "device-alias-edit")
+            .disabled(saving || (!editing && files.changingAccess))
             .preference(key: SettingsDraftKey.self, value: draft?.dirty == true)
             .preference(key: SettingsBusyKey.self, value: saving)
             if editing, let draft { actions(draft) }

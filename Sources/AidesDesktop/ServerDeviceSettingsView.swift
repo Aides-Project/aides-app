@@ -309,7 +309,8 @@ private struct ServerSettings: View {
                     renameItem = previousItem
                     newName = previousName
                 })
-                .accessibilityIdentifier("server-rename-" + item.id.uuidString)
+                .accessibilityIdentifier(renameItem?.id == item.id ? "server-rename-input" :
+                    "server-rename-" + item.id.uuidString)
             }
             Text(verbatim: item.owner + " · " + item.lastUsed.deviceTimestamp).desktopUIFont(.caption).foregroundStyle(.secondary)
             Text(verbatim: item.identity.path).desktopUIFont(.caption).textSelection(.enabled)
