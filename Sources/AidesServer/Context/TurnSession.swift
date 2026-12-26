@@ -756,7 +756,7 @@ struct TurnSession: Sendable {
         let projection = try operation.fileExecution.map {
             try filePlanning.project(value, input: resolved, scope: scope, execution: $0)
         }
-        let result = try local ? projection?.evidence ?? value : AgentProjection.publicResult(value)
+        let result = try local ? AgentProjection.localResult(projection?.evidence ?? value) : AgentProjection.publicResult(value)
         let bytes = try JSONEncoder.sortedComponent(result)
         // Save a bounded private projection only while this task is live. The
         // checkpoint still contains no query, parameters or response body.
@@ -1195,7 +1195,7 @@ extension TurnSession {
                 checked.removeAll { $0.operation == .read_operation && $0.target?.id == binding }
                 items.removeAll { $0.source.id == binding && $0.source.position.hasPrefix("operation/") }
             }
-            let result = try local ? evidence : AgentProjection.publicResult(evidence)
+            let result = try local ? AgentProjection.localResult(evidence) : AgentProjection.publicResult(evidence)
             let text = String(decoding: try JSONEncoder.sortedComponent(result), as: UTF8.self)
             let location = SourceLocation(binding, version: action.binding.version,
                 position: "operation/" + action.id + "/" + String(action.revision ?? -1) + "/" + digest)
