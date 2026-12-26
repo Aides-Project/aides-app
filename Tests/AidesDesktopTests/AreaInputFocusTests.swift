@@ -18,6 +18,8 @@ struct AreaInputFocusTests {
         var tint: AreaTint = .monochrome { didSet { tintWrites += 1 } }
         var submitting = false
         var submissions = 0
+        var canceled = 0
+        var enabled = false
     }
 
     private struct Fixture: View {
@@ -234,11 +236,17 @@ struct AreaInputFocusTests {
                 TextField("Account", text: $draft.name).desktopInput(label: "Account")
                 SecureField("Code", text: $draft.code).desktopInput()
                 TextEditor(text: $draft.details).frame(height: 72).desktopInput(.multiline)
-                Button {
-                    draft.submissions += 1
-                    draft.submitting = true
-                } label: {
-                    Text("Save").frame(width: 120, height: 32).contentShape(.rect)
+                Toggle("Enabled", isOn: $draft.enabled).toggleStyle(.switch)
+                HStack(spacing: 12) {
+                    Button { draft.canceled += 1 } label: {
+                        Text("Cancel").frame(width: 120, height: 32).contentShape(.rect)
+                    }
+                    Button {
+                        draft.submissions += 1
+                        draft.submitting = true
+                    } label: {
+                        Text("Save").frame(width: 120, height: 32).contentShape(.rect)
+                    }
                 }
                 .buttonStyle(.plain)
             }
@@ -279,11 +287,86 @@ struct AreaInputFocusTests {
             try await panel.click(blank)
             #expect(panel.firstResponder !== multi && draft.details == "行一\n行二")
             try await panel.click(account)
-            try await panel.click(NSPoint(x: host.bounds.midX, y: 40))
+            let toggle = try #require(views(NSSwitch.self, in: host).first)
+            try await panel.click(toggle)
+            #expect(draft.enabled && account.currentEditor() == nil)
+            try await panel.click(account)
+            try await panel.click(NSPoint(x: host.bounds.midX - 66, y: 40))
+            #expect(draft.canceled == 1 && draft.submissions == 0 && account.currentEditor() == nil)
+            try await panel.click(account)
+            try await panel.click(NSPoint(x: host.bounds.midX + 66, y: 40))
             #expect(draft.submissions == 1 && draft.submitting && account.currentEditor() == nil)
             draft.submitting = false
             try await panel.settle()
             #expect(account.currentEditor() == nil && draft.name == "演示")
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
+    func areaKeyboardAndRepeatedPresentations() async throws {
+        let draft = Draft()
+        for _ in 0..<2 {
+            let content = AreaDetailsFields(name: Bindable(draft).name, icon: .constant(.folder),
+                tint: .constant(.monochrome), submitting: false, submitName: { draft.submissions += 1 },
+                focusOnOpen: true)
+                .padding(22).frame(width: 415)
+            try await withPanel(content) { panel, host in
+                let fields = inputs(in: host).sorted {
+                    $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+                }
+                try #require(fields.count == 2)
+                let name = fields[0], search = fields[1]
+                let editor = try #require(name.currentEditor() as? NSTextView)
+                editor.selectAll(nil)
+                editor.insertText("工作 Draft", replacementRange: editor.selectedRange())
+                try await panel.settle()
+                editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+                try await panel.settle()
+                let filter = try #require(search.currentEditor() as? NSTextView)
+                filter.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
+                try await panel.settle()
+                try #require(name.currentEditor() != nil)
+                let start = draft.submissions
+                let nameRect = name.convert(name.bounds, to: nil)
+                let searchRect = search.convert(search.bounds, to: nil)
+                try await panel.click(NSPoint(x: nameRect.midX, y: (nameRect.midY + searchRect.midY) / 2))
+                #expect(name.currentEditor() == nil && draft.name == "工作 Draft")
+                try await panel.click(name)
+                let active = try #require(name.currentEditor() as? NSTextView)
+                active.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+                try await panel.settle()
+                #expect(draft.submissions == start && draft.name == "工作 Draft")
+                try await panel.click(name)
+                let submit = try #require(name.currentEditor() as? NSTextView)
+                submit.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+                try await panel.settle()
+                #expect(draft.submissions == start + 1)
+                try await panel.click(name)
+                #expect(name.currentEditor() != nil)
+            }
+        }
+        #expect(draft.submissions == 2)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
+    func unfinishedMarkedTextSurvivesInnerClicksAndCommitsOnceOnBlur() async throws {
+        let draft = Draft()
+        try await withPanel(Fixture(draft: draft)) { panel, host in
+            let name = try #require(inputs(in: host).max {
+                $0.convert($0.bounds, to: nil).midY < $1.convert($1.bounds, to: nil).midY
+            })
+            try await panel.click(name)
+            let editor = try #require(name.currentEditor() as? NSTextView)
+            editor.insertText("计划 ", replacementRange: editor.selectedRange())
+            editor.setMarkedText("zhou", selectedRange: NSRange(location: 4, length: 0),
+                                 replacementRange: editor.selectedRange())
+            let mark = editor.markedRange()
+            let rect = name.convert(name.bounds, to: nil)
+            try await panel.click(NSPoint(x: rect.minX - 5, y: rect.midY))
+            #expect(name.currentEditor() === editor && editor.hasMarkedText() && editor.markedRange() == mark)
+            try await panel.click(NSPoint(x: host.bounds.maxX - 5, y: rect.midY))
+            #expect(name.currentEditor() == nil)
+            #expect(draft.name == "计划 zhou" && draft.submissions == 0)
         }
     }
 }
