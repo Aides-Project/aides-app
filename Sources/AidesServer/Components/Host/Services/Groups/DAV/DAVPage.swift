@@ -45,7 +45,8 @@ struct DAVRow: Sendable {
         let known: Set<String> = [
             "d:displayname", "d:getetag", "d:getlastmodified", "d:getcontentlength", "d:getcontenttype",
             "d:resourcetype", "d:current-user-principal", "d:current-user-privilege-set", "d:sync-token",
-            "c:calendar-home-set", "a:addressbook-home-set", "oc:fileid", "oc:permissions", "c:calendar-data", "a:address-data"
+            "c:calendar-home-set", "a:addressbook-home-set", "oc:fileid", "oc:permissions", "c:calendar-data", "a:address-data",
+            "c:schedule-tag"
         ]
         let fields = try propstat.one("d:prop").group()
         guard !(code == 401 || code == 403) || fields.contains(where:{ known.contains($0.key) }) else {
@@ -123,6 +124,11 @@ struct DAVPage: Sendable {
                   code == 507 || entry.elements("d:error").isEmpty else { throw ComponentAdapterError.invalid }
             var row = DAVRow(path:parts, url:url, status:code)
             for group in groups { try row.apply(group, site:site) }
+            // Reject duplicate properties before dropping an unusable optional
+            // version. A malformed tag cannot authorize a scheduling change.
+            if let tag = row.properties["schedule-tag"], !DAVRow.strong(tag) {
+                row.properties.removeValue(forKey: "schedule-tag")
+            }
             result.append(row)
         }
         return Self(rows:result, token:try tokens.first?.scalar())

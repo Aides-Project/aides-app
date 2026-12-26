@@ -102,13 +102,13 @@ enum DAVRead: Sendable {
                 throw denied
             }
             let target = profile == "caldav" ? "c:calendar-multiget" : "a:addressbook-multiget"
-            let field = profile == "caldav" ? "c:calendar-data" : "a:address-data"
+            let fields = profile == "caldav" ? "<c:schedule-tag/><c:calendar-data/>" : "<a:address-data/>"
             let hrefs = try names.map { name in
                 try Self.checkSegment(name)
                 let href = try endpoint.url(segments:path + [name]).path(percentEncoded:true)
                 return "<d:href>\(Self.escape(href))</d:href>"
             }.joined()
-            return body("<\(target) \(namespaces)><d:prop><d:getetag/><\(field)/></d:prop>\(hrefs)</\(target)>",depth:0)
+            return body("<\(target) \(namespaces)><d:prop><d:getetag/>\(fields)</d:prop>\(hrefs)</\(target)>",depth:0)
         case .sync(let token):
             guard action == "refresh" else { throw denied }
             if let token { try Self.checkToken(token) }

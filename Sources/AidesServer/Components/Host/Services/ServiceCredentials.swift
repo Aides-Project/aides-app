@@ -159,6 +159,7 @@ extension ServiceCredentials {
         case "GET", "HEAD": try scope.check(path, object: true)
         case "PUT": try scope.checkWritable(path)
         case "OPTIONS" where scope.profile == "nextcloud": try scope.check(path)
+        case "OPTIONS" where scope.profile == "caldav": try scope.check(path, collection: true)
         case "DELETE" where scope.profile == "caldav": try scope.check(path, object: true)
         case "MKCOL", "MOVE", "COPY":
             guard scope.profile == "nextcloud", path.count > scope.home.count else { throw ComponentAdapterError.denied }
