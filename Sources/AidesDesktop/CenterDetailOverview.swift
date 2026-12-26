@@ -5,6 +5,8 @@ struct CenterDetailOverview: View {
     let item: CenterItem
     let width: CGFloat
     let detail: ComponentJSON?
+    let reserve: Bool
+    @Environment(CenterMedia.self) private var media
     @Environment(CenterModel.self) private var model
     @Environment(\.colorScheme) private var scheme
 
@@ -60,8 +62,8 @@ struct CenterDetailOverview: View {
         let question = detail?.text("question").trimmed ?? ""
         let usage = detail?.text("usage").trimmed ?? ""
         VStack(alignment: .leading, spacing: 20) {
-            if let detail, !question.isEmpty {
-                CenterDetailExample(item: item, width: width, question: question, detail: detail)
+            if reserve {
+                CenterDetailExample(item: item, width: width, question: question, detail: detail, bannerOnly: true)
             }
             VStack(alignment: .leading, spacing: 10) {
                 Text(ccText("How to use it", "使用方式")).desktopUIFont(.title3, weight: .semibold)
@@ -81,12 +83,6 @@ struct CenterDetailOverview: View {
                         Text(verbatim: entries.joined(separator: " · ")).desktopUIFont(.callout)
                     }.padding(.top, 4)
                 }
-                if model.canDraft, model.connected, !question.isEmpty,
-                   let package = item.installation, package.canJoinArea, !package.strings("memberAreas").isEmpty,
-                   package["digest"] == item.entry?["digest"] {
-                    Button(ccText("Add example to chat draft", "将示例加入聊天草稿")) { model.sendToDraft(question) }
-                        .desktopLink().accessibilityIdentifier("component-detail-draft")
-                }
             }
             VStack(alignment: .leading, spacing: 0) {
                 Text(ccText("Component information", "组件信息")).desktopUIFont(.title3, weight: .semibold)
@@ -96,6 +92,20 @@ struct CenterDetailOverview: View {
                 CenterDetailFact(label: ccText("Compatibility", "兼容性"), value: requirement, width: width)
                 Divider()
                 CenterDetailFact(label: ccText("This workspace", "当前工作区"), value: workspaceStatus, width: width)
+            }
+            // Unknown-length responses and narrow-window prompts belong after
+            // the signed information, never between its heading and the tabs.
+            if let detail, !question.isEmpty {
+                if !reserve && media.hasArt(for: model.artworkEntry(for: item), kind: "banner") {
+                    CenterDetailExample(item: item, width: width, question: question, detail: detail, bannerOnly: true)
+                }
+                CenterDetailExample(item: item, width: width, question: question, detail: detail, bannerOnly: false)
+                if model.canDraft, model.connected, !question.isEmpty,
+                   let package = item.installation, package.canJoinArea, !package.strings("memberAreas").isEmpty,
+                   package["digest"] == item.entry?["digest"] {
+                    Button(ccText("Add example to chat draft", "将示例加入聊天草稿")) { model.sendToDraft(question) }
+                        .desktopLink().accessibilityIdentifier("component-detail-draft")
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -120,54 +130,57 @@ private struct CenterDetailExample: View {
     let item: CenterItem
     let width: CGFloat
     let question: String
-    let detail: ComponentJSON
+    let detail: ComponentJSON?
+    let bannerOnly: Bool
+    @Environment(CenterModel.self) private var model
     @Environment(CenterMedia.self) private var media
     @Environment(\.colorScheme) private var scheme
     @Environment(\.desktopTypography) private var type
 
-    private var days: [CenterDetailSample] { CenterDetailSample.days(in: detail) }
+    private var days: [CenterDetailSample] { detail.map(CenterDetailSample.days(in:)) ?? [] }
     private var banner: some View {
-        CenterArt(entry: item.entry, kind: "banner", size: 0, fallback: item.symbol)
+        CenterArt(entry: model.artworkEntry(for: item), kind: "banner", size: 0, fallback: item.symbol)
             .frame(width: width, height: width * 2 / 7).clipped().accessibilityHidden(true)
     }
 
     var body: some View {
-        let result = detail.text("result").trimmed
+        let result = detail?.text("result").trimmed ?? ""
+        let overlay = media.hasArt(for: model.artworkEntry(for: item), kind: "banner") && !question.isEmpty &&
+            width >= 40 * type.uiSize && !question.contains(where: \.isNewline) &&
+            CGFloat(question.count + 2) * type.pointSize(for: .title3) < width * 1.1
         VStack(alignment: .leading, spacing: 0) {
-            if media.hasArt(for: item.entry, kind: "banner") {
-                // Keep at most a few lines on the left paper margin. Long
-                // prompts and narrow layouts read below the full image.
-                if width >= 40 * type.uiSize, !question.contains(where: \.isNewline),
-                   CGFloat(question.count + 2) * type.pointSize(for: .title3) < width * 1.1 {
-                    prompt.frame(width: width * 0.42, alignment: .leading)
-                        .padding(.leading, 24)
-                        .frame(maxWidth: .infinity, minHeight: width * 2 / 7, alignment: .leading)
-                        .environment(\.colorScheme, .light)
-                        .background { banner }
-                } else {
-                    banner
-                    prompt.padding(19)
+            if bannerOnly {
+                banner.overlay(alignment: .leading) {
+                    if overlay {
+                        prompt.frame(width: width * 0.42, alignment: .leading)
+                            .padding(.leading, 24)
+                            .environment(\.colorScheme, .light)
+                    }
                 }
             } else {
-                prompt.padding(19)
-            }
-            if !days.isEmpty {
-                let layout = width < type.uiSize * 34 ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
-                layout {
-                    ForEach(Array(days.enumerated()), id: \.offset) { _, day in
-                        dayCard(day)
-                    }
-                }.padding(12)
-            } else if !result.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(ccText("Example result", "示例结果")).desktopUIFont(.callout, weight: .medium).foregroundStyle(CenterDetailSecondary())
-                    Text(verbatim: result).desktopContentFont().fixedSize(horizontal: false, vertical: true)
-                }.padding(19)
+                if !overlay { prompt.padding(19) }
+                exampleResult(result)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DesktopSurface.sidebar(in: scheme))
         .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+    }
+
+    @ViewBuilder private func exampleResult(_ result: String) -> some View {
+        if !days.isEmpty {
+            let layout = width < type.uiSize * 34 ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                ForEach(Array(days.enumerated()), id: \.offset) { _, day in
+                    dayCard(day)
+                }
+            }.padding(12)
+        } else if !result.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(ccText("Example result", "示例结果")).desktopUIFont(.callout, weight: .medium).foregroundStyle(CenterDetailSecondary())
+                Text(verbatim: result).desktopContentFont().fixedSize(horizontal: false, vertical: true)
+            }.padding(19)
+        }
     }
 
     private var prompt: some View {
