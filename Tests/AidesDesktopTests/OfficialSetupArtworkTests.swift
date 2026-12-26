@@ -7,6 +7,10 @@ import Testing
 struct OfficialSetupArtworkTests {
     private typealias JSON = ComponentJSON
 
+    @MainActor private final class Connection {
+        var offline = false
+    }
+
     @Test(arguments: [false, true])
     func parentRechecksOriginalGenerationWithoutReplayingConfirmation(alreadyInstalled: Bool) async throws {
         let workspace = UUID(), device = UUID(), id = UUID(), generation = UUID()
@@ -22,7 +26,7 @@ struct OfficialSetupArtworkTests {
                                    "status": .string("installed")])
         var rows = alreadyInstalled ? [row] : []
         var revision = 7
-        var offline = false
+        let connection = Connection()
         var actions = [String]()
         func index() -> JSON {
             let selection = rows.isEmpty ? JSON.object(["status": .string("installable")]) : receipt
@@ -41,7 +45,7 @@ struct OfficialSetupArtworkTests {
                 rows = [row]
                 return receipt
             case "revision":
-                if offline { throw URLError(.notConnectedToInternet) }
+                if connection.offline { throw URLError(.notConnectedToInternet) }
                 return .object(["revision": .number(Double(revision))])
             case "catalog":
                 return .object(["revision": .number(Double(revision)), "workspaceID": .string(workspace.uuidString),
@@ -97,7 +101,7 @@ struct OfficialSetupArtworkTests {
         revision += 1
         await check()
         #expect(request() != nil)
-        offline = true
+        connection.offline = true
         await check()
         #expect(request() == nil)
         #expect(actions == ["revision"] + Array(repeating: ["revision", "catalog"], count: 6).flatMap { $0 } + ["revision"])
