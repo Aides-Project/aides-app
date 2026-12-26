@@ -100,10 +100,16 @@ struct DesktopInputTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
     func oldBoundaryCannotDismissAJustFocusedNeighbor() async throws {
         _ = NSApplication.shared
-        let host = NSHostingView(rootView: VStack(spacing: 12) {
-            Sample.name
-            Sample.center
-        }.padding(12).frame(width: 300))
+        func content(theme: DesktopTheme, ui: Int) -> some View {
+            VStack(spacing: 12) {
+                Sample.name
+                Sample.center
+            }
+            .environment(\.desktopAccent, DesktopAccent(theme: theme))
+            .environment(\.desktopTypography, DesktopTypography(ui: ui))
+            .padding(12).frame(width: 300)
+        }
+        let host = NSHostingView(rootView: content(theme: .sunlitIsle, ui: 13))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                               styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -139,6 +145,13 @@ struct DesktopInputTests {
         try click(NSPoint(x: rect.minX - 3, y: rect.midY))
         try await Task.sleep(for: .milliseconds(80))
         #expect(center.currentEditor() === text && text.hasMarkedText())
+        let selection = text.selectedRange()
+        host.rootView = content(theme: .study, ui: 18)
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+        try #require(center.currentEditor() === text && text.hasMarkedText())
+        #expect(text.string == "xin" && text.selectedRange() == selection)
+        #expect(center.font?.pointSize == DesktopTypography(ui: 18).pointSize(for: .sidebar))
         text.insertText("新", replacementRange: text.markedRange())
         try click(NSPoint(x: 4, y: 4))
         #expect(center.currentEditor() == nil)
