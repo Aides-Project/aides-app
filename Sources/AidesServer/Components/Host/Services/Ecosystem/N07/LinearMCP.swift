@@ -4,19 +4,26 @@ import Foundation
 enum LinearMCP {
     // Only replace after reviewing the authenticated descriptor, input schema,
     // result projection and the separate Linear read-only MCP registration.
-    static let reviewedListIssues: String? = nil
+    static let reviewed: (oauth: MCPAuthorization, pin: String)? = nil
 
     static func search(_ session: ServiceSession, team: String) async throws -> CJ {
-        guard let pin = reviewedListIssues else { throw ComponentAdapterError.unavailable }
-        let input = session.request.input
         guard session.request.caller == "agent", session.route.operation == "search",
+              !EcoN07.reviewedMCP.isEmpty else { throw ComponentAdapterError.unavailable }
+        return try await run(session.request.input, team:team, pin:reviewed?.pin) { path, tool, digest, args in
+            try await session.remoteMCP(path:path, tool:tool, schemaDigest:digest, arguments:args)
+        }
+    }
+
+    static func run(_ input: CJ, team: String, pin: String?,
+                    send: @Sendable ([String], String, String, [String:CJ]) async throws -> CJ) async throws -> CJ {
+        guard let pin, pin.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw ComponentAdapterError.unavailable }
+        guard let fields = input.objectValue, Set(fields.keys).isSubset(of:["resource","title"]),
               input["resource"] == nil || input["resource"] == .string(team),
               let title = input["title"]?.stringValue, (1...128).contains(title.utf8.count),
               !title.contains(where: \.isNewline) else { throw ComponentAdapterError.denied }
         let args: [String:CJ] = ["team":.string(try LinearScope.uuid(team)), "query":.string(title),
                                  "limit":.int(12), "includeArchived":.bool(false)]
-        let result = try await session.remoteMCP(path:["mcp","readonly"], tool:"list_issues",
-                                                 schemaDigest:pin, arguments:args)
+        let result = try await send(["mcp","readonly"], "list_issues", pin, args)
         return try project(result, team:team)
     }
 
