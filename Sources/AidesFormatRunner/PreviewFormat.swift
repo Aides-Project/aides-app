@@ -70,9 +70,14 @@ enum PreviewFormat {
         try safety.check(page)
         let size = source.getBoxRect(.cropBox).size
         let rotated = !source.rotationAngle.isMultiple(of: 180)
-        return try draw(size: rotated ? CGSize(width: size.height, height: size.width) : size,
-                        page: number, pages: document.pageCount, fullPage: true) { context, bounds in
-            context.concatenate(source.getDrawingTransform(.cropBox, rect: bounds, rotate: 0, preserveAspectRatio: true))
+        let oriented = rotated ? CGSize(width: size.height, height: size.width) : size
+        return try draw(size: oriented, page: number, pages: document.pageCount, fullPage: true) { context, bounds in
+            // Core Graphics' aspect-fit transform can leave a small page at
+            // native size. Map the rotated crop box to points first, then
+            // scale the context to the exact integer dimensions of the raster.
+            context.scaleBy(x: bounds.width / oriented.width, y: bounds.height / oriented.height)
+            context.concatenate(source.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: oriented),
+                                                           rotate: 0, preserveAspectRatio: true))
             context.drawPDFPage(source)
         }
     }
