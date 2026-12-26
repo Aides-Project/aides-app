@@ -1,0 +1,115 @@
+import AidesCore
+import Foundation
+
+enum GroupX03c: ServiceAdapter {
+    static let profile = "carddav"
+    static let origin = "https://carddav.invalid"
+    static let syncVersion = "carddav-v1"
+    static let routes: [ServiceRoute] = {
+        var routes = [ServiceRoute]()
+        func add(_ op:String, _ args:Set<String>, _ scope:String? = nil, action:String = "read",
+                 caller:String = "view", uses:Set<DataPurpose> = [.display]) {
+            let fields = ["duplicates","create","update"].contains(op)
+            var scopes: Set<String> = ["card.read"]
+            if let scope { scopes.insert("card." + scope) }
+            routes.append(ServiceRoute(profile:profile,operation:op,action:action,origin:origin,endpoint:.bound,
+                methods:["appPassword"],scopes:scopes,callers:[caller],inputs:args.union(["resource"]),
+                optionalScopes:fields ? ["card.phone","card.email"] : [],uses:uses))
+        }
+        let draft: Set<String> = ["name","organization","phone","email"]
+        add("search",["query","offset"])
+        add("lookup",["query","offset"],"agent",caller:"agent",uses:[.display,.localModel])
+        add("phones",["id"],"phone")
+        add("emails",["id"],"email")
+        add("duplicates",draft)
+        add("create",draft.union(["review","separate"]),"create",action:"create")
+        add("update",["id","selectedName","field","index","previous","value"],"update",action:"update")
+        add("refresh",[],"sync",action:"refresh",caller:"automation",uses:[.display,.storage,.automation])
+        add("status",[],"sync",caller:"widget")
+        return routes
+    }()
+
+    static func execute(_ session: ServiceSession) async throws -> CJ {
+        let request = session.request
+        let account = try session.principal()
+        try session.route.requirePurposes(request.purposeGrant)
+        guard request.profile == profile, account.entry == profile, account.declaration == profile,
+              account.installation.uuidString == request.binding.component, request.binding.entry == profile,
+              account.origin == origin, let endpoint = account.endpoint, !account.expired,
+              request.operation["connection"] == .string(profile), let generation = request.binding.generation,
+              let selector = request.selector, let resources = request.settings["resources"]?.arrayValue,
+              resources.count == 1, resources.first?.stringValue?.utf8.elementsEqual(selector.utf8) == true,
+              request.input["resource"] == nil || request.input["resource"]?.stringValue?.utf8.elementsEqual(selector.utf8) == true,
+              request.caller != "agent" || request.localModel == true else { throw ComponentAdapterError.denied }
+        let dav = try DAVClient(session)
+        let path = dav.scope.home + [selector]
+        try dav.scope.check(path,collection:true)
+        let op = session.route.operation
+        if op == "refresh" {
+            return try await dav.sync(path:path,queryVersion:syncVersion) { row in
+                guard let etag = row.etag, row.properties["resourcetype"] == "" else {
+                    throw ComponentAdapterError.invalid
+                }
+                return .object(["etag":.string(etag)])
+            } project: { .object(["count":.int($0.count)]) }
+        }
+        if op == "status" {
+            var snapshot = try await session.cachedSync(operation:"refresh",input:request.input,queryVersion:syncVersion)
+            if snapshot == nil, request.input["resource"] != nil {
+                // A rule may use the unique binding selector implicitly.
+                snapshot = try await session.cachedSync(operation:"refresh",input:.object([:]),queryVersion:syncVersion)
+            }
+            guard let snapshot else { return .object(["items":.array([])]) }
+            let time = Date(timeIntervalSince1970:TimeInterval(snapshot.lastRefresh)).ISO8601Format()
+            return .object(["items":.array([.object(["time":.string(time),"stale":.bool(snapshot.stale)])])])
+        }
+        let refs = CardReferences(scope:[account.workspace.uuidString,account.owner.uuidString,
+            account.installation.uuidString,account.id.uuidString,account.generation.uuidString,account.subject,
+            endpoint,request.binding.area.uuidString,request.binding.id.uuidString,generation.uuidString,
+            String(request.binding.version),request.device.uuidString,selector])
+        let book = CardBook(dav:dav,path:path)
+        return try await CardOperations(book:book,refs:refs,scopes:account.scopes).run(op,request.input)
+    }
+}
+
+/// Narrow transport boundary. The caller supplies neither a path nor a URL.
+/// Refetch raw bytes for selection and update to avoid REPORT transcoding.
+struct CardBook: Sendable {
+    let dav: DAVClient
+    let path: [String]
+
+    func access() async throws -> CardAccess {
+        guard let row = try await dav.find(path:path,depth:0).first else { throw ComponentAdapterError.invalid }
+        try row.requireReadable()
+        guard row.canRead, row.properties["resourcetype"] == "addressbook" else { throw ComponentAdapterError.denied }
+        let writable = (try? dav.scope.checkWritable(path + ["candidate.vcf"])) != nil
+        return CardAccess(create:writable && row.canCreate,update:writable && row.canUpdate)
+    }
+
+    func matches(_ text:String) async throws -> [CardMatch] {
+        let rows = try await dav.report(path:path,.contacts(text:text))
+        return try rows.map(CardMatch.init)
+    }
+
+    func get(_ name:String) async throws -> ServiceResponse {
+        try dav.scope.check(path + [name],object:true)
+        return try await dav.session.send(.get,path:path + [name],limit:1 << 20)
+    }
+
+    func put(_ name:String, data:Data, etag:String?) async throws -> ServiceResponse {
+        try await dav.put(path:path + [name],data:data,etag:etag)
+    }
+}
+
+struct CardAccess: Sendable {
+    let create, update: Bool
+}
+
+protocol CardStore: Sendable {
+    func access() async throws -> CardAccess
+    func matches(_ text:String) async throws -> [CardMatch]
+    func get(_ name:String) async throws -> ServiceResponse
+    func put(_ name:String,data:Data,etag:String?) async throws -> ServiceResponse
+}
+
+extension CardBook: CardStore {}
