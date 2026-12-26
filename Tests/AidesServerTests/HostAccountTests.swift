@@ -273,6 +273,13 @@ struct HostAccountTests {
         #expect(try await f.call(p3,on:reopened)["data"]?["status"] == .string("connected"))
         await #expect(throws:(any Error).self) { try await f.call(p4,on:reopened) }
         _ = try await reopened.revoke(f.owner.id)
+        #expect(try f.vault.read(b).access == "synthetic-access")
+        #expect(try await f.call(p3,on:reopened)["data"]?["status"] == .string("connected"))
+        // Disconnect still retires the binding and deletes its secret.
+        let revision = try #require(await reopened.store.snapshot().contextRevision)
+        let gateway = OperationGateway(registry:ComponentRegistry(workspace:reopened.host.directory))
+        _ = try await gateway.manage(.object(["action":.string("disconnect"),"connection":.id(b.id),
+            "revision":.int(revision),"workspaceID":.id(b.workspace)]),device:f.remote.id,service:reopened)
         #expect(throws:ComponentAdapterError.self) { try f.vault.read(b) }
         await #expect(throws:(any Error).self) { try await f.call(p3,on:reopened) }
     }
