@@ -189,3 +189,23 @@ struct EcoE07Tests {
         }
     }
 }
+
+extension EcoE07Tests {
+    @Test func savingRequiresBothStorageAndDisplayUntilCommit() throws {
+        let download = try #require(EcoE07.routes.first { $0.operation == "download" })
+        #expect(download.uses == [.display,.storage])
+        let both: Set<DataPurpose> = [.display,.storage]
+        let grant = DataPurposeGrant(source:"fixture",expiresAt:.distantFuture,
+            platform:both,user:both,resource:both,selection:both,sensitivity:both)
+        try EcoE07.requirePurpose(grant,route:download)
+        for purpose in [DataPurpose.display,.storage] {
+            #expect(throws:ComponentAdapterError.denied) {
+                try EcoE07.requirePurpose(grant.restricted(to:[purpose]),route:download)
+            }
+        }
+        let expired = DataPurposeGrant(source:"fixture",expiresAt:.distantPast,
+            platform:both,user:both,resource:both,selection:both,sensitivity:both)
+        #expect(throws:ComponentAdapterError.denied) { try EcoE07.requirePurpose(expired,route:download) }
+        #expect(throws:ComponentAdapterError.denied) { try EcoE07.requirePurpose(nil,route:download) }
+    }
+}

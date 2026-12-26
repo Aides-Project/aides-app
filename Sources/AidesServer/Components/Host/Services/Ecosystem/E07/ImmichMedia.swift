@@ -73,11 +73,14 @@ struct ImmichTransfer: Sendable {
               r.action == "create", r.localModel == nil, r.mailBasis == nil, r.conditional == nil,
               r.settings["operations"]?.strings.contains("list") == true,
               r.input["resource"] == .string(api.resource) else { throw ComponentAdapterError.denied }
+        try EcoE07.requirePurpose(r.purposeGrant,route:session.route)
         return HostRequest(input:args,operation:r.operation,execution:r.execution,settings:r.settings,
             action:session.route.operation == "upload" ? "read" : "create",capability:"file",caller:r.caller,
             profile:nil,binding:r.binding,device:r.device,id:r.id,target:r.target,directory:nil,host:r.host,
-            store:r.store,selector:r.selector,localModel:nil,conditional:nil,check:{ try await session.check() },
-            credential:{ throw ComponentAdapterError.denied })
+            store:r.store,selector:r.selector,localModel:nil,conditional:nil,check:{
+                try await session.check()
+                try EcoE07.requirePurpose(r.purposeGrant,route:session.route)
+            },credential:{ throw ComponentAdapterError.denied })
     }
 
     func source() async throws -> HostFile {
