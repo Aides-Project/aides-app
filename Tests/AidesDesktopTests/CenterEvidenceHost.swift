@@ -9,10 +9,10 @@ import Testing
 /// never installs software or serves as a live freshness check.
 @MainActor final class CenterEvidenceHost {
     typealias Payload = ComponentClient.Payload
-    enum Mode { case normal, cached, legacy, missingImages, unavailable, empty, updatesUnavailable, noUpdates }
+    enum Mode { case normal, cached, legacy, pngOnly, missingImages, unavailable, empty, updatesUnavailable, noUpdates }
     let workspace = Workspace(preview: true)
     private let device = UUID()
-    private let workspaceID = UUID()
+    let workspaceID = UUID()
     private let registry: ComponentJSON
     private let feed: URL?
     private var copies = [String: ComponentJSON]()
@@ -22,6 +22,12 @@ import Testing
     private var revision = 10
     private(set) var requests = [Payload]()
     let mode: Mode
+    private(set) var artwork: CenterArtworkIndex?
+    private var artworkRoot: URL?
+    var beforeReply: ((Payload) async throws -> Void)?
+    var onResponse: ((Payload, Int) -> Void)?
+    var permitUpdateCheck = false
+    var imageRequests: [Payload] { requests.filter { $0["asset"] != nil } }
 
     init(snapshot: URL, feed: URL?, mode: Mode = .normal) throws {
         self.mode = mode
@@ -38,9 +44,20 @@ import Testing
         self.feed = feed
         try #require(registry["schemaVersion"] == .number(2))
         if let feed {
+            let root = feed.deletingLastPathComponent().deletingLastPathComponent()
+                .appending(path: "component-artwork/v1", directoryHint: .isDirectory)
+            let sidecar = root.appending(path: "index.json")
+            if mode != .legacy && mode != .pngOnly && FileManager.default.fileExists(atPath: sidecar.path) {
+                artwork = try CenterArtworkIndex(data: Data(contentsOf: sidecar))
+                artworkRoot = root
+            }
             for locale in ["en", "zh"] {
                 let path = feed.appending(path: locale + "/index.json")
-                copies[locale] = try decoder.decode(ComponentJSON.self, from: Data(contentsOf: path))
+                let data = try Data(contentsOf: path)
+                if let artwork {
+                    try #require(artwork.content["center"]?[locale] == .string(LocalImport.digest(data)))
+                }
+                copies[locale] = try decoder.decode(ComponentJSON.self, from: data)
             }
         }
 
@@ -93,6 +110,9 @@ import Testing
     func client(area: UUID? = nil, simulateConfirmationFor target: String? = nil) -> ComponentClient {
         ComponentClient(area: area) { [self] payload in
             requests.append(payload)
+            var transferred = -1
+            defer { onResponse?(payload, transferred) }
+            try await beforeReply?(payload)
             var result: Payload = ["workspaceID": .string(workspaceID.uuidString), "revision": .number(Double(revision)),
                                    "backgroundUpdates": .bool(mode != .legacy)]
             switch payload["action"]?.stringValue {
@@ -117,22 +137,30 @@ import Testing
                 result["selections"] = .object(mode == .empty ? [:] : selections)
                 result["cached"] = .bool(mode == .cached)
                 if mode != .legacy { result["centerVersion"] = .number(1) }
+                if artwork != nil { result["artworkVersion"] = .number(1) }
             case "updates":
-                try #require(payload["cachedOnly"] == .bool(true))
-                try #require(payload["fresh"] == nil)
+                if payload["fresh"] == nil {
+                    try #require(payload["cachedOnly"] == .bool(true))
+                } else {
+                    try #require(permitUpdateCheck && payload["fresh"] == .bool(true))
+                }
                 if mode == .updatesUnavailable { throw URLError(.timedOut) }
                 result["updates"] = .array(mode == .empty ? [] : updates)
             case "center":
                 try #require(mode != .legacy)
+                try #require(payload["workspaceID"] == .string(workspaceID.uuidString))
+                try #require(payload["path"] == nil && payload["url"] == nil)
+                result["catalogRevision"] = registry["revision"]
                 result["content"] = try content(payload)
                 result["cached"] = .bool(mode == .cached)
-                result["checkedAt"] = registry["issuedAt"]
+                result["checkedAt"] = .string(ISO8601DateFormatter().string(from: Date()))
             case "install":
                 return try simulateInstall(payload, target: try #require(target))
             default:
                 Issue.record("Unexpected operation while browsing: \(payload["action"]?.stringValue ?? "unknown")")
                 throw ServerError.invalidResponse
             }
+            transferred = payload["asset"] == nil ? 0 : Data(base64Encoded: result["content"]?.stringValue ?? "")?.count ?? 0
             return .object(result)
         }
     }
@@ -168,15 +196,34 @@ import Testing
         guard let feed, let locale = payload["locale"]?.stringValue, let copy = copies[locale]
         else { throw URLError(.resourceUnavailable) }
         if payload["kind"] == .string("index") { return copy }
+        if payload["kind"] == .string("artworkIndex") { return try #require(artwork?.content) }
+        let entry = try #require(copy.items("entries").first { $0["id"] == payload["component"] })
         let digest = try #require(payload["sha256"]?.stringValue)
         try #require(digest.wholeMatch(of: /[a-f0-9]{64}/) != nil)
-        let asset = payload["kind"] == .string("asset")
-        if asset && mode == .missingImages { throw URLError(.resourceUnavailable) }
-        let path = asset ? "assets/" + digest + ".png" : "details/" + digest + ".json"
-        let data = try Data(contentsOf: feed.appending(path: path))
-        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        try #require(hash == digest)
-        if asset { return .string(data.base64EncodedString()) }
+        let file: URL
+        if payload["kind"] == .string("detail") {
+            try #require(entry["detail"]?["sha256"] == .string(digest))
+            file = feed.appending(path: "details/" + digest + ".json")
+        } else {
+            if mode == .missingImages { throw URLError(.resourceUnavailable) }
+            let kind = try #require(payload["asset"]?.stringValue)
+            let scale = try #require(payload["scale"]?.intValue)
+            let original = try #require(entry["assets"]?.items(kind).first { $0["scale"]?.intValue == scale })
+            if payload["kind"] == .string("artworkAsset") {
+                let png = try #require(payload["png"]?.stringValue)
+                try #require(original["sha256"] == .string(png))
+                let mapped = try #require(artwork?.file(png: png, kind: kind, scale: scale))
+                try #require(mapped["sha256"] == .string(digest))
+                file = try #require(artworkRoot).appending(path: "assets/" + digest + ".webp")
+            } else {
+                try #require(payload["kind"] == .string("asset") && payload["png"] == nil)
+                try #require(original["sha256"] == .string(digest))
+                file = feed.appending(path: "assets/" + digest + ".png")
+            }
+        }
+        let data = try Data(contentsOf: file)
+        try #require(LocalImport.digest(data) == digest)
+        if payload["asset"] != nil { return .string(data.base64EncodedString()) }
         return try JSONDecoder().decode(ComponentJSON.self, from: data)
     }
 }
