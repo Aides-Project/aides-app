@@ -61,7 +61,13 @@ package enum ComponentJSONDocument {
                         }
                     }
                 }
+            case 116 where bytes[i...].starts(with: "true".utf8):
+                i += 3
+            case 102 where bytes[i...].starts(with: "false".utf8):
+                i += 4
             case 45, 46, 43, 69, 101:
+                // Skip boolean literals above so their final e is not mistaken
+                // for an exponent. JSONDecoder still validates the grammar.
                 // Signed catalogs only contain nonnegative decimal integers.
                 // JSONDecoder would also accept exponents and rounded fractions.
                 if unsignedIntegersOnly { throw invalid }

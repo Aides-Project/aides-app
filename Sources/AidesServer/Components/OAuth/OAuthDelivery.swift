@@ -137,6 +137,8 @@ fileprivate extension OAuthDelivery {
             let semanticDigest: String
             let name: String
             let nameZh: String?
+            // Nil keeps the existing v1 watermark byte-compatible on reopen.
+            let tableVersion: Int?
         }
         let workspace: UUID
         let revision: Int
@@ -157,9 +159,11 @@ fileprivate extension OAuthDelivery {
                 let prior = previous?.profiles[profile.id]
                 let epoch = prior.flatMap { $0.semanticDigest == profile.semanticDigest ? $0.epoch : nil }
                 let mark = Mark(revision: profile.revision, epoch: epoch ?? profile.revision,
-                                semanticDigest: profile.semanticDigest, name: profile.name, nameZh: profile.nameZh)
+                                semanticDigest: profile.semanticDigest, name: profile.name, nameZh: profile.nameZh,
+                                tableVersion: profile.actions.isEmpty ? nil : 2)
                 if let prior {
                     guard prior.epoch > 0, prior.epoch <= prior.revision,
+                          prior.tableVersion == nil || mark.tableVersion == prior.tableVersion,
                           mark.revision > prior.revision || mark == prior else { throw changed }
                 }
                 profiles[profile.id] = mark
