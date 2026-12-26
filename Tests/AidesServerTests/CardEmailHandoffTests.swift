@@ -59,7 +59,11 @@ struct CardEmailHandoffTests {
         let connection = calendar ? "" : #""connections":[{"id":"\#(entry)","origin":"https://\#(entry).invalid"}],"#
         let resources = source || calendar ? #""resources":[{"id":"\#(source ? "book" : "apple")","type":"resource"}],"# : ""
         let connector = "{\(connection)\(resources)\"operations\":[\(list.joined(separator: ","))]}"
-        let search = source ? #""dataSources":[{"id":"search","operation":"search"}],"# : ""
+        let search = source ? """
+        "configuration":{"type":"object","properties":{"resource":{"type":"string","format":"resource"}},
+        "required":["resource"],"additionalProperties":false},
+        "dataSources":[{"id":"search","operation":"search"}],
+        """ : ""
         let view = """
         {"title":"Page",\(search)"actions":[{"id":"\(op)","operation":"\(op)"}],
          "layout":[{"type":"button","action":"\(op)"}]}
@@ -110,8 +114,21 @@ struct CardEmailHandoffTests {
         return try await f.service.store.update { state in
             func page(_ id: UUID, _ name: String) throws -> ComponentBinding {
                 let link = try #require(state.bindings?.last)
-                try state.saveBinding(.object(["installation": .id(id), "area": .id(f.area.id), "kind": .string("view"),
-                    "entry": .string(name), "connector": .id(link.id)]), registry: registry, device: f.owner.id)
+                var fields: [String:CJ] = ["installation": .id(id), "area": .id(f.area.id), "kind": .string("view"),
+                    "entry": .string(name), "connector": .id(link.id)]
+                if name == "carddav" {
+                    // The real page requires its own book selection. A connector
+                    // with a single authorized book does not configure the page.
+                    var missing = state
+                    let unconfigured = CJ.object(fields)
+                    #expect(throws: StorageError.self) {
+                        try missing.saveBinding(unconfigured, registry: registry, device: f.owner.id)
+                    }
+                    let books = try #require(state.components.settings[link.id]?["resources"]?.arrayValue)
+                    try #require(books.count == 1)
+                    fields["configuration"] = .object(["resource": books[0]])
+                }
+                try state.saveBinding(.object(fields), registry: registry, device: f.owner.id)
                 return try #require(state.bindings?.last)
             }
             try state.saveBinding(.object(["installation": .id(cards), "area": .id(f.area.id), "kind": .string("connector"),
@@ -166,10 +183,12 @@ struct CardEmailHandoffTests {
             return first
         }
 
-        let search = read("search", .object(["query": .string("Alex"), "offset": .int(0)]), key: UUID())
+        let book = try #require(state.components.settings[pages.contacts.id]?["configuration"]?["resource"])
+        try #require(book == .string("contacts"))
+        let search = read("search", .object(["resource": book, "query": .string("Alex"), "offset": .int(0)]), key: UUID())
         let rows = try await service.invokePage(search, device: origin, delivery: delivery)
         let id = try #require(rows["data"]?["items"]?.list.first?["id"])
-        let input = CJ.object(["resource": .string("contacts"), "id": id])
+        let input = CJ.object(["resource": book, "id": id])
         let first = UUID()
         let begin = try await service.invokePage(read("emails", input, key: first), device: origin, delivery: delivery)
         #expect(begin["approval"] == .id(first))
@@ -192,6 +211,9 @@ struct CardEmailHandoffTests {
             claim["purpose"] = .string(page.id == pages.email.id ? "draft" : "invitation")
             claim["request"] = .id(request)
             claim.merge(try #require(chosen.objectValue)) { $1 }
+            let otherBook = CJ.object(["resource": .string("other"), "id": id])
+            let redirected = read("emails", otherBook, key: UUID(), claim: .object(claim))
+            await #expect(throws: (any Error).self) { try await service.invokePage(redirected, device: origin, delivery: delivery) }
             let exact = read("emails", input, key: key, claim: .object(claim))
             await #expect(throws: (any Error).self) { try await service.invokePage(exact, device: actor, delivery: delivery) }
             for (key, value) in ["index": CJ.int(1), "label": .string("home"), "value": .string("other@example.test"),
