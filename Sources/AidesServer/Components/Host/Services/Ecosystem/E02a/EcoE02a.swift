@@ -15,6 +15,7 @@ enum EcoE02a: ServiceAdapter {
         let target: Set<String> = ["id","version","original"]
         var result = [
             route("lists","read",["offset"]),
+            route("directory","read",[],agent:true),
             route("subtask","create",target.union(["title"])),
             route("schedule","update",target.union(["scheduled"])),
             route("setdeadline","update",target.union(["deadline"])),
@@ -45,7 +46,8 @@ enum EcoE02a: ServiceAdapter {
         let api = try GoogleTaskAPI(selector:request.selector,input:request.input,agent:agent,
             today:String(format:"%04d-%02d-%02d",year,month,number),
             binding:[request.binding.id.uuidString,request.binding.generation?.uuidString ?? "",
-                     account.id.uuidString,account.generation.uuidString].joined(separator:"/")) { call in
+                     account.id.uuidString,account.generation.uuidString].joined(separator:"/"),
+            account:account.name,canWrite:account.scopes.contains("write")) { call in
             switch call {
             case .rest(let command,let path,let parameters,let headers):
                 guard !agent else { throw ComponentAdapterError.denied }
