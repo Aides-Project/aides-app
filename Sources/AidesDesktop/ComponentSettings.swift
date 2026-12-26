@@ -393,7 +393,7 @@ struct ComponentAccountSections: View {
                 Button(L10n.text("Done")) { disconnectedMail = nil }
             }
         }
-        if client.connections.contains(where: { installationID == nil || $0.text("installation") == installationID }) {
+        if installationID != nil || !client.connections.isEmpty {
             ComponentManagedAccounts(workspace: workspace, client: client, revision: revision,
                                      confirmation: $confirmation, receipt: $disconnectedMail, error: $error, installationID: installationID)
                 .id(client.epoch)
