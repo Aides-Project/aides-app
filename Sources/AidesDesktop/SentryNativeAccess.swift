@@ -51,6 +51,7 @@ struct SentryNativeAccess: Equatable {
               client.areaEnabled, client.area?.uuidString == binding.text("area"), client.bindings.contains(binding),
               !client.pagePresentation(binding).needsReview,
               let selected = binding["configuration"]?["resource"]?.stringValue, Self.validResource(selected),
+              binding["configuration"] == .object(["resource":.string(selected)]),
               let grant = client.bindings.first(where:{ $0["id"] == binding["connector"] }),
               grant.flag("enabled"), grant.text("entry") == "sentry", grant.text("kind") == "connector",
               grant["area"] == binding["area"], grant["installation"] == binding["installation"],
@@ -73,7 +74,8 @@ struct SentryNativeAccess: Equatable {
         resource = selected
         connector = grant
         account = actor.fieldID
-        label = client.accountLabel(actor) + " · " + actor.fieldID.prefix(8)
+        let name = client.accountLabel(actor)
+        label = (name == actor.fieldID ? "Sentry" : name) + " · " + actor.fieldID.prefix(8)
         allowed = Set(Self.fields.keys.filter { name in
             guard kind == "view" || name == "trend",
                   grant.strings("operations").contains(name), actor.strings("serviceOperations").contains(name),

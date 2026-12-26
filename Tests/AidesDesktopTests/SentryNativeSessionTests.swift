@@ -45,7 +45,8 @@ struct SentryNativeSessionTests {
                 "enabled":.bool(true),"connection":.string(account),"operations":.array(allowed.map(J.string)),
                 "resources":.array([.string(fixtures.resource)])])
             let identity = J.object(["id":.string(account),"entry":.string("sentry"),"method":.string("token"),
-                "declaration":.string("sentry"),"origin":.string("https://sentry.io"),"installation":.string("app"),
+                "name":.string("Sentry QA"),"declaration":.string("sentry"),
+                "origin":.string("https://sentry.io"),"installation":.string("app"),
                 "scopes":.array(scopes.map(J.string)),"serviceOperations":.array(names.map(J.string))])
             return .object(["workspaceID":.string(workspace),"revision":.number(1),"bindings":.array([binding,grant]),
                 "installations":.array([installation]),"connections":.array([identity]),
@@ -180,6 +181,24 @@ struct SentryNativeSessionTests {
         session.expire(now:.distantFuture)
         session.read("detail",issue:"77")
         #expect(session.result == nil && host.commands.count == 2 && session.notice == "expired")
+    }
+
+    @Test func partialDetailsPreserveOnlyVerifiedData() async throws {
+        let host = Host()
+        let session = try await host.start()
+        session.read("issues")
+        try await approve(session)
+        let row = host.fixtures.row.updating("association",.string("none")).updating("frames",.array([]))
+        host.reply = host.fixtures.list.updating("items",.array([row]))
+            .updating("frames",.array([])).updating("status",.string("partial"))
+        session.read("detail",issue:"77")
+        try await approve(session)
+        let result = try #require(session.result)
+        #expect(result.status == "partial" && result.operation == "detail")
+        #expect(result.rows[0]["eventDate"] == nil && result.rows[0]["firstRelease"] == nil)
+        #expect(result.rows[0]["link"] == nil && host.links == ["issues","detail"])
+        session.edit(days:14,version:"app@1.2.3")
+        #expect(session.result == nil && session.notice.isEmpty)
     }
 
     @Test func serverBackoffAndTrendIsolation() async throws {
