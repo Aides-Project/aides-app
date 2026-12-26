@@ -55,6 +55,17 @@ package struct GroupServiceLinks: Sendable {
             rows = catalog
             return
         }
+        if let rule = Self.workReads[profile] {
+            guard rule.operations.contains(id), operation["connection"] == .string(profile),
+                  operation["resources"] == .array([.string(rule.slot)]),
+                  let users = operation["availability"]?.arrayValue, users.contains(.string("view")),
+                  users.allSatisfy({ $0 == .string("view") || $0 == .string("widget") }),
+                  let selection = result["resource"]?.stringValue, resources.contains(selection),
+                  let targets = Self.work(profile, id, result, selection) else { return nil }
+            resource = selection
+            rows = targets
+            return
+        }
         guard let records = result["items"]?.arrayValue, (1...64).contains(records.count),
               let status = result["status"]?.stringValue, ["ok", "partial"].contains(status),
               let rule = Self.privateReads[profile], rule.operations.contains(id),
@@ -114,7 +125,7 @@ package struct GroupServiceLinks: Sendable {
             return pair.count == 2 && pair[0] == resource &&
                 pair[1].wholeMatch(of: /[1-9][0-9]{0,18}/) != nil &&
                 endpoint == (profile == "shopify" ? "https://" + resource : nil)
-        default: return false
+        default: return matchesWork(subject, endpoint, resource)
         }
     }
 
@@ -157,7 +168,7 @@ package struct GroupServiceLinks: Sendable {
               result["organization"] == .string(parts[0]), result["project"] == .string(parts[1]),
               result["environment"] == .string(parts[2]), parts[2] != "None",
               parts[2].wholeMatch(of: /[A-Za-z0-9_-]{1,64}/) != nil,
-              [parts[0], parts[1], key].allSatisfy({ $0.wholeMatch(of: /[1-9][0-9]{0,18}/) != nil && Int($0) != nil })
+              [parts[0], parts[1], key].allSatisfy({ $0.wholeMatch(of: /[1-9][0-9]{0,19}/) != nil })
         else { return nil }
         var targets = ["link": "https://sentry.io/organizations/" + parts[0] + "/issues/" + key + "/"]
         guard item["github"] != nil || item["vercel"] != nil else { return targets }
