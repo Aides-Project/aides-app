@@ -77,6 +77,7 @@ extension ServerState {
     /// Revocation removes the material, not just its UI affordance. A later
     /// permission change cannot reinstate old links, exports or page results.
     mutating func pruneServicePreviews() {
+        pruneKnowledgeFavorites()
         for (key, permit) in context.serviceLinks where permit.expires <= .now ||
             components.receipts[key] == nil || !permit.display.valid(in: self) {
             context.serviceLinks[key] = nil
