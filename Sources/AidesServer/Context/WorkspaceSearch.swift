@@ -44,6 +44,8 @@ private struct WorkspaceReader {
             device = pin.deviceID
             persisted = true
         }
+        try state.requireWorkspaceOwner(area: scope.areaID, project: scope.projectID, chat: persisted ? scope.chatID : nil)
+        guard state.workspaceSourceKey?.count == 32 else { throw Abort(.conflict) }
     }
 
     static func matches(_ draft: OptionsRequest, scope: ResolvedScope, in state: ServerState) throws -> Bool {
@@ -92,7 +94,7 @@ extension OperationGateway {
             guard query == intent.query, search.kind == intent.action.kind, search.cursor == nil,
                   intent.area == nil || intent.area == search.area else { throw Denied() }
         }
-        if let area = search.area { try state.requireArea(area) }
+        try state.requireWorkspaceOwner(area: search.area, project: nil, chat: nil)
         let level = CloudBoundary.classify(query)
         guard level != .credential, reader.local || level == .ordinary else {
             throw Abort(.forbidden, reason: "The query contains restricted material.")
@@ -103,7 +105,7 @@ extension OperationGateway {
             try Task.checkCancellation()
             let current = await store?.snapshot() ?? state
             try reader.recheck(caller, gateway: self, in: current)
-            if let area = search.area { try current.requireArea(area) }
+            try current.requireWorkspaceOwner(area: search.area, project: nil, chat: nil)
             let access = try reader.access(adapter, in: current, gateway: self, host: host, store: store,
                                            area: search.area, kind: search.kind)
             do {
@@ -131,7 +133,7 @@ extension OperationGateway {
         }
         let latest = await store?.snapshot() ?? state
         try reader.recheck(caller, gateway: self, in: latest)
-        if let area = search.area { try latest.requireArea(area) }
+        try latest.requireWorkspaceOwner(area: search.area, project: nil, chat: nil)
         return try observed(reader.handoff == nil ? "search_workspace" : "handoff_candidates", scope: reader.subject, key: search.kind?.rawValue ?? "all") {
             try WorkspaceResults.page(results, for: search, reader: reader, in: latest)
         }
@@ -204,7 +206,7 @@ private enum WorkspaceResults {
                 guard let frozen = request.basis?.workspaceRead?.frozen(for: adapter),
                       adapter.allows(source, frozen: frozen, in: state) else { continue }
             }
-            let level = max(CloudBoundary.classify(candidate.title), CloudBoundary.classify(candidate.excerpt))
+            let level = CloudBoundary.classify(candidate.title + "\n" + candidate.excerpt)
             guard level != .credential, level == .ordinary || (reader.local && source.localOnly) else { continue }
             let hit = WorkspaceSearchHit(source: try auth.issue(source), title: prefix(candidate.title, bytes: 256),
                                          excerpt: reader.handoff == nil ? prefix(candidate.excerpt, bytes: 1024) : "")
@@ -221,6 +223,7 @@ private enum WorkspaceResults {
         var next: String?
         if search.cursor != nil || ordered.count > search.limit {
             let identity = [search.workspace.uuidString, reader.device.uuidString, reader.scope.chatID.uuidString,
+                            reader.scope.areaID?.uuidString ?? "", reader.scope.projectID?.uuidString ?? "",
                             reader.subject.run?.uuidString ?? "", reader.subject.attempt?.uuidString ?? "",
                             search.area?.uuidString ?? "", search.kind?.rawValue ?? "", search.query, String(search.limit)]
             let digest = try TaskBasis.fingerprint(identity + ordered.map { $0.hit.source.signature })

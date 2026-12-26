@@ -44,12 +44,19 @@ struct WorkspaceSourceAuth {
 }
 
 extension ServerState {
+    func requireWorkspaceOwner(area: UUID?, project: UUID?, chat: UUID?) throws {
+        let invalid = StorageError("The workspace owner is ambiguous or unavailable.")
+        if let area, app.areas.filter({ $0.id == area }).count != 1 { throw invalid }
+        if let project, app.projects.filter({ $0.id == project }).count != 1 { throw invalid }
+        if let chat, app.chats.filter({ $0.id == chat }).count != 1 { throw invalid }
+    }
+
     func validateWorkspaceOwner(_ source: WorkspaceSource) throws {
         guard source.workspace == workspaceID, source.version >= 0, source.position.utf8.count <= 4096,
               (1...256).contains(source.fingerprint.utf8.count),
               try chatArea(source.area, projectID: source.project) == source.area
         else { throw StorageError("Workspace source changed. Search again.") }
-        if let area = source.area { try requireArea(area) }
+        try requireWorkspaceOwner(area: source.area, project: source.project, chat: source.chat)
         if let id = source.chat {
             guard let chat = app.chats.first(where: { $0.id == id && $0.archivedAt == nil }),
                   chat.projectID == source.project, try resolve(chat).areaID == source.area

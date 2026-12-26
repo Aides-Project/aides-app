@@ -119,6 +119,9 @@ struct AreaReadTests {
         var other = f.state
         other.workspaceSourceKey = WorkspaceSourceAuth.newKey()
         #expect(throws: (any Error).self) { try other.validateWorkspaceSource(source) }
+        var ambiguous = f.state
+        ambiguous.app.projects.append(Project(name: "Duplicate ID", areaID: f.work.id, id: f.project.id))
+        #expect(throws: (any Error).self) { try ambiguous.validateWorkspaceSource(source) }
         f.state.app.projects[0].areaID = f.work.id
         #expect(throws: (any Error).self) { try f.state.validateWorkspaceSource(source) }
     }
