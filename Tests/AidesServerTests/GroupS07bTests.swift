@@ -72,13 +72,28 @@ struct GroupS07bTests {
     }
 
     @Test func onlySuccessfulMatchingReceiptsMayBeAcknowledged() throws {
-        let matched = UUID()
-        let event = try #require(TelegramBatch(.array([update(1,"/receipt " + matched.uuidString)]),now:now).events.first)
-        let ok = BotReceipt(event:"1",status:"received",id:matched)
+        var ledger = BotLedger()
+        let scope = BotScope(workspace:UUID(),area:UUID(),installation:UUID(),connection:UUID(),
+                             generation:UUID(),platform:"telegram",bot:"47")
+        let time = Date(timeIntervalSince1970:Double(now))
+        let event = try #require(TelegramBatch(.array([update(1)]),now:now).events.first)
+        let peer = event.peer
+        let binding = BotBinding(id:UUID(),scope:scope,peer:peer,since:time.addingTimeInterval(-3),muted:false,consent:true)
+        ledger.bindings[binding.id] = binding
+        let ok = try ledger.accept(event,key:scope.key,now:time)
+        let matched = try #require(ok.id)
         #expect(TelegramBatch.acknowledgement(event,ok) == "received " + matched.uuidString)
-        for r in [BotReceipt(event:"2",status:"received",id:matched), .init(event:"1",status:"received",id:UUID()),
-                  .init(event:"1",status:"duplicate",id:matched), .init(event:"1",status:"rejected",id:nil)] {
-            #expect(TelegramBatch.acknowledgement(event,r) == nil)
-        }
+        #expect(ledger.canAcknowledge(event,receipt:ok,key:scope.key,now:time))
+        let duplicate = try ledger.accept(event,key:scope.key,now:time)
+        #expect(TelegramBatch.acknowledgement(event,duplicate) == nil)
+        let query = try #require(TelegramBatch(.array([update(2,"/receipt " + matched.uuidString)]),now:now).events.first)
+        let receipt = try ledger.accept(query,key:scope.key,now:time)
+        #expect(TelegramBatch.acknowledgement(query,receipt) == "received " + matched.uuidString)
+        #expect(TelegramBatch.acknowledgement(event,receipt) == nil)
+        ledger.bindings[binding.id] = nil
+        #expect(!ledger.canAcknowledge(query,receipt:receipt,key:scope.key,now:time))
+        let other = try #require(TelegramBatch(.array([update(3)]),now:now).events.first)
+        let denied = try ledger.accept(other,key:scope.key,now:time)
+        #expect(TelegramBatch.acknowledgement(other,denied) == nil)
     }
 }
