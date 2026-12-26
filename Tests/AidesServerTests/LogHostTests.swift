@@ -17,16 +17,20 @@ private struct LogFixture {
     static func make(_ f: OperationFixture) async throws -> Self {
         let registry = ComponentRegistry(workspace: f.service.host.directory)
         let manifest = #"""
-        {"id":"sample","name":"Sample","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+        {"id":"sample","name":"Sample","schemaVersion":1,"minAidesVersion":"0.8.3","version":"1.0.0",
          "connectors":[{"id":"files","name":"Files","entry":"connector/files.json"}],
-         "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:files"]}],
+         "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:files"]},
+                  {"id":"line","name":"Line","entry":"views/line.json"}],
          "widgets":[{"id":"card","name":"Card","entry":"widgets/card.json","requires":["connector:files"]}]}
         """#
         func op(_ name: String, caller: String = "view", action: String = "read") -> String {
-            #"""
+            let output = name == "extract"
+                ? #"{"type":"object","properties":{"line":{"type":"integer"},"message":{"type":"string"}}}"#
+                : #"{"type":"object","additionalProperties":true}"#
+            return #"""
             {"id":"\#(name)","name":"\#(name)","effects":["read"],"availability":["\#(caller)"],
              "resources":["logs"],"input":{"type":"object","additionalProperties":true},
-             "output":{"type":"object","additionalProperties":true},
+             "output":\#(output),
              "execution":{"adapter":"host","capability":"file","action":"\#(action)","version":1,
              "profile":{"id":"logs.\#(name)"}}}
             """#
@@ -44,7 +48,12 @@ private struct LogFixture {
         {"title":"Errors","dataSources":[{"id":"counts","operation":"summary"}],
          "layout":[{"type":"list","source":"counts","fields":["errors"]}]}
         """#
+        let summary = #"""
+        {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],
+         "chat":[{"mode":"temporary","connector":"files","operation":"extract","layout":"text","fields":["line","message"]}]}
+        """#
         let archive = LocalImport(source:"test",files:["component.json":Data(manifest.utf8),
+            "views/line.json":Data(summary.utf8), "locales/en.json":Data(#"{"title":"Log line"}"#.utf8),
             "connector/files.json":Data(connector.utf8),"views/panel.json":Data(view.utf8),"widgets/card.json":Data(card.utf8)])
         let area = try #require(f.chat.areaID)
         let chat = Chat(title: "Sample", role: .area, areaID: area)
@@ -191,6 +200,32 @@ struct LogHostTests {
         }
         let policy = DispatchPolicy(claim: resumed, model: f.model, plan: plan, registry: log.registry)
         try policy.validate(approved)
+        // Use the actual approved, in-memory evidence. Test the completion
+        // projection on a value copy so the original pending revocation
+        // regression continues to exercise a live, not-yet-committed run.
+        let model = ModelGateway(host: f.service.host, store: f.service.store, chatGPT: f.service.chatGPT,
+            localModels: f.service.localModels, client: ModelClient())
+        let response = try await model.invoke(policy)
+        var completed = await latest()
+        try completed.completeReply(resumed, model: f.model, result: response, trace: plan.trace)
+        let ids = try completed.temporaryChatCardIDs(task: task, device: origin)
+        let id = try #require(ids.first)
+        #expect(ids.count == 1)
+        let card = try completed.chatCard(task: task, id: id, device: origin)
+        #expect(card.rows == [["line":.int(2), "message":.string("failed to compile")]])
+        #expect(card.expires != nil && card.page == nil && card.action == nil)
+        let otherDevice = peer ? f.owner : f.peer
+        #expect(try completed.temporaryChatCardIDs(task: task, device: otherDevice).isEmpty)
+        #expect(throws: (any Error).self) { try completed.chatCard(task: task, id: id, device: otherDevice) }
+        #expect(completed.app.chats.last?.messages.last?.presentation == nil)
+        for bytes in try [completed.workspaceSnapshot()] + Array(completed.workspaceRows().values) {
+            let text = String(decoding: bytes, as: UTF8.self)
+            #expect(!text.contains("failed to compile") && !text.contains(id.uuidString))
+        }
+        completed.discardMail(task)
+        completed.revise()
+        #expect(completed.context.chatCards[task] == nil)
+        #expect(throws: (any Error).self) { try completed.chatCard(task: task, id: id, device: origin) }
         try await f.service.store.update { state in
             state.components.settings[log.source.id] = nil
             state.revise()
