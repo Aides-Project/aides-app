@@ -108,7 +108,7 @@ struct DesktopPalette: Equatable, Sendable {
 
     func action(hovered: Bool = false, pressed: Bool = false, enabled: Bool = true,
                 prominent: Bool = true, destructive: Bool = false, isDefault: Bool = false) -> Pair {
-        guard enabled else { return Pair(ink: surface.mix(text, increased ? 0.65 : 0.52), fill: surface.mix(text, 0.05)) }
+        guard enabled else { return Pair(ink: surface.mix(text, increased ? 0.68 : 0.55), fill: surface.mix(text, 0.05)) }
         let hue = destructive ? red : accent
         let strong = prominent || isDefault
         let amount = pressed ? 0.36 : hovered ? 0.30 : isDefault ? 0.26 : 0.23
@@ -121,8 +121,8 @@ struct DesktopPalette: Equatable, Sendable {
     }
 }
 
-/// Resolve both variants when system colors change. Sheets may use a
-/// different color scheme or contrast from their parent window.
+/// Resolve both variants for sheets and detached chart renderers which
+/// may have a different color scheme from their parent window.
 struct DesktopAccent: Equatable, Sendable {
     let light, dark: DesktopPalette.RGB
     let theme: DesktopTheme?
@@ -166,13 +166,17 @@ private struct DesktopColors: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .foregroundStyle(DesktopInk())
+            .foregroundStyle(DesktopInk(), DesktopSecondary())
             .environment(\.desktopAccent, DesktopAccent(theme: theme))
     }
 }
 
 private struct DesktopInk: ShapeStyle {
     func resolve(in environment: EnvironmentValues) -> Color { environment.desktopPalette.text.color }
+}
+
+struct DesktopSecondary: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> Color { environment.desktopPalette.secondary.color }
 }
 
 struct DesktopWarning: ShapeStyle {
