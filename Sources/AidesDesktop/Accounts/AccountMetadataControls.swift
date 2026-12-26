@@ -160,7 +160,8 @@ struct AccountMetadataEditor: View {
             let day = draft.expectedExpiry.flatMap(AccountExpiryDay.init)
             Form {
                 VStack(alignment: .leading, spacing: 6) {
-                    DesktopEditableField(L10n.text("Display name"), text: $fields.name.value, kind: .name)
+                    DesktopEditableField(L10n.text("Display name"), text: $fields.name.value, kind: .name,
+                                         onRevert: { [previous = fields.name] in fields.revertName(to: previous) })
                         .accessibilityIdentifier("account-display-name")
                     if AccountDisplayName.validated(draft.name) == nil {
                         Text(L10n.text("Use a single line with 1 to 120 characters.")).desktopUIFont(.callout)
