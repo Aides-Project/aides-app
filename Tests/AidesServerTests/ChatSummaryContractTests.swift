@@ -47,6 +47,28 @@ struct ChatSummaryContractTests {
         }
     }
 
+    @Test func folderPreviewRejectsSpoofedMapDescriptors() throws {
+        let rows = try vectors("chat-summary")
+        let package = try #require(rows.first { $0["name"] == .string("apple-map-receipt") }?["files"]?.objectValue)
+        let original = try #require(package["connector/local.json"]?.objectValue)
+        let operation = try #require(original["operations"]?.arrayValue?.first?.objectValue)
+        let execution = try #require(operation["execution"]?.objectValue)
+        let mutations: [String:CJ] = ["capability": .string("service"), "adapter": .string("storage"),
+                                      "version": .int(2), "action": .string("execute"),
+                                      "profile": .object(["id": .string("apple.contacts")])]
+        for (name, value) in mutations {
+            var op = operation, descriptor = execution, body = original
+            descriptor[name] = value
+            op["execution"] = .object(descriptor)
+            body["operations"] = .array([.object(op)])
+            var files = try package.mapValues { try JSONEncoder().encode($0) }
+            files["connector/local.json"] = try JSONEncoder().encode(CJ.object(body))
+            #expect(throws: StorageError.self, "map descriptor: \(name)") {
+                try ComponentMessages.preflight(files)
+            }
+        }
+    }
+
     @Test func minimumAndPresentationCannotBeDowngraded() throws {
         let rows = try vectors("chat-summary")
         let package = try #require(rows.first { $0["name"] == .string("entry-only") }?["files"]?.objectValue)
