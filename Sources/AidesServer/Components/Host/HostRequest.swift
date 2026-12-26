@@ -274,6 +274,10 @@ extension ComponentInvocation {
             return try await EcoN18.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
         if op["execution"]?["capability"] == .string("service"),
+           op["execution"]?["profile"]?["id"] == .string("wordpress") {
+            return try await EcoN11.review(hostRequest(op,state:state,grant:grant,reviewing:true))
+        }
+        if op["execution"]?["capability"] == .string("service"),
            op["execution"]?["profile"]?["id"] == .string("dropbox") {
             return try await EcoN09.review(hostRequest(op,state:state,grant:grant,reviewing:true))
         }
