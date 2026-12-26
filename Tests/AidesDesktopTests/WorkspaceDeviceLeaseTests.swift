@@ -1,0 +1,232 @@
+#if DEBUG
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+/// A URLProtocol scoped to a test URLSession. Keep the changes poll pending
+/// until the test has a real in-flight Apple callback on the retiring lease.
+private final class LeaseTransport: URLProtocol, @unchecked Sendable {
+    @MainActor static var peers = [UUID: LeaseServer]()
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        Task { @MainActor in
+            do {
+                guard let host = request.url?.host, host.hasSuffix(".example.invalid"),
+                      let id = UUID(uuidString: String(host.prefix(36))), let peer = Self.peers[id],
+                      request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic" else {
+                    throw ServerError.invalidAddress
+                }
+                try peer.receive(self)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+        }
+    }
+
+    func respond(_ value: some Encodable, status: Int = 200) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            let format = ISO8601DateFormatter()
+            format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            var box = encoder.singleValueContainer()
+            try box.encode(format.string(from: date))
+        }
+        let data = try encoder.encode(value)
+        guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: status,
+            httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]) else {
+            throw ServerError.invalidResponse
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    func body() throws -> Data {
+        if let bytes = request.httpBody { return bytes }
+        guard let stream = request.httpBodyStream else { throw ServerError.invalidResponse }
+        stream.open()
+        defer { stream.close() }
+        var bytes = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while bytes.count <= 65536 {
+            let count = stream.read(&chunk, maxLength: 4096)
+            if count == 0 { return bytes }
+            guard count > 0 else { throw ServerError.invalidResponse }
+            bytes.append(contentsOf: chunk.prefix(count))
+        }
+        throw ServerError.invalidResponse
+    }
+}
+
+@MainActor
+private final class LeaseServer {
+    let device = UUID()
+    let workspace = UUID()
+    let generation = UUID()
+    private let ticket = UUID()
+    private let lease = UUID()
+    private let expiry = Date.now.addingTimeInterval(45)
+    private var claimed = Set<UUID>()
+    var sessions = [UUID]()
+    var completed = [UUID]()
+    var adapters = [AppleAdapterProbe]()
+    var delayed: CheckedContinuation<Void, Never>?
+    var changes: LeaseTransport?
+    var previewCount = 0
+    private var pending: SyncBootstrap?
+
+    func baseline(_ revision: Int, generation: UUID? = nil, workspace: UUID? = nil) -> SyncBootstrap {
+        var state = AppState()
+        state.revision = revision
+        let cursor = SyncCursor(workspaceID: workspace ?? self.workspace, generation: generation ?? self.generation,
+                                position: Int64(revision))
+        return SyncBootstrap(state: state, cursor: cursor, progress: [])
+    }
+
+    func reset(to next: SyncBootstrap) throws {
+        let poll = try #require(changes)
+        changes = nil
+        pending = next
+        try poll.respond(SyncPage(cursor: next.cursor, revision: next.state.revision,
+                                  hasMore: false, reset: true, commits: []))
+    }
+
+    func receive(_ connection: LeaseTransport) throws {
+        switch connection.request.url?.path {
+        case "/api/v1/sync/changes":
+            #expect(changes == nil, "Only one changes poll should be live")
+            changes = connection
+        case "/api/v1/sync/bootstrap":
+            try connection.respond(try #require(pending))
+            pending = nil
+        case "/api/v1/reply-preview":
+            previewCount += 1
+            try connection.respond(["reason": "unsupported"], status: 404)
+        case "/api/v1/apple-bridge":
+            let call = try JSONDecoder().decode(AppleBridgeCall.self, from: connection.body())
+            #expect(call.workspace == workspace)
+            try connection.respond(reply(call))
+        default:
+            Issue.record("Unexpected route in isolated desktop session")
+            throw ServerError.invalidAddress
+        }
+    }
+
+    private func reply(_ call: AppleBridgeCall) -> AppleBridgeReply {
+        switch call.action {
+        case .register:
+            sessions.append(call.session)
+        case .poll:
+            return .init(ticket: claimed.contains(call.session) ? nil : ticket)
+        case .claim:
+            claimed.insert(call.session)
+            let invocation = AppleInvocation(workspace: workspace, origin: UUID(), host: nil,
+                approver: nil, target: device, area: UUID(), project: nil, component: "test",
+                installation: UUID(), binding: UUID(), generation: UUID(), resource: "opaque",
+                profile: "apple.calendar", operation: "get", input: .object([:]), mutation: false)
+            return .init(ticket: ticket, lease: lease, invocation: invocation, expires: expiry)
+        case .check:
+            #expect(call.ticket == ticket && call.lease == lease)
+            return .init(ticket: ticket, lease: lease, expires: expiry)
+        case .complete:
+            #expect(call.result?.value == .object(["available": .bool(true)]))
+            completed.append(call.session)
+        case .disconnect: break
+        }
+        return .init()
+    }
+
+    func registry() -> AppleServiceRegistry {
+        let adapter = AppleAdapterProbe()
+        let hold = adapters.isEmpty
+        adapter.behavior = { [weak self] _ in
+            if hold, let self { await withCheckedContinuation { self.delayed = $0 } }
+            return .object(["available": .bool(true)])
+        }
+        adapters.append(adapter)
+        return AppleServiceRegistry([adapter], session: { .interactive }, permits: { _, _ in true })
+    }
+}
+
+@MainActor
+struct WorkspaceDeviceLeaseTests {
+    private func waitFor(_ condition: () -> Bool) async throws {
+        for _ in 0..<500 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(condition(), "Timed out waiting for the workspace or Apple bridge")
+    }
+
+    enum Change: CaseIterable { case rollback, rebuilt, differentWorkspace }
+
+    @Test(arguments: Change.allCases)
+    func replacesServicesOnlyForANewLease(_ change: Change) async throws {
+        let peer = LeaseServer()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LeaseTransport.self]
+        let transport = URLSession(configuration: config)
+        LeaseTransport.peers[peer.device] = peer
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = peer.registry
+        defer {
+            workspace.files.stop()
+            peer.delayed?.resume()
+            LeaseTransport.peers[peer.device] = nil
+            transport.invalidateAndCancel()
+        }
+        try await ServerClient.$testSession.withValue(transport) {
+            try workspace.activateTestPeer(peer.baseline(5), device: peer.device)
+            let original = try workspace.authenticated()
+            try await waitFor { peer.changes != nil && peer.delayed != nil && peer.previewCount == 1 }
+            let oldCallback = try #require(peer.adapters.first?.calls.first)
+            try peer.reset(to: peer.baseline(6))
+            try await waitFor { workspace.state.revision == 6 && peer.changes != nil }
+            #expect(try original.belongsToSameLease(as: workspace.authenticated()))
+            #expect(peer.sessions.count == 1 && peer.adapters.count == 1)
+            #expect(workspace.connectionRevision == 1)
+
+            switch change {
+            case .rollback: try peer.reset(to: peer.baseline(1))
+            case .rebuilt: try peer.reset(to: peer.baseline(6, generation: UUID()))
+            case .differentWorkspace: try peer.reset(to: peer.baseline(7, workspace: UUID()))
+            }
+            try await waitFor { workspace.connectionRevision == 2 }
+            #expect(peer.adapters.first?.closed == true)
+            peer.delayed?.resume()
+            peer.delayed = nil
+            await #expect(throws: AppleFailure.revoked) { try await oldCallback.check() }
+            if change == .differentWorkspace {
+                #expect(!workspace.isConnected && workspace.deviceID == nil)
+                #expect(peer.adapters.count == 1 && peer.completed.isEmpty)
+                #expect(workspace.workspaceResetRevision == 1)
+                return
+            }
+
+            let replacement = try workspace.authenticated()
+            #expect(original.endpoint.url == replacement.endpoint.url)
+            #expect(original.credential?.deviceID == replacement.credential?.deviceID)
+            #expect(!original.belongsToSameLease(as: replacement))
+            #expect(workspace.workspaceResetRevision == 0)
+            #expect(workspace.state.revision == (change == .rollback ? 1 : 6))
+            try await waitFor { peer.completed.count == 1 && peer.changes != nil && peer.previewCount == 2 }
+            #expect(peer.adapters.count == 2 && peer.adapters.last?.calls.count == 1)
+            #expect(peer.sessions.count == 2 && Set(peer.sessions).count == 2)
+            #expect(peer.completed.first == peer.sessions.last)
+
+            let poll = try #require(peer.changes)
+            try poll.respond(["reason": "revoked"], status: 401)
+            try await waitFor { !workspace.isConnected }
+            #expect(workspace.connectionRevision == 3 && workspace.currentWorkspaceID == nil)
+            #expect(peer.adapters.allSatisfy { $0.closed })
+            let revokedCallback = try #require(peer.adapters.last?.calls.first)
+            await #expect(throws: AppleFailure.revoked) { try await revokedCallback.check() }
+            #expect(peer.completed.count == 1)
+        }
+    }
+}
+#endif
