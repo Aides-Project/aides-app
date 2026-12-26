@@ -158,7 +158,7 @@ struct HealthReviewResult: View {
             }
             if case let .number(ms) = row["durationMillis"] {
                 fields.append(Self.measurement(.number(ms / 1000), unit: "seconds"))
-                if let minutes = row["offsetMinutes"]?.intValue {
+                if let minutes = row["offsetMinutes"]?.intValue, (-840...840).contains(minutes) {
                     fields.append("UTC" + (minutes < 0 ? "−" : "+") + String(format: "%02d:%02d", abs(minutes)/60, abs(minutes)%60))
                 } else if row["device"] == nil && !row.text("start").hasSuffix("Z") &&
                             !row.text("start").dropFirst(19).contains(where: { $0 == "+" || $0 == "-" }) {

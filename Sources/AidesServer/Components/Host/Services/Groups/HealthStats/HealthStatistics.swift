@@ -1,6 +1,24 @@
 import AidesCore
 import Foundation
 
+/// Presentation lineage only. M03 can attach a device-produced summary
+/// without granting the desktop access to individual HealthKit records.
+/// Deliberately independent of the active connector/operation allowlist.
+struct HealthSummaryOrigin {
+    enum Source: String { case polar, googlehealth, appleHealth }
+    enum Producer: String { case workspaceHost, pairedPhone }
+    let source: Source
+    let producer: Producer
+    let metricPermission: String
+    let captureDevices: Set<String>
+
+    var fields: CJ {
+        .object(["source": .string(source.rawValue), "producer": .string(producer.rawValue),
+                 "metricPermission": .string(metricPermission),
+                 "captureDevices": .array(captureDevices.sorted().map(CJ.string))])
+    }
+}
+
 /// One ephemeral accumulator per provider, connection generation and metric.
 /// Never combine measurements across accounts, devices or services by name.
 /// This receives only normalized adapter rows, not raw provider documents.
@@ -75,6 +93,7 @@ struct HealthStatistics {
         let day = row["date"]?.text ?? String(local.prefix(10))
         guard range.contains(day), PolarTime.day(day) != nil else { throw invalid }
         let device = row["device"]?.text ?? ""
+        guard !polar || row["device"] == nil else { throw invalid }
         if !polar && !weight && !["Fitbit","Pixel Watch","Google wearable"].contains(device) { throw invalid }
         var keys: Set<String> = ["id","modified","device"]
         var value: Double?
@@ -163,6 +182,10 @@ struct HealthStatistics {
             return .object(result)
         }
         let window = query.window
+        let source: HealthSummaryOrigin.Source = choice.provider == .polar ? .polar : .googlehealth
+        let devices = samples.values.compactMap { $0.detail["device"]?.stringValue }
+        result["origin"] = HealthSummaryOrigin(source: source, producer: .workspaceHost,
+                                               metricPermission: choice.resource, captureDevices: Set(devices)).fields
         let partial = incomplete || seen < window.ranges.count
         result["status"] = .string(partial ? "partial" : samples.isEmpty ? "empty" : "ok")
         result["fetched"] = .int(fetched)

@@ -132,6 +132,11 @@ extension HealthStatsTests {
         #expect(second.column["current"]?["mean"] == .int(21000))
         #expect(first.column["source"] == .string("Polar"))
         #expect(second.column["source"] == .string("Google Health"))
+        #expect(second.column["origin"]?["metricPermission"] == .string("sleep"))
+        #expect(second.column["origin"]?["captureDevices"] == .array([.string("Pixel Watch")]))
+        #expect(first.column["origin"]?["captureDevices"] == .array([]))
+        #expect(first.column["origin"]?["producer"] == .string("workspaceHost"))
+        #expect(HealthReviewQuery.Provider(rawValue: HealthSummaryOrigin.Source.appleHealth.rawValue) == nil)
     }
 
     @Test func lateCorrectionsDropSensitiveFieldsAndPreserveMillis() throws {

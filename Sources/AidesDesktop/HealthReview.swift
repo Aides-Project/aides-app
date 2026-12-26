@@ -75,6 +75,7 @@ private struct HealthReviewSheet: View {
     @ViewState private var ticket: UUID?
     @ViewState private var deadline: Date?
     @ViewState private var report: ComponentJSON?
+    @ViewState private var reviewed: HealthReviewFilter?
     @ViewState private var failed = false
 
     private var current: Bool {
@@ -107,7 +108,7 @@ private struct HealthReviewSheet: View {
                         Text(ccText("Check access and connectivity, or try a shorter period.",
                                     "请检查授权和连接，或缩短查询区间重试。")).foregroundStyle(.secondary)
                     }
-                    if current, let report, let deadline, deadline > .now {
+                    if current, reviewed == filter, let report, let deadline, deadline > .now {
                         Divider()
                         HealthReviewResult(report: report, choices: selected)
                     }
@@ -203,13 +204,15 @@ private struct HealthReviewSheet: View {
         ticket = nil
         deadline = nil
         report = nil
+        reviewed = nil
         failed = false
     }
 
     private func load(_ id: UUID) async {
         let inputs = filter
         let sources = selected
-        guard current, ticket == id, !sources.isEmpty else { clear(); return }
+        guard ticket == id, !Task.isCancelled else { return }
+        guard current, !sources.isEmpty else { clear(); return }
         do {
             let value = try await HealthReviewChoice.read(client, item: item, selected: sources, days: inputs.days,
                 through: inputs.through, unit: inputs.unit, origin: inputs.origin, heartRate: inputs.heartRate)
@@ -226,6 +229,7 @@ private struct HealthReviewSheet: View {
             deadline = limits.reduce(min(end, .now.addingTimeInterval(300))) {
                 min($0, Date(timeIntervalSince1970: Double($1)))
             }
+            reviewed = inputs
             report = value
             ticket = nil
         } catch {
