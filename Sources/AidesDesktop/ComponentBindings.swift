@@ -1070,6 +1070,9 @@ struct ComponentBindingEditor: View {
                     binding = binding.updating("directoryToken", .string(token.uuidString))
                 }
                 if appleProfile != nil { binding = draft.appleSubmission(binding, connector: connector) }
+                if draft.sourceDefaults != nil, item["additionalSourceOperations"] != nil, binding.flag("enabled") {
+                    binding = binding.updating("requireReadySource", .bool(true))
+                }
                 guard !scopeChanged, session == ChatSession(workspace), connection == workspace.connectionRevision else {
                     throw CancellationError()
                 }

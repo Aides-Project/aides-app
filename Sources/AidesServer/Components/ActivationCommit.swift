@@ -202,8 +202,17 @@ extension ServerState {
             }
             return
         }
+        try verifyConnectorAccess(current, requested: Set(row["operations"]?.strings ?? []))
+    }
+
+    /// The activation plan and the explicit additional-source editor must
+    /// both validate the redeemed grants before their transaction commits.
+    func verifyConnectorAccess(_ current: ComponentBinding, requested: Set<String>) throws {
+        guard current.kind == .connector, let package = installed?[current.component],
+              let definition = package.definition(current), let settings = components.settings[current.id]
+        else { throw Abort(.conflict) }
         let allowed = Set(settings["operations"]?.strings ?? [])
-        guard allowed == Set(row["operations"]?.strings ?? []) else { throw Abort(.conflict) }
+        guard allowed == requested else { throw Abort(.conflict) }
         for (key,slot) in settings["slots"]?.objectValue ?? [:] {
             _ = try checkSlot(slot, key:key, binding:current, definition:definition)
         }

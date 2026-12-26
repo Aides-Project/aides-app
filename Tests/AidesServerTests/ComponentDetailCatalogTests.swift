@@ -74,3 +74,44 @@ extension ComponentDetailCatalogTests {
         #expect(try projection(query) == .array([]))
     }
 }
+
+#if DEBUG
+extension ComponentDetailCatalogTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_PILOT_PACKS"] != nil))
+    func calendarAdditionalSourceRequiresRedeemableAccessAndPreservesTheFirstSource() async throws {
+        let w = try await LegacyCalendarFixture()
+        defer { w.f.cleanup() }
+        let old = try #require(w.connector)
+        let before = await w.f.service.store.snapshot()
+        let query = CJ.object(["area":.id(w.area), "hostCapabilities":HostCapability.advertisement])
+        let item = try #require(try before.componentCatalog(query)["installations"]?.list.first)
+        let operations = try #require(item["additionalSourceOperations"]?["calendar"])
+        #expect(Set(operations.strings) == ["list","commit","agenda","schedule"])
+        let source: [String:CJ] = ["area":.id(w.area), "installation":.id(w.installation),
+            "kind":.string("connector"), "entry":.string("calendar"), "operations":operations,
+            "requireReadySource":.bool(true), "timeZone":.string("UTC")]
+        await #expect(throws: (any Error).self) {
+            try await w.call("bind", ["binding":.object(source)])
+        }
+        let rejected = await w.f.service.store.snapshot()
+        #expect(rejected.contextRevision == before.contextRevision)
+        #expect(rejected.components.settings == before.components.settings)
+        let dataset = try await w.call("createDataset", ["area":.id(w.area), "name":.string("Second"),
+            "entry":.string("calendar"), "installation":.id(w.installation)]).identifier("dataset")
+        let grant = CJ.object(["dataset":.id(dataset), "permissions":.array([.string("read"), .string("manage")])])
+        var ready = source
+        ready["slots"] = .object(["calendar":grant])
+        try await w.call("bind", ["binding":.object(ready)])
+        let committed = await w.f.service.store.snapshot()
+        let rows = (committed.bindings ?? []).filter { $0.kind == .connector }
+        #expect(rows.count == 2)
+        #expect(committed.components.settings[old.id] == before.components.settings[old.id])
+        let added = try #require(rows.first { $0.id != old.id })
+        let settings = try #require(committed.components.settings[added.id])
+        #expect(settings["operations"] == operations)
+        #expect(settings["slots"]?["calendar"] == grant)
+        #expect(settings["requireReadySource"] == nil)
+        #expect(!added.eligible)
+    }
+}
+#endif

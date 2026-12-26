@@ -526,6 +526,17 @@ extension ServerState {
         }
         try bind(b, reservedGeneration: reservedGeneration)
         components.settings[b.id] = .object(fields)
+        if raw["requireReadySource"] == .bool(true) {
+            guard b.kind == .connector, raw["id"] == nil, b.enabled,
+                  let operations = raw["operations"]?.strings, !operations.isEmpty,
+                  operations.count == Set(operations).count, raw["operations"]?.list.count == operations.count,
+                  operations.allSatisfy({ id in
+                      guard let op = definition?["operations"]?.list.first(where: { $0["id"] == .string(id) })
+                      else { return false }
+                      return op["availability"]?.strings.contains(where: { OperationEligibility.permits(op, $0) }) == true
+                  }) else { throw Abort(.forbidden) }
+            try verifyConnectorAccess(activeBinding(b.id), requested: Set(operations))
+        }
         try recordBindingChoice(b.id)
         return b.id
     }
