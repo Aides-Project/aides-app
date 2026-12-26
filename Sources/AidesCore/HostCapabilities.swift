@@ -44,7 +44,7 @@ package enum HostCapability: String, CaseIterable, Sendable {
     private static let ecosystemProfiles: Set<String> = [
         "homeassistant", "homehistory", "zotero", "openalex", "crossref", "pubmed", "readwise", "reader", "raindrop",
         "todoist", "linear", "airtable", "dropbox", "canva", "wordpress", "youtube", "youtubepublic",
-        "trakt", "tmdb", "usda", "aeroapi", "worldbank", "sec", "paperless", "zoom", "googlebooks", "googlebookslibrary",
+        "trakt", "tmdb", "usda", "aeroapi", "gtfs", "worldbank", "sec", "paperless", "zoom", "googlebooks", "googlebookslibrary",
         "openlibrary", "googlecalendar", "outlookcalendar", "googletasks", "mstodo", "onenote",
         "googledocs", "googlesheets", "googleslides", "immich", "toggl"
     ]
