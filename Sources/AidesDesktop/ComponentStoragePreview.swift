@@ -86,6 +86,8 @@ extension ComponentClient {
         if let route = ServiceBitmapPreview(op) {
             return permitsBitmap(route,operation:op,action:action,page:page)
         }
+        // Public lookups never mutate the separately authorized bookmark list.
+        if let bookmarks = KnowledgeBookmarks(self, page: page) { return bookmarks.isLookup(op) }
         if op["execution"]?["profile"]?.fieldID == "paperless" {
             guard let access = serviceDocuments(page), access.service == "paperless" else { return false }
             return access.allowed.contains(op.fieldID)
@@ -164,6 +166,9 @@ extension ComponentClient {
     func storageSources(_ page: ComponentPage, binding: ComponentJSON) -> Set<String>? {
         if let access = serviceDocuments(binding) {
             return Set(page.sources.filter(access.permitsSource).map(\.fieldID))
+        }
+        if let bookmarks = KnowledgeBookmarks(self, page: binding) {
+            return bookmarks.sources(page, client: self, binding: binding)
         }
         // A system lookup is independent of the personal vocabulary dataset.
         // Probing an ungranted history read on refresh would purge the definition.
