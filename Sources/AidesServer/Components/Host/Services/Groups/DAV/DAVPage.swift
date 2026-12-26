@@ -26,7 +26,14 @@ struct DAVRow: Sendable {
         }
     }
 
-    var canRead: Bool { privileges.contains("all") || privileges.contains("read") }
+    var canRead: Bool {
+        let granted = privileges.contains("all") || privileges.contains("read")
+        // Nextcloud files can expose oc:permissions instead of WebDAV ACLs.
+        // G is readable. R means shareable, and never grants a read.
+        guard path.starts(with:DAVRead.root + ["files"]), let flags = properties["permissions"] else { return granted }
+        guard flags.wholeMatch(of: /[A-Z]{1,32}/) != nil, flags.contains("G") else { return false }
+        return granted || failures["current-user-privilege-set"] == 404
+    }
     var canCreate: Bool { canWrite || privileges.contains("bind") }
     var canUpdate: Bool { canWrite || privileges.contains("write-content") }
     var canDelete: Bool { canWrite || privileges.contains("unbind") }
@@ -40,7 +47,11 @@ struct DAVRow: Sendable {
             "d:resourcetype", "d:current-user-principal", "d:current-user-privilege-set", "d:sync-token",
             "c:calendar-home-set", "a:addressbook-home-set", "oc:fileid", "oc:permissions", "c:calendar-data", "a:address-data"
         ]
-        for property in try propstat.one("d:prop").group() where known.contains(property.key) {
+        let fields = try propstat.one("d:prop").group()
+        guard !(code == 401 || code == 403) || fields.contains(where:{ known.contains($0.key) }) else {
+            throw ComponentAdapterError.denied
+        }
+        for property in fields where known.contains(property.key) {
             let name = String(property.key.split(separator:":")[1])
             guard failures[name] == nil, properties[name] == nil else { throw ComponentAdapterError.invalid }
             if code != 200 { failures[name] = code; continue }
@@ -97,6 +108,9 @@ struct DAVPage: Sendable {
         var seen = Set<[String]>()
         var result = [DAVRow]()
         for entry in document.elements("d:response") {
+            guard try entry.group().allSatisfy({
+                ["d:href","d:propstat","d:status","d:error","d:responsedescription"].contains($0.key)
+            }) else { throw ComponentAdapterError.invalid }
             let href = try entry.one("d:href").scalar()
             let url = try site.resolve(href, relativeTo:base)
             let parts = url.path(percentEncoded:false).split(separator:"/").dropFirst(prefix).map(String.init)
@@ -104,8 +118,10 @@ struct DAVPage: Sendable {
                   seen.insert(parts).inserted, result.count < 2049 else { throw ComponentAdapterError.invalid }
             let status = entry.elements("d:status")
             let groups = entry.elements("d:propstat")
-            guard status.count <= 1, status.isEmpty != groups.isEmpty else { throw ComponentAdapterError.invalid }
-            var row = DAVRow(path:parts, url:url, status:try status.first?.status())
+            let code = try status.first?.status()
+            guard status.count <= 1, status.isEmpty != groups.isEmpty,
+                  code == 507 || entry.elements("d:error").isEmpty else { throw ComponentAdapterError.invalid }
+            var row = DAVRow(path:parts, url:url, status:code)
             for group in groups { try row.apply(group, site:site) }
             result.append(row)
         }
