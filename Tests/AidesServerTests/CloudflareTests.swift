@@ -161,6 +161,7 @@ struct CloudflareTests {
         await #expect(throws: ComponentAdapterError.denied) { try await call("zones", ["resource":.string(other)]) }
         #expect(!FileManager.default.fileExists(atPath:calls.path))
         await #expect(throws: ComponentAdapterError.denied) { try await call("zone", ["resource":.string(wrong)]) }
+        await #expect(throws: ComponentAdapterError.denied) { try await call("traffic", ["resource":.string(wrong)]) }
         let selection: [String:CJ] = ["resource":.string(zone)]
         #expect(try await call("zone", selection)["data"]?["zone"] == .string("test.example"))
         #expect(try await call("zones", ["resource":.string(account)])["data"]?["next"] == .string("2"))
@@ -176,7 +177,12 @@ struct CloudflareTests {
         #expect(try await call("settings",selection)["data"]?["status"] == .string("partial"))
         await #expect(throws: ComponentAdapterError.denied) { try await call("versions",selection) }
         let week: [String:CJ] = ["resource":.string(zone),"days":.int(7)]
+        let callsBeforeTraffic = try Data(contentsOf:calls).count
         let traffic = try #require(try await call("traffic",week)["data"])
+        let trafficCalls = String(decoding: try Data(contentsOf:calls).dropFirst(callsBeforeTraffic), as: UTF8.self)
+        #expect(trafficCalls == "GET zones/" + String(repeating:"b",count:32) + "\n" + String(repeating:"POST graphql\n",count:7))
+        #expect(traffic["zone"] == .string("test.example"))
+        #expect(traffic["summary"]?.list.first?["zone"] == .string("test.example"))
         if path != nil {
             print("SYNTHETIC_7D " + String(decoding:try JSONEncoder().encode(traffic),as:UTF8.self))
         }
@@ -188,8 +194,19 @@ struct CloudflareTests {
         try Data().write(to:root.appending(path:"missing"))
         let partial = try await call("traffic",week)["data"]
         #expect(partial?["status"] == .string("partial"))
+        #expect(partial?["zone"] == .string("test.example"))
+        #expect(partial?["items"]?.list.last?["status"] == .string("unavailable"))
+        #expect(partial?["items"]?.list.last?["requests"] == nil)
         #expect(partial?["requests"] == nil)
-        #expect(try await call("security",selection)["data"]?["events"] == .int(21))
+        try Data().write(to:root.appending(path:"restrict-after-day"))
+        let revoked = try await call("traffic",week)["data"]
+        #expect(revoked?["status"] == .string("partial"))
+        #expect(revoked?["items"]?.list.first?["status"] == .string("restricted"))
+        #expect(revoked?["zone"] == nil)
+        #expect(revoked?["summary"]?.list.first?["zone"] == nil)
+        let security = try await call("security",selection)["data"]
+        #expect(security?["events"] == .int(21))
+        #expect(security?["zone"] == nil)
         #expect(try await call("workerstats",["resource":.string(resources[4])])["data"]?["errors"] == .int(3))
         #expect(try await call("usage",["resource":.string(resources[6])])["data"]?["objects"] == .int(100))
         let before = await service.store.snapshot()
@@ -206,6 +223,7 @@ struct CloudflareTests {
         try await service.automationTick(gateway:gateway,now:.now,delivery:delivery)
         let saved = try await service.store.snapshot().components.checkpoint(rule)
         #expect(saved?.committed?.rows["day"]?["requests"] == .int(100))
+        #expect(saved?.committed?.rows["day"]?["zone"] == nil)
         let create: [String:CJ] = ["resource":.string(zone),"type":.string("A"),"name":.string("www.test.example"),
                                  "content":.string("192.0.2.4"),"proxied":.bool(false),"ttl":.int(300)]
         let no = UUID()

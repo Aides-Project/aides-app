@@ -166,7 +166,8 @@ struct CloudflareAPI {
         switch operation {
         case "dns","dnscreate","dnsupdate","dnsdelete": return try await dns(name)
         case "purge": return try await purge(name)
-        case "traffic","security","refresh": return try await analytics()
+        case "traffic": return try await analytics(verifiedZone: name)
+        case "security","refresh": return try await analytics()
         case "settings": return try await settings()
         case "certificates": return try await certificates()
         case "zone": return result([current], fields: ["zone":.string(name)])

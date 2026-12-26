@@ -183,6 +183,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             assert variables["start"] < variables["end"]
             if "httpRequestsAdaptiveGroups" in document:
                 assert variables["tag"] == zone and variables["source"] == "eyeball"
+                restriction = pathlib.Path("restrict-after-day")
+                if restriction.exists():
+                    if restriction.read_text():
+                        restriction.unlink()
+                        return self.respond(403, {})
+                    restriction.write_text("restrict")
                 if pathlib.Path("missing").exists():
                     pathlib.Path("missing").unlink()
                     return self.respond(200, dict(errors=[dict(message="Not available for plan")]))

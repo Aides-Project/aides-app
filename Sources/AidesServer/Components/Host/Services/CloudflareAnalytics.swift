@@ -114,7 +114,7 @@ extension CloudflareAPI {
         }
     }
 
-    func analytics() async throws -> CJ {
+    func analytics(verifiedZone: String? = nil) async throws -> CJ {
         let metric: Metric
         switch operation {
         case "traffic": metric = .traffic
@@ -140,10 +140,10 @@ extension CloudflareAPI {
                 return result
             }
         }
-        return try await report(metric)
+        return try await report(metric, verifiedZone: verifiedZone)
     }
 
-    private func report(_ metric: Metric) async throws -> CJ {
+    private func report(_ metric: Metric, verifiedZone: String? = nil) async throws -> CJ {
         guard let days = (input["days"] ?? .int(1)).intValue, days == 1 || (days == 7 && session.request.caller != "widget")
         else { throw ComponentAdapterError.invalid }
         func boundary(_ days: Int) -> String { now.addingTimeInterval(-Double(days) * 86400).ISO8601Format() }
@@ -174,7 +174,9 @@ extension CloudflareAPI {
                 rows.append(row(start,detail,item))
             } catch let issue as CloudflareIssue {
                 issues.append(issue.status)
-                rows.append(row(start,issue.status,["date":.string(start)]))
+                var gap: [String:CJ] = ["date":.string(start)]
+                if operation == "traffic" { gap["status"] = .string(issue.status) }
+                rows.append(row(start,issue.status,gap))
                 if let retry = issue.retry { fields["retryAfter"] = .int(retry) }
                 if ["rateLimited","restricted"].contains(issue.status) { break }
             }
@@ -186,6 +188,10 @@ extension CloudflareAPI {
         } else if issues.contains("rateLimited") { status = "rateLimited" }
         else if totals.isEmpty && Set(issues).count == 1 { status = issues.first ?? "empty" }
         else { status = "partial" }
+        // A late denial can leave the aggregate status partial.
+        if let verifiedZone, ["ok", "partial", "empty"].contains(status), !issues.contains("restricted") {
+            fields["zone"] = .string(verifiedZone)
+        }
         fields["source"] = .string("Cloudflare GraphQL · " + metric.rawValue)
         return result(rows.reversed(), status:status, fields:fields)
     }
