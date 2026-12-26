@@ -72,3 +72,35 @@ struct ServiceResourceSelectionTests {
         #expect(!zotero.validID("groups/abc"))
     }
 }
+
+extension ServiceResourceSelectionTests {
+    @Test func airtableRestrictsViewsAndFieldsAndZoomUsesSelf() throws {
+        let prefix = "appaaaaaaaaaaaaaa/tblbbbbbbbbbbbbbb/viwcccccccccccccc"
+        let field = "flddddddddddddddd"
+        for id in ["airtable","airtableagent"] {
+            let source = try selection(id)
+            #expect(source.validID(prefix + "/" + field))
+            #expect(!source.validID(prefix))
+            #expect(!source.validID(prefix + "/" + field + "/" + field))
+            #expect(!source.validID(prefix + "/name"))
+            #expect(!source.validID(prefix + "/fldshort"))
+            #expect(!source.validID("https://airtable.com/" + prefix + "/" + field))
+            let extra = (1...9).map { "fld0000000000000" + String($0) }
+            #expect(!source.validID(prefix + "/" + extra.joined(separator:"/")))
+        }
+        for id in ["zoom","zoomagent"] {
+            let source = try selection(id)
+            #expect(source.fixed == "me")
+            #expect(!source.validID("another"))
+        }
+    }
+
+    @Test func nativeAndAgentScopeRequirementsStaySeparate() {
+        let draft = ComponentAccountDraft(scopeText:"write")
+        #expect(draft.missingServiceScopes("airtable") == ["read","schema"])
+        #expect(ComponentAccountDraft(scopeText:"schema").missingServiceScopes("airtable").isEmpty)
+        #expect(ComponentAccountDraft(scopeText:"schema").missingServiceScopes("airtableagent") == ["read"])
+        #expect(ComponentAccountDraft(scopeText:"create").missingServiceScopes("zoom") == ["identity","read"])
+        #expect(ComponentAccountDraft(scopeText:"update").missingServiceScopes("zoomagent") == ["search"])
+    }
+}

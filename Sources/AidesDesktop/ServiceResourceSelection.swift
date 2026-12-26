@@ -61,7 +61,10 @@ struct ServiceResourceSelection {
         return ["create"]
     }
 
+    var isAirtable: Bool { profile == "airtable" || profile == "airtableagent" }
+
     var fixed: String? {
+        if profile == "zoom" || profile == "zoomagent" { return "me" }
         if profile == "oauth.v2." + entry { return entry }
         if ["reader","readwise","readwiseagent"].contains(profile) { return "library" }
         return nil
@@ -83,7 +86,8 @@ struct ServiceResourceSelection {
               account.map(accepts) ?? true else { return false }
         if uploadSource { return ServiceUploadSelection.resource(binding) != nil }
         let resources = binding.strings("resources")
-        guard resources.count == binding.items("resources").count, Set(resources).count == resources.count,
+        guard !isAirtable || resources.count == 1,
+              resources.count == binding.items("resources").count, Set(resources).count == resources.count,
               resources.allSatisfy(validID) else { return false }
         return !resources.isEmpty || resourceOperations.isDisjoint(with:selected)
     }
@@ -101,6 +105,12 @@ struct ServiceResourceSelection {
             let parts = id.components(separatedBy:"/")
             return parts.count == 2 && parts.allSatisfy { UUID(uuidString:$0) != nil }
         case "linearagent": return UUID(uuidString:id) != nil
+        case "airtable","airtableagent":
+            let parts = id.components(separatedBy:"/")
+            guard (4...11).contains(parts.count), Set(parts).count == parts.count,
+                  parts[0].hasPrefix("app"), parts[1].hasPrefix("tbl"), parts[2].hasPrefix("viw"),
+                  parts.dropFirst(3).allSatisfy({ $0.hasPrefix("fld") }) else { return false }
+            return parts.allSatisfy { $0.wholeMatch(of:/[a-z]{3}[a-zA-Z0-9]{14}/) != nil }
         case "raindrop": return id.wholeMatch(of: /[1-9][0-9]*/) != nil
         case "sec": return id.wholeMatch(of: /[0-9]{1,10}/) != nil
         case "homehistory": return id.wholeMatch(of: /sensor\.[a-z0-9_]{1,80}/) != nil
@@ -116,6 +126,8 @@ struct ServiceResourceSelection {
         case "todoist": L10n.text("Enter the ID of each Todoist project you want to use, including destinations for moves.")
         case "linear": L10n.text("Pair each organization ID with its team ID, separated by a slash.")
         case "linearagent": L10n.text("Enter team IDs for this separate agent connection.")
+        case "airtable","airtableagent":
+            L10n.text("Copy the base, table and view IDs from the Airtable view address. Append one to eight distinct field IDs from the field menus. Separate IDs with slashes.")
         case "homeassistant": L10n.text("Enter one room per line, for example Study|light.desk=Desk|sensor.study=Temperature. Use exact entity IDs and names.")
         case "raindrop": L10n.text("Copy each private collection’s numeric ID from its Raindrop address. Include both collections for moves.")
         case "sec": L10n.text("For the latest filings widget, enter the company’s numeric CIK from SEC EDGAR.")
@@ -147,6 +159,12 @@ struct ServiceResourceEditor: View {
                 Text(fixed == "library" ? L10n.text("Use this account’s library") : L10n.text("Use this service with the selected account"))
                 Text(verbatim:fixed).desktopUIFont(.caption).foregroundStyle(.secondary)
             }.toggleStyle(.switch)
+        } else if service.isAirtable {
+            TextField("",text:Binding(get:{ selection.joined(separator:" ") },set:{ update($0.isEmpty ? [] : [$0]) }),
+                      prompt:Text(verbatim:"app…/tbl…/viw…/fld…"))
+                .desktopInput(label:L10n.text("Airtable view and fields"))
+            Text(verbatim:service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal:false,vertical:true)
         } else {
             TextField("",text:Binding(get:{ selection.joined(separator:"\n") },set:{
                 update($0.components(separatedBy:"\n"))
@@ -154,7 +172,8 @@ struct ServiceResourceEditor: View {
             Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         }
-        if (service.uploadSource && selection.count != 1) || !selection.allSatisfy(service.validID) || Set(selection).count != selection.count {
+        if (service.uploadSource && selection.count != 1) || !selection.allSatisfy(service.validID) || Set(selection).count != selection.count ||
+            (service.isAirtable && selection.count > 1) {
             Text(L10n.text("Check for empty or repeated IDs, extra spaces and invalid formats."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
         } else if selection.isEmpty && !service.resourceOperations.isDisjoint(with:value.strings("operations")) {

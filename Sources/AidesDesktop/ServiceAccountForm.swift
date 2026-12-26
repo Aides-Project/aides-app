@@ -31,6 +31,11 @@ extension ComponentAccountDraft {
         guard !scopes.isEmpty else { return [] }
         let required: Set<String>
         switch entry {
+        case "airtable": required = scopes.contains("write") ? ["schema","read"] : ["schema"]
+        case "airtableagent": required = ["schema","read"]
+        case "zoom":
+            required = Set(scopes).isDisjoint(with:["create","update","cancel"]) ? ["identity"] : ["identity","read"]
+        case "zoomagent": required = ["search"]
         case "todoist","linear": required = ["read"]
         case "dropbox": required = ["account_info.read","files.metadata.read"]
         case "raindrop": required = ["bookmarks.read"]
@@ -127,6 +132,8 @@ struct ServiceAccountForm: View {
             }
         }
         return switch scope {
+        case "schema" where draft.declaration.hasPrefix("airtable"): L10n.text("Read Airtable base structure")
+        case "identity" where draft.declaration == "zoom": L10n.text("Verify your Zoom account")
         case "read": L10n.text("Read service data")
         case "write": L10n.text("Make changes in this service")
         case "add": L10n.text("Add new items")
@@ -164,6 +171,10 @@ struct ServiceAccountForm: View {
                 let issuer = profile["issuer"]?.stringValue ?? URL(string:profile.text("authorizationURL"))?.host ?? ""
                 Text(L10n.text("Sign in at \(issuer). Aides uses the account name only as a label."))
                     .desktopUIFont(.callout)
+                if profile.fieldID == "airtable" {
+                    Text(L10n.text("To revoke access later, open your Airtable profile menu, choose Integrations → Third-party integrations, select this integration and choose Revoke access."))
+                        .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
+                }
                 if let resource = consent?.resource {
                     Text(verbatim: "MCP · " + resource).textSelection(.enabled).desktopUIFont(.callout)
                 }

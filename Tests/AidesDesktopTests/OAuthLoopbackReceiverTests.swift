@@ -1,5 +1,4 @@
 import AidesCore
-import AidesCore
 import Darwin
 import Foundation
 import Testing
@@ -330,7 +329,7 @@ extension OAuthLoopbackReceiverTests {
         #expect(try Listener.Kind.service(nil,entry:"legacy") == nil)
     }
 
-    // Use a single listener for the entire test. Two parallel tests must not
+    // Keep both attempts in this test. Two parallel tests must not
     // contend for the fixed registration or depend on socket teardown timing.
     @MainActor @Test func airtableDoesNotFallbackOnOccupiedPortAndRequiresExactRedirect() async throws {
         let profile = registration("airtable")
@@ -376,5 +375,17 @@ extension OAuthLoopbackReceiverTests {
         #expect(browser.get(target)?.contains("200 OK") == true)
         let response = try await listener.receive()
         #expect(response.code == "demo" && response.issuer == nil)
+
+        // The first listener has accepted its sole callback. A second attempt
+        // may now reuse the fixed port, but must authenticate its own state.
+        let retry = try await Listener(.airtable,timeout:.seconds(15))
+        defer { retry.close() }
+        let fresh = String(repeating:"t",count:64)
+        let secondURL = try #require(URL(string:challenge.replacingOccurrences(of:state,with:fresh)))
+        try retry.arm(authorizationURL:secondURL,callbackPath:path)
+        #expect(browser.get(target)?.contains("400") == true)
+        #expect(browser.get(path + "?error=access_denied&state=" + fresh)?.contains("200 OK") == true)
+        let denied = try await retry.receive()
+        #expect(denied.denied && denied.code == nil && denied.issuer == nil)
     }
 }
