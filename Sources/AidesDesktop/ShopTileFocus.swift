@@ -46,7 +46,8 @@ final class ShopTileFocus {
 
     func stage(_ widget: ComponentJSON, access: ShopTileAccess, client: ComponentClient) -> Bool {
         pending = nil
-        guard let id = client.pageDestination("shopify",from:widget),
+        guard access.lease.matches(client,widget:widget), (try? client.visibleWidget(matching:widget)) != nil,
+              let id = client.pageDestination("shopify",from:widget),
               let view = client.pages("view").first(where:{ $0.fieldID == id }),
               let version = view["version"]?.intValue,
               view["connectorVersion"] == widget["connectorVersion"],

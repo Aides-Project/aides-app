@@ -15,6 +15,7 @@ struct ShopTileFocusTests {
         var target = "source"
         var connection = 1
         var operation = "low"
+        var denied = false
         var actions = [String]()
         var changed: (() async -> Void)?
         var connector, component, cardLayout, tables: J?
@@ -86,7 +87,16 @@ struct ShopTileFocusTests {
                   fields["operation"] == .string("low"), fields["source"] == .string("low"),
                   fields["input"] == self.settings else { throw ServerError.invalidResponse }
             if let changed = self.changed { await changed() }
-            return .object(["status":.string("ok"),"data":.object(["items":.array([])])])
+            if denied { return .object(["status":.string("denied")]) }
+            let date = J.string("2026-12-25T01:12:23Z")
+            let variant = J.object(["id":.string("30"),"title":.string("Blue"),"product":.string("50"),
+                "item":.string("40"),"tracked":.bool(true),"location":.string("10"),"state":.string("known"),
+                "available":.number(-2),"onHand":.number(1),"updated":date,
+                "url":.string("https://" + shop + "/admin/products/50/variants/30")])
+            let data = J.object(["source":.string("Shopify"),"resource":.string(shop),"location":.string("10"),
+                "threshold":.number(-1),"warehouse":.string("West"),"page":.number(1),"status":.string("ok"),
+                "checked":.number(1),"unknown":.number(0),"untracked":.number(0),"items":.array([variant]),"asOf":date])
+            return .object(["status":.string("ok"),"data":data])
         }
 
         var access: ShopTileAccess? {
@@ -123,6 +133,21 @@ struct ShopTileFocusTests {
             .updating("threshold",.string("-1")))
         #expect(form.result == nil && form.actionID == nil && host.focus.take(host.view) == nil)
         #expect(host.actions == ["page","invoke"])
+    }
+
+    @Test func firstPageClearsAfterDeniedReload() async throws {
+        let host = Host()
+        await host.read()
+        let grant = try #require(host.access)
+        let raw = try #require(host.session.snapshot?.data["low"])
+        let projection = try #require(ShopTileStock(raw,filter:grant.filter))
+        #expect(projection.variants.first?.available == -2 && projection.warehouse == "West")
+        host.denied = true
+        await host.read()
+        #expect(host.session.snapshot == nil && host.session.failure != nil)
+        let replacement = host.widget.updating("configuration",host.settings.updating("threshold",.number(1)))
+        #expect(!host.focus.stage(replacement,access:grant,client:host.client))
+        #expect(host.actions == ["page","invoke","page","invoke"])
     }
 
     @Test(arguments:["account","permission","hidden","target","reconnect","device","offline","edited"])
