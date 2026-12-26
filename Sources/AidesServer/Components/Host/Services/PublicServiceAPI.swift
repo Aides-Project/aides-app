@@ -41,7 +41,7 @@ enum PublicServiceAPI {
             if endpoint.authority == "www.sec.gov" {
                 guard path == "/files/company_tickers.json" else { throw denied }
             } else {
-                guard path.wholeMatch(of: /\/submissions\/CIK[0-9]{10}\.json/) != nil ||
+                guard path.wholeMatch(of: /\/submissions\/CIK[0-9]{10}(?:-submissions-[0-9]{3})?\.json/) != nil ||
                       path.wholeMatch(of: /\/api\/xbrl\/companyconcept\/CIK[0-9]{10}\/[a-z0-9-]{1,32}\/[A-Za-z0-9_]{1,256}\.json/) != nil
                 else { throw denied }
             }
