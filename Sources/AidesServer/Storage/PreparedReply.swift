@@ -79,20 +79,49 @@ struct PreparedReply: Sendable {
 }
 
 extension ServerState {
-    /// Invoked outside StateStore.update, after final model fitting and source
-    /// checks. A rendering failure never invalidates an executed operation.
-    func prepareReply(claim: ClaimedReply, result: CallResult, plan: ContextPlan, workspace: URL) -> PreparedReply {
+    private func presentationEligible(_ claim: ClaimedReply, _ plan: ContextPlan) -> Bool {
         let id = claim.run.id
-        let eligible = plan.purpose == .reply && !plan.dependencies.mail && context.mail[id] == nil &&
+        return plan.purpose == .reply && !plan.dependencies.mail && context.mail[id] == nil &&
             pendingChatAttachments?[id] == nil && plan.input.attachments.isEmpty &&
             plan.trace.attachmentLabels?.isEmpty != false && !Task.isCancelled
-        let proposal = PresentationProposal.parse(result.output.text, offer: eligible ? plan.presentationOffer : nil)
-        var answer = proposal.text
+    }
+
+    /// Parse once against the final offer. No artifact is staged until the
+    /// isolated compile-only check has finished, outside the state transaction.
+    func checkedReply(claim: ClaimedReply, result: CallResult, plan: ContextPlan, workspace: URL,
+                      compile: CanvasReplyIssue.Compiler) async throws -> (PreparedReply, CanvasReplyIssue?) {
+        let offer = presentationEligible(claim, plan) ? plan.presentationOffer : nil
+        let proposal = PresentationProposal.parse(result.output.text, offer: offer)
+        var issue: CanvasReplyIssue?
+        if offer?.kinds.contains("canvas") == true, ChatProjection.available,
+           (try? claim.index(in: self)) != nil {
+            issue = try await CanvasReplyIssue.check(proposal, compile: compile)
+        }
+        return (prepareReply(claim: claim, result: result, plan: plan, workspace: workspace,
+                             proposal: proposal, issue: issue), issue)
+    }
+
+    #if DEBUG
+    // Storage tests exercise staging and rollback separately from the runtime.
+    func prepareReply(claim: ClaimedReply, result: CallResult, plan: ContextPlan, workspace: URL) -> PreparedReply {
+        let offer = presentationEligible(claim, plan) ? plan.presentationOffer : nil
+        let proposal = PresentationProposal.parse(result.output.text, offer: offer)
+        return prepareReply(claim: claim, result: result, plan: plan, workspace: workspace,
+                            proposal: proposal, issue: nil)
+    }
+    #endif
+
+    private func prepareReply(claim: ClaimedReply, result: CallResult, plan: ContextPlan, workspace: URL,
+                              proposal: PresentationProposal, issue: CanvasReplyIssue?) -> PreparedReply {
+        let id = claim.run.id
+        let eligible = presentationEligible(claim, plan)
+        var answer = issue?.message(chinese: plan.presentationOffer?.chinese == true) ?? proposal.text
         func prepared(_ projection: TrustedReplyProjection? = nil, _ blocks: [MessageBlock] = [],
                       _ files: [PreparedArtifact] = []) -> PreparedReply {
             .init(owner: claim.owner, callID: result.id, original: result.output.text, text: answer,
                   projection: projection, blocks: blocks, objects: files)
         }
+        if let issue, issue != .unavailable { return prepared() }
         if eligible, let question = plan.chartClarification {
             answer = question
             return prepared()
@@ -136,7 +165,15 @@ extension ServerState {
         let hostAnswer = projection.verifiedTotal ?? projection.totalUnavailable
         let presentation = hostAnswer == nil ? proposal.materialize(resolveBlock) : nil
         var blocks = presentation?.blocks ?? []
-        if let hostAnswer {
+        if issue == .unavailable {
+            // Retain the inert artifact for preview. Replace all claims of
+            // successful execution, including fallback text on older clients.
+            guard let canvas = blocks.first(where: { $0.kind == "canvas" }), let ref = canvas.artifact else {
+                return prepared()
+            }
+            blocks = [MessageBlock(id: canvas.id, kind: "canvas", fallback: answer, artifact: ref),
+                      Self.summaryBlock(answer)]
+        } else if let hostAnswer {
             answer = hostAnswer
             blocks = [Self.summaryBlock(answer)]
             let recognized = (1...8).contains(proposal.blocks.count) && proposal.blocks.allSatisfy { block in

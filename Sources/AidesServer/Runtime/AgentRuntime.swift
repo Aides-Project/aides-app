@@ -103,33 +103,76 @@ actor AgentRuntime {
                 guard try plan.trimOptional() else { throw MLXRuntimeError.contextExceeded }
                 continue
             }
-            var trace = plan.trace
+            try await finish(result, policy: policy, mayCorrect: true)
+            return
+        }
+    }
+
+    private func finish(_ result: CallResult, policy: DispatchPolicy, mayCorrect: Bool) async throws {
+        do {
+            let snapshot = await gateway.store.snapshot()
+            try policy.validate(snapshot, verifyFiles: false)
+            let (prepared, issue) = try await snapshot.checkedReply(
+                claim: claim, result: result, plan: policy.plan, workspace: gateway.host.directory,
+                compile: CanvasRunner.checkSyntax
+            )
+            defer { withExtendedLifetime(prepared) {} }
+            let current = await gateway.store.snapshot()
+            try policy.validate(current)
+            if mayCorrect, let issue,
+               let (retry, corrected) = try await correctCanvas(issue, result, policy, current) {
+                do {
+                    try await gateway.account(result, owner: claim.owner)
+                } catch {
+                    try? await gateway.account(corrected, owner: claim.owner)
+                    throw error
+                }
+                try await finish(corrected, policy: retry, mayCorrect: false)
+                return
+            }
+            var trace = policy.plan.trace
             trace.firstTextMilliseconds = firstText ?? elapsedMilliseconds
             let saved = trace
-            let coverage = plan.coverage
-            do {
-                let snapshot = await gateway.store.snapshot()
-                try policy.validate(snapshot, verifyFiles: false)
-                // Parse once, outside SQLite, against only the final fitted offer.
-                // Keep prepared files pinned until commit or rollback completes.
-                let prepared = snapshot.prepareReply(claim: policy.claim, result: result, plan: policy.plan,
-                                                     workspace: gateway.host.directory)
-                defer { withExtendedLifetime(prepared) {} }
-                try policy.validate(await gateway.store.snapshot())
-                try await gateway.store.update { state in
-                    try policy.validate(state, verifyFiles: false)
-                    state.context.finalCoverage = (policy.claim.run.id, coverage.verified, coverage.missing)
-                    try state.completeReply(policy.claim, model: model, result: result, trace: saved, prepared: prepared)
-                }
-                await gateway.store.scheduleChatCardExpiry(policy.claim.run.id)
-            } catch {
-                // Account for a known model result without committing its text to a superseding attempt.
-                if error is ObsoleteAttempt || error is ApprovalExpired || error is CancellationError {
-                    try? await gateway.account(result, owner: claim.owner)
-                }
-                throw error
+            let coverage = policy.plan.coverage
+            try await gateway.store.update { state in
+                try policy.validate(state, verifyFiles: false)
+                state.context.finalCoverage = (policy.claim.run.id, coverage.verified, coverage.missing)
+                try state.completeReply(policy.claim, model: policy.model, result: result, trace: saved, prepared: prepared)
             }
-            return
+            await gateway.store.scheduleChatCardExpiry(policy.claim.run.id)
+        } catch {
+            // Accounting is idempotent for each handoff, including a result
+            // that became stale during compilation or the bounded correction.
+            if error is ObsoleteAttempt || error is ApprovalExpired || error is CancellationError {
+                try? await gateway.account(result, owner: claim.owner)
+            }
+            throw error
+        }
+    }
+
+    private func correctCanvas(_ issue: CanvasReplyIssue, _ result: CallResult, _ policy: DispatchPolicy,
+                               _ state: ServerState) async throws -> (DispatchPolicy, CallResult)? {
+        let deadline = started + .seconds(OperationLimits.activeSeconds)
+        guard clock.now() < deadline, claim.run.operationSeal == nil,
+              let revised = policy.plan.correctingCanvas(issue, model: policy.model, previous: result),
+              state.context.calls.values.filter({ $0.taskID == claim.run.id && $0.purpose == .reply }).count
+                < OperationLimits.replies else { return nil }
+        var retry = DispatchPolicy(claim: claim, model: policy.model, plan: revised, registry: registry)
+        retry.clock = clock
+        retry.lookupDeadline = deadline
+        _ = try await notifications.openStream(claim.owner, previewsText: false)
+        let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry, clock: clock, useLoop: useLoop)
+        do {
+            // This race enforces the original deadline. Purpose is still
+            // .reply; the gateway reserves and checks a new reply handoff.
+            let response = try await preparation.lookup(retry, deadline: deadline)
+            return (retry, response)
+        } catch {
+            try Task.checkCancellation()
+            try policy.validate(await gateway.store.snapshot())
+            // If the optional pass cannot fit or times out, commit only
+            // the original safe diagnostic, with its known token counts.
+            return nil
         }
     }
 
