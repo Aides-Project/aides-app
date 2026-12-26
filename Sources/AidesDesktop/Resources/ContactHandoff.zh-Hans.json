@@ -1,4 +1,6 @@
 {
+  "To save a draft, allow storage for this Nextcloud address book.": "要保存草稿，请允许存储此 Nextcloud 通讯录的数据。",
+  "Approve a fresh check in Nextcloud first. If this address or its label changed, select it again.": "请先批准向 Nextcloud 重新核对。若邮箱地址或标签有变，请重新选择。",
   "In this Area, connect an Email view with local draft access or an Apple Calendar view with permission to add events.": "请在此领域连接允许保存本地草稿的邮件视图，或允许添加日程的 Apple 日历视图。",
   "Use selected email address…": "使用所选邮箱地址…",
   "Email draft": "邮件草稿",

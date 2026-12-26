@@ -445,6 +445,7 @@ struct ComponentPanel: View {
 
     @ViewState private var serviceLinks: ComponentServiceLinks?
     @ViewState private var metSelection: MetSelection?
+    @ViewState private var cardOffer: CardDAVOffer?
     @ViewState private var drivePaging = ComponentDrivePaging()
     @ViewState private var data = [String: ComponentJSON]()
     @ViewState private var offers = [String: [ComponentJSON]]()
@@ -673,6 +674,12 @@ struct ComponentPanel: View {
                                   comparison: comparison, serviceLinks: serviceLinks, metSelection: metSelection,
                                   userEdited: serviceDraft == nil ? nil : { form.userEdited($0) })
                     .disabled(busy || waiting != nil || uncertain)
+                if let cardOffer, cardOffer.read.expires != nil, form.actionID == "emails",
+                   form.result != nil, form.submittedFields == form.fields, cardOffer.read.source.page == binding {
+                    CardDAVHandoff(workspace: workspace, client: client, offer: cardOffer)
+                        .id(cardOffer.read.approval.stringValue)
+                        .disabled(busy || waiting != nil || uncertain)
+                }
                 if let credit { credit }
                 if let output = form.result, !page.rendersResult {
                     ComponentResult(output: output)
@@ -1450,6 +1457,7 @@ struct ComponentPanel: View {
     private func discardPage() {
         nextcloudStage = nil
         serviceDraft = nil
+        cardOffer = nil
         serviceLinks = nil
         comparisonApproval = nil
         fileSources = nil
@@ -1613,10 +1621,11 @@ struct ComponentPanel: View {
             }
             guard selected?["handle"] == input["handle"], host != nil, device != nil else { throw ComponentPage.Invalid.missingValue }
         } else { selected = nil }
+        let requestID = UUID()
         let response = try await client.pageRequest("invoke", binding: binding, fields: [
             "operation": .string(action.text("operation")),
             "input": input, "source": .string(action.fieldID),
-            "requestID": .string(UUID().uuidString), "readOnly": .bool(readOnly)
+            "requestID": .string(requestID.uuidString), "readOnly": .bool(readOnly)
         ])
         if let cloud, let files = cloud.nextcloud {
             guard online, client.epoch == epoch, nextcloudStorage == cloud else { throw CancellationError() }
@@ -1624,6 +1633,10 @@ struct ComponentPanel: View {
                 guard value["preview"] == nil, value["file"] == nil else { throw ServerError.invalidResponse }
                 return response.updating("data",files.projection(value,source:action.fieldID))
             }
+        }
+        if !readOnly, binding.text("entry") == "carddav" {
+            cardOffer = CardDAVOffer(workspace: workspace, client: client, binding: binding, action: action,
+                                     row: row, input: input, request: requestID, pending: response)
         }
         if let documents {
             guard online, client.serviceDocuments(binding) == documents else { throw CancellationError() }
@@ -1867,6 +1880,10 @@ struct ComponentPanel: View {
                     comparisonApproval = form.actionID == "compare" ? approval : nil
                     // A new list request can replace the selected row and its
                     // one-shot button. Keep it after a read, refresh after a write.
+                    if binding.text("entry") == "carddav", form.actionID == "emails" {
+                        if cardOffer?.accept(response, approval: approval, workspace: workspace) != true { cardOffer = nil }
+                        return
+                    }
                     if metPreview != nil || comparison != nil || serviceLinks?.links.readOnly == true { return }
                     rememberAppleWrite()
                 }

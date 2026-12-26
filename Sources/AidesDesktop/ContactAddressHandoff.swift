@@ -5,7 +5,24 @@ struct ContactAddressHandoff: View {
     let workspace: Workspace
     let client: ComponentClient
     let binding: ComponentJSON
-    let selection: ContactAddressSelection
+    let recipient: ContactDelivery.Recipient
+
+    init(workspace: Workspace, client: ComponentClient, binding: ComponentJSON, selection: ContactAddressSelection) {
+        self.init(workspace: workspace, client: client, binding: binding, recipient: .apple(selection))
+    }
+
+    init(workspace: Workspace, client: ComponentClient, binding: ComponentJSON, recipient: ContactDelivery.Recipient) {
+        self.workspace = workspace
+        self.client = client
+        self.binding = binding
+        self.recipient = recipient
+    }
+
+    private var appleSelection: ContactAddressSelection? {
+        if case .apple(let selection) = recipient { return selection }
+        return nil
+    }
+
     @ViewState private var delivery: ContactDelivery?
 
     var body: some View {
@@ -34,7 +51,7 @@ struct ContactAddressHandoff: View {
             ContactDeliverySheet(workspace: workspace, delivery: item, title: title(item.destination),
                                  destination: label(item.destination))
         }
-        .onChange(of: selection) {
+        .onChange(of: appleSelection) {
             delivery?.close()
             delivery = nil
         }
@@ -60,9 +77,15 @@ struct ContactAddressHandoff: View {
 
     private func choose(_ target: ContactDestination) {
         guard delivery == nil, let session = ChatSession(workspace), target.current(client) else { return }
-        let origin = UUID(uuidString: target.sourceLink["apple"]?.text("device") ?? "")
+        let origin: UUID?
+        switch recipient {
+        case .apple: origin = UUID(uuidString: target.sourceLink["apple"]?.text("device") ?? "")
+        case .card(let card):
+            guard card.current(client, destination: target) else { return }
+            origin = session.device
+        }
         let host = workspace.files.board.host
-        delivery = ContactDelivery(client: client, destination: target, selection: selection, online: { [workspace] in
+        delivery = ContactDelivery(client: client, destination: target, recipient: recipient, online: { [workspace] in
             ChatSession(workspace) == session && workspace.currentWorkspaceID == target.workspace &&
                 workspace.state.devices.contains { $0.id == origin } &&
                 (target.calendar.map { id in workspace.state.devices.contains { $0.id == id } } ??
@@ -89,24 +112,34 @@ struct ContactDeliverySheet: View {
     @ViewState private var datesChanged = false
 
     private var calendar: Bool { delivery.destination.calendar != nil }
+    private var sourceName: String {
+        if let card = delivery.card {
+            return ["Nextcloud", card.source.account.fieldName, String(card.source.account.fieldID.prefix(8)),
+                    card.source.book, card.address.caption].joined(separator: " · ")
+        }
+        let source = delivery.destination.sourceLink["apple"]
+        let device = UUID(uuidString: source?.text("device") ?? "")
+        return [source?.text("label") ?? "", workspace.deviceLabel(device)].joined(separator: " · ")
+    }
 
     var body: some View {
         VStack {
             if delivery.current, let pending = delivery.waiting {
-                ComponentApprovalSheet(source: destination, summary: pending.text("summary"), detail: pending["review"],
+                ComponentApprovalSheet(source: delivery.checkingCard ? sourceName + " → " + destination : destination,
+                                       summary: pending.text("summary"), detail: pending["review"],
                                        devices: DecisionDevices.localReview(in: workspace)) { choice in
                     task = Task { await delivery.decide(pending, allow: choice == true) }
                 }
+                .disabled(delivery.busy)
                 .task { await delivery.pickup(pending) }
+                .id(pending.text("approval"))
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(title).desktopUIFont(.headline)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
                             if delivery.current {
-                                let source = delivery.destination.sourceLink["apple"]
-                                let device = UUID(uuidString: source?.text("device") ?? "")
-                                ReviewField(title: L10n.text("Source"), value: [source?.text("label") ?? "", workspace.deviceLabel(device)].joined(separator: " · "))
+                                ReviewField(title: L10n.text("Source"), value: sourceName)
                                 ReviewField(title: L10n.text("Destination"), value: destination)
                                 if let outcome = delivery.outcome {
                                     receipt(outcome)
@@ -165,7 +198,12 @@ struct ContactDeliverySheet: View {
     }
 
     @ViewBuilder private var editor: some View {
-        Text(verbatim: delivery.selection.expected).desktopContentFont()
+        if delivery.card != nil {
+            Text(L10n.text("Approve a fresh check in Nextcloud first. If this address or its label changed, select it again."))
+                .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(verbatim: delivery.address).desktopContentFont()
+        }
         Text(calendar
              ? L10n.text("Preview only on this Mac. Nothing will be written to Calendar. No attendees will be added or invited.")
              : L10n.text("Copy only this address into a new draft on the workspace host. Saving requires approval. Nothing will be uploaded to the mail provider or sent."))
