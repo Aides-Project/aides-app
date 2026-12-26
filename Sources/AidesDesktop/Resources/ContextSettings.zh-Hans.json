@@ -2,7 +2,6 @@
   "Use up to 120 characters.": "最多可输入 120 个字符。",
   "This Area is no longer available.": "此领域已不可用。",
   "Choose an Area for this project": "为此项目选择所属领域",
-  "Open an Area and choose Assign to This Area in Projects. Then reopen project settings.": "打开一个领域，在「项目」中选择「归入此领域」，然后重新打开项目设置。",
   "Folder access changed elsewhere. Review the new access and choose the folder again.": "文件夹授权已在别处更改。请核对最新授权后重新选择文件夹。",
   "Remove folder access?": "移除文件夹访问权限？",
   "Checks will lose access to this folder. Files and reports are kept.": "项目检查将无法访问此文件夹。已有文件和报告会保留。",
@@ -13,5 +12,7 @@
   "Area details": "领域信息",
   "Use 1 to 80 characters after trimming spaces.": "去除首尾空格后为 1 至 80 个字符。",
   "Install components in Component Center, then return here.": "请先在组件中心安装组件，然后返回这里。",
-  "Check the source and page for this widget.": "请检查此小组件的数据来源和关联页面。"
+  "Check the source and page for this widget.": "请检查此小组件的数据来源和关联页面。",
+  "Create an Area and reopen project settings.": "请先新建一个领域，再重新打开项目设置。",
+  "Assign [[1]] and its chats to [[2]]?": "将「[[1]]」及其对话归入「[[2]]」？"
 }

@@ -98,9 +98,11 @@ struct ContextSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ContextManagement(workspace: workspace, areaID: area, projectID: project,
+        let owner = project.flatMap { id in workspace.state.projects.first { $0.id == id }?.areaID } ?? area
+        ContextManagement(workspace: workspace, areaID: owner, projectID: project,
                           installation: installationID.map { ContextInstallation(id: $0, generation: generation ?? "") },
                           initialComponents: initialComponents, browse: browse)
+            .id(owner)
             .id(workspace.workspaceResetRevision)
             .managementSheetSize()
             .onChange(of: workspace.workspaceResetRevision) { dismiss() }
@@ -238,6 +240,8 @@ struct ContextManagement: View {
         }
         .onChange(of: workspace.connectionRevision) {
             history.pending = nil
+            if page.isProject { client.invalidate() }
+            if page != .projectComponents { projectClient?.invalidate() }
             drawer = false
             requestedFocus = false
         }
@@ -344,7 +348,7 @@ struct ContextManagement: View {
                 if let area, let projectClient {
                     ProjectComponents(area: area, client: projectClient) { leave(.page(.components)) }
                         .scrollPosition($projectPosition)
-                } else { ProjectNeedsArea() }
+                } else { ProjectNeedsArea(workspace: workspace, projectID: project.id) }
             }
         } else if !page.isProject, let area {
             areaContent(area)
@@ -560,7 +564,7 @@ private struct ContextCollections: View {
             } else { ContextLoading(client: client) }
         }
         .disabled(client.busy || performing)
-        .preference(key: SettingsBusyKey.self, value: client.busy || performing || confirmation != nil)
+        .background { Color.clear.preference(key: SettingsBusyKey.self, value: client.busy || performing || confirmation != nil) }
         .onChange(of: client.revision) { confirmation = nil }
         .onChange(of: ChatSession(workspace)) { confirmation = nil; error = nil }
         .alert(confirmation?.title ?? "Aides", isPresented: Binding(

@@ -29,9 +29,58 @@ struct LinuxPreparationNote: View {
 }
 
 struct ProjectNeedsArea: View {
+    let workspace: Workspace
+    let projectID: UUID
+    @ViewState private var destination: Area?
+    @ViewState private var submitting = false
+
+    private var unassigned: Project? {
+        workspace.state.projects.first { $0.id == projectID && $0.areaID == nil }
+    }
+
     var body: some View {
-        ContentUnavailableView(L10n.text("Choose an Area for this project"), systemImage: "folder.badge.questionmark",
-            description: Text(L10n.text("Open an Area and choose Assign to This Area in Projects. Then reopen project settings.")))
+        ScrollView {
+            if let project = unassigned {
+                ContentUnavailableView {
+                    Label(L10n.text("Choose an Area for this project"), systemImage: "folder.badge.questionmark")
+                } description: {
+                    Text(verbatim: project.name)
+                } actions: {
+                    if workspace.state.areas.isEmpty {
+                        Text(L10n.text("Create an Area and reopen project settings."))
+                    } else {
+                        Menu(L10n.text("Choose an Area")) {
+                            ForEach(workspace.state.areas.sorted { $0.sortOrder < $1.sortOrder }) { area in
+                                Button { destination = area } label: {
+                                    Label(area.name, systemImage: area.icon.displaySymbol)
+                                }
+                            }
+                        }.disabled(submitting || workspace.isWorking || ChatSession(workspace) == nil)
+                    }
+                    if let error = workspace.error { Text(L10n.error(error)).foregroundStyle(DesktopWarning()) }
+                }
+            } else {
+                ContentUnavailableView(L10n.text("Unavailable"), systemImage: "folder.badge.questionmark")
+            }
+        }
+        .preference(key: SettingsBusyKey.self, value: submitting || destination != nil)
+        .onChange(of: ChatSession(workspace)) { destination = nil }
+        .alert(L10n.text("Assign to This Area"), isPresented: Binding(
+            get: { destination != nil }, set: { if !$0 { destination = nil } }), presenting: destination) { area in
+            Button(L10n.text("Assign to This Area")) {
+                guard !submitting, let session = ChatSession(workspace) else { return }
+                submitting = true
+                Task {
+                    defer { submitting = false }
+                    guard session == ChatSession(workspace), !workspace.isWorking, unassigned != nil,
+                          workspace.state.areas.contains(where: { $0.id == area.id && $0.name == area.name }) else { return }
+                    await workspace.adoptProject(projectID, into: area.id)
+                }
+            }
+            Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
+        } message: { area in
+            Text(L10n.text("Assign \(unassigned?.name ?? "") and its chats to \(area.name)?"))
+        }
     }
 }
 
@@ -46,7 +95,7 @@ struct ProjectFolderSettings: View {
                               draft: ProjectCheckDraft(previous: project.checkBinding?.id))
                 .id(area).id(ChatSession(workspace))
         } else {
-            ProjectNeedsArea()
+            ProjectNeedsArea(workspace: workspace, projectID: projectID)
         }
     }
 }
