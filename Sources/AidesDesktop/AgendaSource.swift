@@ -73,7 +73,9 @@ struct AgendaSource: Identifiable, Equatable {
             if provider.service != nil {
                 let resources = connector.strings("resources")
                 let policy = ComponentDataPurposeSelection(connector: definition, draft: connector)
+                let configured = page["configuration"]?["resource"]?.stringValue
                 readable = readable && !connector.text("connection").isEmpty && resources.count == 1
+                    && configured.map { $0.utf8.elementsEqual(resources[0].utf8) } != false
                     && policy?.limit(for: op).contains(.display) == true
                     && policy?.choices(for: resources[0]).contains(.display) == true
             }

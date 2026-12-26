@@ -60,6 +60,12 @@ struct AreaDashboard: View {
                                client.rssConnector(for:selected) != nil {
                                 RSSGroups(client:client,current:selected) { show(.component($0)) }.id(client.epoch)
                             }
+                            if workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition {
+                                AgendaPicker(client: client, selected: selected,
+                                             configure: { configure(selected.text("installation")) },
+                                             open: { show(.component($0)) })
+                                    .id(client.epoch)
+                            }
                             panel(selected, scroll:proxy)
                         } else if workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition {
                             InboxGroup(accounts:accounts) { panel($0.binding, inbox:$0, scroll:proxy) }
