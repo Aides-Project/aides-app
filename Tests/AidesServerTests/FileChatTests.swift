@@ -102,7 +102,7 @@ struct FileChatTests {
         let prompt = try turn.plan(.lookup, model: model).input.reviewableText()
         let list = try handle("files", in: prompt)
         _ = try await turn.evaluate(#"{"requests":[{"op":"invoke_operation","handle":"\#(list)","input":{}}]}"#, latest: latest)
-        let next = try turn.plan(.lookup, model: model).input.reviewableText()
+        let next = try turn.plan(.lookup, model: model).input.blocks.map(\.text).joined(separator: "\n")
         let prefix = list + " result "
         let line = try #require(next.components(separatedBy: "\n").first { $0.contains(prefix) })
         let source = try #require(line.components(separatedBy: prefix).last)
