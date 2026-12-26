@@ -9,6 +9,7 @@ struct ChatArtifactSaveButton: View {
     let context: ChatBlockContext
     let format: ArtifactFormat
     let sha256: String
+    var saveCSVAsText = false
 
     @ViewState private var panel: NSSavePanel?
     @ViewState private var pending: Task<Void, Never>?
@@ -16,7 +17,7 @@ struct ChatArtifactSaveButton: View {
     @ViewState private var failed = false
 
     var body: some View {
-        if let ext = Self.suffix(for: format) {
+        if let ext = Self.suffix(for: outputFormat) {
             Button {
                 save(ext)
             } label: {
@@ -40,6 +41,8 @@ struct ChatArtifactSaveButton: View {
             }
         }
     }
+
+    private var outputFormat: ArtifactFormat { format == .csv && saveCSVAsText ? .text : format }
 
     static func suffix(for format: ArtifactFormat) -> String? {
         switch format {
@@ -68,7 +71,7 @@ struct ChatArtifactSaveButton: View {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 try ChatAttachmentFiles.validate(name: url.lastPathComponent)
-                let target = try ArtifactFileDestination(url, format: format)
+                let target = try ArtifactFileDestination(url, format: outputFormat)
                 let result = try await context.artifact(for: .saveAs)
                 guard result.sha256 == sha256, result.format == format, context.isCurrent else { throw CancellationError() }
                 try await Self.write(result.data, to: target, expires: context.lifetime.expiresAt)
