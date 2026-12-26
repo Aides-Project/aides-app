@@ -291,7 +291,14 @@ def exercise(server, root, preview):
     source = next(x for x in trace["sources"] if x["kind"] == "reference")
     path = "/context/source/" + key + "/" + source["id"]
     require("断网恢复" in client.request("GET", path)["text"], "Missing citation target")
-    require(ask(home, question)[2]["calls"] == 1, "Home used components")
+    # “上次” permits a workspace lookup from Home. This fixture only requests
+    # area component handles, which must not be inherited by a Home chat.
+    home_task, home_reply, home_trace = ask(home, question)
+    check_delivery(server, peer, home_task, home, home_trace)
+    require(home_trace["calls"] == 2 and not home_trace["sources"]
+            and home_reply == "模拟回复 · " + question,
+            "Home should plan one lookup without using an area's components or evidence")
+    require(ask(home, "你好")[2]["calls"] == 1, "A Home greeting triggered a lookup")
     require("OTHER-AREA-83" in ask(course, question)[1], "Learning used the wrong resource")
     # Legacy pause remains available after import. It cannot grant outbound access.
     peer.post("/context/components", {"revision": revision, "change": {"bind": {

@@ -116,7 +116,10 @@ public struct ModelClient: Sendable {
         }
         if request.model == "context-fixture" {
             let text: String
-            if let catalog = context.blocks.first(where: { $0.kind == .progress && $0.label.hasPrefix("Lookup ") }) {
+            // A reply with missing evidence carries "Lookup status", not a planning catalog.
+            if let catalog = context.blocks.first(where: {
+                $0.kind == .progress && $0.label.hasPrefix("Lookup ") && $0.label.hasSuffix(" · catalog")
+            }) {
                 var reads: [String] = []
                 if catalog.label.contains("1/3") {
                     if catalog.text.contains("s1 ") { reads.append(#"{"op":"load_skill","handle":"s1"}"#) }
