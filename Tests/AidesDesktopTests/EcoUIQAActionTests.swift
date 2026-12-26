@@ -96,8 +96,52 @@ extension EcoUIQATests {
         print("UIQA AX read and skill setup buttons", count)
     }
 
-    private func press(_ body: some View, _ identifier: String) async throws {
-        let host = NSHostingView(rootView: body.padding().frame(width: 580))
+    /// The native catalog panels replace their package fallback in a live area.
+    /// Mount the actual packaged page with a simulated grant, then inspect the
+    /// foreground intent at the panel boundary. Never execute it.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_GROUP_UIQA_PANELS"] != nil))
+    func groupPanels() async throws {
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["AIDES_GROUP_UIQA_PANELS"]))
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
+        let shop = GroupShopNativeTests.Host()
+        let crm = GroupHubSpotNativeTests.Host()
+        await shop.client.refresh(force: true)
+        await crm.client.refresh(force: true)
+        for language in ["en", "zh-Hans"] {
+            let chinese = language == "zh-Hans"
+            func page(_ id: String) throws -> ComponentPage {
+                let path = root.appending(path: id + "/views/" + id + ".json").path
+                return try ComponentPreview.Fixture(arguments: [
+                    "--component-preview", path, "--component-language", language
+                ]).page
+            }
+            let store = try page("shopify")
+            let deals = try page("hubspot")
+            let inventory = try #require(ShopNativeAccess(shop.client, binding: shop.binding, page: store))
+            let portal = try #require(HubSpotNativeAccess(crm.client, binding: crm.binding, page: deals))
+            var products = [ShopNativeRead]()
+            var pipelines = [HubSpotNativeRead]()
+            let catalog = ShopNativePanel(access: inventory, selection: nil,
+                fields: store.content["state"] ?? .object([:]), chinese: chinese) { products.append($0) }
+            let contacts = HubSpotNativePanel(access: portal, selection: nil, chinese: chinese) { pipelines.append($0) }
+            try await press(catalog, "shop-products-1", title: chinese ? "商品" : "Products")
+            try await press(contacts, "hubspot-pipelines-1", title: chinese ? "读取销售管道" : "Load pipelines")
+            let product = try #require(ShopNativeRead.first("products", shop: shop.shop))
+            let pipeline = try #require(HubSpotNativeRead.root("pipelines", portal: crm.portal))
+            #expect(products == [product] && pipelines == [pipeline])
+            #expect(shop.calls.isEmpty && crm.calls.isEmpty)
+            print("UIQA Shopify and HubSpot panel AX buttons", language)
+        }
+    }
+
+    private func press(_ body: some View, _ identifier: String, title: String? = nil) async throws {
+        let type = title == nil ? DesktopTypography() : DesktopTypography(ui: 20)
+        let host = NSHostingView(rootView: body.padding().frame(width: title == nil ? 580 : 340)
+            .font(type.uiFont(.body)).environment(\.desktopTypography, type))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                               styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -119,8 +163,12 @@ extension EcoUIQATests {
             while let node = nodes.popLast(), seen.count < 500 {
                 guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
                 if let id = node.accessibilityIdentifier?() { identifiers.insert(id) }
-                if node.accessibilityIdentifier?() == identifier && node.isAccessibilityEnabled?() != false,
-                   node.accessibilityPerformPress?() == true {
+                if node.accessibilityIdentifier?() == identifier && node.isAccessibilityEnabled?() != false {
+                    if let title {
+                        let names = [node.accessibilityLabel?(), node.accessibilityTitle?()].compactMap { $0 }
+                        #expect(names.contains(title), "Missing button label: \(title), saw \(names)")
+                    }
+                    guard node.accessibilityPerformPress?() == true else { continue }
                     try await Task.sleep(for: .milliseconds(40))
                     return
                 }
