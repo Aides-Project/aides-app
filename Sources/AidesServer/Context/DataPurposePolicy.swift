@@ -121,7 +121,7 @@ enum DataPurposePolicy {
         let selected = AppleSourceGrant.ordinaryResources(settings)
         let scoped = operation["resources"]?.arrayValue?.isEmpty == false
         if let resource {
-            guard scoped, selected.contains(resource) else { throw denied }
+            guard scoped, selected.contains(where: { $0.utf8.elementsEqual(resource.utf8) }) else { throw denied }
         } else if scoped && selected.isEmpty { throw denied }
         let roots = resource.map { [$0] } ?? selected
         var pins = ["data-purpose-v1", workspace.uuidString, generation.uuidString, package.digest ?? "",
@@ -205,7 +205,7 @@ extension ComponentInvocation {
             selection = [.display, .index, .vector]
         case .rule:
             required = [.automation, .storage]
-            selection = [.display, .automation, .storage, .index, .vector, .localModel]
+            selection = [.display, .automation, .storage, .index, .vector]
         }
         guard required.isSubset(of: live.allowed), live.expiresAt > .now else { throw ComponentAdapterError.denied }
         return live.restricted(to: selection)
