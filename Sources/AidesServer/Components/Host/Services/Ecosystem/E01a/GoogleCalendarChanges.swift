@@ -99,3 +99,44 @@ extension GoogleCalendarService {
         .object(["id":.string(event.id),"resource":calendar,"status":.string(cancelled ? "cancelled" : "verified")])
     }
 }
+
+extension EcoE01a {
+    /// Show the proposed diff locally. Neither connection is used to read
+    /// anything before approval. The adapter re-reads the exact ID afterwards.
+    static func review(_ request:HostRequest) async throws -> String? {
+        guard let route = routes.first(where:{ request.operation["id"] == .string($0.operation) &&
+            request.profile == $0.profile }) else { throw ComponentAdapterError.denied }
+        if route.action == "read" { return nil }
+        let session = try await route.authorize(request,transport:.init())
+        let account = try session.principal()
+        guard let resource = request.selector, GoogleCalendarService.valid(resource),
+              request.input["resource"] == .string(resource), account.entry == route.profile
+        else { throw ComponentAdapterError.denied }
+        let input = request.input
+        let title = input["title"]?.stringValue ?? ""
+        var lines = ["Google Calendar · \(account.name.debugDescription) · \(resource.debugDescription)",
+                     "\(route.operation) · \(title.debugDescription)"]
+        if route.operation != "create" {
+            let id = try GoogleCalendarEvent.identifier(input["id"]?.stringValue)
+            let version = try input.field("version")
+            guard version.wholeMatch(of:/[a-f0-9]{64}/) != nil, input["notify"] == .string("all"),
+                  let count = input["guests"]?.intValue else { throw ComponentAdapterError.invalid }
+            let scope = input["scope"] == .string("series") ? "Entire series / 整个系列" : "One event / 单次日程"
+            lines += ["\(scope) · \(id) · \(version)", "Notify all / 通知所有参与者 · \(count) guests / 位受邀者"]
+            let old = try GoogleInterval(input.field("previousStart"),input.field("previousEnd"))
+            lines.append("\(old.start) → \(old.end)")
+        }
+        switch route.operation {
+        case "create","move":
+            let new = try GoogleInterval(input:input,allowDefault:false,query:false)
+            lines.append("New / 新时间 · \(new.start) → \(new.end) · Exclusive end / 不含结束时间")
+        case "reply": lines.append("RSVP / 回复 · " + (try input.field("response")).debugDescription)
+        case "cancel": lines.append("Cancel event / 取消日程")
+        default: throw ComponentAdapterError.denied
+        }
+        if route.profile == "googlecalendaragent" {
+            lines.append("No atomic revision check / 提交前仍可能发生并发修改")
+        }
+        return lines.joined(separator:"\n")
+    }
+}
