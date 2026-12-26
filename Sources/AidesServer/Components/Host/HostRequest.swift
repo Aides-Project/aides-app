@@ -25,6 +25,8 @@ struct HostRequest: Sendable {
     let check: @Sendable () async throws -> Void
     let credential: @Sendable () async throws -> String?
 
+    // Computed by the gateway. Never decode an authority from input or output.
+    var purposeGrant: DataPurposeGrant?
     var gitCapture: GitChatCapture?
     var apple: AppleHost?
     var mailBasis: TaskBasis?
@@ -86,10 +88,15 @@ extension ComponentInvocation {
                   connection.stringValue != nil else { throw ComponentAdapterError.denied }
             try state.checkConnection(account,id:key,operation:op,definition:definition)
         }
-        _ = try hostSelector(op)
+        let selector = try hostSelector(op)
         var pins = [workspace.uuidString, generation.uuidString, package.manifest.version, package.digest ?? "",
                     state.devices?.host?.uuidString ?? "", device.uuidString, source.name, areaEpoch?.uuidString ?? "",
                     try TaskBasis.fingerprint(op), try TaskBasis.fingerprint(binding), try state.agentGrant(binding,settings)]
+        if let authority = try purposeGrant(op, in: state, selector: selector) {
+            // Exclude the rolling retention deadline from the approval digest.
+            // Lease expiry is checked separately against the original request.
+            pins += authority.sources.sorted() + authority.allowed.map(\.rawValue).sorted()
+        }
         if AppleHost.matches(execution) {
             let apple = try AppleHost(self,op:op,grant:"",state:state)
             pins += [try package.appleProvenance(), apple.source.grant.uuidString,
@@ -155,11 +162,14 @@ extension ComponentInvocation {
         else { throw ComponentAdapterError.invalid }
         _ = try ComponentRead.entry(record,path:"component.json",registry:gateway.registry)
         _ = try ComponentRead.entry(record,path:entry.entry,registry:gateway.registry)
+        let selector = try hostSelector(op)
+        let authority = try purposeGrant(op, in: state, selector: selector)
         let check: @Sendable () async throws -> Void = {
             try Task.checkCancellation()
             try await additionalCheck?()
             let current = await store.snapshot()
-            guard try resolve(current,name:name) == op, try hostGrant(op,in:current) == grant else {
+            guard (authority?.expiresAt ?? .distantFuture) > .now,
+                  try resolve(current,name:name) == op, try hostGrant(op,in:current) == grant else {
                 throw ComponentAdapterError.denied
             }
             if let appleTransfer {
@@ -181,13 +191,13 @@ extension ComponentInvocation {
             action:action, capability:kind.rawValue, caller:source.name, profile:execution["profile"]?["id"]?.stringValue,
             binding:binding, device:device, id:id, target:target,
             directory:state.components.directories[binding.id].map { URL(fileURLWithPath:$0,isDirectory:true) },
-            host:host, store:store, selector:try hostSelector(op), localModel:basis?.target.provider.isLocal, conditional:delivery.conditional,
+            host:host, store:store, selector:selector, localModel:basis?.target.provider.isLocal, conditional:delivery.conditional,
             check:check, credential:{
                 try await check()
                 guard op["connection"] != nil else { return nil }
                 // Host adapters must request explicit scopes via accountSecret.
                 throw ComponentAdapterError.denied
-            }, apple:apple, mailBasis:basis, modelGateway:kind == .model ? modelGateway : nil)
+            }, purposeGrant:authority, apple:apple, mailBasis:basis, modelGateway:kind == .model ? modelGateway : nil)
         if source.name == "view", kind == .service,
            MailComposeService.providers[request.profile ?? ""] != nil ||
             (name == "localdraft" && ContentUse.mail(execution) && payload["selectionSource"] != nil) {

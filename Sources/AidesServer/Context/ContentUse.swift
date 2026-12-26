@@ -22,7 +22,7 @@ enum ContentUse {
     /// These adapters expose a one-turn, non-persistent result only after
     /// human review. Their source-specific authorization stays separate.
     static func privateTurn(_ execution: CJ) -> Bool {
-        isolated(execution) || LogHost.extract(execution)
+        isolated(execution) || LogHost.extract(execution) || DataPurposePolicy.managed(execution)
     }
 
     private static func googleMail(_ value: String?) -> Bool {
@@ -46,6 +46,13 @@ enum ContentUse {
 
     static func permits(_ op: CJ, account row: CJ?, basis: TaskBasis?, explicit: Bool) -> Bool {
         guard let execution = op["execution"] else { return false }
+        if DataPurposePolicy.managed(execution) {
+            guard explicit, !isolated(execution, account: row), HostContract.permits(op, "agent") else { return false }
+            // The chooser also checks the installed operation's live grant.
+            // A nil basis is for discovery only, never permission to dispatch.
+            guard let basis else { return true }
+            return (try? DataPurposePolicy.modelPurposes(basis)) != nil
+        }
         if DriveUse.matches(execution,account:row) {
             return DriveUse.permits(op,account:row,basis:basis,explicit:explicit)
         }
@@ -89,6 +96,14 @@ enum ContentUse {
 
     static func authorize(_ request: HostRequest, account: HostAccount) throws {
         let row = try CJ.encoding(account)
+        if DataPurposePolicy.managed(request.execution) {
+            guard !isolated(request.execution, account: row),
+                  let authority = request.purposeGrant, authority.expiresAt > .now,
+                  let use = DataPurpose.destination(caller: request.caller, local: request.localModel),
+                  authority.allowed.contains(use), request.execution == request.operation["execution"],
+                  request.settings["connection"]?.uuid == account.id else { throw ComponentAdapterError.denied }
+            return
+        }
         if DriveUse.matches(request.execution,account:row) {
             return try DriveUse.authorize(request,account:account,row:row)
         }
