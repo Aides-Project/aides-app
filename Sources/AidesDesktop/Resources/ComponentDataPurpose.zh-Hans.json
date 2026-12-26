@@ -1,4 +1,5 @@
 {
+  "These resource identifiers cannot be distinguished or are too long. Use a smaller selection or separate connectors to set individual limits.": "这些资源标识无法区分或过长。请缩小选择范围，或分开绑定连接器后再单独设置用途。",
   "Source data use": "来源数据用途",
   "Show in Aides": "在 Aides 中展示",
   "Send to the server’s local model": "发送给服务器上的本地模型",

@@ -111,9 +111,12 @@ struct ComponentDataPurposeSection: View {
     }
 
     @ViewBuilder private func resourceLimits(_ selection: Selection) -> some View {
+        if !selection.canScopeResources {
+            note("These resource identifiers cannot be distinguished or are too long. Use a smaller selection or separate connectors to set individual limits.")
+        }
         if selection.scoped {
             note("A resource can only use permissions enabled above. Combined results use the permissions shared by all selected resources.")
-            if selection.resources.isEmpty {
+            if selection.canScopeResources && selection.resources.isEmpty {
                 note("No resource is selected. Select a resource or remove its limits to allow data use.")
             }
             ForEach(selection.resources, id: \.self) { resource in

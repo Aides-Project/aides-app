@@ -97,4 +97,21 @@ struct ComponentDataPurposeSelectionTests {
         let legacySource = source.updating("connection", .string("other"))
         #expect(Selection.restrictAfterChange(from: source, to: legacySource) == legacySource)
     }
+
+    @Test func canonicallyEquivalentRootsDoNotInheritEachOthersPermissions() throws {
+        let first = "caf\u{e9}", second = "cafe\u{301}"
+        let granted = source.updating("resources", .array([.string(first)]))
+            .updating("dataPurposes", .array([.string("localModel")]))
+            .updating("resourcePurposes", .object([first: .array([.string("localModel")])]))
+        let changed = granted.updating("resources", .array([.string(second)]))
+        let stripped = Selection.restrictAfterChange(from: granted, to: changed)
+        #expect(stripped["dataPurposes"] == .array([]))
+        #expect(stripped["resourcePurposes"] == .object([:]))
+        let scoped = try #require(Selection(connector: definition, draft: granted))
+        #expect(scoped.choices(for: second).isEmpty)
+        let both = source.updating("resources", .array([.string(first), .string(second)]))
+        let ambiguous = try #require(Selection(connector: definition, draft: both))
+        #expect(!ambiguous.canScopeResources)
+        #expect(ambiguous.scope(true) == both)
+    }
 }
