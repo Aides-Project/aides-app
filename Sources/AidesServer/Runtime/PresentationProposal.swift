@@ -1,0 +1,256 @@
+import AidesCore
+import Foundation
+
+/// A per-reply syntax negotiation, never a grant. The header has no meaning
+/// outside the current final model call. Never store it in history or a trace.
+struct PresentationOffer: Sendable {
+    fileprivate static let marker = "AIDES-PRESENTATION/"
+    fileprivate static let inline: Set<String> = ["markdown", "code", "math", "mermaid"]
+    fileprivate static let referenced: Set<String> = ["citation", "file", "gallery", "component"]
+    fileprivate static let structured: Set<String> = ["chart", "table", "canvas"]
+
+    let kinds: Set<String>
+    let sources: Set<String>
+    let chinese: Bool
+    private let nonce = UUID().uuidString.lowercased()
+    var header: String { Self.marker + "1 " + nonce }
+
+    init(kinds: Set<String>, sources: Set<String> = [], chinese: Bool = false) {
+        let tokens = sources.filter { token in
+            (1...64).contains(token.utf8.count) && token.utf8.allSatisfy(Self.tokenByte)
+        }
+        self.sources = Set(tokens.sorted().prefix(MessagePresentationLimits.maxBlocks))
+        let available = Self.inline.union(Self.structured).union(self.sources.isEmpty ? [] : Self.referenced)
+        self.kinds = kinds.intersection(available)
+        self.chinese = chinese
+    }
+
+    fileprivate static func tokenByte(_ byte: UInt8) -> Bool {
+        (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 95
+    }
+
+    var instruction: String {
+        guard !kinds.isEmpty else { return "" }
+        var lines = [
+            "For rich display only, return this exact first line, then one JSON object without fences:",
+            header,
+            #"{"summary":"Short plain answer","blocks":[{"kind":"markdown","text":"Answer"}]}"#,
+            "Use only " + kinds.sorted().joined(separator: ", ") + ". Limit 64 blocks, 128 KiB total. Use a plain fallback per block, optional for text blocks."
+        ]
+        let textKinds = kinds.intersection(Self.inline)
+        if !textKinds.isEmpty {
+            lines.append("Use text for " + textKinds.sorted().joined(separator: ", ") + ".")
+        }
+        if kinds.contains("code") { lines.append("Code may include payload.language.") }
+        let objectKinds = kinds.intersection(Self.structured)
+        if !objectKinds.isEmpty {
+            lines.append("Use an object payload for " + objectKinds.sorted().joined(separator: ", ") + ".")
+        }
+        if !sources.isEmpty {
+            let references = kinds.intersection(Self.referenced)
+            if !references.isEmpty {
+                lines.append("For " + references.sorted().joined(separator: ", ") + " use source and fallback, no payload.")
+            }
+            let optional = kinds.intersection(["chart", "canvas"])
+            if !optional.isEmpty {
+                lines.append("For " + optional.sorted().joined(separator: ", ") + " source is optional.")
+            }
+            lines.append("Allowed source tokens: " + sources.sorted().joined(separator: ", ") + ".")
+        }
+        lines.append("No block IDs, tokens in prose, paths, approvals or action claims. If unsure or asked for source code, answer in ordinary Markdown.")
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// Keep only a suffix that might start the reserved marker. This also handles
+/// providers that send a preamble, a byte-sized delta or several lines at once.
+struct PresentationStreamFilter: Sendable {
+    private var pending = ""
+    private var withheld = false
+
+    mutating func append(_ delta: String) -> String {
+        guard !withheld, !delta.isEmpty else { return "" }
+        let marker = PresentationOffer.marker
+        let text = pending.isEmpty ? delta : pending + delta
+        pending = ""
+        if let match = text.range(of: marker, options: .literal) {
+            withheld = true
+            return String(text[..<match.lowerBound])
+        }
+        // Match on UTF-8 so a split before a combining mark does not erase
+        // adjacent user-visible Unicode. Every possible suffix is ASCII.
+        let bytes = text.utf8
+        let tail = bytes.suffix(marker.utf8.count - 1)
+        for start in tail.indices where tail[start] == 65 && marker.utf8.starts(with: tail[start...]) {
+            pending = String(decoding: tail[start...], as: UTF8.self)
+            return String(decoding: bytes[..<start], as: UTF8.self)
+        }
+        return text
+    }
+}
+
+/// In-memory, untrusted model suggestions. Only literal text blocks are
+/// self-contained. All other payloads require a separate host resolver.
+struct PresentationProposal: Sendable {
+    struct Block: Sendable {
+        let id: String
+        let kind: String
+        let fallback: String
+        var text: String?
+        var payload: ComponentJSON?
+        var source: String?
+    }
+
+    let text: String
+    let blocks: [Block]
+
+    private init(text: String, blocks: [Block] = []) {
+        self.text = text
+        self.blocks = blocks
+    }
+
+    static func parse(_ answer: String, offer: PresentationOffer?) -> Self {
+        let invalid = Self(text: offer?.chinese == true
+                           ? "无法显示这份回答。请重试或要求纯文字回答。"
+                           : "This response could not be displayed. Try again or ask for plain text.")
+        let marker = PresentationOffer.marker
+        guard answer.contains(marker) else {
+            // Some providers omit the negotiated first line. Never try to
+            // repair a missing token by activating a bare object or code fence.
+            if let offer, offer.containsNonce(answer) ||
+                (answer.contains("\"blocks\"") && answer.contains("\"summary\"")) {
+                return invalid
+            }
+            guard let offer else { return Self(text: answer) }
+            let cleaned = offer.removingSources(answer)
+            return cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? invalid : Self(text: cleaned)
+        }
+        guard let offer, !offer.kinds.isEmpty,
+              answer.utf8.count <= MessagePresentationLimits.maxBytes else { return invalid }
+        let response = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let delimiter = response.firstIndex(where: { $0 == "\n" || $0 == "\r\n" }),
+              response[..<delimiter] == offer.header else { return invalid }
+        let body = response[response.index(after: delimiter)...]
+        guard let document = try? ComponentJSONDocument.decode(
+            Data(body.utf8), path: "presentation", maxDepth: MessagePresentationLimits.maxDepth
+        ), let fields = document.objectValue, fields.count == 2,
+              let summary = offer.plain(fields["summary"]),
+              let items = fields["blocks"]?.arrayValue,
+              (1...MessagePresentationLimits.maxBlocks).contains(items.count) else { return invalid }
+
+        let blocks = items.enumerated().map { offset, item in
+            offer.block(item, id: "b\(offset + 1)")
+        }
+        return Self(text: summary, blocks: blocks)
+    }
+
+    /// The supplied resolver may only project already verified evidence or
+    /// prepare a validated artifact. Do not execute operations while rendering.
+    func materialize(_ resolve: (Block) -> MessageBlock? = { _ in nil }) -> MessagePresentation? {
+        guard !blocks.isEmpty else { return nil }
+        let result = blocks.map { block -> MessageBlock in
+            if PresentationOffer.inline.contains(block.kind) {
+                return MessageBlock(id: block.id, kind: block.kind, fallback: block.fallback,
+                                    text: block.text, payload: block.payload)
+            }
+            if block.kind != "fallback", let verified = resolve(block),
+               verified.id == block.id, verified.kind == block.kind {
+                return verified
+            }
+            return MessageBlock(id: block.id, kind: "fallback", fallback: block.fallback)
+        }
+        return MessagePresentation(blocks: result).validated
+    }
+}
+
+private extension PresentationOffer {
+    func containsNonce(_ value: String) -> Bool {
+        value.range(of: nonce, options: .caseInsensitive) != nil
+    }
+
+    func removingSources(_ value: String) -> String {
+        guard !sources.isEmpty else { return value }
+        let bytes = value.utf8
+        var clean: [UInt8] = []
+        var start = bytes.startIndex
+        for token in bytes.split(whereSeparator: { !Self.tokenByte($0) }) {
+            if sources.contains(String(decoding: token, as: UTF8.self)) {
+                clean += bytes[start..<token.startIndex]
+                start = token.endIndex
+            }
+        }
+        guard start != bytes.startIndex else { return value }
+        clean += bytes[start...]
+        return String(decoding: clean, as: UTF8.self)
+    }
+
+    func hasInternalText(_ value: ComponentJSON) -> Bool {
+        switch value {
+        case .string(let text): return hasInternalText(text)
+        case .object(let fields): return fields.contains { hasInternalText($0.key) || hasInternalText($0.value) }
+        case .array(let values): return values.contains(where: hasInternalText)
+        default: return false
+        }
+    }
+
+    func hasInternalText(_ value: String) -> Bool {
+        if value.contains(Self.marker) || containsNonce(value) { return true }
+        guard !sources.isEmpty else { return false }
+        return value.utf8.split(whereSeparator: { !Self.tokenByte($0) }).contains {
+            sources.contains(String(decoding: $0, as: UTF8.self))
+        }
+    }
+
+    /// Never derive the fallback from scripts, source handles or structured
+    /// fields. Constrain prose separately from code that the user requested.
+    func plain(_ value: ComponentJSON?) -> String? {
+        guard let text = value?.stringValue, text.utf8.count <= 4_096,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !hasInternalText(text),
+              !text.unicodeScalars.contains(where: { $0.value < 32 && $0 != "\n" }),
+              text.range(of: #"(?i)\x60\x60\x60|~~~|[{}]|<[/!a-z]|\b(?:file|data|javascript):|/(?:users|home|private|tmp|etc|var|volumes)/|(?:^|\s)(?:~?/[^/\s]|[a-z]:\\)"#,
+                         options: .regularExpression) == nil else { return nil }
+        return text
+    }
+
+    func block(_ item: ComponentJSON, id: String) -> PresentationProposal.Block {
+        let fallback = plain(item["fallback"])
+        let unavailable = chinese ? "此内容暂时无法显示。" : "This content is unavailable."
+        let rejected = PresentationProposal.Block(id: id, kind: "fallback", fallback: fallback ?? unavailable)
+        guard let fields = item.objectValue, let kind = fields["kind"]?.stringValue,
+              kinds.contains(kind), fields["fallback"] == nil || fallback != nil else { return rejected }
+        let keys = Set(fields.keys)
+        let payload = fields["payload"]
+        if let payload, hasInternalText(payload) { return rejected }
+        let source = fields["source"]?.stringValue
+        if fields["source"] != nil {
+            guard let source, sources.contains(source) else { return rejected }
+        }
+
+        if Self.inline.contains(kind) {
+            guard keys.isSubset(of: ["kind", "text", "fallback", "payload"]),
+                  let text = fields["text"]?.stringValue,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !hasInternalText(text) else { return rejected }
+            if let payload {
+                guard kind == "code", payload.objectValue?.count == 1,
+                      let language = payload["language"]?.stringValue,
+                      (1...32).contains(language.utf8.count),
+                      language.utf8.allSatisfy({ Self.tokenByte($0) || [35, 43, 46].contains($0) }) else { return rejected }
+            }
+            let prose = kind == "markdown" ? plain(fields["text"]) : nil
+            return .init(id: id, kind: kind, fallback: fallback ?? prose ?? unavailable,
+                         text: text, payload: payload)
+        }
+        guard let fallback else { return rejected }
+        if Self.referenced.contains(kind) {
+            guard keys == ["kind", "source", "fallback"], source != nil else { return rejected }
+            return .init(id: id, kind: kind, fallback: fallback, source: source)
+        }
+        guard Self.structured.contains(kind),
+              keys.isSubset(of: ["kind", "fallback", "payload", "source"]),
+              kind != "table" || source == nil,
+              payload?.objectValue != nil else { return rejected }
+        return .init(id: id, kind: kind, fallback: fallback, payload: payload, source: source)
+    }
+}

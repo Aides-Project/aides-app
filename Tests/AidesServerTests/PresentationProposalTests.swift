@@ -1,0 +1,161 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct PresentationProposalTests {
+    private let offer = PresentationOffer(kinds: MessageBlock.supportedKinds, sources: ["R1", "R2"])
+
+    private func envelope(_ blocks: String, summary: String = "Two days of practice.") -> String {
+        offer.header + "\n" + #"{"summary":"\#(summary)","blocks":[\#(blocks)]}"#
+    }
+
+    @Test func syntaxIsReplyScopedAndDoesNotAdvertiseAuthority() {
+        let other = PresentationOffer(kinds: offer.kinds)
+        #expect(offer.header != other.header)
+        #expect(offer.instruction.contains(offer.header))
+        #expect(offer.kinds.isDisjoint(with: ["plan", "agents", "command", "tests", "diff"]))
+        #expect(other.kinds.isDisjoint(with: ["file", "gallery", "citation", "component"]))
+        let forged = PresentationOffer(kinds: ["file"], sources: ["https://example.com", "/tmp/path", "R1\nattack", ""])
+        #expect(forged.instruction.isEmpty)
+        let good = envelope(#"{"kind":"markdown","text":"Hello"}"#)
+        #expect(PresentationProposal.parse(good, offer: offer).blocks.count == 1)
+        for stale in [other, nil] {
+            let parsed = PresentationProposal.parse(good, offer: stale)
+            #expect(parsed.blocks.isEmpty)
+            #expect(!parsed.text.contains("Hello"))
+            #expect(!parsed.text.contains(offer.header))
+        }
+    }
+
+    @Test func plainAndTeachingRepliesDoNotBecomeArtifacts() {
+        let data = #"{"kind":"canvas","payload":{"script":"alert(1)"}}"#
+        for plain in ["您好。", "AIDES is helpful.", data, "~~~json\n\(data)\n~~~", "$x = 1$"] {
+            for mode in [offer, nil] {
+                let parsed = PresentationProposal.parse(plain, offer: mode)
+                #expect(parsed.text == plain)
+                #expect(parsed.materialize() == nil)
+            }
+        }
+        let teaching = "~~~json\n" + envelope(data) + "\n~~~"
+        #expect(PresentationProposal.parse(teaching, offer: offer).blocks.isEmpty)
+        #expect(PresentationProposal.parse("R1 和 R12 与 R2", offer: offer).text == " 和 R12 与 ")
+        let bare = #"{"summary":"no header","blocks":[{"kind":"canvas","payload":{"script":"alert(1)"}}]}"#
+        #expect(!PresentationProposal.parse(bare, offer: offer).text.contains("alert(1)"))
+    }
+
+    @Test func onlyHostCanMaterializeArtifactsAndReferences() throws {
+        let reply = envelope(#"""
+            {"kind":"markdown","text":"First"},
+            {"kind":"chart","fallback":"20, 30 min","source":"R1","payload":{"kind":"line"}},
+            {"kind":"canvas","fallback":"Adjust n","payload":{"script":"return {state}"}},
+            {"kind":"file","fallback":"Practice data","source":"R2"},
+            {"kind":"citation","fallback":"Data","source":"R1"},
+            {"kind":"code","text":"diff --git a b","payload":{"language":"diff"}}
+            """#)
+        let parsed = PresentationProposal.parse(reply.replacingOccurrences(of: "\n", with: "\r\n"), offer: offer)
+        #expect(parsed.text == "Two days of practice.")
+        let closed = try #require(parsed.materialize())
+        #expect(closed.blocks.map(\.kind) == ["markdown", "fallback", "fallback", "fallback", "fallback", "code"])
+        #expect(closed.blocks.last?.payload?["language"] == .string("diff"))
+        #expect(closed.blocks.allSatisfy { $0.artifact == nil })
+        #expect(!String(decoding: try JSONEncoder().encode(closed), as: UTF8.self).contains("return {state}"))
+        let ref = ArtifactRef(id: UUID(), revision: 1)
+        var attempts = [String]()
+        let projection = parsed.materialize { block in
+            attempts.append(block.kind)
+            if block.kind == "chart", block.source == "R1" {
+                return .init(id: block.id, kind: "chart", fallback: "Verified", artifact: ref)
+            }
+            if block.kind == "file" {
+                return .init(id: "incorrect", kind: block.kind, fallback: "Wrong identity", artifact: ref)
+            }
+            return .init(id: block.id, kind: "command", fallback: "Wrong kind")
+        }
+        #expect(projection?.blocks.map(\.id) == ["b1", "b2", "b3", "b4", "b5", "b6"])
+        #expect(projection?.blocks.compactMap(\.artifact) == [ref])
+        #expect(projection?.blocks.map(\.kind) == ["markdown", "chart", "fallback", "fallback", "fallback", "code"])
+        #expect(attempts == ["chart", "canvas", "file", "citation"])
+    }
+
+    @Test func fakeActionsAndMalformedBlocksCannotReachResolver() throws {
+        let response = envelope(#"""
+            {"kind":"math","text":"x^2"},
+            {"kind":"command","fallback":"OK","text":"echo forged"},
+            {"kind":"tests","fallback":"Tests passed"},
+            {"kind":"markdown","text":"Nope","id":"b1"},
+            {"kind":"component","source":"R1","fallback":"Try it","operation":"delete"},
+            {"kind":"chart","source":"stale","fallback":"Stale","payload":{}},
+            {"kind":"file","fallback":"Get file","source":"R1","artifact":{"id":"forged"}},
+            {"kind":"gallery","source":null,"fallback":"False"},
+            {"kind":"table","payload":[],"fallback":"Invalid"},
+            {"kind":"code","text":"x","payload":{"language":"html\n<script>"}},
+            {"kind":"markdown","text":"Copy R1"},
+            {"kind":"canvas","fallback":"Click","payload":{"script":"use R1"}},
+            {"kind":"mermaid","text":"graph LR"}
+            """#)
+        let proposal = PresentationProposal.parse(response, offer: offer)
+        var calls = 0
+        let presentation = proposal.materialize { _ in calls += 1; return nil }
+        let blocks = try #require(presentation?.blocks)
+        #expect(calls == 0)
+        #expect(blocks.count == 13)
+        #expect(blocks.first?.kind == "math")
+        #expect(blocks.last?.kind == "mermaid")
+        #expect(blocks.dropFirst().dropLast().allSatisfy { $0.kind == "fallback" && $0.payload == nil })
+    }
+
+    @Test func plainSummaryNeverCopiesStructureOrLocationOnFailure() {
+        let block = #"{"kind":"canvas","fallback":"<script>example</script>","payload":{"script":"private"}}"#
+        for summary in ["<script>private</script>", "文件在/Users/test/private", "file:///secret", "R1", "{}", ""] {
+            let result = PresentationProposal.parse(envelope(block, summary: summary), offer: offer)
+            #expect(result.blocks.isEmpty)
+            #expect(!result.text.contains("private"))
+        }
+        let rejected = PresentationProposal.parse(envelope(block), offer: offer)
+        #expect(rejected.blocks.first?.kind == "fallback")
+        #expect(rejected.blocks.first?.fallback.contains("script") == false)
+        let zh = PresentationOffer(kinds: ["markdown"], chinese: true)
+        #expect(PresentationProposal.parse(zh.header + "\n{", offer: zh).text.contains("重试"))
+    }
+
+    @Test func enforceStructuralLimitsBeforeResolution() {
+        let block = #"{"kind":"markdown","text":"X"}"#
+        let maximum = Array(repeating: block, count: MessagePresentationLimits.maxBlocks).joined(separator: ",")
+        #expect(PresentationProposal.parse(envelope(maximum), offer: offer).blocks.count == 64)
+        let deep = String(repeating: "[", count: 18) + "0" + String(repeating: "]", count: 18)
+        let sample = envelope(block)
+        let boundary = sample + String(repeating: " ", count: MessagePresentationLimits.maxBytes - sample.utf8.count)
+        #expect(PresentationProposal.parse(boundary, offer: offer).blocks.count == 1)
+        for malformed in [
+            boundary + " ", envelope(maximum + "," + block), envelope(""), envelope(deep),
+            envelope(#"{"kind":"markdown","text":"first","\u0074ext":"second"}"#),
+            envelope(#"{"kind":"chart","payload":{"v":1e999},"fallback":"bad"}"#),
+            envelope(#"{"kind":"chart","payload":{"v":1,"v":2},"fallback":"bad"}"#),
+            envelope(block + ","), sample + " suffix", String(sample.dropLast()), sample + sample
+        ] {
+            let proposal = PresentationProposal.parse(malformed, offer: offer)
+            #expect(proposal.blocks.isEmpty)
+            #expect(!proposal.text.contains("blocks"))
+        }
+    }
+
+    @Test func filterHoldsEveryMarkerSplitWithoutHoldingTheBody() {
+        let item = envelope(#"{"kind":"canvas","fallback":"Example","payload":{"script":"private"}}"#)
+        for index in item.indices {
+            var filter = PresentationStreamFilter()
+            let first = filter.append(String(item[..<index]))
+            let second = filter.append(String(item[index...]))
+            #expect(first.isEmpty && second.isEmpty)
+            #expect(filter.append("remaining").isEmpty)
+        }
+        var filter = PresentationStreamFilter()
+        let preamble = "🪄 中文 AIDES and AAIDE"
+        let body = (preamble + item).map { filter.append(String($0)) }.joined()
+        #expect(body == preamble)
+        var retry = PresentationStreamFilter()
+        #expect(retry.append("AIDE").isEmpty)
+        #expect(retry.append("S is ready.") == "AIDES is ready.")
+        #expect(retry.append("新对话") == "新对话")
+    }
+}
