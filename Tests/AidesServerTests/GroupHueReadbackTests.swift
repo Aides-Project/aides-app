@@ -6,7 +6,7 @@ import Testing
 /// No network. Feed Assist's text blocks into the production decoder and record
 /// every tool invocation, including the exact preflight and the post-write read.
 private actor RoomReplay {
-    enum Fault { case lostRead, extraSuccess, failed, wrongID, changedAlias, duplicate, withdrawn }
+    enum Fault { case lostReceipt, lostRead, extraSuccess, failed, wrongID, changedAlias, duplicate, withdrawn }
     let mapping: String
     let start, finish: Int
     let fault: Fault?
@@ -25,6 +25,65 @@ private actor RoomReplay {
         let resource = "Study|light.desk=Desk" + tag + preset
         return try HomeAssist(room: HomeRoom(resource), resource: resource, instance: "Home", lease: lease,
                               controls: controls) { try await self.call($0, $1) }
+    }
+
+    /// Use test-only descriptor pins and the real transport parser. Never alter
+    /// production pins or send these synthetic requests to URLSession.
+    private static func descriptor(_ tool: HomeTool) -> CJ {
+        let string = CJ.object(["type": .string("string")])
+        var fields: [String: CJ] = ["area": string, "name": string,
+                                    "domain": .object(["type": .string("array"), "items": string])]
+        if tool == .level {
+            fields["brightness"] = .object(["type": .string("integer"), "minimum": .number(1), "maximum": .number(100)])
+        }
+        return .object(["name": .string(tool.rawValue), "annotations": .object(["readOnlyHint": .bool(tool == .live)]),
+                        "inputSchema": .object(["type": .string("object"), "properties": .object(fields)])])
+    }
+
+    nonisolated func wireAdapter() throws -> HomeAssist {
+        let base = try adapter()
+        let url = try #require(URL(string: "https://home.example/tenant/api/mcp/assist"))
+        let client = RemoteMCPClient(exchange: { try await self.exchange($0, mutation: $1, url: url) }, check: {})
+        return HomeAssist(room: base.room, resource: base.resource, instance: base.instance, lease: base.lease,
+                          controls: base.controls) { tool, args in
+            let pin = try ComponentAdapterHost.digest(JSONEncoder.sortedComponent(Self.descriptor(tool)))
+            let frame = try await client.call(url: url, tool: tool.rawValue, schemaDigest: pin,
+                                              arguments: args, write: tool != .live)
+            return try HomeTool.payload(frame)
+        }
+    }
+
+    private func exchange(_ request: URLRequest, mutation: Bool, url: URL) throws -> (Data, HTTPURLResponse) {
+        #expect(request.httpMethod == "POST")
+        #expect(request.url == url)
+        let message = try ComponentJSONDocument.decode(request.httpBody ?? Data(), path: "replay")
+        let method = message["method"]?.stringValue
+        if method != "tools/call" { #expect(!mutation) }
+        func http(_ code: Int) throws -> HTTPURLResponse {
+            try #require(HTTPURLResponse(url: url, statusCode: code, httpVersion: nil,
+                                         headerFields: ["Content-Type": "application/json"]))
+        }
+        let result: CJ
+        switch method {
+        case "initialize":
+            result = .object(["protocolVersion": .string("2025-11-25"), "capabilities": .object(["tools": .object([:])])])
+        case "notifications/initialized", "notifications/cancelled":
+            return try (Data(), http(202))
+        case "tools/list":
+            result = .object(["tools": .array([Self.descriptor(.live), Self.descriptor(.level)])])
+        case "tools/call":
+            let tool = try #require(HomeTool(rawValue: message["params"]?["name"]?.stringValue ?? ""))
+            #expect(mutation == (tool != .live))
+            let args = try #require(message["params"]?["arguments"]?.objectValue)
+            let value = try call(tool, args)
+            if mutation && fault == .lostReceipt { throw URLError(.networkConnectionLost) }
+            let json = String(decoding: try JSONEncoder.sortedComponent(value), as: UTF8.self)
+            result = .object(["content": .array([.object(["type": .string("text"), "text": .string(json)])])])
+        default: throw ComponentAdapterError.invalid
+        }
+        let data = try JSONEncoder.sortedComponent(.object(["jsonrpc": .string("2.0"), "result": result,
+                                                           "id": message["id"] ?? .null]))
+        return try (data, http(200))
     }
 
     func call(_ tool: HomeTool, _ args: [String: CJ]) throws -> CJ {
@@ -198,6 +257,24 @@ struct GroupHueReadbackTests {
                 #expect(rows.first?["canDim"] == .bool(false))
                 #expect(rows.last?["canScene"] == .bool(false))
             }
+        }
+    }
+
+    @Test func deviceControlFramesNeverReplayALostMutation() async throws {
+        for tag in ["hue.dim", "smartthings.dim"] {
+            let ok = RoomReplay(tag, finish: 39)
+            let api = try ok.wireAdapter()
+            let result = try await change(api, version: api.live().version)
+            #expect(result["items"]?.arrayValue?.first?["level"] == .string("39"))
+            #expect(await ok.calls == [.live, .live, .live, .level, .live])
+
+            let lost = RoomReplay(tag, fault: .lostReceipt)
+            let uncertain = try lost.wireAdapter()
+            let version = try await uncertain.live().version
+            await #expect(throws: ComponentAdapterError.unknown) {
+                try await change(uncertain, version: version)
+            }
+            #expect(await lost.calls == [.live, .live, .live, .level])
         }
     }
 }
