@@ -50,6 +50,11 @@ struct SentryTileFocus: Equatable {
 final class SentryTileSession {
     enum State: Equatable {
         case loading, received(SentryTileTrend), failure(String)
+
+        var limited: Bool {
+            if case .received(let trend) = self, case .rateLimited = trend.outcome { return true }
+            return false
+        }
     }
 
     private var reading: UUID?
@@ -70,6 +75,7 @@ final class SentryTileSession {
     }
 
     func read(_ client: ComponentClient, widget: ComponentJSON, current: () -> SentryTileFocus?) async {
+        if result(for:current())?.limited == true { return }
         clear()
         guard !Task.isCancelled, let expected = current(), expected.lease.matches(client,widget:widget) else { return }
         let token = UUID()
@@ -92,6 +98,11 @@ final class SentryTileSession {
             state = .failure(failure)
         } else if let sample = request.snapshot, sample.failures.isEmpty, sample.fields == widget["configuration"],
                   let data = sample.data["trend"], let trend = SentryTileTrend(data,resource:expected.access.resource) {
+            // The host also enforces its own per-generation backoff. Expiring
+            // a rate notice only enables a new manual check, never a retry.
+            let lifetime: Int
+            if case .rateLimited(let seconds) = trend.outcome { lifetime = seconds } else { lifetime = 300 }
+            deadline = min(deadline ?? .now, Date.now.addingTimeInterval(Double(lifetime)))
             state = .received(trend)
         } else {
             state = .failure(ExternalServiceState.unavailable.message)

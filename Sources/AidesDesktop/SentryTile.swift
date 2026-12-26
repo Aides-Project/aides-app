@@ -89,7 +89,9 @@ struct SentryTile: View {
                 if result == .loading {
                     ProgressView().controlSize(.small).accessibilityLabel(Text(verbatim:check))
                 } else {
-                    Button(check) { read(grant) }.accessibilityIdentifier("sentry-trend-read")
+                    Button(check) { read(grant) }
+                        .disabled(result?.limited == true)
+                        .accessibilityIdentifier("sentry-trend-read")
                 }
             } else if visible && active && phase == .active {
                 Text(verbatim:chinese ? "请在领域设置中选择已授权的项目与环境，并允许读取趋势。" :

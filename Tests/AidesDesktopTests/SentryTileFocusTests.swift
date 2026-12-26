@@ -171,6 +171,24 @@ struct SentryTileFocusTests {
         #expect(h.calls == ["page","page","page","page"])
     }
 
+    @Test func rateLimitTemporarilySuppressesManualRetryAndHidesTheOldCount() async throws {
+        let h = Host()
+        await h.read()
+        h.response = SentryTileTrendTests.data("rateLimited").updating("retryAfter",.number(15))
+        await h.read()
+        let trend = try #require(SentryTileTrend(h.response,resource:h.resource))
+        #expect(h.session.result(for:h.focus) == .received(trend))
+        let deadline = try #require(h.session.deadline)
+        #expect(deadline.timeIntervalSinceNow <= 15)
+        h.response = SentryTileTrendTests.data()
+        await h.read()
+        #expect(h.calls == ["page","invoke","page","invoke"])
+        #expect(h.session.result(for:h.focus,now:deadline) == nil)
+        h.session.clear()
+        await h.read()
+        #expect(h.calls == ["page","invoke","page","invoke","page","invoke"])
+    }
+
     @Test func aLaterReadWinsEvenAfterReturningToSameAccount() async throws {
         let h = Host()
         h.duringRead = { [unowned h] in
