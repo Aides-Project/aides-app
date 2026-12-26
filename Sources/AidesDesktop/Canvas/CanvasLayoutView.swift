@@ -172,7 +172,7 @@ private struct CanvasNativeControl: View {
                 Toggle(isOn: Binding(get: { value?.boolValue == true }, set: { send(.bool($0)) })) { title }
                     .toggleStyle(.switch)
             case .button:
-                Button { send(.bool(true)) } label: { title }.buttonStyle(.bordered)
+                Button { send(.bool(true)) } label: { title }.buttonStyle(.desktopFlat)
             case .slider:
                 if case .number(let number) = value, let low = control.min, let high = control.max, high > low {
                     VStack(alignment: .leading, spacing: 4) {
@@ -209,11 +209,11 @@ private struct CanvasNativeControl: View {
                     title
                     if control.kind == .tabs, (control.options?.count ?? 0) <= 8 {
                         ViewThatFits(in: .horizontal) {
-                            picker.pickerStyle(.segmented).fixedSize()
-                            picker.pickerStyle(.menu)
+                            tabs.fixedSize()
+                            picker
                         }
                     } else {
-                        picker.pickerStyle(.menu)
+                        picker
                     }
                 }
             }
@@ -221,11 +221,22 @@ private struct CanvasNativeControl: View {
     }
 
     private var picker: some View {
-        Picker(selection: Binding(get: { value?.stringValue ?? "" }, set: { send(.string($0)) })) {
+        DesktopPicker(control.label, selection: choice, options: (control.options ?? []).map {
+            DesktopOption($0, $0)
+        }, showsLabel: false)
+    }
+
+    private var choice: Binding<String> {
+        Binding(get: { value?.stringValue ?? "" }, set: { send(.string($0)) })
+    }
+
+    private var tabs: some View {
+        Picker(selection: choice) {
             ForEach(control.options ?? [], id: \.self) { option in
                 Text(verbatim: option).tag(option)
             }
         } label: { title }
+        .pickerStyle(.segmented)
         .labelsHidden()
         .accessibilityLabel(title)
     }
@@ -267,7 +278,7 @@ private struct CanvasNumberEntry: View {
                 TextField(text: Binding(get: { draft ?? String(number) }, set: {
                     draft = String(decoding: $0.utf8.prefix(65), as: UTF8.self)
                 })) { Text(verbatim: control.label) }
-                    .labelsHidden().textFieldStyle(.roundedBorder).monospacedDigit()
+                    .labelsHidden().desktopInput().monospacedDigit()
                     .accessibilityLabel(Text(verbatim: control.label))
                     .accessibilityHint(L10n.text("Press Return to apply this value."))
                     .onSubmit(commit)
@@ -282,7 +293,7 @@ private struct CanvasNumberEntry: View {
                 let range = "\(scalarLabel(control.min.map(ComponentJSON.number))) – \(scalarLabel(control.max.map(ComponentJSON.number)))"
                 let step = control.step.map { layoutLabel(" · Step ", " · 步长 ") + scalarLabel(.number($0)) } ?? ""
                 Text(verbatim: layoutLabel("Enter a number in ", "请输入范围内的数值 ") + range + step)
-                    .foregroundStyle(.orange).desktopUIFont(.callout)
+                    .foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
             }
         }
         .onChange(of: number) { draft = nil }

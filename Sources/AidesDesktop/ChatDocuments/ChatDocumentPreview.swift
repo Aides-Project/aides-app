@@ -111,12 +111,9 @@ struct ChatDocumentPreview: View {
         case .xlsx:
             if let names = data["sheets"]?.arrayValue?.compactMap(\.stringValue),
                let selected = data["sheet"]?.stringValue, let fields = data["cells"]?.arrayValue {
-                Picker(fileLabel("Worksheet", "工作表"), selection: Binding(
+                DesktopPicker(fileLabel("Worksheet", "工作表"), selection: Binding(
                     get: { selected }, set: { sheet = $0 }
-                )) {
-                    ForEach(names, id: \.self) { Text(verbatim: $0).tag($0) }
-                }
-                .desktopSelectionControl()
+                ), options: names.map { DesktopOption($0, $0) })
                 Text(fileLabel("A1–H20 · Uncalculated formulas show …", "A1–H20 · 未计算公式显示为 …"))
                     .desktopUIFont(.caption)
                 table(Self.sheetRows(fields))

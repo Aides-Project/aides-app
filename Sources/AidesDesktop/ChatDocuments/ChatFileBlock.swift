@@ -186,14 +186,12 @@ private struct ChatFileReader: View {
 /// An explicit, independent path for inspecting original documents without
 /// widening the bytes attached to a conversation or retaining a local URL.
 struct ChatLocalDocumentButton: View {
-    @Environment(\.desktopTypography) private var typography
     var close: () -> Void = {}
 
     var body: some View {
         Button {
-            let font = typography
             close()
-            Task { await choose(typography: font) }
+            Task { await choose() }
         } label: {
             Label(fileLabel("Preview a local document…", "预览本机文档…"), systemImage: "doc.text.magnifyingglass")
         }
@@ -201,7 +199,7 @@ struct ChatLocalDocumentButton: View {
         .accessibilityIdentifier("chat-document-local")
     }
 
-    private func choose(typography: DesktopTypography) async {
+    private func choose() async {
         guard let parent = NSApp.keyWindow, parent.isVisible, parent.attachedSheet == nil else { return }
         let picker = NSOpenPanel()
         picker.allowsOtherFileTypes = false
@@ -241,9 +239,7 @@ struct ChatLocalDocumentButton: View {
             }
             .padding(16)
             .desktopUIFont(.body)
-            .desktopColors()
-            .environment(\.desktopTypography, typography)
-            .environment(\.locale, L10n.locale)
+            .desktopWindowStyle()
             .accessibilityIdentifier("chat-document-reader")
             let host = NSHostingView(rootView: body)
             host.sizingOptions = []

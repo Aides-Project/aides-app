@@ -183,11 +183,11 @@ struct ChatProjectEditProposal: View {
             } else {
                 Text(verbatim: ProjectLineDiff.visible(value.name)).desktopCodeFont()
                 Spacer()
-                Picker(L10n.text("File operation"), selection: file.kind) {
-                    ForEach(ProjectEditKind.allCases.filter { $0 != .create }, id: \.self) { kind in
-                        Text(kind.reviewTitle).tag(kind)
-                    }
-                }.labelsHidden().desktopSelectionControl().fixedSize()
+                let operations = ProjectEditKind.allCases.filter { $0 != .create }
+                DesktopPicker(L10n.text("File operation"), selection: file.kind, options: operations.map {
+                    DesktopOption($0, $0.reviewTitle)
+                }, showsLabel: false)
+                .layoutPriority(1)
             }
             Button {
                 workspace.discardResource(value.resource)

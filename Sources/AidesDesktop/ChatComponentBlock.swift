@@ -301,21 +301,17 @@ private struct ChatCardSummary: View {
         let fields = columns
         let indices = order
         if indices.count > 1 {
-            Menu {
-                ForEach(fields,id:\.key) { column in
-                    Button(column.label) {
-                        descending = sort == column.key && !descending
-                        sort = column.key
-                    }
-                }
-                Divider()
-                Button(L10n.text("Original order")) { sort = nil; descending = false }
-            } label: {
-                Label(fields.first(where: { $0.key == sort })?.label ?? L10n.text("Sort"),
-                      systemImage:descending ? "arrow.down" : "arrow.up")
-            }.fixedSize().desktopUIFont(.caption)
-                .accessibilityValue(sort == nil ? L10n.text("Original order") :
-                    (descending ? L10n.text("Sorted descending") : L10n.text("Sorted ascending")))
+            let reset = DesktopOption<String?>(nil, L10n.text("Original order"))
+            let options = fields.map { field in
+                DesktopOption(Optional(field.key), field.label,
+                              systemImage: sort == field.key ? (descending ? "arrow.down" : "arrow.up") : nil)
+            }
+            DesktopPicker(L10n.text("Sort"), selection: Binding(get: { sort }, set: { key in
+                descending = key != nil && sort == key && !descending
+                sort = key
+            }), options: options + [reset], showsLabel: false, allowsReselection: true)
+            .accessibilityValue(sort == nil ? L10n.text("Original order") :
+                (descending ? L10n.text("Sorted descending") : L10n.text("Sorted ascending")))
         }
         ForEach(ChatCardSeries.resolve(card:card, metadata:labels, columns:fields, order:indices)) { series in
             PresentationBars(title:series.amount.label, rows:series.indices.map { .object(card.rows[$0]) },

@@ -1,3 +1,4 @@
+import AidesCore
 import AppKit
 import SwiftUI
 import Testing
@@ -5,6 +6,28 @@ import Testing
 
 @MainActor
 struct ChatAppearanceTests {
+    @Test func filePanelRequiresNewConsentForEverySelection() {
+        let text = ChatFileAttachment(name: "draft.txt", text: "draft")
+        let folder = ChatFileAttachment(name: "Folder", entries: ["a"], truncated: false)
+        let image = ChatFileAttachment(name: "image.png", image: Data([1]))
+        let history = ChatAttachmentHistory(supportsImages: true)
+        let another = ChatAttachmentHistory(supportsImages: false)
+        #expect(history.options.map(\.value) == [.names, .snapshots, .snapshotsAndImage])
+        #expect(another.options.map(\.value) == [.names, .snapshots])
+        var files = [text, folder, image]
+        history.apply(to: &files, after: 0)
+        #expect(files.allSatisfy { $0.keepSnapshot == nil && $0.showImageInReply == nil })
+        history.choice = .snapshotsAndImage
+        history.apply(to: &files, after: 1)
+        #expect(files[0].keepSnapshot == nil && files[1].keepSnapshot == nil)
+        #expect(files[2].keepSnapshot == true && files[2].showImageInReply == true)
+        #expect(another.choice == .names)
+        another.choice = .snapshots
+        another.apply(to: &files, after: 0)
+        #expect(files[0].keepSnapshot == true && files[0].showImageInReply == nil)
+        #expect(files[1].keepSnapshot == nil)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_COMPOSER_RENDER"] != nil))
     func composerRecolorsExistingAndNewTextWithoutInterruptingComposition() throws {
         _ = NSApplication.shared

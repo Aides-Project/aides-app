@@ -177,14 +177,12 @@ private struct CanvasVersionSheet: View {
     }
 
     @ViewBuilder private var versionPicker: some View {
-        Picker(canvasLabel("Version to edit", "选择版本"), selection: Binding(get: { number }, set: {
+        DesktopPicker(canvasLabel("Version to edit", "选择版本"), selection: Binding(get: { number }, set: {
             if $0 != number { leave(.version($0)) }
-        })) {
-            ForEach(history, id: \.messageID) { item in
-                let suffix = item == latest ? canvasLabel(" · Latest", " · 最新") : ""
-                Text(verbatim: "v\(item.reference.revision)" + suffix).tag(item.reference.revision)
-            }
-        }.desktopSelectionControl()
+        }), options: history.map { item in
+            let suffix = item == latest ? canvasLabel(" · Latest", " · 最新") : ""
+            return DesktopOption(item.reference.revision, "v\(item.reference.revision)" + suffix)
+        })
         if let latest, latest.reference.revision != number {
             Text(canvasLabel("A newer revision exists. Edit the latest, restore this version, or save a separate copy.",
                              "已有新版本。可以切换到最新版继续修改，也可恢复这个版本或另存副本。"))
@@ -204,7 +202,7 @@ private struct CanvasVersionSheet: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).desktopUIFont(.callout)
             }
         }
-        TextField("", text: $name).desktopInput(label: canvasLabel("Canvas name", "画布名称"))
+        DesktopEditableField(canvasLabel("Canvas name", "画布名称"), text: $name)
         let values = source.reference == context.block.artifact ? liveState : current.savedState ?? current.work.initialState
         let controls = current.work.controls.filter { $0.kind != .button }
         if !controls.isEmpty {
