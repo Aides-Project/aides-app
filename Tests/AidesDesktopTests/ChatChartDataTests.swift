@@ -62,6 +62,61 @@ struct ChatChartDataTests {
         #expect(data.table(indices: [-1], chinese: false) == nil)
     }
 
+    @Test func timeLabelsAndOffsetStringsUseTheirOwnColumns() async throws {
+        let start = "2025-03-09T01:30-08:00", end = "2025-03-09T03:30-07:00"
+        for kind in [ChatChart.Kind.timeline, .gantt] {
+            let chart = try ChatChart(kind: kind, title: "Schedule", timeZone: "America/Los_Angeles",
+                                      xLabel: "start", yLabel: "label", points: [
+                .init(label: "Night", start: start, end: end),
+                .init(label: "Check", start: "2025-03-09T03:15-07:00", end: "2025-03-09T04:00-07:00")
+            ])
+            let data = ChatChartData(chart: chart, sha256: "")
+            let csv = try await data.csv([0, 1], chinese: false)
+            #expect(String(decoding: csv, as: UTF8.self) ==
+                    "\"Source row\",\"Label\",\"Start\",\"End\"\r\n1,\"Night\",\"\(start)\",\"\(end)\"\r\n" +
+                    "2,\"Check\",\"2025-03-09T03:15-07:00\",\"2025-03-09T04:00-07:00\"\r\n")
+            let rows = try await data.projectedRows([1], chinese: true)
+            #expect(rows.columns == ["原始行", "标签", "开始", "结束"])
+            #expect(rows.rows.first?[1] == .string("Check"))
+        }
+        let instant = try ChatChart(kind: .timeline, title: "Events", xLabel: "timestamp", yLabel: "事件",
+                                    points: [.init(label: "检查", start: start)])
+        let table = try await ChatChartData(chart: instant, sha256: "").projectedRows([0], chinese: true)
+        #expect(table.columns == ["原始行", "标签 · 事件", "开始 · timestamp"])
+        #expect(table.rows[0] == [.number(1), .string("检查"), .string(start)])
+    }
+
+    @Test func calendarLabelsAreIndependentOfTimeAndValue() async throws {
+        let early = "2025-11-02T01:30-07:00", late = "2025-11-02T01:30-08:00"
+        let chart = try ChatChart(kind: .calendarHeatmap, title: "Habits", timeZone: "America/Los_Angeles",
+                                  xLabel: "date", yLabel: "Count", points: [
+            .init(label: "First", start: early, y: 0), .init(label: "Second", start: late, y: 2)
+        ])
+        let data = ChatChartData(chart: chart, sha256: "")
+        let table = try await data.projectedRows([0, 1], chinese: true)
+        #expect(table.columns == ["原始行", "标签", "开始 · date", "Y · Count"])
+        let csv = try await data.csv([1, 0], chinese: false)
+        #expect(String(decoding: csv, as: UTF8.self) ==
+                "\"Source row\",\"Label\",\"Start · date\",\"Y · Count\"\r\n" +
+                "2,\"Second\",\"\(late)\",2\r\n1,\"First\",\"\(early)\",0\r\n")
+    }
+
+    @Test func statisticalAndGeographicLabelsAreNotHorizontalCoordinates() throws {
+        for kind in [ChatChart.Kind.histogram, .boxPlot] {
+            let chart = try ChatChart(kind: kind, title: "Runs", xLabel: "Bins", yLabel: "Duration",
+                                      points: [.init(label: "Sprint", y: 10)])
+            let table = try #require(ChatChartData(chart: chart, sha256: "").table(indices: [0], chinese: false))
+            #expect(table.columns == ["Source row", "Label", "Y · Duration"])
+        }
+        for kind in [ChatChart.Kind.map, .route] {
+            let chart = try ChatChart(kind: kind, title: "Stops", xLabel: "lon", yLabel: "lat",
+                                      points: [.init(label: "A", latitude: 10, longitude: 179)])
+            let table = try #require(ChatChartData(chart: chart, sha256: "").table(indices: [0], chinese: false))
+            #expect(table.columns == ["Source row", "Label", "Latitude · lat", "Longitude · lon"])
+            #expect(table.rows[0] == [.number(1), .string("A"), .number(10), .number(179)])
+        }
+    }
+
     @Test func rawTimesMapCoordinatesAndFunctionGaps() throws {
         let start = "2026-11-01T01:30:00-04:00", end = "2026-11-01T01:30:00-05:00"
         let chart = try ChatChart(kind: .gantt, title: "DST", timeZone: "America/New_York",

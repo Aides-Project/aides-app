@@ -51,23 +51,36 @@ struct ChatChartData: Sendable {
         if has(\.series) {
             add(chinese ? "系列" : "Series") { $0.series.map(ComponentJSON.string) }
         }
+        func heading(_ english: String, _ translated: String, source: String?) -> String {
+            let title = chinese ? translated : english
+            guard let source, source.caseInsensitiveCompare(english) != .orderedSame,
+                  source != translated else { return title }
+            return title + " · " + source
+        }
         let numericX = has(\.x)
         if has(\.label) {
-            let axis = numericX ? nil : chart.xLabel
-            add((chinese ? "标签" : "Label") + (axis.map { " · " + $0 } ?? "")) { $0.label.map(ComponentJSON.string) }
+            // Follow the host's field roles. An interval uses time on X
+            // and an event name on Y. A heatmap's label is independent of both.
+            let labelSource: String? = switch chart.kind {
+            case .timeline, .gantt: chart.yLabel
+            case .line, .area: numericX ? nil : chart.xLabel
+            case .bar, .horizontalBar, .stackedBar, .pie, .donut: chart.xLabel
+            case .calendarHeatmap, .map, .route, .histogram, .boxPlot, .scatter, .function, .parametric: nil
+            }
+            add(heading("Label", "标签", source: labelSource)) { $0.label.map(ComponentJSON.string) }
         }
         if numericX {
             add("X" + (chart.xLabel.map { " · " + $0 } ?? "")) { $0.x.map(ComponentJSON.number) }
         }
         if has(\.start) {
-            add(chinese ? "开始" : "Start") { $0.start.map(ComponentJSON.string) }
+            add(heading("Start", "开始", source: chart.xLabel)) { $0.start.map(ComponentJSON.string) }
         }
         if has(\.end) {
             add(chinese ? "结束" : "End") { $0.end.map(ComponentJSON.string) }
         }
         if has(\.latitude) {
-            add(chinese ? "纬度" : "Latitude") { $0.latitude.map(ComponentJSON.number) }
-            add(chinese ? "经度" : "Longitude") { $0.longitude.map(ComponentJSON.number) }
+            add(heading("Latitude", "纬度", source: chart.yLabel)) { $0.latitude.map(ComponentJSON.number) }
+            add(heading("Longitude", "经度", source: chart.xLabel)) { $0.longitude.map(ComponentJSON.number) }
         }
         if has(\.y) || chart.kind == .line || chart.kind == .area {
             let label = chart.yLabel.map { " · " + $0 } ?? ""
