@@ -30,14 +30,14 @@ enum GroupS13: MCPAuthorizationSource {
             return try scope.result([], status: "login")
         }
         guard request.caller == "view" else { throw ComponentAdapterError.denied }
-        if scope.operation == .due { await counters.remove(key) }
+        let lease = scope.operation == .due ? await counters.begin(key) : nil
         do {
             let channel = try await HubSpotMCP.open(session)
             let output = try await run(scope, channel: channel, operations: operations)
             try await session.check()
             try session.requireSelectedPurposes()
-            if scope.operation == .due {
-                await counters.save(output, key: key, grant: grant, asOf: scope.now)
+            if let lease {
+                await counters.save(output, key: key, grant: grant, asOf: scope.now, lease: lease)
             }
             return output
         } catch {
@@ -55,7 +55,9 @@ enum GroupS13: MCPAuthorizationSource {
             switch tool {
             case .schema: return try await channel.read(.schema, arguments: arguments)
             case .objects: return try await channel.read(.objects, arguments: arguments)
-            case .search: return try await channel.read(.search, arguments: arguments)
+            case .search:
+                try await HubSpotSearchGate.shared.acquire(scope.portal)
+                return try await channel.read(.search, arguments: arguments)
             }
         }, activityChecks: operations.isSuperset(of: ["activities", "tasks"])).run()
     }
@@ -82,7 +84,19 @@ actor HubSpotCounters {
     }
     private var entries: [Key: Counter] = [:]
 
-    func save(_ result: CJ, key: Key, grant: DataPurposeGrant, asOf: Date) {
+    private var pending: [Key: UUID] = [:]
+
+    func begin(_ key: Key) -> UUID? {
+        entries[key] = nil
+        guard pending.count < 64 else { return nil }
+        let nonce = UUID()
+        pending[key] = nonce
+        return nonce
+    }
+
+    func save(_ result: CJ, key: Key, grant: DataPurposeGrant, asOf: Date, lease: UUID) {
+        guard pending[key] == lease else { return }
+        pending[key] = nil
         let deadline = min(grant.expiresAt, asOf.addingTimeInterval(60))
         guard deadline > .now, grant.permits(.display, current: key.sources),
               result["resource"] == .string(key.portal),
@@ -112,6 +126,24 @@ actor HubSpotCounters {
         return entry.value
     }
 
-    func remove(_ key: Key) { entries[key] = nil }
-    func clear(_ account: UUID) { entries = entries.filter { $0.key.account != account } }
+    func clear(_ account: UUID) {
+        pending = pending.filter { $0.key.account != account }
+        entries = entries.filter { $0.key.account != account }
+    }
+}
+
+/// Search has a separate five-per-second budget shared by a portal's
+/// interactive users. No automatic retries on a quota refusal.
+private actor HubSpotSearchGate {
+    static let shared = HubSpotSearchGate()
+    private var next: [String: ContinuousClock.Instant] = [:]
+
+    func acquire(_ portal: String) async throws {
+        while let deadline = next[portal], deadline > .now {
+            try await Task.sleep(until: deadline, clock: .continuous)
+        }
+        try Task.checkCancellation()
+        next = next.filter { $0.value > .now }
+        next[portal] = .now + .milliseconds(210)
+    }
 }
