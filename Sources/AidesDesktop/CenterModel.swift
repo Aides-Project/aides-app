@@ -303,15 +303,23 @@ final class CenterModel {
         async let prepared: Void = media.prepare(locale: language, scale: scale)
         await client.refresh(force: !ifChanged)
         guard valid() else { return }
-        // A passive reread must not turn a failed manual scan into a success.
+        // An unchanged installation revision says nothing about the age of
+        // the artwork. Reuse only a live binding, otherwise revalidate the
+        // signed catalog below. Legacy hosts have no media to revalidate.
         if ifChanged, let catalog, let revision = client.revision,
            catalog["revision"]?.intValue == revision,
-           catalog["workspaceID"] == client.catalog?["workspaceID"] {
-            loading = false
-            onCatalog?()
-            return
+           catalog["workspaceID"] == client.catalog?["workspaceID"],
+           catalog.text("deviceID") == host.device.uuidString, language == locale {
+            let supportsMedia = catalog["centerVersion"]?.intValue == 1
+            if !supportsMedia || media.isBound(to: client, catalog: catalog, locale: language) {
+                loading = false
+                onCatalog?()
+                if supportsMedia { await media.refresh() }
+                return
+            }
         }
         failure = nil
+        // A passive reread must not turn a failed manual scan into a success.
         if !ifChanged { checkFailure = nil }
         do {
             guard client.revision != nil else { throw ServerError.invalidResponse }

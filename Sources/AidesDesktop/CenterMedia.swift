@@ -76,6 +76,12 @@ final class CenterMedia: ImageSource {
         return true
     }
 
+    // A missing projection may simply be the result of a cancelled or failed
+    // first index request. Retry it only under the original live binding.
+    func isBound(to client: ComponentClient, catalog: ComponentJSON, locale: String) -> Bool {
+        valid && self.client === client && self.locale == locale && self.catalog == catalog
+    }
+
     func reset() {
         clearLanguage()
         session = UUID()
@@ -167,11 +173,15 @@ final class CenterMedia: ImageSource {
                     if self?.session == token { self?.reset() }
                 }
             }
-        } else if self.locale != locale {
-            // Retire language-specific requests and details, but keep the approved
-            // layout and public pixels visible until the replacement is verified.
-            clearLanguage()
-            self.location = place
+        } else {
+            // Keep the latest receipt even when only its cache metadata changed.
+            if self.catalog != catalog { self.catalog = catalog }
+            if self.locale != locale {
+                // Retire language-specific requests and details, but keep the approved
+                // layout and public pixels visible until the replacement is verified.
+                clearLanguage()
+                self.location = place
+            }
         }
         let id = UUID()
         binding = id
