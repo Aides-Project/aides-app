@@ -110,6 +110,13 @@ struct PresentationSelectionTests {
         #expect(!drawing.input.applicationInstructions.contains("data-control"))
         #expect(plan("列成表格").presentationOffer?.kinds == ["markdown", "table"])
         #expect(plan("画一幅流程图").presentationOffer?.kinds == ["markdown", "mermaid"])
+        for request in ["画一张系统架构图", "Draw an architecture diagram", "展示时序图", "Draw a flowchart"] {
+            let diagram = plan(request)
+            #expect(diagram.presentationOffer?.kinds == ["markdown", "mermaid"])
+            #expect(diagram.input.applicationInstructions.contains("architecture-beta"))
+        }
+        #expect(plan("只给我架构图源码").presentationOffer == nil)
+        #expect(plan("Explain an architecture diagram").presentationOffer == nil)
         #expect(plan("展示一个 LaTeX 公式").presentationOffer?.kinds == ["markdown", "math"])
         #expect(plan("Plot 1, 2, 3", provider: .mock).input.applicationInstructions == "System")
         for question in ["给我写代码生成一个交互式网页", "解释一下“导出”", "不要导出",

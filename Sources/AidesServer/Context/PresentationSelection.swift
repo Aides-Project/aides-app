@@ -62,9 +62,16 @@ struct PresentationSelection {
             if intent.matches(#"代码|\bcode\b"#) {
                 kinds.insert("code")
             }
-            if intent.matches(#"\b(?:mermaid|flowchart|sequence diagram|flow diagram)\b|流程图|时序图|序列图"#) {
+            if intent.matches(#"\b(?:mermaid|flowchart|sequence diagram|flow diagram|architecture(?: diagram|-beta))\b|流程图|时序图|序列图|架构图"#) {
                 kinds.insert("mermaid")
-                rules.append("Use plain Mermaid text without configuration, custom HTML, links or actions.")
+                rules.append("""
+                Use plain Mermaid text, one statement per line, no configuration, markup, links or actions. \
+                Use short labels and ASCII IDs. Limit to 36 nodes, 64 links and one level of groups. \
+                For flowchart TD or LR use A[label] -->|label| B{question} and subgraph key[Title] ... end. \
+                For sequenceDiagram use participant A as Name, A->>B: request and B-->>A: reply on separate lines. \
+                For architecture-beta use group g(cloud)[Title], service a(server)[App] in g, \
+                service b(database)[Data] in g and a:R --> L:b on separate lines.
+                """)
             }
             if intent.matches(#"\b(?:latex|equations?|formulae?|formulas)\b|公式|方程式|数学推导"#) {
                 kinds.insert("math")
