@@ -30,7 +30,12 @@ struct PresentationProposalTests {
 
     @Test func plainAndTeachingRepliesDoNotBecomeArtifacts() {
         let data = #"{"kind":"canvas","payload":{"script":"alert(1)"}}"#
-        for plain in ["您好。", "AIDES is helpful.", data, "~~~json\n\(data)\n~~~", "$x = 1$"] {
+        for sample in [data, "~~~json\n\(data)\n~~~"] {
+            #expect(PresentationProposal.parse(sample, offer: nil).text == sample)
+            let malformed = PresentationProposal.parse(sample, offer: offer)
+            #expect(malformed.blocks.isEmpty && !malformed.text.contains("alert(1)"))
+        }
+        for plain in ["您好。", "AIDES is helpful.", "$x = 1$"] {
             for mode in [offer, nil] {
                 let parsed = PresentationProposal.parse(plain, offer: mode)
                 #expect(parsed.text == plain)
@@ -157,5 +162,8 @@ struct PresentationProposalTests {
         #expect(retry.append("AIDE").isEmpty)
         #expect(retry.append("S is ready.") == "AIDES is ready.")
         #expect(retry.append("新对话") == "新对话")
+        var malformed = PresentationStreamFilter()
+        #expect(malformed.append("aides-pre").isEmpty)
+        #expect(malformed.append("sentation/1 ignored").isEmpty)
     }
 }

@@ -73,7 +73,7 @@ struct PresentationStreamFilter: Sendable {
         let marker = PresentationOffer.marker
         let text = pending.isEmpty ? delta : pending + delta
         pending = ""
-        if let match = text.range(of: marker, options: .literal) {
+        if let match = text.range(of: marker, options: [.literal, .caseInsensitive]) {
             withheld = true
             return String(text[..<match.lowerBound])
         }
@@ -81,8 +81,12 @@ struct PresentationStreamFilter: Sendable {
         // adjacent user-visible Unicode. Every possible suffix is ASCII.
         let bytes = text.utf8
         let tail = bytes.suffix(marker.utf8.count - 1)
-        for start in tail.indices where tail[start] == 65 && marker.utf8.starts(with: tail[start...]) {
-            pending = String(decoding: tail[start...], as: UTF8.self)
+        for start in tail.indices where tail[start] == 65 || tail[start] == 97 {
+            let suffix = tail[start...]
+            guard suffix.allSatisfy({ $0 < 128 }) else { continue }
+            let candidate = String(decoding: suffix, as: UTF8.self)
+            guard marker.hasPrefix(candidate.uppercased()) else { continue }
+            pending = candidate
             return String(decoding: bytes[..<start], as: UTF8.self)
         }
         return text
@@ -113,20 +117,23 @@ struct PresentationProposal: Sendable {
         let invalid = Self(text: offer?.chinese == true
                            ? "无法显示这份回答。请重试或要求纯文字回答。"
                            : "This response could not be displayed. Try again or ask for plain text.")
+        // Limit the candidate before inspecting nested data or tokenizing
+        // prose. Ordinary replies have their own provider limits.
+        if offer != nil, answer.utf8.count > MessagePresentationLimits.maxBytes { return invalid }
         let marker = PresentationOffer.marker
-        guard answer.contains(marker) else {
+        guard answer.range(of: marker, options: .caseInsensitive) != nil else {
             // Some providers omit the negotiated first line. Never try to
             // repair a missing token by activating a bare object or code fence.
-            if let offer, offer.containsNonce(answer) ||
-                (answer.contains("\"blocks\"") && answer.contains("\"summary\"")) {
-                return invalid
-            }
             guard let offer else { return Self(text: answer) }
+            let looksStructured = answer.range(
+                of: #""(?:blocks|summary|payload|initialState|script)"\s*:"#,
+                options: .regularExpression
+            ) != nil
+            guard !offer.containsNonce(answer), !looksStructured else { return invalid }
             let cleaned = offer.removingSources(answer)
             return cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? invalid : Self(text: cleaned)
         }
-        guard let offer, !offer.kinds.isEmpty,
-              answer.utf8.count <= MessagePresentationLimits.maxBytes else { return invalid }
+        guard let offer, !offer.kinds.isEmpty else { return invalid }
         let response = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let delimiter = response.firstIndex(where: { $0 == "\n" || $0 == "\r\n" }),
               response[..<delimiter] == offer.header else { return invalid }
