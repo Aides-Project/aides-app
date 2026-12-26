@@ -1,4 +1,8 @@
 {
+  "No files on this page can be replaced.": "当前页没有可替换的文件。",
+  "Select a file to replace…": "选择要替换的文件…",
+  "Review the local file with this exact name before replacing it.": "替换前，请先核对名称完全相同的本地文件。",
+  "The destination changed. Select the current file again.": "目标文件已变更。请重新选择当前文件。",
   "Verify your Dropbox account and home namespace": "验证 Dropbox 账户和个人命名空间",
   "Upload, replace, rename and move files, and create folders": "上传、替换、重命名和移动文件，并创建文件夹",
   "Check the Dropbox connection and grant permission to browse folders.": "请检查 Dropbox 连接并授予浏览文件夹的权限。",

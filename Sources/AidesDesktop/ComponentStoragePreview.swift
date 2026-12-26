@@ -53,7 +53,7 @@ extension ComponentClient {
         guard let op = nativeHostOperation(action,page:page),
               op["execution"]?.text("capability") == "service" else { return false }
         switch (op["execution"]?["profile"]?.fieldID, op.fieldID) {
-        case ("onedrive","preview"), ("googledrive","preview"), ("webdav","previewfile"): return true
+        case ("dropbox","preview"), ("onedrive","preview"), ("googledrive","preview"), ("webdav","previewfile"): return true
         default: return false
         }
     }
