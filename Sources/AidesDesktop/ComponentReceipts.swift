@@ -41,6 +41,7 @@ final class ComponentReceiptInbox {
     private var recent = [ComponentJSON]()
     private var automations = [ComponentJSON]()
     var isCurrent: Bool { client.epoch == epoch }
+    var project: UUID? { client.project }
     var history: [ComponentJSON] { isCurrent ? recent : [] }
     var rules: [ComponentJSON] { isCurrent ? automations : [] }
     private(set) var message: String?
@@ -71,23 +72,40 @@ final class ComponentReceiptInbox {
 
     private func read() async {
         defer { if reviewing == nil { opened = nil } }
-        guard client.epoch == epoch, let area = client.area, client.project == nil, client.revision != nil else {
+        guard client.epoch == epoch, let area = client.area, client.revision != nil else {
+            recent = []
+            automations = []
             snapshot = []
             return
         }
         do {
-            let response = try await client.request(client.catalog?.flag("activity") == true ? "activity" : "receipts", ["area": .string(area.uuidString)])
+            var query: ComponentClient.Payload = ["area": .string(area.uuidString)]
+            if let project {
+                guard client.catalog?.flag("projectActivity") == true else {
+                    snapshot = []
+                    recent = []
+                    automations = []
+                    message = L10n.text("Update Aides on the workspace host to review project activity.")
+                    return
+                }
+                query["project"] = .string(project.uuidString)
+            }
+            func matches(_ row: ComponentJSON, _ page: ComponentJSON) -> Bool {
+                guard row["project"] == query["project"] else { return false }
+                return page.items("projects").isEmpty || project.map { page.strings("projects").contains($0.uuidString) } == true
+            }
+            let response = try await client.request(client.catalog?.flag("activity") == true ? "activity" : "receipts", query)
             guard let rows = response["items"]?.arrayValue else { throw ServerError.invalidResponse }
             let bindings = Dictionary(client.bindings.map { ($0.fieldID, $0) }, uniquingKeysWith: { first, _ in first })
             recent = response.items("recent").compactMap { row in
                 guard row.text("area") == area.uuidString, ["ok", "denied", "failed", "cancelled"].contains(row.text("status")),
-                      let page = bindings[row.text("binding")], page.flag("enabled"), page.items("projects").isEmpty,
+                      let page = bindings[row.text("binding")], page.flag("enabled"), matches(row, page),
                       ["view", "widget"].contains(page.text("kind")), let version = page["version"]?.intValue,
                       row["version"]?.intValue == version, !client.pagePresentation(page).needsReview else { return nil }
                 return row.updating("source", .string(client.entryTitle(page, localized: false)))
             }
             automations = response.items("rules").filter { row in
-                guard row.text("area") == area.uuidString, let source = bindings[row.text("binding")],
+                guard project == nil, row["project"] == nil, row.text("area") == area.uuidString, let source = bindings[row.text("binding")],
                       source.flag("enabled"), source.text("kind") == "connector", source.items("projects").isEmpty,
                       let version = source["version"]?.intValue else { return false }
                 return row["version"]?.intValue == version
@@ -102,7 +120,8 @@ final class ComponentReceiptInbox {
                       !row.text("summary").isEmpty, let version = row["version"]?.intValue,
                       let page = bindings[row.text("binding")],
                       page.flag("enabled"), page["version"]?.intValue == version,
-                      ["view", "widget"].contains(page.text("kind")), page.items("projects").isEmpty,
+                      ["view", "widget"].contains(page.text("kind")), matches(row, page),
+                      project == nil || status != .waiting || row.flag("needsReview"),
                       page["connector"]?.stringValue != nil else { return nil }
                 let info = sources[page.fieldID] ?? client.pagePresentation(page)
                 sources[page.fieldID] = info
@@ -282,8 +301,9 @@ struct ComponentReceipts: View {
         let rules = inbox?.rules ?? []
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                PageHeading(L10n.text("Activity"), description:
-                    L10n.text("Requests, decisions and results in this Area across workspace devices."))
+                PageHeading(L10n.text("Activity"), description: inbox?.project == nil
+                    ? L10n.text("Requests, decisions and results in this Area across workspace devices.")
+                    : L10n.text("Requests, decisions and results in this project across workspace devices."))
                 if inbox?.busy == true { ProgressView().controlSize(.small) }
                 Button { Task { await inbox?.reload() } } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")

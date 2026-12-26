@@ -24,10 +24,14 @@ final class ComponentClient {
         return page.strings("projects").contains(chatProject.uuidString)
     }
 
-    private func sharesChatProject(_ connector: ComponentJSON, with page: ComponentJSON) -> Bool {
-        guard let chatProject, chatProjectContains(page) else { return false }
+    private func pageProject(_ page: ComponentJSON) -> UUID? {
+        project ?? (chatProjectContains(page) ? chatProject : nil)
+    }
+
+    private func sharesProject(_ connector: ComponentJSON, with page: ComponentJSON) -> Bool {
+        guard let project = pageProject(page), page.strings("projects").contains(project.uuidString) else { return false }
         let projects = Set(connector.strings("projects"))
-        return projects.contains(chatProject.uuidString) && Set(page.strings("projects")).isSubset(of:projects)
+        return projects.contains(project.uuidString) && Set(page.strings("projects")).isSubset(of:projects)
     }
     private(set) var catalog: ComponentJSON?
     private(set) var message: String?
@@ -370,10 +374,15 @@ final class ComponentClient {
     /// A failed HTTP response after a write says nothing about delivery.
     /// Read the host's receipt, never replay the approval or invocation.
     func confirmedStatus(of approval: ComponentJSON, for page: ComponentJSON) async -> String? {
-        guard let area, catalog?.flag("activity") == true, bindings.contains(page),
-              let report = try? await request("activity", ["area": .string(area.uuidString)]) else { return nil }
+        guard let area, catalog?.flag("activity") == true, bindings.contains(page) else { return nil }
+        var fields: Payload = ["area": .string(area.uuidString)]
+        if let project = pageProject(page) {
+            guard catalog?.flag("projectActivity") == true else { return nil }
+            fields["project"] = .string(project.uuidString)
+        }
+        guard let report = try? await request("activity", fields) else { return nil }
         return report.items("recent").first {
-            $0["id"] == approval && $0.text("area") == area.uuidString &&
+            $0["project"] == fields["project"] && $0["id"] == approval && $0.text("area") == area.uuidString &&
                 $0["binding"] == page["id"] && $0["version"] == page["version"]
         }?.text("status")
     }
@@ -428,11 +437,11 @@ final class ComponentClient {
             body["locale"] = .string(Locale.current.identifier(.bcp47))
         }
         let item = installations.first { $0.fieldID == binding.text("installation") }
-        if item?["hostRequirements"]?["apple"] != nil {
+        let selectedProject = pageProject(binding)
+        if selectedProject != nil || item?["hostRequirements"]?["apple"] != nil {
             body["workspaceID"] = catalog?["workspaceID"]
-            let selectedProject = project ?? (chatProjectContains(binding) ? chatProject : nil)
-            body["project"] = selectedProject.map { .string($0.uuidString) }
         }
+        body["project"] = selectedProject.map { .string($0.uuidString) }
         if let requirements = item?["hostRequirements"] {
             guard HostCapability.accepts(requirements,advertised:HostCapability.advertisement),
                   HostCapability.accepts(requirements,advertised:catalog?["hostCapabilities"]) else {
@@ -505,7 +514,7 @@ extension ComponentClient {
         guard let connector = bindings.first(where: { $0.fieldID == id }),
               connector.flag("enabled"), connector.text("kind") == "connector",
               connector.text("area") == page.text("area"),
-              connector.items("projects").isEmpty || sharesChatProject(connector,with:page),
+              connector.items("projects").isEmpty || sharesProject(connector,with:page),
               connector["installation"] == page["installation"],
               let version = page["connectorVersion"]?.intValue, connector["version"]?.intValue == version else {
             return display(review: true)

@@ -86,9 +86,10 @@ struct AreaRunFeed {
     var rows: [Row] = []
     var pending: Int { rows.filter(\.needsAttention).count }
 
-    @MainActor init(workspace: Workspace, area: UUID) {
+    @MainActor init(workspace: Workspace, area: UUID, project: UUID? = nil) {
+        if let project, !workspace.state.projects.contains(where: { $0.id == project && $0.areaID == area }) { return }
         let chats = Dictionary(workspace.state.chats.compactMap { chat in
-            chat.areaID == area && chat.archivedAt == nil ? (chat.id, chat) : nil
+            chat.areaID == area && chat.projectID == project && chat.archivedAt == nil ? (chat.id, chat) : nil
         }, uniquingKeysWith: { first, _ in first })
         guard !chats.isEmpty else { return }
         for task in workspace.state.tasks.reversed() {

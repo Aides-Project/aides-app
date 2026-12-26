@@ -119,6 +119,7 @@ private struct ProjectSidebarRow: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var showsSettings = false
+    @ViewState private var activitySession: ChatSession?
     private var isExpanded: Bool { !collapsed.contains(project.id) }
 
     var body: some View {
@@ -133,9 +134,26 @@ private struct ProjectSidebarRow: View {
                         .accessibilityHidden(true)
                 }
             }
-            .sheet(isPresented: $showsSettings) { ContextSettingsSheet(workspace: workspace, area: project.areaID, project: project.id) }
+            .sheet(isPresented: $showsSettings) {
+                ContextSettingsSheet(workspace: workspace, area: project.areaID, project: project.id)
+            }
+            .managementFocusRestore(coveredBy: showsSettings)
+            .accessibilityIdentifier("project-settings-row-" + project.id.uuidString)
             .accessibilityValue(isExpanded ? L10n.text("Expanded") : L10n.text("Collapsed"))
             if isExpanded {
+                if let area = project.areaID {
+                    SidebarListRow(rowActions: nil, labelHelp: L10n.text("Project activity"),
+                                   action: { activitySession = ChatSession(workspace) }) {
+                        Label(L10n.text("Activity"), systemImage: "clock.arrow.circlepath")
+                    }
+                    .disabled(ChatSession(workspace) == nil || workspace.isPreview)
+                    .accessibilityIdentifier("project-activity-" + project.id.uuidString)
+                    .padding(.leading, 22)
+                    .sheet(item: $activitySession) { session in
+                        ProjectActivitySheet(workspace: workspace, session: session, area: area,
+                                             project: project.id, openChat: openChat)
+                    }
+                }
                 ChatSidebarRows(chats: chats, selection: selection, canArchive: canEdit,
                                 archiveChat: archiveChat, openChat: openChat)
                     .padding(.leading, 22)
