@@ -132,8 +132,9 @@ struct AreaReadTests {
         #expect(page.total == 3)
         let hit = try #require(page.hits.first)
         #expect(try await f.gateway.readWorkspace(hit.source, caller: .run(pin), in: f.state) == "例会 · 当前项目")
-        var fake = pin
-        fake.deviceID = f.peer.id
+        var fake = ContextRequest(scope: pin.scope, deviceID: f.peer.id, taskID: pin.taskID, origin: pin.origin,
+            modelID: pin.modelID, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: pin.cutoff,
+            attemptID: pin.attemptID, basisVersion: pin.basisVersion, basis: pin.basis)
         await #expect(throws: (any Error).self) {
             try await f.gateway.searchWorkspace(f.input(), caller: .run(fake), in: f.state)
         }
