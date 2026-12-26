@@ -19,6 +19,7 @@ actor S09Replay {
 
     static func row(_ overrides: [String: CJ] = [:]) -> CJ {
         let fields: [String: CJ] = ["id": .string("856"), "created_at": .string("2026-12-22T03:01:01.230Z"),
+            "quote_approval": .object(["automatic": .array([]), "manual": .array([]), "current_user": .string("automatic")]),
             "visibility": .string("private"), "language": .string("en"), "spoiler_text": .string(""),
             "sensitive": .bool(false), "bookmarked": .bool(false), "account": author,
             "content": .string("<p>News &amp; views<img src='https://tracker.example/'></p>"),
