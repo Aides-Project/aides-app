@@ -3,10 +3,11 @@ import Foundation
 /// Derived twice, once from the host adapter's actual reply and once by the
 /// native page. Never interpret a package field, title or markdown as a URL.
 package struct ServiceLinks: Sendable {
-    package enum Source: Sendable { case zoom, sec, worldBank, canva, books, googleOffice, googleCalendar, outlookCalendar, toggl }
+    package enum Source: Sendable { case zoom, sec, worldBank, canva, books, googleOffice, googleCalendar, outlookCalendar, toggl, group }
     package let source: Source
     package let readOnly: Bool
     package let destinations: [ComponentDestination]
+    package private(set) var group: GroupServiceLinks?
     private var selectedResource: String?
 
     /// Private URLs are consumed by native controls before a page's editor,
@@ -19,7 +20,8 @@ package struct ServiceLinks: Sendable {
         case "zoom": return id == "join"
         case "googledocs", "googlesheets", "googleslides", "googlecalendar", "outlookcalendar", "toggl": return id == "open"
         case "canva": return ["inspect", "generate", "copy", "commit", "create"].contains(id)
-        default: return false
+        case let profile?: return GroupServiceLinks.privateOutput(profile, id)
+        case nil: return false
         }
     }
 
@@ -93,7 +95,15 @@ package struct ServiceLinks: Sendable {
             source = .canva
             raw = items.compactMap { $0["link"]?.stringValue }
             guard raw.count == items.count, raw.allSatisfy({ Self.canva($0, design: nil) }) else { return nil }
-        default: return nil
+        default:
+            guard readOnly, let reviewed = GroupServiceLinks(operation: operation, profile: profile,
+                id: id, result: result, resources: resources) else { return nil }
+            let approved = reviewed.destinations
+            guard (1...64).contains(approved.count) else { return nil }
+            group = reviewed
+            source = .group
+            destinations = approved
+            return
         }
         let links = raw.compactMap(ComponentDestination.init)
         guard !links.isEmpty, links.count == raw.count, links.count <= 64 else { return nil }
@@ -106,6 +116,7 @@ package struct ServiceLinks: Sendable {
             // A missing request selector can only resolve to the one selected
             // root verified above, as in HostRequest.hostSelector.
             return resource == nil || resource == selectedResource
+        case .group: return group?.resource == resource
         case .zoom: return resource == "me"
         case .googleOffice:
             guard let resource, GoogleOfficeFile.valid(resource) else { return false }
