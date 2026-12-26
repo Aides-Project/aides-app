@@ -480,6 +480,11 @@ struct ComponentPanel: View {
     @ViewState private var serviceDraft: ComponentServiceDraft?
     @ViewState private var confluenceBook = ConfluenceNotebook()
     private var confluenceView: Bool { !isWidget && binding.text("entry") == "confluence" }
+    private var isHubSpotView: Bool {
+        !isWidget && (binding.text("entry") == "hubspot" || client.bindings.contains {
+            $0["id"] == binding["connector"] && $0.text("entry") == "hubspot"
+        })
+    }
     private var draftExpired: Bool {
         guard let serviceDraft, let page else { return false }
         return !serviceDraft.current(client,binding:binding,page:page,online:online)
@@ -701,6 +706,7 @@ struct ComponentPanel: View {
                         .disabled(!online || busy || waiting != nil || uncertain)
                 }
                 let shown = displayData
+                if isHubSpotView { hubSpotPanel(page) }
                 if confluenceView { confluencePanel(page) }
                 if isShopView { shopPanel(page) }
                 if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil {
@@ -954,6 +960,7 @@ struct ComponentPanel: View {
             }
         }
         .onDisappear {
+            if isHubSpotView { work?.cancel(); discardPage() }
             if confluenceView {
                 work?.cancel()
                 confluenceBook = ConfluenceNotebook()
@@ -1382,6 +1389,7 @@ struct ComponentPanel: View {
                   form.actionID == nil, form.result == nil, waiting == nil, !uncertain else { return }
         }
         if confluenceView || isShopView { form.clearSubmission(); serviceLinks = nil }
+        if isHubSpotView { form.clearSubmission(); serviceLinks = nil }
         ProjectRowSelection.reset(&form,binding:binding)
         if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil { form.clearSubmission() }
         if binding.text("entry") == "carddav" {
@@ -1410,6 +1418,7 @@ struct ComponentPanel: View {
             if isShopView, !ShopNativeAccess.accepts(loaded) {
                 throw ComponentPage.Invalid.unsupported
             }
+            if isHubSpotView, !HubSpotNativeAccess.accepts(loaded) { throw ComponentPage.Invalid.unsupported }
             guard inbox == nil || InboxAccount.accepts(loaded) else { throw ComponentPage.Invalid.unsupported }
             if confluenceView, !loaded.sources.isEmpty || loaded.editor != nil || !loaded.rendersResult {
                 throw ComponentPage.Invalid.unsupported
@@ -1863,7 +1872,55 @@ struct ComponentPanel: View {
         appleWrite = AppleWriteReceipt(form,operation:operation,confirmed:true)
     }
 
+    private func hubSpotReceipt(_ page: ComponentPage) -> HubSpotNativeSelection? {
+        guard let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+              let access = HubSpotNativeAccess(client,binding:binding,page:page),
+              let selection = HubSpotNativeSelection(form,portal:access.portal),
+              access.allowed.contains(selection.read.name) else { return nil }
+        return selection
+    }
+
+    @ViewBuilder private func hubSpotPanel(_ page: ComponentPage) -> some View {
+        let chinese = page.copy.languages.first == "zh-Hans"
+        if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+           let access = HubSpotNativeAccess(client,binding:binding,page:page) {
+            let previous = form
+            let selection = hubSpotReceipt(page)
+            HubSpotNativePanel(access:access,selection:selection,chinese:chinese) { read in
+                guard !uncertain, !busy, waiting == nil, online, access.allowed.contains(read.name),
+                      read.portal == access.portal, let action = page.action(read.name),
+                      let prepared = read.prepare(action) else { return }
+                launch {
+                    guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                          access == HubSpotNativeAccess(client,binding:binding,page:page),
+                          previous.fields == form.fields, previous.submittedRow == form.submittedRow,
+                          previous.result == form.result, previous.result == nil || hubSpotReceipt(page) != nil
+                    else { return }
+                    serviceLinks = nil
+                    await apply { try await invoke(prepared.action,row:prepared.row,readOnly:false) }
+                }
+            }
+            .disabled(busy || waiting != nil || work != nil || uncertain)
+            .id(previous.submittedRow?.text("_selection"))
+            .task(id:previous.result?.text("asOf")) {
+                guard previous.result != nil else { return }
+                if let deadline = selection?.deadline {
+                    do { try await Task.sleep(for:.seconds(max(0,deadline.timeIntervalSinceNow))) } catch { return }
+                }
+                guard !Task.isCancelled, previous.submittedRow == form.submittedRow, previous.result == form.result else { return }
+                form.clearSubmission()
+                serviceLinks = nil
+                message = chinese ? "结果已过期。请重新查询。" : "Results expired. Run a new query."
+            }
+        } else if !busy {
+            Text(chinese ? "请检查管理员批准状态，在领域设置中重新连接 HubSpot 并选择一个已授权门户。"
+                : "Check administrator approval, reconnect HubSpot and choose one authorized portal in Area Settings.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private func displayedResult(_ page: ComponentPage) -> ComponentJSON? {
+        if isHubSpotView { return hubSpotReceipt(page)?.result }
         if confluenceView {
             guard let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
                   let response = ConfluenceSelection(form),
@@ -2041,6 +2098,7 @@ struct ComponentPanel: View {
     }
 
     private func perform(_ id: String, row: ComponentJSON) {
+        guard !isHubSpotView else { return }
         guard !uncertain, !busy, waiting == nil, row != .null || completedAppleWrite != id,
               let action = page?.action(id),
               client.cloudflareOperations(binding)?.contains(action.text("operation")) != false,
@@ -2282,6 +2340,20 @@ struct ComponentPanel: View {
                         case .unknown:
                             uncertain = BloggerAccess.writes.contains(name)
                             message = uncertain ? unconfirmedMessage : L10n.text("Operation unavailable.")
+                        }
+                        return
+                    }
+                    if isHubSpotView {
+                        form.result = visible
+                        guard let page, hubSpotReceipt(page) != nil else {
+                            serviceLinks = nil
+                            form.clearSubmission()
+                            if draftExpired { discardPage() }
+                            else {
+                                message = self.page?.copy.languages.first == "zh-Hans"
+                                    ? "结果已过期或无法验证，请重新查询。" : "Result expired or could not be verified. Run a new query."
+                            }
+                            return
                         }
                         return
                     }
