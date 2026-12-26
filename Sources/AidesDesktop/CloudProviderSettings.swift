@@ -90,6 +90,7 @@ struct CloudProviderSettings: View {
     let workspace: Workspace
     @Binding var dialog: CloudProviderDialog?
     @ViewState private var removal: CloudConnection?
+    @ViewState private var changing = false
 
     private var connections: [CloudConnection] { workspace.state.cloudConnections ?? [] }
     private var legacyModels: [ModelProfile] {
@@ -128,6 +129,8 @@ struct CloudProviderSettings: View {
             }
             .disabled(workspace.cloudSession == nil)
         }
+        .disabled(changing)
+        .preference(key: SettingsBusyKey.self, value: changing)
         .onChange(of: workspace.cloudSession) { removal = nil }
         .confirmationDialog(
             L10n.text("Remove cloud connection?"),
@@ -136,15 +139,21 @@ struct CloudProviderSettings: View {
             presenting: removal
         ) { connection in
             Button(L10n.text("Remove connection"), role: .destructive) {
-                guard let session = workspace.cloudSession else { return }
-                Task {
-                    guard workspace.cloudSession == session else { return }
-                    _ = await workspace.removeCloudConnection(connection)
-                }
+                perform { _ = await workspace.removeCloudConnection(connection) }
             }
             Button(L10n.text("Cancel"), role: .cancel) {}
         } message: { connection in
             Text(CloudConnectionNotice.removal(connection))
+        }
+    }
+
+    private func perform(_ action: @escaping @MainActor () async -> Void) {
+        guard !changing, !workspace.isWorking, let session = workspace.cloudSession else { return }
+        changing = true
+        Task {
+            defer { changing = false }
+            guard workspace.cloudSession == session else { return }
+            await action()
         }
     }
 
@@ -205,7 +214,7 @@ struct CloudProviderSettings: View {
                     .accessibilityIdentifier("cloud-enabled-\(method.rawValue)")
             } else {
                 Button(L10n.text("Enable")) {
-                    Task { _ = await workspace.enableCloudConnection(connection) }
+                    perform { _ = await workspace.enableCloudConnection(connection) }
                 }
                 .buttonStyle(.desktopFlat)
                 .accessibilityIdentifier("cloud-enable-\(method.rawValue)")
@@ -214,7 +223,9 @@ struct CloudProviderSettings: View {
                 if method == .chatGPTSubscription {
                     Button(L10n.text("Sign in again")) { openReplacement(for: connection) }
                     if !workspace.isPreview {
-                        Button(L10n.text("Refresh models")) { Task { await workspace.refreshChatGPTModels(connection) } }
+                        Button(L10n.text("Refresh models")) {
+                            perform { await workspace.refreshChatGPTModels(connection) }
+                        }
                         Link(L10n.text("Manage usage"), destination: ChatGPTLinks.usage).desktopLink()
                     }
                 } else {
