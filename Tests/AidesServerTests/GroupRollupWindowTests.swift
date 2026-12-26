@@ -23,11 +23,17 @@ struct GroupRollupWindowTests {
         #expect(ga["change"] == .number(-0.3))
         #expect(ga["items"] == nil && ga["email"] == nil)
         let raw = response(["source": .string("searchconsole"), "unit": .string("clicks"),
+                            "site": .string("site"), "dataState": .string("final"),
                             "resource": .string("site"), "timeZone": .string("America/Los_Angeles")])
         let sc = try #require(window.project(raw, source: .searchconsole, resource: "site"))
         #expect(sc["unit"] != ga["unit"] && sc["timeZone"] != ga["timeZone"])
         #expect(sc["previousStart"] == ga["previousStart"] && sc["currentEnd"] == ga["currentEnd"])
         #expect(sc["status"] == .string("ok"))
+        for change: [String:ComponentJSON] in [["site": .string("other")], ["dataState": .string("all")],
+                                              ["keyword": .string("private")]] {
+            let modified = try #require(raw.objectValue).merging(change) { _,new in new }
+            #expect(window.project(.object(modified), source: .searchconsole, resource: "site") == nil)
+        }
     }
 
     @Test func rejectWrongDimensions() {

@@ -50,6 +50,10 @@ struct AnalyticsWindow: Sendable {
               data["previousStart"] == .string(previousStart), data["previousEnd"] == .string(previousEnd),
               data["currentStart"] == .string(currentStart), data["currentEnd"] == .string(currentEnd),
               let fetched = data["fetched"]?.stringValue, Self.timestamp(fetched) != nil else { return nil }
+        if source == .searchconsole {
+            guard data["dataState"] == .string("final"), data["keyword"] == nil,
+                  data["site"]?.stringValue?.utf8.elementsEqual(resource.utf8) == true else { return nil }
+        }
         var column: [String: ComponentJSON] = [
             "source": .string(source.rawValue), "resource": .string(resource), "unit": .string(source.unit),
             "previousStart": .string(previousStart), "previousEnd": .string(previousEnd),

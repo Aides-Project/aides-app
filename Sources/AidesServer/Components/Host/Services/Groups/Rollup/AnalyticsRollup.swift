@@ -6,6 +6,7 @@ import Foundation
 /// receipts, model tools, cache, link permits or workspace storage.
 extension OperationGateway {
     func websiteComparison(_ body: CJ, device: UUID, service: AidesService) async throws -> CJ {
+        guard registry.workspace == service.host.directory else { throw ComponentAdapterError.denied }
         guard let query = AnalyticsQuery(body) else { throw ComponentAdapterError.invalid }
         let state = await service.store.snapshot()
         let principal = try policy.page(device, in: state)

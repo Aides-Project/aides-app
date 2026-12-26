@@ -82,3 +82,40 @@ extension GroupRollupQueryTests {
         #expect(summary.columns["searchconsole"] == .object(["status": .string("offline")]))
     }
 }
+
+extension GroupRollupQueryTests {
+    @Test func pairedTotalsRemainSeparate() throws {
+        let query = try #require(AnalyticsQuery(request()))
+        for host in ["www.example.org", "other.org"] {
+            var summary = AnalyticsSummary(query: query)
+            for source in AnalyticsQuery.Source.allCases {
+                let resource = try #require(query.selections[source]?.resource)
+                let ga = source == .ga4
+                var values: [String:ComponentJSON] = [
+                    "source": .string(source.rawValue), "resource": .string(resource), "unit": .string(source.unit),
+                    "status": .string("ok"), "partial": .bool(false), "fetched": .string("2026-03-12T01:10:03Z"),
+                    "timeZone": .string(ga ? "Asia/Tokyo" : "America/Los_Angeles"),
+                    "previousStart": .string(query.window.previousStart), "previousEnd": .string(query.window.previousEnd),
+                    "currentStart": .string(query.window.currentStart), "currentEnd": .string(query.window.currentEnd),
+                    "previous": .number(ga ? 8 : 12), "current": .number(ga ? 10 : 9)
+                ]
+                if ga {
+                    values["traffic"] = .string("organic")
+                    values["host"] = .string(host)
+                } else {
+                    values["site"] = .string(resource)
+                    values["dataState"] = .string("final")
+                }
+                let accepted = summary.accept(.object(values), from: source, connectorVersion: 8,
+                                              packageVersion: "1.0.0", snapshot: UUID())
+                #expect(accepted)
+            }
+            #expect(summary.coverage == (host == "www.example.org" ? "ok" : "mismatch"))
+            #expect(summary.columns.count == 2)
+            #expect(summary.columns["ga4"]?["change"] == .number(0.25))
+            #expect(summary.columns["searchconsole"]?["change"] == .number(-0.25))
+            #expect(summary.columns["ga4"]?["unit"] == .string("sessions"))
+            #expect(summary.columns["searchconsole"]?["unit"] == .string("clicks"))
+        }
+    }
+}
