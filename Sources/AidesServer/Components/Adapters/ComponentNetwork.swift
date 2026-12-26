@@ -50,10 +50,19 @@ enum ComponentNetwork {
         guard let http = response as? HTTPURLResponse, http.url == request.url,
               response.expectedContentLength <= 1 << 20 else { throw ComponentAdapterError.invalid }
         var data = Data()
+        let mcpEvents = http.mimeType == "text/event-stream" && request.httpMethod == "POST" &&
+            request.value(forHTTPHeaderField:"Accept") == "application/json, text/event-stream"
+        var parser = mcpEvents ? try RemoteMCPResponse(mime:http.mimeType) : nil
+        var offset = 0
         for try await byte in bytes {
             guard data.count < 1 << 20 else { throw ComponentAdapterError.limit }
             data.append(byte)
+            if parser != nil, byte == 10 || data.count - offset >= 8192 {
+                try parser?.feed(data[offset...])
+                offset = data.count
+            }
         }
+        if offset < data.count { try parser?.feed(data[offset...]) }
         return (data, http)
     }
 }
@@ -146,7 +155,7 @@ extension ComponentAdapterHost {
 
     /// Build final bytes first. Capturing the actual (non-secret) payload lets the
     /// gateway recheck the target, fields, account and claim after token refresh.
-    func deliver(_ request: URLRequest, write: Bool, notification: Bool = false, errors: [String:CJ] = [:]) async throws -> (Data, HTTPURLResponse) {
+    func deliver(_ request: URLRequest, write: Bool, mcp: Bool = false, errors: [String:CJ] = [:]) async throws -> (Data, HTTPURLResponse) {
         guard let url = request.url, let origin = resource["origin"]?.stringValue,
               url.absoluteString.hasPrefix(origin + "/") else { throw ComponentAdapterError.denied }
         var request = request
@@ -178,6 +187,14 @@ extension ComponentAdapterHost {
             }
             try await recheck(actual)
             guard response.url == request.url, data.count <= 1 << 20 else { throw ComponentAdapterError.failed }
+            if mcp {
+                // Error payloads never escape the client. For successes check
+                // parsed event data as well as raw JSON for escaped echoes.
+                if let token, response.statusCode == 200, !data.isEmpty {
+                    _ = try RemoteMCPResponse.decode(data,mime:response.mimeType,excluding:[token])
+                }
+                return (data,response)
+            }
             if !write && request.httpMethod == "GET" {
                 if github, githubInspection, let failure = GitHubReadFailure.provider(response) {
                     throw failure
@@ -202,7 +219,7 @@ extension ComponentAdapterHost {
                 }
             }
             guard
-                  (200...299).contains(response.statusCode), (notification ? response.statusCode == 202 : response.statusCode != 202),
+                  (200...299).contains(response.statusCode), response.statusCode != 202,
                   response.value(forHTTPHeaderField: "Content-Disposition") == nil else {
                 if response.statusCode == 409 || response.statusCode == 412 { throw ComponentAdapterError.conflict }
                 throw ComponentAdapterError.failed
@@ -215,6 +232,9 @@ extension ComponentAdapterHost {
                    decoded.containsCredential(token) { throw ComponentAdapterError.failed }
             }
             return (data, response)
+        } catch let error as URLError where mcp && !write {
+            try Task.checkCancellation()
+            throw error
         } catch let failure as GitHubReadFailure where github && githubInspection && !write {
             throw failure
         } catch is URLError where github && githubInspection && !write {

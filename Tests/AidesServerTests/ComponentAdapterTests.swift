@@ -239,6 +239,10 @@ extension ComponentAdapterTests {
         host.check = { _ in }
         host.transport = { request in
             await calls.request(request)
+            if request.httpMethod == "DELETE" {
+                #expect(request.value(forHTTPHeaderField:"Mcp-Session-Id") == "synthetic-session")
+                return try response(request,"",status:204)
+            }
             let message = try JSONDecoder().decode(Value.self, from: request.httpBody ?? Data())
             if message["method"] != .string("initialize") {
                 #expect(request.value(forHTTPHeaderField:"Mcp-Session-Id") == "synthetic-session")
@@ -254,19 +258,22 @@ extension ComponentAdapterTests {
                 }
                 return try response(request,#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"sample","inputSchema":{"type":"object"}}]}}"#)
             case "tools/call":
-                if await calls.requests.count == 7 { throw URLError(.timedOut) }
+                if await calls.requests.count == 8 { throw URLError(.timedOut) }
                 return try response(request,#"{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"ok"}]}}"#)
             default: throw ComponentAdapterError.invalid
             }
         }
         await #expect(throws: ComponentAdapterError.conflict) { try await host.execute(operation:tool,input:empty) }
-        #expect(await calls.requests.count == 3)
+        #expect(await calls.requests.count == 4)
         await #expect(throws: ComponentAdapterError.unknown) { try await host.execute(operation:tool,input:empty) }
-        #expect(await calls.requests.count == 7)
+        #expect(await calls.requests.count == 9)
         host.operationID = UUID()
         let value = try await host.execute(operation:tool,input:empty)
         #expect(value["content"]?.arrayValue?.first?["text"] == .string("ok"))
-        #expect(await calls.requests.count == 11)
+        let requests = await calls.requests
+        #expect(requests.count == 14)
+        #expect(requests.filter { $0.httpMethod == "DELETE" }.count == 3)
+        #expect(requests.filter { String(decoding:$0.httpBody ?? Data(),as:UTF8.self).contains("tools/call") }.count == 2)
     }
 }
 
