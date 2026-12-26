@@ -28,6 +28,13 @@ extension ComponentClient {
 }
 
 enum ArtWidget {
+    /// A restricted or malformed reply cannot revive rows from a prior display grant.
+    static func acceptsSnapshot(_ snapshot: ComponentJSON) -> Bool {
+        guard snapshot["status"] == nil, let revision = snapshot["revision"]?.intValue, revision >= 0,
+              let rows = snapshot["items"]?.arrayValue, rows.count <= 20 else { return false }
+        return rows.allSatisfy { $0.text("source") == "met" && !$0.text("objectID").isEmpty }
+    }
+
     /// The widget never executes a service operation, a periodic read or a row action.
     static func accepts(_ page: ComponentJSON) -> Bool {
         let sources = page.items("dataSources"), layout = page.items("layout")
