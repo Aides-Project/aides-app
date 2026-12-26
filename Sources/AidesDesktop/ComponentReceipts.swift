@@ -445,7 +445,7 @@ private struct ActivityTaskStatus: View {
 
     var body: some View {
         Text(pending && session != nil ? L10n.text("Pending approval") : row.title)
-            .foregroundStyle(row.needsAttention || pending ? palette.warning : Color.secondary)
+            .foregroundStyle(row.needsAttention || pending ? palette.warning : palette.secondary.color)
             .task(id: session) {
                 pending = false
                 guard let session, let client = try? workspace.authenticated() else { return }

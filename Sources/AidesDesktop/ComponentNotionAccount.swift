@@ -75,7 +75,7 @@ struct ComponentNotionAccount: View {
                     Text(L10n.text("Use lowercase UUIDs with hyphens. The host checks the workspace when you use the connection."))
                         .desktopUIFont(.caption)
                         .foregroundStyle(!draft.subject.isEmpty && !NotionConnection.validID(draft.subject.trimmed)
-                            ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(.secondary))
+                            ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(DesktopSecondary()))
                 }
             }
             VStack(alignment: .leading, spacing: 6) {

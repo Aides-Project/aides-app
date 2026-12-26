@@ -46,7 +46,7 @@ struct CloudflareAccountForm: View {
                     DesktopEditableField(L10n.text("Cloudflare Account ID"), text: $draft.subject)
                     let invalid = !draft.subject.isEmpty && !CloudflareConnection.validID(draft.subject.trimmed)
                     Text(L10n.text("Enter the 32 lowercase hexadecimal characters of the Account ID, not a Zone ID."))
-                        .desktopUIFont(.caption).foregroundStyle(invalid ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(.secondary))
+                        .desktopUIFont(.caption).foregroundStyle(invalid ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(DesktopSecondary()))
                 }
             }
             if browser {
