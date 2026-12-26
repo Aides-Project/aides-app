@@ -116,3 +116,109 @@ struct GroupH01XeroTests {
     }
 }
 #endif
+
+#if DEBUG
+extension GroupH01XeroTests {
+    // A synthetic installer snapshot and credential. Only the account gateway
+    // can move the token from the vault to the isolated TLS revocation peer.
+    private func stagedAccount(_ f: AccountFixture, client: OAuthProvider) async throws -> HostAccount {
+        let manifest = try JSONDecoder().decode(ComponentManifest.self,from:Data(#"""
+        {"id":"xero","name":"Xero","schemaVersion":1,"minAidesVersion":"0.8.3","version":"1.0.0",
+         "connectors":[{"id":"xero","name":"Xero","entry":"connector/xero.json"}]}
+        """#.utf8))
+        let body = try JSONDecoder().decode(CJ.self,from:Data(#"""
+        {"connections":[{"id":"xero","origin":"https://api.xero.com"}],
+         "operations":[{"id":"organisations","connection":"xero",
+         "execution":{"adapter":"host","capability":"service","action":"read","profile":{"id":"xero"}}}]}
+        """#.utf8))
+        let digest = try TaskBasis.fingerprint(body)
+        let installation = UUID()
+        let package = InstalledComponent(manifest:manifest,source:digest,hashes:[:],installation:installation,
+            github:.init(repository:"Aides-Project/comp-xero",ownerID:OfficialCatalog.ownerID,
+                         repositoryID:123,version:"1.0.0",digest:digest),
+            digest:digest,definitions:["connector/xero.json":body])
+        let workspace = try #require(await f.service.store.snapshot().workspaceID)
+        var fields: [String:CJ] = ["id":.id(UUID()),"generation":.id(UUID()),
+            "workspace":.id(workspace),"owner":.id(f.owner.id),"installation":.id(installation),
+            "entry":.string("xero"),"declaration":.string("xero"),"origin":.string(client.origin),
+            "name":.string("Test"),"subject":.string("oauth"),"method":.string("oauth"),
+            "privateNetwork":.bool(false),"permissions":.array([.string("invoices.read")])]
+        let pending = try HostAccount.decode(.object(fields))
+        let callback = try OAuthCallback(provider:client,appLink:true,expiry:.now + .seconds(60))
+        defer { callback.close() }
+        let (_,pin) = try await client.begin(pending,callback:callback,transport:ServiceTransport())
+        let user = String(repeating:"b",count:32)
+        var registration = pin
+        registration.verifiedSubject = user
+        registration.refreshExpiresAt = Int(Date.now.timeIntervalSince1970) + 86400
+        fields["subject"] = .string(user)
+        let account = try HostAccount.decode(.object(fields))
+        let secret = try HostAccountSecret(access:"synthetic",refresh:"rotated+refresh",
+            expiresAt:Int(Date.now.timeIntervalSince1970) + 600,oauth:registration)
+        try #require(client.accepts(secret,for:account))
+        try await f.service.store.update { state in
+            state.installed?[package.storageKey] = package
+            try client.requireCurrent(for:account,in:state)
+            try f.vault.stage(secret,for:account)
+            state.components.connections[account.id] = try .encoding(account)
+        }
+        return account
+    }
+
+    @Test(arguments:[false,true])
+    func pairedConsentControlsExactlyOneTLSWithdrawal(_ revoke: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let worker = Process(), pipe = Pipe()
+        worker.currentDirectoryURL = root
+        worker.executableURL = URL(filePath:"/usr/bin/python3")
+        worker.arguments = ["-I","-c",GroupXeroAuthFlowTests.fixture]
+        worker.standardOutput = pipe
+        try worker.run()
+        defer { stopLoopbackServer(worker) }
+        let line = String(decoding:pipe.fileHandleForReading.availableData,as:UTF8.self)
+        let port = try #require(Int(line.trimmingCharacters(in:.whitespacesAndNewlines)))
+        let transport = try ServiceTransport(loopbackTestAnchor:Data(contentsOf:root.appending(path:"ca.der")),port:port)
+        try "normal".write(to:root.appending(path:"mode"),atomically:true,encoding:.utf8)
+        let marker = root.appending(path:"withdraw")
+        let f = try await AccountFixture(root.appending(path:"workspace"))
+        try await XeroAppLink.$fixtureClientID.withValue(String(repeating:"A",count:32)) {
+            let client = try provider()
+            let coordinator = OAuthCoordinator(providers:[client],transport:transport)
+            try await OAuthCoordinator.$current.withValue(coordinator) {
+                let account = try await stagedAccount(f,client:client)
+                let state = await f.service.store.snapshot()
+                let identity = try #require(state.accounts.links[account.id]?.account)
+                let preview = try await f.manage("accountImpact",["workspaceID":.id(account.workspace),
+                    "account":.id(identity),"remove":.bool(revoke)],as:f.remote.id)
+                #expect(preview["xeroCanRevokeAll"] == .bool(true))
+                #expect(!FileManager.default.fileExists(atPath:marker.path))
+                let ticket = try #require(preview["preview"])
+                var fields: [String:CJ] = ["action":.string(revoke ? "accountRemove" : "accountDisconnect"),
+                    "workspaceID":.id(account.workspace),"revision":.int(state.contextRevision ?? 0),
+                    "account":.id(identity),"preview":ticket]
+                if revoke { fields["xeroRevokeAll"] = .bool(true) }
+                let gateway = OperationGateway(registry:ComponentRegistry(workspace:f.service.host.directory))
+                let action = CJ.object(fields)
+                let receipt = try await gateway.manage(action,device:f.remote.id,service:f.service)
+                let outcome = try #require(receipt["results"]?.list.first)
+                #expect(outcome["xero"] == .bool(true))
+                #expect(outcome["provider"] == .string(revoke ? "accepted" : "notRequested"))
+                #expect(try await gateway.manage(action,device:f.remote.id,service:f.service) == receipt)
+                fields["xeroRevokeAll"] = revoke ? nil : .bool(true)
+                let altered = CJ.object(fields)
+                await #expect(throws:ComponentAdapterError.conflict) {
+                    try await gateway.manage(altered,device:f.remote.id,service:f.service)
+                }
+                #expect(throws:ComponentAdapterError.self) { _ = try f.vault.read(account) }
+                if revoke {
+                    #expect(try String(contentsOf:marker,encoding:.utf8) == "x")
+                } else {
+                    #expect(!FileManager.default.fileExists(atPath:marker.path))
+                }
+            }
+        }
+    }
+}
+#endif

@@ -129,7 +129,7 @@ struct GroupXeroAuthFlowTests {
         }
     }
 
-    private static let fixture = #"""
+    static let fixture = #"""
 import base64, hashlib, http.server, json, pathlib, ssl, subprocess, time, urllib.parse
 P = pathlib.Path
 def openssl(*args):
