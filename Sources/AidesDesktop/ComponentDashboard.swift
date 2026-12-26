@@ -465,6 +465,8 @@ struct ComponentPanel: View {
     let navigate: (String) -> Bool
     @Binding var daySelection: WidgetDaySelection?
     var continuedMail: MailReplyDraft? = nil
+    @ViewState private var blogger = BloggerEditor()
+    private var isBlogger: Bool { binding.text("kind") == "view" && binding.text("entry") == "blogger" }
     var requestedDay: String? = nil
     @ViewState private var page: ComponentPage?
     @ViewState private var form = ComponentActionForm()
@@ -713,6 +715,7 @@ struct ComponentPanel: View {
                         }
                     }.disabled(busy || waiting != nil || uncertain)
                 }
+                if isBlogger { bloggerPanel(page) }
                 let credit = OpenMeteoAttribution(client: client, binding: binding, page: page, data: shown)
                 if let metPreview, form.actionID == "object", let result = form.result,
                    metPreview.detail == MetPreviewDetail(result), metPreview.active() {
@@ -790,6 +793,12 @@ struct ComponentPanel: View {
                             message = notice
                             if result.text("status") == "ok" { rememberAppleWrite() }
                             uncertain = result.text("status") == "unknown"
+                            if isBlogger {
+                                if result.text("status") == "ok", let name = form.actionID,
+                                   BloggerAccess.writes.contains(name) { uncertain = true }
+                                blogger.invalidate()
+                                form.clearSubmission()
+                            }
                         } else {
                             launch { await apply(approval: approval["approval"]) { result } }
                         }
@@ -948,6 +957,7 @@ struct ComponentPanel: View {
             filePreview = nil
             fileCopy = nil
             contentPreview = nil
+            if isBlogger { discardPage() }
             if isMetric { clearMetric() }
             if isArtWidget { data = [:] }
             stopReading()
@@ -1249,6 +1259,11 @@ struct ComponentPanel: View {
 
     private func updateFields(_ proposed: ComponentJSON) {
         let previous = form.fields
+        if isBlogger, proposed != previous {
+            blogger.invalidate()
+            form.clearSubmission()
+            serviceLinks = nil
+        }
         if proposed != previous { metPreview?.end(); metPreview = nil }
         var fields = inbox == nil ? proposed : InboxAccount.fields(proposed, after:previous)
         if inbox != nil && (InboxAccount.filters + ["cursor"]).contains(where:{ fields[$0] != previous[$0] }) {
@@ -1351,6 +1366,7 @@ struct ComponentPanel: View {
 
     private func refresh(cardSave: CardDAVPage.Receipt? = nil) async {
         guard !busy, !(isMetric || isRSS || isArtWidget) || canRead else { return }
+        if isBlogger { blogger.invalidate(); form.clearSubmission() }
         let projectLocation = projectFocus?.take(binding)
         let shopLocation = shopFocus?.take(binding)
         if projectLocation != nil || shopLocation != nil {
@@ -1608,6 +1624,7 @@ struct ComponentPanel: View {
     }
 
     private func discardPage() {
+        if isBlogger { blogger = BloggerEditor() }
         nextcloudStage = nil
         serviceDraft = nil
         cardOffer = nil
@@ -1642,6 +1659,7 @@ struct ComponentPanel: View {
         guard let page, let serviceDraft,
               serviceDraft.rejecting(response,client:client,binding:binding,page:page,online:online,
                                      form:&form,data:&data) else { return false }
+        if isBlogger { blogger.invalidate() }
         stopReading()
         clearReceived(revoke:true)
         comparisonApproval = nil
@@ -1985,6 +2003,32 @@ struct ComponentPanel: View {
         }
     }
 
+    @ViewBuilder private func bloggerPanel(_ page: ComponentPage) -> some View {
+        if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+           let access = BloggerAccess(client,binding:binding,page:page,fields:form.fields) {
+            let revision = blogger.revision
+            BloggerPanel(access:access,form:form,editor:$blogger,chinese:page.copy.languages.first == "zh-Hans") { selection in
+                guard !busy, work == nil, waiting == nil, !uncertain, lease == serviceDraft,
+                      lease.current(client,binding:binding,page:page,online:online),
+                      let next = BloggerEditor.Target(selection), access.blogs.contains(next.blog) else { return }
+                blogger.invalidate()
+                serviceLinks = nil
+                BloggerEditor.select(next,form:&form)
+            } perform: { name in
+                guard !busy, waiting == nil, !uncertain, let action = page.action(name),
+                      access.allowed.contains(name), !BloggerAccess.reads.contains(name) else { return }
+                launch {
+                    guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                          access == BloggerAccess(client,binding:binding,page:page,fields:form.fields),
+                          revision == blogger.revision, let input = blogger.claim(name,fields:form.fields),
+                          let native = ProjectNativeAction.selected(action,row:input,fields:form.fields) else { return }
+                    await apply { try await invoke(native,row:input,readOnly:false) }
+                }
+            }
+            .disabled(busy || work != nil || waiting != nil || uncertain)
+        }
+    }
+
     private func perform(_ id: String, row: ComponentJSON) {
         guard !uncertain, !busy, waiting == nil, row != .null || completedAppleWrite != id,
               let action = page?.action(id),
@@ -1992,6 +2036,13 @@ struct ComponentPanel: View {
               client.vercelOperations(binding)?.contains(action.text("operation")) != false,
               (inbox ?? standaloneWriter)?.operations.contains(action.text("operation")) != false else { return }
         guard !isShopView else { return }
+        if isBlogger || client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID == "blogger" {
+            guard isBlogger, row == .null, BloggerAccess.reads.contains(id), let page, let lease = serviceDraft,
+                  lease.current(client,binding:binding,page:page,online:online),
+                  BloggerAccess(client,binding:binding,page:page,fields:form.fields)?.allowed.contains(id) == true
+            else { message = L10n.text("Permission denied."); return }
+            blogger.invalidate()
+        }
         if let operation = client.nativeHostOperation(action,page:binding),
            let profile = operation["execution"]?["profile"]?.fieldID,
            ProjectNativeAction.reserved(profile:profile,operation:operation.fieldID) { return }
@@ -2207,6 +2258,22 @@ struct ComponentPanel: View {
                     if let page, let action, let output = visible, let git = gitPage(page,data:data) {
                         form.fields = git.clearSelections(after:action,output:output,page:page,fields:form.fields)
                     }
+                    if isBlogger {
+                        guard let page, let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                              let access = BloggerAccess(client,binding:binding,page:page,fields:form.fields),
+                              let name = form.actionID, access.allowed.contains(name) else { discardPage(); return }
+                        switch blogger.receive(visible ?? .null,form:&form,approved:approval != nil) {
+                        case .ready: break
+                        case .readOnly:
+                            message = page.copy.languages.first == "zh-Hans"
+                                ? "预览已过期或文章只读。请重新比较或在 Blogger 中查看。"
+                                : "Preview expired or post is read only. Compare again or check Blogger."
+                        case .unknown:
+                            uncertain = BloggerAccess.writes.contains(name)
+                            message = uncertain ? unconfirmedMessage : L10n.text("Operation unavailable.")
+                        }
+                        return
+                    }
                     ProjectRowSelection.received(&form,binding:binding)
                     form.result = visible
                     if confluenceView {
@@ -2311,6 +2378,14 @@ struct ComponentPanel: View {
                 await revoke()
                 return
             }
+            let bloggerWrite = isBlogger && form.actionID.map(BloggerAccess.writes.contains) == true
+            if isBlogger { blogger.invalidate(); form.clearSubmission() }
+            if isBlogger, case ServerError.response(409,_) = error {
+                message = page?.copy.languages.first == "zh-Hans"
+                    ? "版本冲突或预览过期，本地文字已保留。请重新比较并核对两版。"
+                    : "The post changed or the preview expired. Your local text is intact. Compare both versions again."
+                return
+            }
             if case ServerError.response(409,_) = error {
                 if confluenceView {
                     form.clearSubmission()
@@ -2327,6 +2402,11 @@ struct ComponentPanel: View {
             if let approval {
                 client.activityChanged()
                 let status = await client.confirmedStatus(of: approval, for: binding)
+                if status == "ok", bloggerWrite {
+                    uncertain = true
+                    message = unconfirmedMessage
+                    return
+                }
                 if status == "ok", inbox == nil || form.actionID.flatMap(InboxAttachmentAction.init(rawValue:)) == nil {
                     if epoch == client.epoch, client.bindings.contains(binding) { rememberAppleWrite() }
                     if appleWrite == nil { message = L10n.text("Completed") }
