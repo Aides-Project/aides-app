@@ -63,6 +63,10 @@ final class PairedCenterWindows {
     }
 
     func observe(_ message: ComponentJSON) throws -> ComponentJSON {
+        if message.flag("check") {
+            guard !center.loading, !center.checking else { throw ServerError.invalidResponse }
+            Task { await center.checkUpdates() }
+        }
         if let id = UUID(uuidString: message.text("area")) {
             guard workspace.state.areas.contains(where: { $0.id == id }) else { throw ServerError.invalidResponse }
             areaID = id
@@ -80,6 +84,8 @@ final class PairedCenterWindows {
             "center": count(center.client.revision), "installed": count(center.installed.count),
             "joined": count(center.installed.first?.memberNames.count ?? 0),
             "indexUnavailable": .bool(center.failure != nil),
+            "loading": .bool(center.loading), "checking": .bool(center.checking),
+            "checkFailed": .bool(center.checkFailure != nil),
             "windows": count(panels.filter { $0.contentView?.window === $0 }.count)
         ]
         if let lease, lease.scope.id == areaID, let current = ChatSession(workspace), lease.scope.session == current {
