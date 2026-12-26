@@ -1320,8 +1320,13 @@ final class Workspace {
     }
 
     func resume(_ id: UUID, after sequence: Int? = nil) async {
-        guard state.tasks.first(where: { $0.id == id })?.hasOperations != true,
+        guard let task = state.tasks.first(where: { $0.id == id }),
               taskProgress?[id]?.operation == nil else { return }
+        if task.hasOperations == true {
+            guard let origin = task.inputMessageID, let chat = state.chats.first(where: { $0.id == task.chatID }),
+                  let notice = chat.messages.first(where: { $0.id == origin })?.handoff,
+                  notice.incoming, notice.status == .interrupted, notice.destination != nil else { return }
+        }
         await resumeWaiting(id, after: sequence ?? taskProgress?[id]?.sequence)
     }
 

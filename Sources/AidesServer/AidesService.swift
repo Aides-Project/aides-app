@@ -79,7 +79,7 @@ struct AidesService: Sendable {
             try await store.update { try $0.recoverAutomations() }
         }
         if snapshot.runs.contains(where: { $0.status == .running }) || !snapshot.interruptedMailApprovals.isEmpty ||
-            !snapshot.interruptedGmailReviews.isEmpty {
+            !snapshot.interruptedGmailReviews.isEmpty || !snapshot.interruptedFileHandoffs.isEmpty {
             try await store.update { state in
                 state.recoverChatQueue()
                 state.context.replyRevision = state.app.revision + 1

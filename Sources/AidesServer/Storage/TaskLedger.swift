@@ -174,6 +174,16 @@ struct TaskLedger {
         }
         var entry = JournalEntry(position: base.position + 1, previousRevision: base.revision, revision: revision)
         entry.invalidate = state.context.replyRevision != revision
+        // A reply patch cannot replace the earlier receipt in the other chat.
+        // Preserve journal sequencing, and re-bootstrap both recipient views.
+        if !entry.invalidate, let records = state.handoffs?.records {
+            let old = previous.handoffs?.records
+            entry.invalidate = records.count != old?.count || records.contains { key, record in
+                guard let prior = old?[key], prior.status == record.status, prior.receipt == record.receipt else { return true }
+                guard let id = record.receipt else { return false }
+                return state.components.receipts[id]?["status"] != previous.components.receipts[id]?["status"]
+            }
+        }
         if previous.app.metrics.requests != state.app.metrics.requests { entry.metrics = state.app.metrics }
         // A progress-only transaction never reaches this path. Ordinary business
         // writes inspect only changed slots plus the newly accepted suffix.
@@ -191,6 +201,7 @@ struct TaskLedger {
                 entry.invalidate = true
                 continue
             }
+            if task.handoffID != nil { entry.invalidate = true }
             let prior = try summary(task.id)
             try transitionOperations(task, state: state, previous: prior)
             guard let event = state.transition(task, previous: prior?.display, workspace: workspace),
@@ -243,7 +254,8 @@ extension ServerState: WorkspaceLedger {
         case .running: phase = .started
         case .waiting:
             phase = .waiting
-            if context.checkpointFailure == task.id { reason = .invalidCheckpoint }
+            if task.handoffID != nil && task.error == "componentUnknown" { reason = .deliveryUnknown }
+            else if context.checkpointFailure == task.id { reason = .invalidCheckpoint }
             else if context.requests[task.id]?.needsNewApproval == true { reason = .approvalChanged }
             else if context.calls.values.contains(where: {
                 $0.taskID == task.id && $0.attemptID == attemptID(for: task.id) &&

@@ -93,7 +93,7 @@ extension ServerState {
         return app.chats.count - 1
     }
 
-    func validateHandoffEndpoints(_ record: AreaHandoffRecord) throws {
+    func validateHandoffChats(_ record: AreaHandoffRecord) throws {
         try requirePairedDevice(record.deviceID)
         let proposal = record.proposal
         guard workspaceID == record.workspaceID, proposal.source.workspace == record.workspaceID,
@@ -112,7 +112,12 @@ extension ServerState {
               destination.messages.contains(where: { $0.id == record.targetMessageID && $0.role == .user })
         else { throw StorageError("Review this request in its original Area.") }
         _ = try origin.acceptedInput(in: source, request: pin)
-        try validateHandoffSource(proposal.source, for: pin)
+    }
+
+    func validateHandoffEndpoints(_ record: AreaHandoffRecord) throws {
+        try validateHandoffChats(record)
+        guard let pin = context.requests[record.sourceTaskID] else { throw ObsoleteAttempt() }
+        try validateHandoffSource(record.proposal.source, for: pin)
     }
 
     /// Must be repeated by the target executor at each approval/dispatch boundary.

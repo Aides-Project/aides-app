@@ -26,9 +26,19 @@ enum ChatProjection {
 extension ServerState {
     /// Shared by complete snapshots (including mutation responses) and journal
     /// deltas. Never reuse another caller's projection or fetch artifact bytes.
-    func projectedMessage(_ original: Message, chatID: UUID, deviceID: UUID?) -> Message {
+    func projectedMessage(_ original: Message, chatID: UUID, deviceID: UUID?, handoff: HandoffDisplay? = nil) -> Message {
         var message = original
         message.discardPrivateReply()
+        // Never trust a cached or imported wire projection. Both endpoints
+        // are rebuilt only from the server's private ledger for this caller.
+        message.handoff = nil
+        if let handoff, handoff.chatID == chatID,
+           message.role == (handoff.notice.incoming ? .user : .assistant),
+           let deviceID, (try? requirePairedDevice(deviceID)) != nil {
+            message.presentation = nil
+            message.handoff = handoff.notice
+            return message
+        }
         guard message.role != .system, let deviceID, ChatProjection.available, ChatProjection.enabled,
               (try? requirePairedDevice(deviceID)) != nil else {
             message.presentation = nil

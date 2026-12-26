@@ -25,6 +25,13 @@ extension AidesService {
             guard !state.runs.contains(where: { $0.id == id && ["componentApproval","componentUnknown"].contains($0.error) }) else {
                 throw Abort(.conflict, reason: "Review this component action and its status in task details.")
             }
+            if let run = state.runs.first(where: { $0.id == id }),
+               run.handoffID != nil || state.handoff(forTargetTask: id) != nil {
+                guard deviceID != nil, sequence != nil, let record = state.handoff(forTargetTask: id),
+                      state.mayResumeHandoff(record, run: run) else {
+                    throw Abort(.conflict, reason: "Check the recorded outcome before continuing this request.")
+                }
+            }
             if let run = state.runs.first(where: { $0.id == id }), run.operationSeal != nil {
                 let book = try ledger.operations(run, in: state)
                 guard sequence != nil, deviceID != nil, book.attempts < OperationLimits.attempts,

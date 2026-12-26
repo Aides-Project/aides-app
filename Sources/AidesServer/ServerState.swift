@@ -88,12 +88,15 @@ struct ServerState: Codable, Sendable {
             return result
         }
         chat.tasks = runs.map { $0.summary() }
+        let displays = handoffDisplays(for: deviceID)
         for i in chat.chats.indices {
             let chatID = chat.chats[i].id
             for j in chat.chats[i].messages.indices {
                 let message = chat.chats[i].messages[j]
-                guard message.role == .assistant || message.presentation != nil || message.privateReplyExpiry != nil else { continue }
-                let output = projectedMessage(message, chatID: chatID, deviceID: deviceID)
+                let handoff = displays[message.id]
+                guard message.role == .assistant || message.presentation != nil || message.privateReplyExpiry != nil ||
+                    message.handoff != nil || handoff != nil else { continue }
+                let output = projectedMessage(message, chatID: chatID, deviceID: deviceID, handoff: handoff)
                 if output != message { chat.chats[i].messages[j] = output }
             }
         }
@@ -103,6 +106,12 @@ struct ServerState: Codable, Sendable {
     mutating func recoverChatQueue() {
         pruneAppleReviews(restarting:true)
         pruneMail(restarting:true)
+        for task in interruptedFileHandoffs {
+            guard let index = runs.firstIndex(where: { $0.id == task }) else { continue }
+            transitionRun(at: index, to: .cancelled)
+            runs[index].error = "Private review expired. Start a new request."
+            runs[index].updatedAt = .now
+        }
         for index in runs.indices where runs[index].status == .running {
             transitionRun(at: index, to: .waiting)
             let unknown = agentReceipts(runs[index].id).filter { ["unknown","dispatching"].contains($0.1["status"]?.text) }
@@ -111,7 +120,13 @@ struct ServerState: Codable, Sendable {
                 fields["status"] = .string("unknown")
                 components.receipts[id] = .object(fields)
             }
-            runs[index].error = unknown.isEmpty ? "The server stopped during this reply. Try again to continue." : "componentUnknown"
+            let interrupted = handoff(forTargetTask: runs[index].id)
+            let uncertain = !unknown.isEmpty || interrupted.map(unresolvedHandoff) == true
+            if uncertain, let record = interrupted, record.status.mayExecute {
+                handoffs?.records[record.id]?.status = .unknown
+                handoffs?.records[record.id]?.updatedAt = .now
+            }
+            runs[index].error = uncertain ? "componentUnknown" : "The server stopped during this reply. Try again to continue."
             runs[index].updatedAt = .now
         }
     }
@@ -159,6 +174,7 @@ struct ServerState: Codable, Sendable {
     /// only. New slots are derived from the two counts in TaskLedger.
     mutating func transitionRun(at index: Int, to status: WorkStatus) {
         guard runs[index].status != status else { return }
+        if status == .cancelled, runs[index].handoffID != nil { cancelHandoff(runs[index]) }
         runs[index].status = status
         if status.isTerminal {
             let task = runs[index].id

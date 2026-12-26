@@ -139,6 +139,7 @@ private extension ServerState {
         let events = entry.events.filter(visible)
         var patches = [ReplyPatch]()
         var invalidate = entry.invalidate
+        let displays = handoffDisplays(for: deviceID, matching: Set(entry.changes.compactMap(\.messageID)))
         for change in entry.changes {
             guard let chat = app.chats.first(where: { $0.id == change.chatID }) else { continue }
             var summary: RunSummary?
@@ -159,7 +160,7 @@ private extension ServerState {
                     invalidate = true
                     continue
                 }
-                body = projectedMessage(message, chatID: chat.id, deviceID: deviceID)
+                body = projectedMessage(message, chatID: chat.id, deviceID: deviceID, handoff: displays[id])
             }
             patches.append(.init(task: summary, chatID: change.chatID, originMessageID: change.origin,
                                  message: body, title: change.title, modelID: change.modelID))
