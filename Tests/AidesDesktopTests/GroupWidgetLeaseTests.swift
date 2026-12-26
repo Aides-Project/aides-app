@@ -312,6 +312,38 @@ extension GroupWidgetLeaseTests {
         #expect(host.client.serviceWidgetKind(host.widget.updating("kind",.string("view"))) == nil)
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_BLOGGER_WIDGET"] != nil))
+    func bloggerPackageShowsCountsAndManualRefreshGuidanceInBothLanguages() async throws {
+        let root = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_BLOGGER_WIDGET"])
+        func json(_ path: String) throws -> JSON {
+            try JSONDecoder().decode(JSON.self, from: Data(contentsOf: URL(filePath: root).appending(path: path + ".json")))
+        }
+        let host = Host(), session = ServiceWidgetSession()
+        host.profile = "blogger"
+        host.widget = host.widget.updating("entry", .string("blogger"))
+            .updating("configuration", .object(["resource": .string("14")]))
+        host.manifest = try json("component")
+        host.page = try json("widgets/blogger")
+        host.definition = try json("connector/blogger")
+        host.tables = try .object(["en": json("locales/en"), "zh-Hans": json("locales/zh-Hans")])
+        host.reply = .object(["source": .string("blogger"), "resource": .string("14"),
+            "status": .string("partial"), "drafts": .number(0), "scheduled": .number(200),
+            "asOf": .string(Date.now.ISO8601Format())])
+        for language in ["en", "zh-Hans"] {
+            host.client.componentPreferences = [language]
+            host.displayUntil = Int(Date.now.timeIntervalSince1970) + 60
+            await host.load(session)
+            let snapshot = try #require(session.snapshot)
+            #expect(snapshot.data["queue"] == host.reply)
+            #expect(snapshot.page.title == host.tables?[language]?["widget.blogger.name"]?.stringValue)
+            session.expire(at: try #require(session.deadline))
+            #expect(session.snapshot?.data.isEmpty == true)
+            #expect(session.snapshot?.failures.first == host.tables?[language]?["tile.error"]?.stringValue)
+            #expect(session.snapshot?.page.content["target"] == .string("blogger"))
+        }
+        #expect(host.actions == ["page", "invoke", "page", "invoke"])
+    }
+
     @Test func bloggerQueueCannotRenewOnReloadAndExpiresToNavigationOnly() async throws {
         let host = Host(), session = ServiceWidgetSession()
         host.profile = "blogger"
