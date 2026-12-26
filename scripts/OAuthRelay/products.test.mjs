@@ -4,13 +4,13 @@ import {createHmac} from 'node:crypto';
 import {authorization,checkCallback,digest,exchange,nonce,withdraw} from './products.mjs';
 
 const origins = {
-  asana:['app.asana.com','app.asana.com','tasks:read'],
+  asana:['app.asana.com','app.asana.com','users:read workspaces:read projects:read tasks:read'],
   polar:['auth.polar.com','auth.polar.com','sleep:read'],
   shopify:['demo.myshopify.com','demo.myshopify.com','read_products'],
   jira:['auth.atlassian.com','auth.atlassian.com','read:jira-work read:me offline_access'],
-  confluence:['auth.atlassian.com','auth.atlassian.com','read:confluence-content.all read:me offline_access'],
-  feishu:['accounts.feishu.cn','open.feishu.cn','docx:document:readonly offline_access'],
-  lark:['accounts.larksuite.com','open.larksuite.com','docx:document:readonly offline_access'],
+  confluence:['auth.atlassian.com','auth.atlassian.com','read:page:confluence read:content.metadata:confluence read:space:confluence read:me offline_access'],
+  feishu:['accounts.feishu.cn','open.feishu.cn','space:document:retrieve docx:document:readonly docx:document:write_only offline_access'],
+  lark:['accounts.larksuite.com','open.larksuite.com','drive:drive:readonly docx:document:readonly docx:document offline_access'],
   miro:['miro.com','api.miro.com','boards:read']
 };
 for (const [id,[authorize,token,scope]] of Object.entries(origins)) {

@@ -1,6 +1,6 @@
 // Single-process Fetch handler for a separately reviewed HTTPS service.
 // No listener, defaults, package loader, user-defined destinations or disk vault.
-import {authorization, checkCallback, digest, exchange, withdraw, hubspotResource, hubspotReview, verifyHubspotServer, nonce, opaque, readBounded, requireValid} from './products.mjs';
+import {authorization, checkCallback, checkGrantScopes, digest, exchange, withdraw, hubspotResource, hubspotReview, verifyHubspotServer, nonce, opaque, readBounded, requireValid} from './products.mjs';
 
 const common = {'cache-control':'no-store','referrer-policy':'no-referrer',
   'content-security-policy':"default-src 'none'; frame-ancestors 'none'",'x-content-type-options':'nosniff'};
@@ -64,21 +64,13 @@ export function createRelay(config, {permits, send=fetch}) {
     Number.isSafeInteger(expires) && expires > now() && opaque(client) && opaque(secret) &&
     typeof clientID === 'string' && /^[\w-]{8,128}$/.test(clientID) && client !== clientID && client !== secret && secret !== clientID &&
     /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/.test(origin) && new URL(origin).origin === origin &&
-    ['asana','jira','confluence','feishu','lark','polar','miro','shopify','hubspot'].includes(id) &&
-    scopes.length > 0 && scopes.length <= 64 && new Set(scopes).size === scopes.length &&
-    scopes.every(s => typeof s === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(s)));
-  if (id === 'shopify') {
-    requireValid(scopes.every(s => ['read_products','read_inventory','read_locations'].includes(s) ||
-      (s === 'read_orders' && config.protectedOrdersReviewed === true)));
-  }
-  if (id === 'polar') requireValid(scopes.every(s => ['sleep:read','training_sessions:read'].includes(s)));
+    Array.isArray(scopes));
+  checkGrantScopes(config,scopes);
   const issuer = [origin,'oauth','v1',environment,id,review].join('/');
   const mcp = id === 'hubspot';
   const extra = mcp ? hubspotReview(config) : {};
   const row = Object.freeze({...config,...extra,scopes:Object.freeze([...scopes]),callback:issuer+'/callback'});
   const registration = id === 'miro' ? miroRegistrations(row) : () => row;
-  const mandatory = ['jira','confluence'].includes(id) ? ['read:me','offline_access'] :
-    ['lark','feishu'].includes(id) ? ['offline_access'] : [];
   const tickets = new Map();
   function purge() {
     for (const [key,item] of tickets) if (item.deadline <= now()) tickets.delete(key);
@@ -119,9 +111,8 @@ export function createRelay(config, {permits, send=fetch}) {
     const app = registration(selected);
     requireValid(query.client_id === clientID && query.response_type === 'code' &&
       loopback(query.redirect_uri,id) && isPKCE(query.state) && isNonce(query.code_challenge) &&
-      query.code_challenge_method === 'S256' && selected.length === new Set(selected).size &&
-      selected.every(s => app.scopes.includes(s)) && mandatory.every(s => selected.includes(s)) &&
-      selected.some(s => !mandatory.includes(s)));
+      query.code_challenge_method === 'S256');
+    checkGrantScopes(app,selected);
     await admit(principal,selected);
     if (mcp) await verifyHubspotServer(send);
     const browser = nonce(), verifier = nonce();

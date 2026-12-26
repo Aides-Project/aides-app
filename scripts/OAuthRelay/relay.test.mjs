@@ -5,7 +5,7 @@ import {createRelay} from './relay.mjs';
 
 const base = {id:'feishu',origin:'https://relay.example',environment:'testing',review:17,
   clientID:'fixture-feishu',client:nonce(),secret:nonce(),approved:true,
-  expires:Math.trunc(Date.now()/1000)+600,scopes:['docx:document:readonly','offline_access']};
+  expires:Math.trunc(Date.now()/1000)+600,scopes:['space:document:retrieve','docx:document:readonly','offline_access']};
 const issuer = base.origin+'/oauth/v1/testing/feishu/17';
 const verifier = nonce()+nonce().slice(0,21);
 const desktop = {client_id:base.clientID,response_type:'code',code_challenge:digest(verifier),
@@ -21,7 +21,7 @@ function fixture(t) {
       assert.equal(body.client_secret,base.secret);
       assert.equal(body.redirect_uri ?? issuer+'/callback',issuer+'/callback');
       if (body.grant_type === 'refresh_token') assert.equal(body.refresh_token,upstream.at(-1).refresh_token);
-      const result = {code:0,token_type:'Bearer',access_token:nonce(),refresh_token:nonce(),scope:base.scopes[0],expires_in:3600};
+      const result = {code:0,token_type:'Bearer',access_token:nonce(),refresh_token:nonce(),scope:base.scopes.slice(0,-1).join(' '),expires_in:3600};
       upstream.push(result);
       return Response.json(result);
     }});
@@ -121,4 +121,54 @@ test('Shopify orders need independent approval and Polar never requests profile 
   createRelay({...shop,protectedOrdersReviewed:true},options).close();
   assert.throws(() => createRelay({...shop,protectedOrdersReviewed:true,scopes:['read_all_orders']},options));
   assert.throws(() => createRelay({...base,id:'polar',scopes:['profile:read']},options));
+});
+
+test('Feishu and Lark reject swapped region scopes before any vendor traffic',async t=>{
+  for (const [id,folder,append,otherFolder,otherAppend] of [
+    ['feishu','space:document:retrieve','docx:document:write_only','drive:drive:readonly','docx:document'],
+    ['lark','drive:drive:readonly','docx:document','space:document:retrieve','docx:document:write_only']
+  ]) {
+    let calls = 0;
+    const options = {permits:()=>true,send:()=>{ calls++; throw new Error('unexpected'); }};
+    const scopes = [folder,'docx:document:readonly',append,'bitable:app:readonly','base:record:create','base:record:update'];
+    const row = {...base,id,scopes:[...scopes,'offline_access']};
+    for (const invalid of [row.scopes.map(x=>x===folder ? otherFolder : x),row.scopes.map(x=>x===append ? otherAppend : x),
+      scopes,['offline_access',folder,append],['offline_access',folder,'base:record:create']]) {
+      assert.throws(()=>createRelay({...row,scopes:invalid},options));
+    }
+    const relay = createRelay(row,options);
+    t.after(()=>relay.close());
+    const path = issuer.replace('/feishu/','/'+id+'/')+'/authorize?';
+    const result = selected => relay.handle(new Request(path+new URLSearchParams({...desktop,
+      redirect_uri:'http://127.0.0.1:53210/oauth/'+id,scope:[...selected,'offline_access'].join(' ')})),'tester');
+    let permitted = 0;
+    for (let mask=0;mask<64;mask++) {
+      const selected = scopes.filter((_,index)=>mask & (1<<index));
+      const valid = (mask & 1) && (!(mask & 4) || (mask & 2)) && (!(mask & 48) || (mask & 8));
+      const response = await result(selected);
+      assert.equal(response.status,valid ? 303 : 400);
+      if (valid) {
+        permitted++;
+        const location = new URL(response.headers.get('location'));
+        assert.equal(location.host,id==='feishu' ? 'accounts.feishu.cn' : 'accounts.larksuite.com');
+        assert.equal(location.searchParams.get('scope'),[...selected,'offline_access'].join(' '));
+      }
+    }
+    assert.equal(permitted,15);
+    assert.equal((await result([folder,'docx:document:readonly',otherAppend])).status,400);
+    assert.equal((await result([otherFolder])).status,400);
+    assert.equal(calls,0);
+  }
+});
+
+test('reviewed product scopes cannot be repurposed through the same provider or widened aliases',()=>{
+  for (const [id,scopes] of [
+    ['asana',['users:read','workspaces:read','projects:read','tasks:read','stories:write']],
+    ['jira',['read:me','offline_access','read:jira-work','read:page:confluence']],
+    ['confluence',['read:me','offline_access','read:confluence-content.all']],
+    ['confluence',['read:me','offline_access','read:page:confluence','read:content.metadata:confluence',
+      'read:space:confluence','write:jira-work']],
+    ['polar',['sleep:read','profile:read']],
+    ['shopify',['read_products','write_products']]
+  ]) assert.throws(()=>createRelay({...base,id,scopes},{permits:()=>true}));
 });
