@@ -25,6 +25,7 @@ struct ShopNativePanel: View {
         VStack(alignment:.leading,spacing:10) {
             Text(verbatim:access.shop).desktopUIFont(.headline)
             Text(verbatim:access.accountLabel).desktopUIFont(.callout).foregroundStyle(.secondary)
+                .help(access.accountID)
             ViewThatFits(in:.horizontal) {
                 HStack { catalog }.fixedSize()
                 VStack(alignment:.leading) { catalog }
@@ -102,11 +103,19 @@ struct ShopNativePanel: View {
         }
     }
 
+    private func utc(_ value: String) -> String {
+        guard let date = try? Date(value,strategy:.iso8601) else { return value }
+        var style = Date.FormatStyle.dateTime.year().month().day().hour().minute().second()
+        style.locale = Locale(identifier:chinese ? "zh-Hans" : "en")
+        style.timeZone = .gmt
+        return date.formatted(style)
+    }
+
     @ViewBuilder private func summary(_ selection: ShopNativeSelection) -> some View {
         let result = selection.result, input = selection.read.input, key = selection.read.name
         Text(verbatim:title(key)).desktopUIFont(.headline)
         if key == "orders" {
-            Text(verbatim:"UTC · " + result.text("from") + " – " + result.text("to"))
+            Text(verbatim:"UTC · " + utc(result.text("from")) + " – " + utc(result.text("to")))
             if selection.rows.contains(where:{ $0["payment"] == nil }) {
                 Text(label("A missing payment status is unknown.","缺失的付款状态为未知。"))
             }
@@ -120,7 +129,7 @@ struct ShopNativePanel: View {
                 Text(verbatim:result.text("warehouse") + " · " + input.text("location") +
                      label(" · Available < "," · 可售 < ") + (input["threshold"]?.printable ?? "—"))
             }
-            Text(verbatim:label("Checked at ","查询时间 ") + result.text("asOf"))
+            Text(verbatim:label("Checked at ","查询时间 ") + utc(result.text("asOf")) + " UTC")
                 .desktopUIFont(.callout).foregroundStyle(.secondary)
         }
         if selection.ready {
@@ -157,7 +166,7 @@ struct ShopNativePanel: View {
 
     @ViewBuilder private func navigate(_ selection: ShopNativeSelection) -> some View {
         let key = selection.read.name
-        Picker(title(key),selection:$selected) {
+        Picker(title(key == "low" ? "variants" : key),selection:$selected) {
             Text(label("Choose…","请选择…")).tag("")
             ForEach(selection.rows.indices,id:\.self) { index in
                 let item = selection.rows[index]

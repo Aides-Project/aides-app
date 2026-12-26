@@ -11,7 +11,7 @@ struct ShopNativeAccess: Equatable {
         "orders":["resource","page","days"]
     ]
     let shop: String
-    let accountLabel: String
+    let accountLabel, accountID: String
     let allowed: Set<String>
 
     static func validShop(_ value: String) -> Bool {
@@ -52,7 +52,16 @@ struct ShopNativeAccess: Equatable {
     }
 
     static func accepts(_ page: ComponentPage) -> Bool {
-        guard page.editor == nil, page.sources.isEmpty, let state = page.content["state"],
+        func displayOnly(_ node: ComponentJSON) -> Bool {
+            let type = node.text("type")
+            return !NativePresentation.inputs.contains(type) && type != "button" &&
+                (node["action"] == nil || type == "result") && node["createAction"] == nil &&
+                node["documents"] != .bool(true) && node["reference"] == nil &&
+                node.items("children").allSatisfy(displayOnly)
+        }
+        guard page.content["presentationVersion"] == .number(4), page.content["chat"] == nil,
+              page.editor == nil, page.sources.isEmpty, page.controls.allSatisfy(displayOnly),
+              let state = page.content["state"],
               state["resource"] == .string(""), state["location"] == .string(""),
               state["threshold"] == .string("5"), state["page"] == .string("1") else { return false }
         return page.content.items("actions").allSatisfy { action in
@@ -72,7 +81,8 @@ struct ShopNativeAccess: Equatable {
               item["manifest"]?.fieldID == "shopify",
               let declared = item["connectors"]?["shopify"] else { return nil }
         shop = resource
-        accountLabel = client.accountLabel(account) + " · " + account.fieldID
+        accountID = account.fieldID
+        accountLabel = client.accountLabel(account) + " · " + accountID.prefix(8)
         allowed = Set(Self.inputs.compactMap { name, keys -> String? in
             guard let action = page.action(name), ProjectNativeAction.matches(action,keys:keys),
                   let result = page.resultNode(for:name), result.text("itemsKey") == "items",
