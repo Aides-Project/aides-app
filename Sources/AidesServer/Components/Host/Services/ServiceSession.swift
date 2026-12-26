@@ -143,7 +143,7 @@ struct ServiceSession: Sendable {
         let endpoint = try destinationEndpoint ?? endpoint()
         if case .publicAPI = route.endpoint {
             if PublicCatalog.hosts[endpoint.authority] != nil {
-                try route.requirePurposes(request.purposeGrant)
+                try requireSelectedPurposes()
             }
             var expected = try route.publicEndpoint(for: request.operation)
             if route.profile == "wikipedia" {
@@ -159,7 +159,7 @@ struct ServiceSession: Sendable {
             return result
         }
         if ReportRead.profiles.contains(route.profile) {
-            try route.requirePurposes(request.purposeGrant)
+            try requireSelectedPurposes()
             guard route.action == "read", !plan.mutating, limit <= 4 << 20 else { throw ComponentAdapterError.denied }
         }
         let account = try principal()
@@ -170,6 +170,15 @@ struct ServiceSession: Sendable {
         let reviewed = HostCapability.isEcosystemProfile(route.profile)
         if reviewed {
             protectCredential(secret, authorization: fields["Authorization"])
+            if account.declaration == "trello" {
+                let credential = try GroupHTTP.trello(secret)
+                protectCredential(credential.key, authorization: nil)
+                protectCredential(credential.token, authorization: nil)
+            }
+            if ["nextcloud", "caldav", "carddav"].contains(account.declaration) {
+                let credential = try NextcloudCredential.decode(secret, subject: account.subject)
+                protectCredential(credential.password, authorization: fields["Authorization"])
+            }
         }
         let recheck: @Sendable () async throws -> Void = {
             try await check()
