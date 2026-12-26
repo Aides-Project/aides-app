@@ -28,6 +28,7 @@ enum ServiceCommand: Sendable {
         case .get:
             allowed.formUnion(["range", "if-range"])
             if ["data.sec.gov", "www.sec.gov"].contains(endpoint.authority) { allowed.insert("user-agent") }
+        case .dropboxDownload: allowed.insert("range")
         case .post, .patch: allowed.insert("idempotency-key")
         case .put: allowed.insert("content-type")
         default: break
@@ -82,6 +83,10 @@ enum ServiceCommand: Sendable {
             let resource = try endpoint.url(segments: path).path(percentEncoded: true)
             switch (profile, endpoint.authority) {
             case ("dropbox", "api.dropboxapi.com"):
+                if resource == "/2/users/get_current_account", value == .null {
+                    fields["content-type"] = "application/json"
+                    return try plan("POST", body: Data("null".utf8))
+                }
                 guard ["/2/files/list_folder", "/2/files/list_folder/continue", "/2/files/get_metadata",
                        "/2/files/search_v2", "/2/files/search/continue_v2", "/2/files/list_revisions"]
                     .contains(resource) else { throw denied }

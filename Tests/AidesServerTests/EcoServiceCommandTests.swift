@@ -4,6 +4,24 @@ import Testing
 @testable import AidesServer
 
 struct EcoServiceCommandTests {
+    @Test func dropboxIdentityAndPreviewAreNarrow() throws {
+        let api = try ServiceEndpoint(official: "https://api.dropboxapi.com")
+        let who = ["2", "users", "get_current_account"]
+        let plan = try ServiceCommand.query(.null).prepare(on: api, path: who, action: "read", headers: [:], profile: "dropbox")
+        #expect(plan.body == Data("null".utf8) && !plan.mutating)
+        #expect(throws: ComponentAdapterError.denied) {
+            try ServiceCommand.query(.object([:])).prepare(on: api, path: who, action: "read", headers: [:], profile: "dropbox")
+        }
+        let target = try ServiceEndpoint(official: "https://content.dropboxapi.com")
+        let range = ["Range": "bytes=0-255"]
+        let preview = try ServiceCommand.dropboxDownload(.object(["path": .string("/file")])).prepare(
+            on: target, path: ["2", "files", "download"], action: "read", headers: range, profile: "dropbox")
+        #expect(preview.headers["range"] == "bytes=0-255")
+        #expect(throws: ComponentAdapterError.denied) {
+            try ServiceCommand.query(.null).prepare(on: api, path: who, action: "read", headers: range, profile: "dropbox")
+        }
+    }
+
     @Test func fixedQueryCannotBecomeWrite() throws {
         let target = try ServiceEndpoint(official: "https://api.dropboxapi.com")
         let query = ServiceCommand.query(.object(["path": .string("/fixture")]))
