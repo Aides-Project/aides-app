@@ -66,6 +66,7 @@ struct ArtWidgetContent: View {
     let page: ComponentPage
     let rows: [ComponentJSON]
     @ViewState private var rotation = ArtRotation()
+    @Environment(\.desktopTypography) private var typography
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -83,6 +84,10 @@ struct ArtWidgetContent: View {
                     columns: node.strings("fields").map { PageColumn($0, in: node, page: page) },
                     rows: rotation.visible(rows), action: nil, perform: { _ in }, reference: nil,
                     reset: { if $0 != nil { rotation.paused = true } }, editor: { _ in AnyView(EmptyView()) })
+                    .desktopUIFont(.body)
+                    // Reserve space for two title and three metadata lines. A short
+                    // title on the next tick must not move a neighbouring card.
+                    .frame(minHeight: 20 + 6.25 * typography.uiSize, alignment: .topLeading)
                     .id(rotation.list ? -1 : rotation.index)
             }
         }
@@ -103,30 +108,46 @@ struct ArtWidgetContent: View {
     }
 
     private func toolbar(_ count: Int) -> some View {
-        HStack(spacing: 6) {
-            if !rotation.list {
-                control(L10n.text("Previous saved work"), "chevron.left", "previous") {
-                    rotation.paused = true
-                    rotation.advance(count: count, backward: true)
-                }
-                let position = min(rotation.index + 1, count)
-                Text(verbatim: "\(position) / \(count)").monospacedDigit().desktopUIFont(.callout)
-                    .accessibilityLabel(L10n.text("Saved work \(position) of \(count)"))
-                control(L10n.text("Next saved work"), "chevron.right", "next") {
-                    rotation.paused = true
-                    rotation.advance(count: count)
-                }
-                if !voiceOver && !reduceMotion {
-                    control(rotation.paused ? L10n.text("Resume artwork rotation") : L10n.text("Pause artwork rotation"),
-                            rotation.paused ? "play.fill" : "pause.fill", "playback") { rotation.paused.toggle() }
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                if !rotation.list { steps(count) }
+                Spacer(minLength: 0)
+                modes
             }
-            Spacer(minLength: 0)
-            control(rotation.list ? L10n.text("Show one saved work") : L10n.text("Show saved works as a list"),
-                    rotation.list ? "rectangle" : "list.bullet", "layout") { rotation.list.toggle() }
+            VStack(alignment: .leading, spacing: 4) {
+                if !rotation.list { HStack { steps(count) } }
+                HStack { modes }
+            }
         }
         .buttonStyle(.desktopFlat)
         .labelStyle(.iconOnly)
+    }
+
+    @ViewBuilder private func steps(_ count: Int) -> some View {
+        control(L10n.text("Previous saved work"), "chevron.left", "previous") {
+            rotation.paused = true
+            rotation.advance(count: count, backward: true)
+        }
+        let position = min(rotation.index + 1, count)
+        // Keep the layout stable when the position crosses a digit boundary.
+        ZStack {
+            Text(verbatim: "\(count) / \(count)").hidden().accessibilityHidden(true)
+            Text(verbatim: "\(position) / \(count)")
+                .accessibilityLabel(L10n.text("Saved work \(position) of \(count)"))
+        }.monospacedDigit().desktopUIFont(.callout).fixedSize()
+        control(L10n.text("Next saved work"), "chevron.right", "next") {
+            rotation.paused = true
+            rotation.advance(count: count)
+        }
+    }
+
+    @ViewBuilder private var modes: some View {
+        if !rotation.list && !voiceOver && !reduceMotion {
+            control(rotation.paused ? L10n.text("Resume artwork rotation") : L10n.text("Pause artwork rotation"),
+                    rotation.paused ? "play.fill" : "pause.fill", "playback") { rotation.paused.toggle() }
+        }
+        control(rotation.list ? L10n.text("Show one saved work") : L10n.text("Show saved works as a list"),
+                rotation.list ? "rectangle" : "list.bullet", "layout") { rotation.list.toggle() }
     }
 
     private func control(_ title: String, _ symbol: String, _ id: String, action: @escaping () -> Void) -> some View {
