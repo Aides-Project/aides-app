@@ -63,11 +63,11 @@ package struct ComparisonReport: Sendable {
     /// One approved remote project only. Its ID is supplied by the current
     /// connector on both peers, never inferred from the first returned entry.
     private static func closedEntries(_ rows: [ComponentJSON], resources: [String]) -> Bool {
-        guard resources.count == 1, let resource = resources.first else { return false }
+        guard rows.count <= 64, resources.count == 1, let resource = resources.first else { return false }
         let fields = Set(Source.toggl.columns)
         var seen = Set<String>()
         func identifier(_ text: String, minimum: Int) -> Bool {
-            guard let n = Int(text), n >= minimum else { return false }
+            guard let n = Int(text), (minimum...9_007_199_254_740_991).contains(n) else { return false }
             return text == String(n)
         }
         for row in rows {
@@ -76,10 +76,15 @@ package struct ComparisonReport: Sendable {
                   let workspace = row["workspace"]?.stringValue, identifier(workspace, minimum: 1),
                   let project = row["project"]?.stringValue, identifier(project, minimum: 0),
                   resource == workspace + "-" + project,
-                  let start = row["start"]?.stringValue, !start.isEmpty,
-                  let stop = row["stop"]?.stringValue, !stop.isEmpty,
-                  let seconds = row["seconds"]?.intValue, (0...9_007_199_254_740_991).contains(seconds),
-                  row["description"]?.stringValue != nil, row["tags"]?.stringValue != nil else { return false }
+                  let start = row["start"]?.stringValue, let begun = try? Date(start, strategy: .iso8601),
+                  let stop = row["stop"]?.stringValue, let ended = try? Date(stop, strategy: .iso8601),
+                  let seconds = row["seconds"]?.intValue, (0...366 * 86400).contains(seconds),
+                  // The provider permits fractional timestamps. The approved
+                  // adapter projects them at second resolution.
+                  ended >= begun, abs(ended.timeIntervalSince(begun) - Double(seconds)) <= 1,
+                  let description = row["description"]?.stringValue, description.utf8.count <= 2048,
+                  let tags = row["tags"]?.stringValue, tags.utf8.count <= 1150,
+                  !description.utf8.contains(0), !tags.utf8.contains(0) else { return false }
         }
         return true
     }
