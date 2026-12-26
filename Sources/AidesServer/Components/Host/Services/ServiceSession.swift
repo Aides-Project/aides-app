@@ -67,6 +67,10 @@ struct ServiceSession: Sendable {
                 throw ComponentAdapterError.denied
             }
             endpoint = try ServiceEndpoint(official: "https://content.dropboxapi.com")
+        case .wordpressUpload:
+            guard case .bound = route.endpoint, route.operation == "upload",
+                  route.scopes.contains("media.upload"), request.caller == "view",
+                  query.isEmpty, !trailingSlash else { throw ComponentAdapterError.denied }
         case .query, .graphqlMutation, .postBatch, .paperlessUpload:
             guard query.isEmpty else { throw ComponentAdapterError.denied }
         default: break
