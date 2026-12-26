@@ -137,15 +137,13 @@ struct PresentationSelection {
             fullDocument && plan.coverage.missing == 0
         let offer = PresentationOffer(kinds: kinds, sources: sources, chinese: chinese, expectsJSON: !plainAnswer)
         if plainAnswer {
-            let format = """
-            Optional presentation protocol, never repeat the header or source tokens in prose:
-            \(offer.header)
-            Allowed source tokens: \(offer.sources.sorted().joined(separator: ", ")).
-            """
+            // This offer belongs to the host projection only. Advertising
+            // a JSON header here invites the model to echo it instead of
+            // answering in prose, which correctly fails proposal validation.
             let instruction = chinese
                 ? "只根据已提供的表格用一句话回答。如果缺少数据，请明确询问。应用会单独核实图表和导出，不要输出代码、示例、引用标记或完成声明。"
                 : "Answer in one plain sentence from the provided table alone. Ask if data are missing. The host checks charts and exports separately. No code, examples, reference tokens or claims of completion."
-            return Self(offer: offer, guidance: format + "\n" + instruction)
+            return Self(offer: offer, guidance: instruction)
         }
         rules.append("""
         Answer directly when sufficient. If required data are missing, ask for them in plain text. \
