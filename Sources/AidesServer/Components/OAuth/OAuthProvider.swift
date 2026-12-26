@@ -481,6 +481,9 @@ struct OAuthProvider: Sendable {
 
     private func revokeGrant(access: String?, refresh: String?, registration: OAuthRegistration,
                              transport: ServiceTransport) async -> String {
+        // Todoist's two documented revocation endpoints require a client
+        // secret. Never send a public client's refresh token to either one.
+        if standard?.native == true, id == "todoist" { return "unsupported" }
         if standard?.native == true, id == "dropbox" {
             guard let access, (try? HostAccount.validate(access,limit:32768)) != nil else { return "unconfirmed" }
             return await Task { await EcoN09.revoke(access,transport:transport) }.value
