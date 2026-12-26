@@ -58,11 +58,7 @@ struct GroupBloggerTileTests {
         #expect(!permits(.object(redirected), card, widget))
     }
 
-    @Test func widgetNeedsSameDeviceAndLiveGrantWithNoVaultOrNetwork() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let fixture = try await AccountFixture(root)
-        let store = fixture.service.store
+    private func coordinator() throws -> OAuthCoordinator {
         let registration = EcosystemGoogleOAuth.Registration(product: .blogger, agent: false, environment: .testing,
             repositoryID: 901, clientID: "88001-fixture.apps.googleusercontent.com", reference: 25,
             checks: [.publicClient, .loopbackPKCE, .identity, .refresh, .revocation, .distribution, .limitedUse,
@@ -70,7 +66,16 @@ struct GroupBloggerTileTests {
             scopes: ["openid", "https://www.googleapis.com/auth/blogger.readonly"])
         let provider = try #require(EcosystemGoogleOAuth.profiles([registration], environment: .testing).first)
         let transport = ServiceTransport(loopbackTestAnchor: Data(), port: 1)
-        let authority = OAuthCoordinator(providers: [provider], transport: transport)
+        return OAuthCoordinator(providers: [provider], transport: transport)
+    }
+
+    @Test func widgetNeedsSameDeviceAndLiveGrantWithNoVaultOrNetwork() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try await AccountFixture(root)
+        let store = fixture.service.store
+        let authority = try coordinator()
+        let transport = await authority.transport
         let manifest = try JSONDecoder().decode(ComponentManifest.self, from: Data(#"""
           {"id":"blogger","name":"Blogger","schemaVersion":1,"version":"1.0.0","minAidesVersion":"0.8.3",
            "connectors":[{"id":"blogger","name":"Source","entry":"connector/blogger.json"}],
@@ -181,6 +186,107 @@ struct GroupBloggerTileTests {
                 state.revise()
             }
             await #expect(throws: (any Error).self) { try await invoke(device) }
+            #expect(await store.snapshot().context.bloggerTiles.isEmpty)
+        }
+    }
+}
+#endif
+
+#if DEBUG
+extension GroupBloggerTileTests {
+    /// Import the packaged component and exercise page approval, projection,
+    /// Widget RPC and resource fencing. Only the provider reply is synthetic.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_BLOGGER_WIDGET"] != nil))
+    func approvedQueueReachesOnlyItsOwnPackagedWidget() async throws {
+        let directory = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_BLOGGER_WIDGET"])
+        let archive = try LocalImport(at: URL(filePath: directory))
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try await AccountFixture(root)
+        let service = fixture.service, store = service.store, device = fixture.remote.id
+        let registry = ComponentRegistry(workspace: service.host.directory, testImports: true)
+        let authority = try coordinator()
+        try await OAuthCoordinator.$current.withValue(authority) {
+            let token = UUID(), connection = UUID()
+            try archive.stage(in: service.host.directory, id: token)
+            let before = await store.snapshot()
+            let result = try await OperationGateway(registry: registry).manage(.object([
+                "action": .string("install"), "token": .id(token), "revision": .int(before.contextRevision ?? 0),
+                "hostCapabilities": HostCapability.advertisement]), device: fixture.owner.id, service: service)
+            let id = try result.identifier("installation")
+            try await store.update { state in
+                var package = try #require(state.installed?[id.uuidString])
+                // Trust metadata and account are scoped to this test store only.
+                package.github = ComponentOrigin(repository: "Aides-Project/comp-blogger", ownerID: OfficialCatalog.ownerID,
+                    repositoryID: 901, version: package.manifest.version, digest: package.source)
+                package.digest = package.source
+                state.installed?[id.uuidString] = package
+                state.components.areaMembers = [fixture.area.id: [id.uuidString]]
+                state.components.connections[connection] = .object([
+                    "id": .id(connection), "generation": .id(UUID()), "workspace": .id(try #require(state.workspaceID)),
+                    "owner": .id(try HostAccount.custodian(in: state)), "installation": .id(id),
+                    "entry": .string("blogger"), "declaration": .string("blogger"), "origin": .string(BloggerIntent.origin),
+                    "name": .string("Fixture"), "subject": .string("123456789"), "method": .string("oauth"),
+                    "privateNetwork": .bool(false), "permissions": .array([.string("read")])])
+            }
+            let (view, widget) = try await store.update { state in
+                func bind(_ kind: String, _ fields: [String:CJ]) throws -> ComponentBinding {
+                    var body = fields
+                    body["installation"] = .id(id)
+                    body["area"] = .id(fixture.area.id)
+                    body["kind"] = .string(kind)
+                    body["entry"] = .string("blogger")
+                    try state.saveBinding(.object(body), registry: registry, device: device)
+                    return try #require(state.bindings?.last)
+                }
+                let connector = try bind("connector", ["operations": .array([.string("queue")]),
+                    "connection": .id(connection), "dataPurposes": .array([.string("display")]),
+                    "resources": .array([.string("14"), .string("15")])])
+                let page = try bind("view", ["connector": .id(connector.id)])
+                let card = try bind("widget", ["connector": .id(connector.id),
+                    "configuration": .object(["resource": .string("14")])])
+                return (page, card)
+            }
+            let sample = data(at: .now)
+            let delivery = ComponentDelivery(testHostHandler: { request in
+                if request.caller == "view" {
+                    try await request.check()
+                    let state = await request.store.snapshot()
+                    try #require(state.components.receipts[request.id]?["status"] == .string("dispatching"))
+                    try #require(request.input == .object(["resource": .string("14")]))
+                    return sample
+                }
+                return try await ServiceHost.execute(request, transport: authority.transport)
+            })
+            func payload(_ page: ComponentBinding, _ resource: String = "14") -> [String:CJ] {
+                ["action": .string("invoke"), "binding": .id(page.id), "version": .int(page.version),
+                 "area": .id(page.area), "operation": .string("queue"), "source": .string("queue"),
+                 "readOnly": .bool(page.kind == .widget), "input": .object(["resource": .string(resource)]),
+                 "requestID": .id(UUID()), "presentationVersion": .int(4), "hostCapabilities": HostCapability.advertisement]
+            }
+            func read(_ actor: UUID, _ resource: String = "14") async throws -> CJ {
+                try await service.invokePage(.object(payload(widget, resource)), device: actor, delivery: delivery)
+            }
+            await #expect(throws: (any Error).self) { try await read(device) }
+            var approval = payload(view)
+            let waiting = try await service.invokePage(.object(approval), device: device, delivery: delivery)
+            try #require(waiting["status"] == .string("waiting"))
+            await #expect(throws: (any Error).self) { try await read(device) }
+            approval["action"] = .string("approve")
+            approval["allow"] = .bool(true)
+            approval["approval"] = waiting["approval"]
+            let approved = try await service.invokePage(.object(approval), device: device, delivery: delivery)
+            #expect(approved["data"] == sample)
+            let response = try await read(device)
+            #expect(response["data"] == sample)
+            #expect((response["displayUntil"]?.intValue ?? 0) > Int(Date.now.timeIntervalSince1970))
+            await #expect(throws: (any Error).self) { try await read(device, "15") }
+            await #expect(throws: (any Error).self) { try await read(fixture.owner.id) }
+            try await store.update { state in
+                state.components.connections[connection] = nil
+                state.revise()
+            }
+            await #expect(throws: (any Error).self) { try await read(device) }
             #expect(await store.snapshot().context.bloggerTiles.isEmpty)
         }
     }
