@@ -32,7 +32,8 @@ enum DAVRead: Sendable {
         guard (1...4096).contains(token.utf8.count),
               token.utf8.allSatisfy({ (33...126).contains($0) }),
               token.wholeMatch(of: /[A-Za-z][A-Za-z0-9+.-]*:.+/) != nil,
-              URLComponents(string:token, encodingInvalidCharacters:false) != nil
+              let parts = URLComponents(string:token, encodingInvalidCharacters:false),
+              parts.user == nil, parts.password == nil, parts.fragment == nil
         else { throw ComponentAdapterError.invalid }
     }
 
@@ -113,7 +114,7 @@ enum DAVRead: Sendable {
             if let token { try Self.checkToken(token) }
             return body("""
             <d:sync-collection \(namespaces)><d:sync-token>\(Self.escape(token ?? ""))</d:sync-token>
-            <d:sync-level>1</d:sync-level><d:prop>\(metadata)</d:prop></d:sync-collection>
+            <d:sync-level>1</d:sync-level><d:prop>\(metadata)<d:current-user-privilege-set/></d:prop></d:sync-collection>
             """,depth:0)
         }
     }

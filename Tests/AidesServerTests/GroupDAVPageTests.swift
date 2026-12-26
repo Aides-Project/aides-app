@@ -68,4 +68,20 @@ struct GroupDAVPageTests {
             }
         }
     }
+
+    @Test func filePermissionsOnlyReplaceUnsupportedACL() throws {
+        for (flags,status,allowed) in [("G",404,true),("RG",404,true),("R",404,false),("G",403,false)] {
+            let body = """
+            <multistatus xmlns="DAV:" xmlns:oc="http://owncloud.org/ns"><response>
+            <href>/cloud/remote.php/dav/files/me/</href>
+            <propstat><prop><oc:permissions>\(flags)</oc:permissions></prop><status>HTTP/1.1 200</status></propstat>
+            <propstat><prop><current-user-privilege-set/></prop><status>HTTP/1.1 \(status)</status></propstat>
+            </response></multistatus>
+            """
+            let page = try DAVPage.parse(response:.init(status:207,headers:[:],body:Data(body.utf8)),
+                                         endpoint:ServiceEndpoint(official:"https://example.test/cloud"),
+                                         path:DAVRead.root + ["files","me"], depth:0)
+            #expect(page.rows.first?.canRead == allowed)
+        }
+    }
 }

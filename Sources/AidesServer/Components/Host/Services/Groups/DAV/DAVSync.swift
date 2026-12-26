@@ -100,7 +100,7 @@ private extension DAVRow {
     func requireVersion() throws {
         try requireReadable()
         guard etag != nil, properties["resourcetype"] != "unsupported",
-              properties["current-user-privilege-set"] == nil || canRead else {
+              (properties["current-user-privilege-set"] == nil && properties["permissions"] == nil) || canRead else {
             throw ComponentAdapterError.invalid
         }
     }

@@ -63,7 +63,7 @@ struct GroupDAVSyncTests {
         #expect(throws: ComponentAdapterError.denied) {
             try request.plan(on:host,path:path,action:"read",headers:[:],profile:"caldav")
         }
-        for bad in ["relative/path", "urn:sync:\n42", "https://origin.test/>", ""] {
+        for bad in ["relative/path", "urn:sync:\n42", "https://origin.test/>", "https://secret@origin.test/1", "urn:x#part", ""] {
             #expect(throws: ComponentAdapterError.invalid) { try DAVRead.checkToken(bad) }
         }
     }
