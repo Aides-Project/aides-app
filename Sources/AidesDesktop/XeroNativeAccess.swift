@@ -14,6 +14,21 @@ struct XeroNativeAccess: Equatable {
     let allowed: Set<String>
     let accountLabel: String
 
+    static func accepts(_ page: ComponentPage) -> Bool {
+        guard page.content["presentationVersion"]?.intValue == 4,
+              page.editor == nil, page.sources.isEmpty, page.content["refresh"] == nil,
+              !page.content.items("actions").isEmpty,
+              page.content["state"] == .object(["resource":.string(""),"from":.string(""),"to":.string(""),
+                  "id":.string(""),"side":.string("payable"),"basis":.string("accrual"),"page":.string("1")])
+        else { return false }
+        return page.content.items("actions").allSatisfy { action in
+            let name = action.fieldID
+            guard let keys = inputs[name], page.resultNode(for:name)?.text("itemsKey") == "items" else { return false }
+            return ProjectNativeAction.matches(action,keys:keys) ||
+                (keys.isEmpty && action["input"] == nil && action.text("operation") == name)
+        }
+    }
+
     static func validID(_ id: String) -> Bool {
         UUID(uuidString:id)?.uuidString.lowercased() == id && id != "00000000-0000-0000-0000-000000000000"
     }
@@ -40,7 +55,7 @@ struct XeroNativeAccess: Equatable {
 
     @MainActor
     init?(_ client: ComponentClient, binding: ComponentJSON, page: ComponentPage) {
-        guard page.editor == nil, page.sources.isEmpty,
+        guard Self.accepts(page),
               let connector = client.bindings.first(where: { $0["id"] == binding["connector"] }),
               let account = client.connections.first(where: { $0["id"] == connector["connection"] }),
               client.accountStatus(account.fieldID) == .active,
@@ -49,10 +64,8 @@ struct XeroNativeAccess: Equatable {
               let declared = item["connectors"]?["xero"] else { return nil }
         tenants = ids
         accountLabel = client.accountLabel(account) + " · " + account.fieldID
-        allowed = Set(Self.inputs.compactMap { name, keys -> String? in
+        allowed = Set(Self.inputs.keys.compactMap { name -> String? in
             guard let action = page.action(name),
-                  ProjectNativeAction.matches(action,keys:keys) || (keys.isEmpty && action["input"] == nil && action.text("operation") == name),
-                  page.resultNode(for:name)?.text("itemsKey") == "items",
                   connector["availableOperations"] == nil || connector.strings("availableOperations").contains(name),
                   account.strings("serviceOperations").contains(name),
                   declared["purposeUses"]?.strings(name).contains("display") == true,
