@@ -85,7 +85,17 @@ extension ComponentJSON {
 
 struct ComponentLanguagePicker: View {
     let workspace: Workspace
-    @ViewState private var languages = [String]()
+    @ViewState private var client: ComponentClient
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _client = ViewState(initialValue: ComponentClient(workspace: workspace, area: nil))
+    }
+
+    private var languages: [String] {
+        ChatSession(workspace) == nil ? [] : Self.available(client.installations)
+    }
+
     private var settings: DesktopLocalization { .shared }
 
     static func available(_ items: [ComponentJSON]) -> [String] {
@@ -105,17 +115,8 @@ struct ComponentLanguagePicker: View {
             }
         }
         .desktopSelectionControl()
-        .task(id: "\(workspace.workspaceResetRevision)-\(workspace.deviceID?.uuidString ?? "")-\(workspace.isConnected)") {
-            languages = []
-            guard workspace.isConnected else { return }
-            let client = ComponentClient(workspace: workspace, area: nil)
-            while !Task.isCancelled {
-                await client.refresh(languagesOnly: true)
-                guard !Task.isCancelled else { return }
-                languages = Self.available(client.installations)
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
-            }
-        }
+        .componentRefresh(workspace, client: client, languagesOnly: true)
+        .onDisappear { client.invalidate() }
     }
 }
 

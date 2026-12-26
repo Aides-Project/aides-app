@@ -18,18 +18,20 @@ struct AreaSettingsView: View {
     }
 
     private var canSave: Bool {
-        var trimmed = form
-        trimmed.name = form.name.trimmed
-        return (1...80).contains(trimmed.name.count) && trimmed != Fields(area)
-            && !submitting && !workspace.isWorking && workspace.isConnected
+        (1...80).contains(form.name.value.trimmed.count) && form.dirty && !form.conflict
+            && form.matches(area) && !submitting && !workspace.isWorking && ChatSession(workspace) != nil
     }
 
     private func save() {
-        guard canSave else { return }
+        guard canSave, let session = ChatSession(workspace) else { return }
+        let edit = form
         submitting = true
         Task {
             defer { submitting = false }
-            if let updated = await workspace.updateArea(id: area.id, name: form.name.trimmed, icon: form.icon, tint: form.tint) {
+            guard session == ChatSession(workspace) else { return }
+            if let updated = await workspace.updateArea(id: area.id, name: edit.name.value.trimmed,
+                    icon: edit.icon.value, tint: edit.tint.value, expected: area),
+               session == ChatSession(workspace) {
                 form = Fields(updated)
             }
         }
@@ -38,8 +40,11 @@ struct AreaSettingsView: View {
     var body: some View {
         Form {
             Section {
-                AreaDetailsFields(name: $form.name, icon: $form.icon, tint: $form.tint,
+                AreaDetailsFields(name: $form.name.value, icon: $form.icon.value, tint: $form.tint.value,
                                   submitting: submitting, submitName: save)
+                SettingsConflictNotice(field: $form.name, label: L10n.text("Area name"), summary: form.name.latest)
+                SettingsConflictNotice(field: $form.icon, label: L10n.text("Icon"), summary: AreaIconCatalog.available.first { $0.id == form.icon.latest }?.label)
+                SettingsConflictNotice(field: $form.tint, label: L10n.text("Area color"), summary: L10n.lookup(form.tint.latest.rawValue.capitalized))
                 HStack {
                     Spacer()
                     Button(L10n.text("Save"), action: save)
@@ -63,21 +68,36 @@ struct AreaSettingsView: View {
         }
         .formStyle(.grouped)
         .sheet(isPresented: $contextSheet) { ContextSettingsSheet(workspace: workspace, area: area.id) }
-        .onChange(of: Fields(area)) { previous, updated in
-            if form == previous { form = updated }
-        }
+        .onChange(of: Fields(area)) { _, updated in form.receive(updated) }
+        .preference(key: SettingsDraftKey.self, value: form.dirty)
         .accessibilityIdentifier("area-settings")
     }
 
-    private struct Fields: Equatable {
-        var name: String
-        var icon: AreaIcon
-        var tint: AreaTint
+    struct Fields: Equatable {
+        let id: UUID
+        var name: SettingsFieldDraft<String>
+        var icon: SettingsFieldDraft<AreaIcon>
+        var tint: SettingsFieldDraft<AreaTint>
 
         init(_ area: Area) {
-            name = area.name
-            icon = area.icon
-            tint = area.tint
+            id = area.id
+            name = .init(area.name)
+            icon = .init(area.icon)
+            tint = .init(area.tint)
+        }
+
+        var dirty: Bool { name.value.trimmed != name.latest || icon.dirty || tint.dirty }
+        var conflict: Bool { name.conflict || icon.conflict || tint.conflict }
+
+        func matches(_ area: Area) -> Bool {
+            area.id == id && name.latest == area.name && icon.latest == area.icon && tint.latest == area.tint
+        }
+
+        mutating func receive(_ updated: Fields) {
+            guard updated.id == id else { self = updated; return }
+            name.receive(updated.name.latest)
+            icon.receive(updated.icon.latest)
+            tint.receive(updated.tint.latest)
         }
     }
 }

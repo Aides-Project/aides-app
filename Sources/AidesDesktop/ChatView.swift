@@ -850,14 +850,16 @@ private struct ReplyPreferenceSheet: View {
     let workspace: Workspace
 
     @Environment(\.dismiss) private var dismiss
-    @ViewState private var preference = ""
+    @ViewState private var preference = SettingsFieldDraft("")
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             PageHeading(L10n.text("Reply preferences"), description: L10n.text("Apply to future replies in every chat."))
-            TextField(L10n.text("Global reply preference"), text: $preference, axis: .vertical)
+            TextField(L10n.text("Global reply preference"), text: $preference.value, axis: .vertical)
                 .lineLimit(3...8)
                 .desktopInput(.multiline)
+            SettingsConflictNotice(field: $preference, label: L10n.text("Global reply preference"),
+                                   summary: preference.latest)
             if let error = workspace.error {
                 Text(L10n.error(error)).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
@@ -865,18 +867,31 @@ private struct ReplyPreferenceSheet: View {
                 Spacer()
                 Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(L10n.text("Save")) {
+                    guard canSave, let session = ChatSession(workspace) else { return }
+                    let base = SettingsBaseline(workspace.state.settings)
+                    let text = preference.value.trimmed
                     Task {
-                        if await workspace.saveReplyPreference(preference.trimmed) { dismiss() }
+                        guard session == ChatSession(workspace) else { return }
+                        if await workspace.saveReplyPreference(text, expected: base),
+                           session == ChatSession(workspace) { dismiss() }
                     }
                 }
                 .buttonStyle(.desktopFlatProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(workspace.isWorking || preference == workspace.state.settings.preference)
+                .disabled(!canSave)
             }
         }
         .padding(22)
         .frame(width: 440)
-        .onAppear { preference = workspace.state.settings.preference }
+        .disabled(workspace.isWorking)
+        .onChange(of: workspace.state.settings.preference, initial: true) { _, value in preference.receive(value) }
+        .onChange(of: workspace.isConnected) { if !workspace.isConnected { dismiss() } }
+        .onChange(of: workspace.workspaceResetRevision) { dismiss() }
+    }
+
+    private var canSave: Bool {
+        preference.dirty && !preference.conflict && !workspace.isWorking
+            && preference.latest == workspace.state.settings.preference && ChatSession(workspace) != nil
     }
 }
 
