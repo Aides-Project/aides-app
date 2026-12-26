@@ -15,6 +15,7 @@ struct ActivationTransaction: Sendable {
     let id: UUID
     private let fingerprint: String
     private let lookupFingerprint: String
+    private let sessionFingerprint: String
     private static let common = "action activationVersion workspaceID area installation generation version revision hostCapabilities presentationVersions intent"
 
     static func validateEnvelope(_ p: CJ) throws {
@@ -43,7 +44,8 @@ struct ActivationTransaction: Sendable {
         var fields = p.objectValue ?? [:]
         fields["action"] = nil
         fields["device"] = .id(device)
-        fields["session"] = .string(try Self.session(device, in: state))
+        sessionFingerprint = try Self.session(device, in: state)
+        fields["session"] = .string(sessionFingerprint)
         fingerprint = try TaskBasis.fingerprint(fields)
         // A restarted client has only the reviewed digest and request identity.
         // Never require saving an OAuth selection, a short-lived resource ticket
