@@ -15,7 +15,7 @@ struct TrustedReplyProjection: Sendable {
     private let owner: AttemptToken
     private let chinese: Bool
     private let exportRequested: Bool
-    private let geography: String?
+    private let requestedSourceChart: String?
     private let offer: PresentationOffer?
     private var sources = [Source]()
     private var canvasInput: CanvasInputGrant?
@@ -30,8 +30,13 @@ struct TrustedReplyProjection: Sendable {
             (plan.input.currentMessage.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil)
         exportRequested = plan.presentationOffer?.kinds.contains("file") == true &&
             PresentationSelection.requestsFile(plan.input.currentMessage.text)
-        geography = plan.presentationOffer?.kinds.contains("chart") == true && plan.coverage.missing == 0
-            ? PresentationSelection.requestedGeography(plan.input.currentMessage.text) : nil
+        if plan.presentationOffer?.kinds.contains("chart") == true, plan.coverage.missing == 0,
+           let intent = PresentationSelection.intent(in: plan.input.currentMessage.text) {
+            requestedSourceChart = BuiltinVisualizationSkill.geography(in: intent)
+                ?? BuiltinVisualizationSkill.observations(in: intent)
+        } else {
+            requestedSourceChart = nil
+        }
         guard plan.purpose == .reply, !plan.dependencies.mail, plan.input.attachments.isEmpty,
               plan.dependencies.taskID == owner.taskID, plan.dependencies.attemptID == owner.attemptID,
               let request = state.context.requests[owner.taskID], request.origin == claim.origin,
@@ -202,7 +207,7 @@ struct TrustedReplyProjection: Sendable {
                 ("donut", #"环形图|\b(?:donut|doughnut) chart\b"#)
             ]
             var charts = names.filter { question.range(of: $0.1, options: .regularExpression) != nil }.map { $0.0 }
-            if let geography, case .document = origin { charts.append(geography) }
+            if let requestedSourceChart, case .document = origin { charts.append(requestedSourceChart) }
             if charts.count == 1, let kind = charts.first {
                 requests.append(.init(id: "source-chart", kind: "chart", fallback: "Chart",
                                      payload: .object(["kind": .string(kind)]), source: item.key))
@@ -229,9 +234,27 @@ struct TrustedReplyProjection: Sendable {
         }
     }
 
+    func unavailableChart(_ block: PresentationProposal.Block) -> MessageBlock? {
+        guard block.kind == "chart", let kind = block.payload?["kind"]?.stringValue,
+              block.source != nil || requestedSourceChart != nil else { return nil }
+        if kind == "map" || kind == "route" { return unavailableMap(block) }
+        guard VerifiedReplyTable.analysisKinds.contains(kind) else { return nil }
+        let message: String
+        if ["timeline", "gantt", "calendarHeatmap"].contains(kind) {
+            message = chinese
+                ? "无法核实排期。请检查所选 CSV 的开始时间和时区偏移、任务名称和结束时间。日历热力图还需要数值。"
+                : "Check the selected CSV for start times with offsets, task labels and interval ends. Calendar heatmaps need a numeric value for each timestamp."
+        } else {
+            message = chinese
+                ? "无法核实样本。请在所选 CSV 中提供完整的数值列，散点图需指定两列。"
+                : "Check the selected CSV for complete numeric samples. A scatter plot needs two distinct numeric columns."
+        }
+        return MessageBlock(id: block.id, kind: "chart", fallback: message)
+    }
+
     func unavailableMap(_ block: PresentationProposal.Block) -> MessageBlock? {
         guard block.kind == "chart", let kind = block.payload?["kind"]?.stringValue,
-              kind == "map" || kind == "route", block.source != nil || geography != nil else { return nil }
+              kind == "map" || kind == "route", block.source != nil || requestedSourceChart != nil else { return nil }
         let message = chinese
             ? "无法绘制离线地图。请核对所选 CSV 的地点名称、纬度和经度列，每条路线至少需要两个地点。"
             : "Offline map unavailable. Check the label, latitude and longitude columns of the selected CSV. Each route needs at least two stops."
@@ -249,9 +272,11 @@ struct TrustedReplyProjection: Sendable {
             return ReplyAttachment(data: table.csv, format: .csv, source: source)
         case "chart":
             guard canvasInput == nil, let request = block.payload else { return nil }
-            if let kind = request["kind"]?.stringValue, kind == "map" || kind == "route" {
-                // No storage results, temporary Maps receipts or inferred locations.
-                guard case .document = source, kind == geography else { return nil }
+            guard let kind = request["kind"]?.stringValue else { return nil }
+            if requestedSourceChart != nil || kind == "map" || kind == "route" ||
+                VerifiedReplyTable.analysisKinds.contains(kind) {
+                // No storage results, inferred locations or substituted chart types.
+                guard case .document = source, kind == requestedSourceChart else { return nil }
             }
             guard let value = table.chart(request),
                   let chart = try? ChatChart(value), !chart.sample,
