@@ -24,7 +24,7 @@ struct MetOptions: View {
             Text(verbatim: department ?
                 label("Choose a department, then search.", "选择部门后再搜索。") :
                 label("Choose an ID, then request the object details.", "选择编号后再查看作品详情。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             LazyVGrid(columns: [GridItem(.adaptive(minimum: department ? 220 : 126), alignment: .leading)],
                       alignment: .leading, spacing: 6) {
                 ForEach(rows[start..<end]) { option in
@@ -93,7 +93,7 @@ struct MetComparisonPanel: View {
                     .desktopUIFont(.headline)
                 Text(verbatim: label("Temporary metadata from The Met. Rights are as recorded at retrieval. Check the work again before using an image.",
                     "仅在此页临时比较大都会艺术博物馆的元数据。权利状态以抓取时为准，使用图像前请重新查看原作。"))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 234), alignment: .topLeading)],
                           alignment: .leading, spacing: 12) {
@@ -134,7 +134,7 @@ struct MetComparisonPanel: View {
 
     private func field(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(verbatim: label).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim: label).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             Text(verbatim: value.isEmpty ? "—" : value).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }.accessibilityElement(children: .combine)

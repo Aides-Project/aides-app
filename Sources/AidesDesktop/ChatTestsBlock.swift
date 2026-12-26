@@ -147,7 +147,7 @@ struct ChatJUnitImportSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(L10n.text("Choose one XML file on this Mac (up to 1 MiB). It stays here, outside chat history and command results."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         .fixedSize(horizontal: false, vertical: true)
                     if let imported {
                         JUnitSummary(report: imported.report, localLabels: imported.failureLabels)

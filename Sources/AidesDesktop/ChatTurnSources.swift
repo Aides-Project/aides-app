@@ -238,11 +238,11 @@ struct ChatTurnBar: View {
                         Button(L10n.text("Retry")) { sources.retry += 1 }
                     }
                     Button(L10n.text("Clear")) { sources.failure = nil; sources.mention = nil; document = nil }
-                }.foregroundStyle(.secondary).desktopUIFont(.callout)
+                }.foregroundStyle(DesktopSecondary()).desktopUIFont(.callout)
             } else if let incoming, scoped, let target, let options = sources.options,
                       let offer = incoming.currentOffer(for:target,options:options) {
                 VStack(alignment:.leading,spacing:6) {
-                    Text(offer.text("details")).desktopUIFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(offer.text("details")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).textSelection(.enabled)
                     Text(offer.text("label")).desktopUIFont(.callout,weight:.medium)
                     ScrollView {
                         Text(offer.text("preview")).desktopContentFont().textSelection(.enabled)
@@ -287,7 +287,7 @@ struct ChatTurnBar: View {
         let items = sources.candidates
         return Group {
             if items.isEmpty {
-                Text(L10n.text("No matching sources in this chat.")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(L10n.text("No matching sources in this chat.")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {

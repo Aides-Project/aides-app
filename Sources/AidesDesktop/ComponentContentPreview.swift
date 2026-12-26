@@ -114,9 +114,9 @@ struct ComponentContentSheet: View {
                           identifier:"component-content-preview") { dismiss() }
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:10) {
-                    Text(verbatim:label).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    Text(verbatim:label).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     Text(verbatim:item.source).desktopUIFont(.headline).textSelection(.enabled)
-                    if item.blocks.isEmpty { Text(L10n.text("No readable content.")).foregroundStyle(.secondary) }
+                    if item.blocks.isEmpty { Text(L10n.text("No readable content.")).foregroundStyle(DesktopSecondary()) }
                     ForEach(item.blocks.indices,id:\.self) { index in
                         switch item.blocks[index] {
                         case .text(let text):
@@ -146,7 +146,7 @@ struct ComponentContentSheet: View {
                     }
                     if item.blocked {
                         Text(L10n.text("Some content was blocked for your privacy."))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
@@ -158,7 +158,7 @@ struct ComponentContentSheet: View {
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
                 Text(L10n.text("Open this link in your browser?")).desktopUIFont(.body,weight:.semibold)
-                Text(L10n.text("The site may track your visit.")).foregroundStyle(.secondary)
+                Text(L10n.text("The site may track your visit.")).foregroundStyle(DesktopSecondary())
                 Text(verbatim:target.domain).desktopUIFont(.headline)
                 Text(verbatim:target.url.absoluteString).desktopContentFont().textSelection(.enabled)
             }.frame(maxWidth:.infinity,alignment:.leading)

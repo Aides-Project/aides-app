@@ -186,7 +186,7 @@ private struct CanvasVersionSheet: View {
         if let latest, latest.reference.revision != number {
             Text(canvasLabel("A newer revision exists. Edit the latest, restore this version, or save a separate copy.",
                              "已有新版本。可以切换到最新版继续修改，也可恢复这个版本或另存副本。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
     }
 
@@ -220,7 +220,7 @@ private struct CanvasVersionSheet: View {
         let parameters = (values.objectValue ?? [:]).filter { chosen.contains($0.key) }
         Text(canvasLabel("Saving runs a safety check in the isolated player and adds a new message. Restore uses the exact saved version.",
                          "保存时会在隔离环境中试运行，通过后新增一条消息。恢复会使用原版本的完整内容。"))
-            .foregroundStyle(.secondary).desktopUIFont(.callout)
+            .foregroundStyle(DesktopSecondary()).desktopUIFont(.callout)
         saveButtons(source: source, parameters: parameters)
         Divider()
         editForm(current, source: source, parameters: parameters)
@@ -269,7 +269,7 @@ private struct CanvasVersionSheet: View {
             Text(verbatim: model.name + " · " + workspace.state.billingLabel(for: model))
             Text(canvasLabel("Send this version’s complete source, checked values and request to this model once. Preview the draft before applying it.",
                              "本次只向该模型发送所选版本的完整源码、勾选的参数和修改要求。请预览新草稿后再应用。"))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             DisclosureGroup(canvasLabel("Review source", "查看源码"), isExpanded: $inspectSource) {
                 if inspectSource {
                     let encoder = JSONEncoder()

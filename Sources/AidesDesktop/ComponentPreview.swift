@@ -82,7 +82,7 @@ struct ComponentPreview: View {
     var previewContent: some View {
         Group {
             VStack(alignment: .leading, spacing: 16) {
-                Label(L10n.text("Component preview · Offline"), systemImage: "rectangle.on.rectangle").foregroundStyle(.secondary)
+                Label(L10n.text("Component preview · Offline"), systemImage: "rectangle.on.rectangle").foregroundStyle(DesktopSecondary())
                 if let fixture {
                     Text(fixture.page.title).desktopUIFont(.title2, weight: .semibold)
                     switch fixture.mode {
@@ -103,7 +103,7 @@ struct ComponentPreview: View {
                             perform: { id, _ in lastAction = id }, navigate: { lastAction = $0 }, preview:true,
                             github:fixture.github, driveLabels:fixture.driveLabels,
                             webDAVOperations:fixture.webDAVOperations,cloudflareOperations:fixture.cloudflareOperations)
-                        if !lastAction.isEmpty { Text(lastAction).foregroundStyle(.secondary) }
+                        if !lastAction.isEmpty { Text(lastAction).foregroundStyle(DesktopSecondary()) }
                     }
                 } else { Text(L10n.text("Unsupported component page.")) }
             }.padding(28).frame(maxWidth: .infinity, alignment: .leading)

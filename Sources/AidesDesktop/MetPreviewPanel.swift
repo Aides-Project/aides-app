@@ -25,7 +25,7 @@ struct MetPreviewPanel: View {
                 .accessibilityIdentifier("met-preview-open")
                 Text(label("Rechecks image rights online. Visible for up to one minute.",
                            "将联网复核图像权利，最多显示一分钟。"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             } else if available, preview.phase == .loading {
                 ProgressView(label("Checking image rights…", "正在核验图像权利…")).controlSize(.small)
             } else if available, let image = preview.image {
@@ -38,7 +38,7 @@ struct MetPreviewPanel: View {
             } else {
                 Text(label("Preview unavailable or closed. Request the object details again to check its current rights.",
                            "预览不可用或已关闭。请再次查看作品详情，核对当前图像权利。"))
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             }
         }
         .privacySensitive()
