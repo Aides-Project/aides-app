@@ -59,10 +59,14 @@ struct CardOperations: Sendable {
     private func search(_ input:CJ,agent:Bool) async throws -> CJ {
         guard let query = input["query"]?.stringValue, let offset = input["offset"]?.intValue,
               (0...248).contains(offset), offset % 8 == 0 else { throw ComponentAdapterError.invalid }
+        if agent && !CardLookupSafety.allows(query) { throw ComponentAdapterError.denied }
         if !agent && query.isEmpty { return .object(["items":.array([]),"next":.int(-1)]) }
         let access = try await book.access()
         let rows = try await matches(query)
         let selected = try rows.dropFirst(offset).prefix(8).map { row -> CJ in
+            if agent && !(CardLookupSafety.allows(row.name) && CardLookupSafety.allows(row.organization)) {
+                throw ComponentAdapterError.denied
+            }
             var fields = row.summary
             if !agent {
                 let tag = DAVRow.strong(row.tag) && row.tag.utf8.count <= 128 ? row.tag : nil
