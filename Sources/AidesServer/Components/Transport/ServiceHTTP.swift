@@ -183,6 +183,14 @@ extension ServiceTransport {
                 allowed.insert("user-agent")
             }
         }
+        if GroupHTTP.shop(endpoint), method == "POST", path == GroupHTTP.shopResource, url.query() == nil,
+           headers["Authorization"] == nil {
+            allowed.insert("x-shopify-access-token")
+        }
+        if endpoint.authority == "api.xero.com", !endpoint.privateNetwork, method == "GET",
+           path.hasPrefix("/api.xro/2.0/"), let tenant = headers["xero-tenant-id"], UUID(uuidString: tenant) != nil {
+            allowed.insert("xero-tenant-id")
+        }
         if endpoint.authority == "content.dropboxapi.com", method == "POST", !endpoint.privateNetwork,
            ["/2/files/download", "/2/files/upload"].contains(url.path) { allowed.insert("dropbox-api-arg") }
         allowed.insert("x-api-key") // Immich instance or USDA, injected only by the host.
@@ -225,6 +233,10 @@ extension ServiceTransport {
         if method == "POST", endpoint.scheme == "https", path.hasSuffix("/index.php/login/v2"),
            url.query() == nil, headers["Authorization"] == nil {
             fields.add(name: "User-Agent", value: "Aides")
+        }
+        if endpoint.authority == "discord.com", endpoint.scheme == "https", !endpoint.privateNetwork,
+           path.hasPrefix("/api/v10/") {
+            fields.add(name: "User-Agent", value: GroupHTTP.discordAgent)
         }
         if ["api.trakt.tv", "auth.trakt.tv"].contains(endpoint.authority) {
             guard !endpoint.privateNetwork, endpoint.scheme == "https",

@@ -43,6 +43,13 @@ enum ServiceCommand: Sendable {
             return ServicePlan(method: "GET", headers: PublicCatalog.headers, body: nil, mutating: false)
         }
         guard !PublicCatalog.hosts.values.contains(profile) else { throw denied }
+        if profile == "shopify" {
+            guard case .graphql = self, action == "read", GroupHTTP.shop(endpoint),
+                  path == GroupHTTP.shopPath, headers.isEmpty else { throw denied }
+        }
+        if ["stripe", "sentry", "xero"].contains(profile) {
+            guard case .get = self, action == "read" else { throw denied }
+        }
         if profile == "immich" {
             guard endpoint.scheme == "https" else { throw denied }
             switch self {
@@ -57,6 +64,10 @@ enum ServiceCommand: Sendable {
         switch self {
         case .get:
             allowed.formUnion(["range", "if-range"])
+            if profile == "xero", endpoint.authority == "api.xero.com", !endpoint.privateNetwork,
+               try endpoint.url(segments: path).path.hasPrefix("/api.xro/2.0/") {
+                allowed.insert("xero-tenant-id")
+            }
             if ["data.sec.gov", "www.sec.gov"].contains(endpoint.authority) { allowed.insert("user-agent") }
             if endpoint.authority == "openlibrary.org", profile == "openlibrary", action == "read" {
                 allowed.insert("user-agent")
@@ -180,8 +191,9 @@ enum ServiceCommand: Sendable {
                 guard ImmichWrite.membership(path), let id = value["ids"]?.list.first?.stringValue,
                       ImmichWrite.validID(id), value == .object(["ids": .array([.string(id)])]) else { throw denied }
             }
-            guard ["toggl", "youtubepublic", "youtube", "immich", "zotero", "raindrop"].contains(profile)
-            else { throw denied }
+            if !["toggl", "youtubepublic", "youtube", "immich", "zotero", "raindrop"].contains(profile) {
+                guard try GroupHTTP.replacing(profile: profile, on: endpoint, path: path) else { throw denied }
+            }
             return try plan("PUT", body: json(value), writes: ["update"])
         case .postBatch(let entries):
             guard profile == "zotero", endpoint.authority == "api.zotero.org",
@@ -231,7 +243,8 @@ enum ServiceCommand: Sendable {
                 guard query.firstMatch(of: /^query\b/) != nil,
                       query.firstMatch(of: /\b(mutation|subscription|fragment)\b/) == nil else { throw denied }
             }
-            guard path.last == "graphql", variables.objectValue != nil, query.last == "}",
+            guard (profile == "shopify" ? path == GroupHTTP.shopPath : path.last == "graphql"),
+                  variables.objectValue != nil, query.last == "}",
                   !query.contains("#"), !query.contains("\"") else { throw denied }
             var depth = 0
             for index in query.indices {

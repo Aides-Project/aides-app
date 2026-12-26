@@ -29,7 +29,7 @@ enum ServiceCredentials {
         _ = try endpoint.validate(url.absoluteString)
         guard !secret.isEmpty, !account.expired, endpoint.scheme == "https",
               headers.keys.allSatisfy({
-                  !["authorization", "x-api-key", "x-apikey", "zotero-api-key"].contains($0.lowercased())
+                  !["authorization", "x-api-key", "x-apikey", "zotero-api-key", "x-shopify-access-token"].contains($0.lowercased())
               }) else { throw denied }
         func basic(_ user: String, _ password: String) throws -> String {
             guard !user.isEmpty, !user.contains(":") else { throw denied }
@@ -70,6 +70,22 @@ enum ServiceCredentials {
                 try checkDAV(scope, endpoint: endpoint, target: endpoint.validate(destination), method: method)
             }
             headers["Authorization"] = try NextcloudCredential.decode(secret, subject: account.subject).authorization
+            return
+        case "trello":
+            guard ["GET", "POST", "PUT"].contains(method) else { throw denied }
+            roots = ["/1/members", "/1/boards", "/1/cards", "/1/lists", "/1/actions"]
+        case "stripe":
+            guard method == "GET", secret.wholeMatch(of: /rk_test_[a-zA-Z0-9_]+/) != nil else { throw denied }
+            roots = ["/v1/account", "/v1/payment_intents", "/v1/invoices", "/v1/invoice_payments",
+                     "/v1/subscriptions", "/v1/charges", "/v1/refunds"]
+        case "sentry":
+            guard method == "GET" else { throw denied }
+            roots = ["/api/0/"]
+        case "mastodon": roots = ["/api/v1/", "/api/v2/"]
+        case "shopify":
+            guard method == "POST", GroupHTTP.shop(endpoint), path == GroupHTTP.shopResource,
+                  parts.query == nil, account.subject.hasPrefix(endpoint.host + ":") else { throw denied }
+            headers["X-Shopify-Access-Token"] = secret
             return
         case "paperless": roots = ["/api/"]
         case "immich":
@@ -116,7 +132,8 @@ enum ServiceCredentials {
             parts.percentEncodedQuery = query + key + "=" + value
             guard let absolute = parts.string else { throw denied }
             url = try endpoint.validate(absolute)
-        case "homehistory", "raindrop", "tmdb": headers["Authorization"] = "Bearer " + secret
+        case "trello": headers["Authorization"] = try GroupHTTP.trello(secret).authorization
+        case "homehistory", "raindrop", "tmdb", "stripe", "sentry", "mastodon": headers["Authorization"] = "Bearer " + secret
         default: throw denied
         }
     }

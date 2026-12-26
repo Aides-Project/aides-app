@@ -170,6 +170,11 @@ struct ServiceSession: Sendable {
         let reviewed = HostCapability.isEcosystemProfile(route.profile)
         if reviewed {
             protectCredential(secret, authorization: fields["Authorization"])
+            if account.declaration == "trello" {
+                let credential = try GroupHTTP.trello(secret)
+                protectCredential(credential.key, authorization: nil)
+                protectCredential(credential.token, authorization: nil)
+            }
             if ["nextcloud", "caldav", "carddav"].contains(account.declaration) {
                 let credential = try NextcloudCredential.decode(secret, subject: account.subject)
                 protectCredential(credential.password, authorization: fields["Authorization"])
