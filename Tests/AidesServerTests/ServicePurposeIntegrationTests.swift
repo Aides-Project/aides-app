@@ -34,7 +34,7 @@ struct ServicePurposeIntegrationTests {
             "connector/library.json": Data(connector.utf8), "views/panel.json": Data(view.utf8)])
     }
 
-    @Test(arguments: ["allowed", "revokeBeforeService", "revokeBeforeModel", "view"])
+    @Test(arguments: ["allowed", "revokeBeforeService", "revokeBeforeModel", "view", "revokeBeforePickup"])
     func oneShotDelivery(_ scenario: String) async throws {
         try await DataPurposePolicy.$fixtureRoutes.withValue([Self.route]) {
             try await run(scenario)
@@ -93,7 +93,7 @@ struct ServicePurposeIntegrationTests {
             sent.withLock { $0.append(request.input) }
             return result
         })
-        if scenario == "view" {
+        if scenario == "view" || scenario == "revokeBeforePickup" {
             let id = UUID()
             let payload: [String:CJ] = ["binding": .id(page.id), "area": .id(area.id), "version": .int(page.version),
                 "hostCapabilities": HostCapability.advertisement, "requestID": .id(id), "operation": .string("find"),
@@ -113,6 +113,22 @@ struct ServicePurposeIntegrationTests {
             let receipt = try await service.invokePage(.object(approve), device: remote.id, delivery: delivery)
             #expect(receipt["data"] == nil)
             #expect(await store.snapshot().components.receipts[id]?["resultDigest"] == nil)
+            if scenario == "revokeBeforePickup" {
+                #expect(await store.snapshot().context.pageResults[id] != nil)
+                try await store.update { state in
+                    var fields = try #require(state.components.settings[source.id]?.objectValue)
+                    fields["dataPurposes"] = .array([])
+                    state.components.settings[source.id] = .object(fields)
+                    state.revise()
+                }
+                #expect(await store.snapshot().context.pageResults[id] == nil)
+                let lookup = CJ.object(approve)
+                await #expect(throws: (any Error).self) {
+                    try await service.pickupPageResult(id, payload: lookup, device: owner.id)
+                }
+                #expect(sent.withLock { $0 } == [input])
+                return
+            }
             let first = try await service.pickupPageResult(id, payload: .object(approve), device: owner.id)
             let second = try await service.pickupPageResult(id, payload: .object(approve), device: owner.id)
             #expect(first["data"] == result && second["data"] == nil)
@@ -162,6 +178,14 @@ struct ServicePurposeIntegrationTests {
         try await turn.continueActions(latest: latest)
         #expect(sent.withLock { $0 } == [input])
         #expect(!turn.needsLookup)
+        // The service chose the same name as a legacy follow-up tool. A
+        // model cannot reuse the excerpt as an outbound query.
+        await #expect(throws: ComponentAdapterError.denied) {
+            try await operations.invokeAgent(store: store, request: current, binding: source, operation: "find",
+                input: .object(["resource": .string("selected"), "query": .string("bounded-reader-fragment")]),
+                host: host, delivery: delivery, requestKey: "forward")
+        }
+        #expect(attempted.withLock { $0 } == 1)
         let plan = try turn.plan(.reply, model: model, privateTurn: true)
         let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
         let bodies = Mutex<[String]>([])
