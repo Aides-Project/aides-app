@@ -69,6 +69,7 @@ struct ContextPlan: Sendable {
     private(set) var presentationOffer: PresentationOffer?
     private var plainInput: ModelContext?
     var canvasInput: CanvasInputGrant?
+    var projectDraftsAllowed = false
 
     /// Replace the selected document before capturing *either* the enriched
     /// or the retry context. The model is allowed to see only the fixed schema.

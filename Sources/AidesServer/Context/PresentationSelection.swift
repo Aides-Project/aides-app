@@ -20,8 +20,9 @@ struct PresentationSelection {
               input.currentMessage.role == .user, input.attachments.isEmpty, input.excerpts.isEmpty,
               !plan.dependencies.mail, !plan.dependencies.deviceOperation,
               model.kind.isLocal || (!input.localOnly && input.currentMessage.localOnly != true
-                && !input.history.contains { $0.localOnly == true }),
-              let intent = intent(in: input.currentMessage.text) else { return nil }
+                && !input.history.contains { $0.localOnly == true }) else { return nil }
+        if plan.canvasInput == nil, let edits = ProjectEditCandidates.selection(for: plan) { return edits }
+        guard let intent = intent(in: input.currentMessage.text) else { return nil }
 
         let chinese = intent.range(of: #"\p{Han}"#, options: .regularExpression) != nil
         let references = Set(plan.trace.sources.lazy.filter { $0.kind == .reference }.map(\.id))

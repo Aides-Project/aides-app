@@ -127,7 +127,11 @@ extension TurnSession {
         if !lookup {
             // A private result may have been dropped by fitting. Its original
             // lifetime still applies even if no excerpt reached this request.
-            if !privateTurn { plan.selectPresentation(for: model) }
+            if !privateTurn {
+                plan.projectDraftsAllowed = request.scope.projectID != nil && request.selection == nil &&
+                    request.projectWork == nil && request.basis != nil
+                plan.selectPresentation(for: model)
+            }
         }
         return plan
     }
