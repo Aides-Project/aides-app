@@ -129,6 +129,9 @@ private struct AccountProbe: Sendable {
             return
         }
         let principal = try HostAccount.decode(row)
+        let service = try ComponentServiceSource.source(principal.declaration).map {
+            try ServiceSourceGrant(source:$0,component:package.manifest.id,definition:body)
+        }
         guard principal.method != "oauth", !principal.expired,
               !ComponentOAuthService.required(entry:entry, declaration:principal.declaration,
                                                origin:principal.origin, endpoint:principal.endpoint),
@@ -137,8 +140,8 @@ private struct AccountProbe: Sendable {
                   $0["execution"]?["adapter"] == .string("host") &&
                   $0["execution"]?["capability"] == .string("service") &&
                   $0["execution"]?["profile"]?["id"] == .string(principal.declaration) &&
-                  (ComponentServiceSource.source(principal.declaration) == nil ||
-                   $0["execution"]?["action"] == .string("read"))
+                  (service == nil || ($0["execution"]?["action"] == .string("read") &&
+                      (try? service?.validate(principal,operation:$0)) != nil))
               }) else { throw denied }
         account = principal
         operation = op
