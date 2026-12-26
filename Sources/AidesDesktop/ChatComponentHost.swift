@@ -9,12 +9,28 @@ struct ChatCardOpen: Identifiable {
     let locator: UUID?
     let index: Int?
     let expires: Date?
+    private let installation: UUID?
+    private let binding: UUID?
+    private let page: UUID?
+    private let operation: String?
 
     init(_ card: ComponentChatCard? = nil, index: Int? = nil) {
         task = card?.task
         locator = card?.id
         expires = card?.expires
+        installation = card?.installation
+        binding = card?.binding
+        page = card?.page
+        operation = card?.operation
         self.index = index
+    }
+
+    func matches(_ card: ComponentChatCard) -> Bool {
+        guard let task, let locator, let page,
+              card.accepts(task: task, locator: locator, privateUntil: nil),
+              installation == card.installation, binding == card.binding,
+              page == card.page, operation == card.operation, expires == card.expires else { return false }
+        return index.map(card.rows.indices.contains) ?? true
     }
 }
 
@@ -80,6 +96,7 @@ struct ChatComponentHost: ViewModifier {
     let workspace: Workspace
     let chat: Chat
     @ViewState private var current: ChatCardOwner?
+    @ViewState private var visit = UUID()
     @ViewState private var destination: ChatCardOpen?
     @ViewState private var receipt: ChatCardReceipt?
     @Environment(\.colorScheme) private var scheme
@@ -87,27 +104,33 @@ struct ChatComponentHost: ViewModifier {
 
     private var open: (@MainActor (ChatCardOpen) -> Void)? {
         guard let captured = owner else { return nil }
+        let token = visit
         return { request in
-            guard current == captured, captured == owner else { return }
+            guard current == captured, captured == owner, token == visit, destination == nil,
+                  (request.expires ?? .distantFuture) > .now else { return }
+            receipt = nil
+            visit = UUID()
             destination = request
         }
     }
 
     func body(content: Content) -> some View {
         let captured = owner
+        let token = visit
         content
             .environment(\.openChatCard, open)
             .environment(\.chatCardReceipt, { result in
-                guard current == captured, captured == owner else { return }
+                guard let captured, current == captured, captured == owner, visit == token else { return }
                 receipt = result
             })
             .onChange(of: owner, initial: true) {
                 current = owner
+                visit = UUID()
                 destination = nil
                 receipt = nil
             }
             .overlay(alignment: .top) {
-                if current == owner, let receipt {
+                if current != nil, current == owner, let receipt {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(receipt.label).desktopUIFont(.body, weight:.medium)
@@ -119,6 +142,7 @@ struct ChatComponentHost: ViewModifier {
                         Button(L10n.text("Close"),systemImage:"xmark") { self.receipt = nil }
                             .buttonStyle(.borderless).labelStyle(.iconOnly)
                             .help(L10n.text("Close receipt"))
+                            .accessibilityIdentifier("chat-component-receipt-close")
                     }
                     .padding(12)
                     .background(DesktopSurface.content(in:scheme),in:.rect(cornerRadius:12))
@@ -130,9 +154,13 @@ struct ChatComponentHost: ViewModifier {
                     .accessibilityIdentifier("chat-component-receipt")
                 }
             }
+            .preference(key:ChatOpenBlockKey.self, value:destination != nil)
+            .managementFocusRestore(coveredBy:destination != nil)
+            .onDisappear { visit = UUID(); receipt = nil; destination = nil }
             .sheet(item:$destination) { request in
                 if let owner, owner == current {
                     ChatComponentDestination(workspace: workspace, owner: owner, request: request)
+                        .managementSheetSize()
                 }
             }
     }
@@ -140,7 +168,8 @@ struct ChatComponentHost: ViewModifier {
 
 extension ComponentClient {
     func chatViews() -> [ComponentJSON] {
-        pages("view") + bindings.filter {
+        guard areaEnabled else { return [] }
+        return pages("view") + bindings.filter {
             chatProjectContains($0) && $0.flag("enabled") && !pagePresentation($0).needsReview
         }
     }
@@ -169,7 +198,9 @@ private struct ChatComponentDestination: View {
     @ViewState private var client: ComponentClient
     @ViewState private var history = [ComponentJSON]()
     @ViewState private var daySelection: WidgetDaySelection?
-    @ViewState private var ready = false
+    @ViewState private var positions = [ScrollPosition(edge:.top)]
+    @ViewState private var openedEpoch: UUID?
+    private var ready: Bool { openedEpoch != nil }
     @ViewState private var failed = false
     @Environment(\.dismiss) private var dismiss
 
@@ -184,13 +215,7 @@ private struct ChatComponentDestination: View {
 
     var body: some View {
         VStack(alignment:.leading, spacing:14) {
-            HStack {
-                if history.count > (request.locator == nil ? 0 : 1) {
-                    Button(L10n.text("Back"),systemImage:"chevron.left") { history.removeLast() }
-                }
-                Spacer()
-                Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
-            }
+            heading
             if failed || !active {
                 Text(L10n.text("The original component view is no longer available."))
             } else if !ready {
@@ -202,13 +227,14 @@ private struct ChatComponentDestination: View {
                         ScrollView {
                             BoundComponentPanel(workspace:workspace, client:client, item:page, inbox:account,
                                                 scroll:proxy, daySelection:$daySelection) { target in
-                                guard case let .component(id) = target,
+                                guard active, history.last == page, case let .component(id) = target,
                                       let next = client.pages("view").first(where: { $0.fieldID == id }),
                                       next["installation"] == page["installation"], next["connector"] == page["connector"]
                                 else { return }
-                                history.append(next)
+                                push(next)
                             }
                         }
+                        .scrollPosition(position)
                     }.id(page.fieldID)
                 } else {
                     Text(L10n.text("The original component view is no longer available."))
@@ -217,8 +243,12 @@ private struct ChatComponentDestination: View {
                 entries
             }
         }
-        .desktopUIFont(.body).padding(20)
-        .frame(minWidth:320, idealWidth:740, minHeight:300, idealHeight:580, alignment:.topLeading)
+        .desktopUIFont(.body).padding(16)
+        .onChange(of:active) { if !active { dismiss() } }
+        .onChange(of:client.epoch) {
+            // Do not carry data or page-specific actions onto a new lease.
+            if let openedEpoch, openedEpoch != client.epoch && !history.isEmpty { dismiss() }
+        }
         .task(id:workspace.state.revision) { await load() }
         .task {
             if let expires = request.expires {
@@ -226,8 +256,40 @@ private struct ChatComponentDestination: View {
                 dismiss()
             }
         }
-        .onDisappear { client.invalidate() }
+        .onDisappear { openedEpoch = nil; client.invalidate() }
         .privacySensitive()
+    }
+
+    private var heading: some View {
+        let title = history.last.map { client.entryTitle($0) } ?? L10n.text("Components")
+        let back: (() -> Void)? = canGoBack ? { goBack() } : nil
+        return ReadingHeader(title:title, symbol:ComponentSymbol.fallback,
+                             identifier:"chat-component-reader", back:back) { dismiss() }
+    }
+
+    private var canGoBack: Bool { history.count > (request.locator == nil ? 0 : 1) }
+
+    // Bind each visit to its own scroll state so a disappearing page cannot
+    // write the next page's scroll position during a navigation transition.
+    private var position: Binding<ScrollPosition> {
+        let index = history.count
+        return Binding(get: {
+            positions.indices.contains(index) ? positions[index] : ScrollPosition(edge:.top)
+        }, set: {
+            if history.count == index && positions.indices.contains(index) { positions[index] = $0 }
+        })
+    }
+
+    private func push(_ page: ComponentJSON) {
+        guard history.last != page else { return }
+        positions.append(ScrollPosition(edge:.top))
+        history.append(page)
+    }
+
+    private func goBack() {
+        guard canGoBack else { return }
+        history.removeLast()
+        positions.removeLast()
     }
 
     @ViewBuilder private var entries: some View {
@@ -245,14 +307,15 @@ private struct ChatComponentDestination: View {
                             Text(verbatim:client.pagePresentation(item).label).desktopUIFont(.caption).foregroundStyle(.secondary)
                             Button(L10n.text("Open in component")) {
                                 guard active, client.chatEntries().contains(item) else { failed = true; return }
-                                history.append(item)
+                                push(item)
                             }.buttonStyle(.desktopFlat)
                         }
-                        .padding(14).frame(maxWidth:.infinity,alignment:.leading)
-                        .background(.quaternary.opacity(0.55),in:.rect(cornerRadius:10))
+                        .padding(.vertical,8).frame(maxWidth:.infinity,alignment:.leading)
+                        Divider()
                     }
                 }
             }
+            .scrollPosition(position)
         }
     }
 
@@ -271,19 +334,20 @@ private struct ChatComponentDestination: View {
                 let path = ["chat",task.uuidString,"cards",locator.uuidString]
                 let server = try workspace.authenticated()
                 let card: ComponentChatCard = try await server.get(path)
-                guard card.accepts(task: task, locator: locator, privateUntil: nil),
+                guard !Task.isCancelled, active, request.matches(card),
                       let page = client.chatViews().first(where: card.matches) else { throw ServerError.invalidResponse }
                 if let index = request.index {
                     let focus: ComponentJSON = try await server.get(path + ["view",String(index)])
-                    guard let selection = NoticeSelection(focus), selection.view == page.fieldID,
+                    guard !Task.isCancelled, active, let selection = NoticeSelection(focus), selection.view == page.fieldID,
                           selection.operation == card.operation else { throw ServerError.invalidResponse }
                     client.noticeSelection = selection
                 }
                 try Task.checkCancellation()
                 guard active else { return }
-                history = [page]
+                push(page)
             }
-            ready = true
+            if ready && !history.isEmpty && openedEpoch != client.epoch { dismiss(); return }
+            openedEpoch = client.epoch
         } catch {
             if !Task.isCancelled { failed = true; client.invalidate() }
         }
