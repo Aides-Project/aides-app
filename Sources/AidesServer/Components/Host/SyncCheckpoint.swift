@@ -166,6 +166,22 @@ struct SyncCheckpoint: Codable, Sendable {
     }
 }
 
+/// Check and store the same bounded bytes. An existing checkpoint can also
+/// be retained verbatim for rollback without accepting arbitrary frame data.
+struct EncodedSyncCheckpoint: Sendable {
+    let bytes: Data
+
+    init(_ checkpoint: SyncCheckpoint) throws {
+        bytes = try JSONEncoder().encode(checkpoint)
+        guard bytes.count <= 512 << 10 else { throw ComponentAdapterError.limit }
+    }
+
+    init?(storedIn workspace: ComponentWorkspace, for id: UUID) {
+        guard let stored = workspace.sync?[id], stored.count <= 512 << 10 else { return nil }
+        bytes = stored
+    }
+}
+
 extension ComponentWorkspace {
     func checkpoint(_ id: UUID) throws -> SyncCheckpoint? {
         guard let data = sync?[id] else { return nil }
@@ -173,9 +189,12 @@ extension ComponentWorkspace {
     }
 
     mutating func saveCheckpoint(_ checkpoint: SyncCheckpoint, for id: UUID) throws {
-        let bytes = try JSONEncoder().encode(checkpoint)
-        guard bytes.count <= 512 << 10,
-              (sync ?? [:]).reduce(bytes.count, { $0 + ($1.key == id ? 0 : $1.value.count) }) <= 8 << 20 else {
+        try saveCheckpoint(EncodedSyncCheckpoint(checkpoint), for: id)
+    }
+
+    mutating func saveCheckpoint(_ encoded: EncodedSyncCheckpoint, for id: UUID) throws {
+        let bytes = encoded.bytes
+        guard (sync ?? [:]).reduce(bytes.count, { $0 + ($1.key == id ? 0 : $1.value.count) }) <= 8 << 20 else {
             throw ComponentAdapterError.limit
         }
         if sync == nil { sync = [:] }

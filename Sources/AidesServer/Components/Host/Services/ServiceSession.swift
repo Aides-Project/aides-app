@@ -23,9 +23,17 @@ struct ServiceSession: Sendable {
         }
     }
 
-    func checkProjection(_ result: CJ) throws {
+    private func rejectReflection() throws -> Never {
+        // A malformed provider response is not a revocation of the account.
+        if route.action == "refresh" { throw SyncCredentialReflection() }
+        throw ComponentAdapterError.denied
+    }
+
+    func checkProjection(_ result: @autoclosure () throws -> CJ) throws {
         let protected = credentials.withLock { $0 }
-        guard !protected.contains(where: { result.containsCredential($0) }) else { throw ComponentAdapterError.denied }
+        guard !protected.isEmpty else { return }
+        let value = try result()
+        guard !protected.contains(where: { value.containsCredential($0) }) else { try rejectReflection() }
     }
 
     private enum Mutation { case none, dispatched, conflict, unknown }
@@ -179,7 +187,7 @@ struct ServiceSession: Sendable {
                 let protected = credentials.withLock { $0 }
                 guard !protected.contains(where: { token in
                     result.body.range(of: Data(token.utf8)) != nil || result.headers.values.contains { $0.contains(token) }
-                }) else { throw ComponentAdapterError.denied }
+                }) else { try rejectReflection() }
             }
             return result
         } catch {
