@@ -107,7 +107,17 @@ def exercise(root, proxy, server, helper):
             assert pending in a("/resource-choices", dict(op="list"))["items"]
             ticket = uid()
             staged = server.data / "Context" / (ticket + ".directory")
-            staged.write_text(json.dumps(dict(request=selection, path=str(path))))
+            handoff = dict(request=selection, path=str(path))
+            if fields["purpose"] == "projectEdit":
+                parent = folder.stat()
+                handoff.update(parent=f"{parent.st_dev}:{parent.st_ino}:{parent.st_gen}", issued=str(time.time()))
+                if not fields["folder"]:
+                    pin = path.stat()
+                    modified = divmod(pin.st_mtime_ns, 10**9)
+                    changed = divmod(pin.st_ctime_ns, 10**9)
+                    values = (pin.st_dev, pin.st_ino, pin.st_gen, pin.st_size, *modified, *changed)
+                    handoff["version"] = ":".join(map(str, values))
+            staged.write_text(json.dumps(handoff))
             staged.chmod(0o600)
             a("/resource-choices", dict(op="select", id=selection, ticket=ticket))
             ready = caller("/resource-choices", dict(op="status", id=selection))

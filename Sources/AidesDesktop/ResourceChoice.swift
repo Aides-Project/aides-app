@@ -121,7 +121,16 @@ struct ResourcePrompt: Identifiable {
         guard url.isFileURL else { throw ServerError.invalidResponse }
         try LocalImport.makeDirectory(root)
         let file = root.appending(path: ticket.uuidString + ".directory")
-        let data = try JSONEncoder().encode(["path": url.path, "request": id.uuidString])
+        var selection = ["path": url.path, "request": id.uuidString]
+        if row.text("purpose") == "projectEdit" {
+            // Pin on the resource Mac while the picker result is current.
+            // A replacement before the host receives the ticket is stale.
+            let pin = try ComponentFilePin.choose(url, directory: folder)
+            selection["parent"] = pin.identity
+            selection["version"] = pin.version
+            selection["issued"] = String(Date.now.timeIntervalSince1970)
+        }
+        let data = try JSONEncoder().encode(selection)
         try data.write(to: file, options: .withoutOverwriting)
         return file
     }

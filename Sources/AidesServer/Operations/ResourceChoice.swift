@@ -83,6 +83,7 @@ struct ResourceChoice: Sendable {
                   chat.messages.contains(where: task.matches),
                   chat.messages.contains(where: { $0.id == run && $0.role == .assistant && $0.privateReplyExpiry == nil })
             else { throw Abort(.conflict) }
+            try grant.recheck()
             return try TaskBasis.fingerprint([TaskBasis.fingerprint(grant), chat.id.uuidString,
                                               task.inputMessageID.uuidString, chat.approval?.version.uuidString ?? ""])
         }

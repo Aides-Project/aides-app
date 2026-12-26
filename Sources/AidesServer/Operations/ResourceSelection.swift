@@ -85,6 +85,14 @@ extension ResourceChoice {
             let raw = try local.field("path")
             guard raw.hasPrefix("/"), !raw.contains("\0") else { throw Abort(.forbidden) }
             value = try .choose(URL(fileURLWithPath: raw, isDirectory: folder), directory: folder)
+            if purpose == "projectEdit" {
+                guard local["parent"]?.stringValue == value.identity,
+                      local["version"]?.stringValue == value.version,
+                      let issued = TimeInterval(try local.field("issued")) else { throw Abort(.conflict) }
+                let age = Date.now.timeIntervalSince1970 - issued
+                guard (0..<ProjectEditChoice.lifetime).contains(age) else { throw Abort(.conflict) }
+                expires = min(expires, .now + .seconds(ProjectEditChoice.lifetime - age))
+            }
         } else {
             let source = try request.identifier("reuse")
             (value, sourceGeneration) = try existing(source, state: state)
@@ -100,7 +108,6 @@ extension ResourceChoice {
             guard scope.grant.binding.id == request["binding"]?.uuid, scope.grant.grantor == target,
                   value.identity == scope.root.identity, value.name?.lowercased() != "check.sh",
                   (value.name == nil) == folder else { throw Abort(.forbidden) }
-            expires = min(expires, .now + .seconds(ProjectEditChoice.lifetime))
         } else if purpose == "project" {
             projectGrant = try gateway.projectChoice(self, at: value.root.path)
         } else if purpose == "directory", ticket != nil {

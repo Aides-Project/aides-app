@@ -4,6 +4,24 @@ import Testing
 import Vapor
 @testable import AidesServer
 
+private extension OperationFixture {
+    func selectEdit(_ id: UUID, _ url: URL, device: UUID? = nil, pinned: ComponentFilePin? = nil,
+                    issued: Date = .now) async throws -> CJ {
+        let root = ComponentRegistry(workspace: service.host.directory).data
+        try LocalImport.makeDirectory(root)
+        let ticket = UUID()
+        let file = root.appending(path: ticket.uuidString + ".directory")
+        let pin = try pinned ?? ComponentFilePin.choose(url, directory: url == folder)
+        var fields = ["path": url.path, "request": id.uuidString, "parent": pin.identity,
+                      "issued": String(issued.timeIntervalSince1970)]
+        fields["version"] = pin.version
+        try JSONEncoder().encode(fields).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        return try await chooseResource(["op": .string("select"), "id": .id(id), "ticket": .id(ticket)],
+                                        device: device ?? owner)
+    }
+}
+
 struct ProjectEditParityTests {
     private func setup(_ f: OperationFixture) async throws -> (UUID, UUID, [String:CJ]) {
         try await f.registerResourceHost()
@@ -45,7 +63,7 @@ struct ProjectEditParityTests {
             fields["folder"] = .bool(create)
             let pending = try await f.chooseResource(fields, device: requester)
             let id = try pending.identifier("id")
-            let ready = try await f.selectResource(id, target)
+            let ready = try await f.selectEdit(id, target)
             #expect(ready["status"] == .string("ready"))
             #expect(!String(decoding: try JSONEncoder().encode(ready), as: UTF8.self).contains(f.root.path))
             fields["op"] = .string("available")
@@ -108,12 +126,18 @@ struct ProjectEditParityTests {
             }
         }
         let ticket = try await f.chooseResource(fields).identifier("id")
-        await #expect(throws: (any Error).self) { try await f.selectResource(ticket, path, device: third) }
-        await #expect(throws: (any Error).self) { try await f.selectResource(ticket, f.folder.appending(path: "check.sh")) }
+        await #expect(throws: (any Error).self) { try await f.selectEdit(ticket, path, device: third) }
+        await #expect(throws: (any Error).self) { try await f.selectEdit(ticket, f.folder.appending(path: "check.sh")) }
         let outside = f.root.appending(path: "test.txt")
         try bytes.write(to: outside)
-        await #expect(throws: (any Error).self) { try await f.selectResource(ticket, outside) }
-        _ = try await f.selectResource(ticket, path)
+        await #expect(throws: (any Error).self) { try await f.selectEdit(ticket, outside) }
+        let pinned = try ComponentFilePin.choose(path, directory: false)
+        try bytes.write(to: path, options: .atomic)
+        await #expect(throws: (any Error).self) { try await f.selectEdit(ticket, path, pinned: pinned) }
+        await #expect(throws: (any Error).self) {
+            try await f.selectEdit(ticket, path, issued: .now.addingTimeInterval(-121))
+        }
+        _ = try await f.selectEdit(ticket, path)
         let item = ProjectEditInput(kind: .modify, name: "test.txt", text: "after")
         func submission(_ item: ProjectEditInput) throws -> ProjectEditSubmission {
             try ProjectEditSubmission(binding: binding, target: f.owner, items: [item], tickets: [ticket])
@@ -152,7 +176,7 @@ extension ProjectEditParityTests {
         let id = try await f.chooseResource(fields, device: peer.deviceID).identifier("id")
         let path = f.folder.appending(path: "one.txt")
         try Data("before".utf8).write(to: path)
-        _ = try await f.selectResource(id, path)
+        _ = try await f.selectEdit(id, path)
         let input = try ProjectEditSubmission(binding: #require(fields["binding"]?.uuid), target: f.owner,
             items: [.init(kind: .modify, name: "one.txt", text: String(repeating: "x", count: 4096))], tickets: [id])
         let data = try JSONEncoder().encode(input)
