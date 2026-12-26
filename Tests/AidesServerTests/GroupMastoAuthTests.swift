@@ -45,3 +45,45 @@ struct GroupMastoAuthTests {
         #expect(try !profile.sameAuthorization(as:Login.profile(Self.account("https://auth.example.com"))))
     }
 }
+
+extension GroupMastoAuthTests {
+    @Test func rejectUnverifiedMetadataAndCredentials() throws {
+        let account = try Self.account()
+        let endpoint = try Login.site(account)
+        let scopes = try Login.requested(account.scopes)
+        let base = "https://api.example.com"
+        let fields: [String:CJ] = [
+            "issuer":.string(base + "/"),"authorization_endpoint":.string(base + "/oauth/authorize"),
+            "token_endpoint":.string(base + "/oauth/token"),"revocation_endpoint":.string(base + "/oauth/revoke"),
+            "app_registration_endpoint":.string(base + "/api/v1/apps"),"response_types_supported":.array([.string("code")]),
+            "scopes_supported":.array(scopes.sorted().map(CJ.string)),"code_challenge_methods_supported":.array([.string("S256")]),
+            "grant_types_supported":.array([.string("authorization_code")]),
+            "token_endpoint_auth_methods_supported":.array([.string("client_secret_post")])
+        ]
+        try Login.checkMetadata(.object(fields),site:endpoint,scopes:scopes)
+        for key in ["issuer","authorization_endpoint","token_endpoint","revocation_endpoint","app_registration_endpoint"] {
+            var changed = fields
+            changed[key] = .string("https://auth.example.com/")
+            #expect(throws:Login.Failure.metadata) {
+                try Login.checkMetadata(.object(changed),site:endpoint,scopes:scopes)
+            }
+        }
+        for version in ["4.2.99","04.2.0","nightly","4.3","4.3.1+malformed@"] {
+            #expect(throws:Login.Failure.version) {
+                try Login.checkInstance(.object(["domain":.string(endpoint.host),"version":.string(version)]),site:endpoint)
+            }
+        }
+        #expect(throws:Login.Failure.instance) {
+            try Login.checkInstance(.object(["domain":.string("other.example"),"version":.string("4.4.1")]),site:endpoint)
+        }
+        try Login.checkInstance(.object(["domain":.string(endpoint.host),"version":.string("4.5.0-nightly.2025-07-11")]),site:endpoint)
+        let pending = Login.Credential(secret:String(repeating:"s",count:43),callbackDigest:String(repeating:"d",count:64))
+        #expect(throws:ComponentAdapterError.denied) {
+            try Login.record(account,client:"prefix" + pending.secret,credential:pending)
+        }
+        #expect(!String(reflecting:pending).contains(pending.secret))
+        let response = ServiceResponse(status:200,headers:["content-type":"application/json"],
+                                       body:Data(#"{"client_id":"one","client_id":"two"}"#.utf8))
+        #expect(throws:Login.Failure.registration) { try Login.document(response,failure:.registration) }
+    }
+}
