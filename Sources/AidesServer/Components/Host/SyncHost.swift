@@ -1,6 +1,9 @@
 import AidesCore
 import Foundation
 
+/// Carries no provider data. Only the credential matcher raises this error.
+struct SyncCredentialReflection: Error {}
+
 enum SyncHost {
     static func execute(_ request: HostRequest, adapters: [any ServiceAdapter.Type] = ServiceHost.adapters,
                         transport: ServiceTransport = .init()) async throws -> CJ {
@@ -22,8 +25,10 @@ enum SyncHost {
             try await budget.finish(result)
             return result
         } catch {
-            try Task.checkCancellation()
-            let issue = SyncIssue(error)
+            let reflected = error is SyncCredentialReflection
+            if !reflected { try Task.checkCancellation() }
+            let issue = reflected ? SyncIssue.invalid : SyncIssue(error)
+            let previous = EncodedSyncCheckpoint(storedIn: state.components, for: key)
             try await request.store.update { current in
                 var active = try current.ownedRule(key, event: request.id)
                 active.syncIssue = issue
@@ -39,13 +44,20 @@ enum SyncHost {
                 }
                 // A conflicted page may reflect a changed ordering or an invalid
                 // provider response. Do not resume the same broken draft forever.
-                if issue == .conflict || issue == .limit || issue == .invalid {
+                if reflected {
+                    // Roll back only this invocation, including any earlier safe
+                    // pages. Never restore a snapshot after a grant change.
+                    guard active.lock == rule.lock else { throw ComponentAdapterError.denied }
+                    current.components.sync?[key] = nil
+                    if let previous { try current.components.saveCheckpoint(previous, for: key) }
+                } else if issue == .conflict || issue == .limit || issue == .invalid {
                     var checkpoint = try current.components.checkpoint(key)
                     checkpoint?.draft = nil
                     if let checkpoint { try current.components.saveCheckpoint(checkpoint, for: key) }
                 }
                 current.components.rules[key] = try .encoding(active)
             }
+            if reflected { throw ComponentAdapterError.invalid }
             throw error
         }
     }
@@ -84,11 +96,15 @@ extension ServiceSession {
             let page = try await fetch(work.cursor, work.cursor.baseline == nil ? [:] : work.committed?.rows ?? [:])
             try await budget.check()
             try work.accept(page)
-            try await request.store.update { [work] current in
+            // The output can be just a count. Check every persisted key and
+            // string, including tombstones and cursors, after JSON unescaping.
+            let encoded = try EncodedSyncCheckpoint(work)
+            try checkProjection(JSONDecoder().decode(CJ.self, from: encoded.bytes))
+            try await request.store.update { [lock = work.lock] current in
                 try Task.checkCancellation()
                 let active = try current.ownedRule(key, event: request.id)
-                guard active.lock == work.lock else { throw ComponentAdapterError.denied }
-                try current.components.saveCheckpoint(work, for: key)
+                guard active.lock == lock else { throw ComponentAdapterError.denied }
+                try current.components.saveCheckpoint(encoded, for: key)
             }
         }
         guard let rows = work.draft?.data.rows, let schema = request.operation["output"] else {

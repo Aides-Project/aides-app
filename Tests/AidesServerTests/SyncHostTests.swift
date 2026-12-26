@@ -73,6 +73,65 @@ private extension AccountFixture {
 }
 
 struct SyncHostTests {
+    @Test(arguments: ["key", "value", "id", "tombstone", "next", "baseline", "first", "revoke"])
+    func countOnlySyncRejectsReflectionsBeforePersistence(_ field: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await AccountFixture(root)
+        let account = try await f.connect()
+        let (source, _) = try await f.bind(account, in: f.area)
+        let id = try await f.installRule(source)
+        if field != "first" {
+            try await f.queue(id)
+            try await f.run { _, _ in .page([.upsert("safe", .string("old"))], next: nil, baseline: "v1") }
+        }
+        let previous = await f.service.store.snapshot().components.sync?[id]
+        let original = try await f.rule(id)
+        if field != "first" { try #require(previous != nil && original.status == .completed) }
+        try await f.queue(id)
+        try await f.run { session, cursor in
+            // Simulate an escaped wire value after the provider has decoded it.
+            session.protectCredential("synthetic-access", authorization: nil)
+            let reflected = try JSONDecoder().decode(String.self, from: Data(#""prefix-synthetic-\u0061ccess-suffix""#.utf8))
+            if field == "first" {
+                return .page([.upsert("id", .string(reflected))], next: nil, baseline: "v1")
+            }
+            if cursor.next == nil {
+                return .page([.upsert("safe", .string("changed"))], next: "page2", baseline: nil)
+            }
+            guard cursor.next == "page2" else {
+                Issue.record("Rejected cursor reached a subsequent fetch")
+                throw ComponentAdapterError.failed
+            }
+            let change: SyncChange
+            switch field {
+            case "key": change = .upsert("a", .array([.object([reflected: .bool(true)])]))
+            case "value": change = .upsert("a", .object(["nested": .array([.string(reflected)])]))
+            case "id": change = .upsert(reflected, .string("safe"))
+            case "tombstone": change = .versioned(reflected, nil, revision: 2)
+            case "next": return .page([], next: reflected, baseline: nil)
+            case "baseline": return .page([], next: nil, baseline: reflected)
+            case "revoke":
+                _ = try await f.manage("disconnect", ["connection": .id(account.id)])
+                return .page([], next: nil, baseline: reflected)
+            default: throw ComponentAdapterError.failed
+            }
+            return .page([change], next: nil, baseline: "v2")
+        }
+        let restarted = try await AidesService(host: f.service.host)
+        let state = await restarted.store.snapshot()
+        if field == "revoke" {
+            #expect(state.components.sync?[id] == nil)
+            #expect(state.components.rules[id]?["result"] == nil)
+            return
+        }
+        let rejected = try await f.rule(id, on: restarted)
+        #expect(rejected.status == .failed && rejected.syncIssue == .invalid && rejected.enabled)
+        #expect(rejected.lastRefresh == original.lastRefresh && rejected.result == original.result)
+        #expect(state.components.sync?[id] == previous)
+        #expect(try state.components.checkpoint(id)?.draft == nil)
+    }
+
     @Test func pairedManagerCanResumeAndRunWithoutBecomingTheExecutorOrSubscriber() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

@@ -13,9 +13,27 @@ struct ServiceSession: Sendable {
     let syncLeases = OSAllocatedUnfairLock(initialState: [UUID:SyncLease]())
     private let credentials = OSAllocatedUnfairLock(initialState: Set<String>())
 
-    func checkProjection(_ result: CJ) throws {
+    func protectCredential(_ secret: String, authorization: String?) {
+        credentials.withLock { values in
+            values.insert(secret)
+            if let basic = authorization, basic.hasPrefix("Basic ") {
+                values.insert(String(basic.dropFirst(6)))
+                values.insert(secret.replacingOccurrences(of: " ", with: ""))
+            }
+        }
+    }
+
+    private func rejectReflection() throws -> Never {
+        // A malformed provider response is not a revocation of the account.
+        if route.action == "refresh" { throw SyncCredentialReflection() }
+        throw ComponentAdapterError.denied
+    }
+
+    func checkProjection(_ result: @autoclosure () throws -> CJ) throws {
         let protected = credentials.withLock { $0 }
-        guard !protected.contains(where: { result.containsCredential($0) }) else { throw ComponentAdapterError.denied }
+        guard !protected.isEmpty else { return }
+        let value = try result()
+        guard !protected.contains(where: { value.containsCredential($0) }) else { try rejectReflection() }
     }
 
     private enum Mutation { case none, dispatched, conflict, unknown }
@@ -124,14 +142,7 @@ struct ServiceSession: Sendable {
         try ServiceCredentials.apply(secret, account: account, endpoint: endpoint, url: &destination, headers: &fields, method: plan.method)
         let reviewed = HostCapability.isEcosystemProfile(route.profile)
         if reviewed {
-            let authorization = fields["Authorization"]
-            credentials.withLock { values in
-                values.insert(secret)
-                if let basic = authorization, basic.hasPrefix("Basic ") {
-                    values.insert(String(basic.dropFirst(6)))
-                    values.insert(secret.replacingOccurrences(of: " ", with: ""))
-                }
-            }
+            protectCredential(secret, authorization: fields["Authorization"])
         }
         let recheck: @Sendable () async throws -> Void = {
             try await check()
@@ -176,7 +187,7 @@ struct ServiceSession: Sendable {
                 let protected = credentials.withLock { $0 }
                 guard !protected.contains(where: { token in
                     result.body.range(of: Data(token.utf8)) != nil || result.headers.values.contains { $0.contains(token) }
-                }) else { throw ComponentAdapterError.denied }
+                }) else { try rejectReflection() }
             }
             return result
         } catch {
