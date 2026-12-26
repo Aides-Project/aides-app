@@ -207,12 +207,16 @@ struct ServerClient: Sendable {
             request.httpBody = body
         }
         if let credential {
+            request.setValue(ChatPresentationProtocol.version, forHTTPHeaderField: ChatPresentationProtocol.header)
             request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
         }
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ServerError.invalidResponse }
         let decoder = JSONDecoder()
+        if credential == nil || http.value(forHTTPHeaderField: ChatPresentationProtocol.header) != ChatPresentationProtocol.version {
+            decoder.userInfo[.legacyChatProjection] = true
+        }
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let text = try container.decode(String.self)
