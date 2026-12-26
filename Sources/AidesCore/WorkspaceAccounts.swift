@@ -69,11 +69,14 @@ public struct AccountConnectionSummary: Codable, Hashable, Sendable, Identifiabl
     public let canReauthorize: Bool
     public let pendingRecovery: Bool
     public let credentialIssue: AccountCredentialIssue?
+    /// Absent on older peers. Never exposes the server's local directory proof.
+    public let custodyUnavailable: Bool?
 
     public init(id: UUID, installation: UUID, component: String, entry: String, declaration: String,
                 method: String, name: String, scopes: [String], owner: UUID?, paused: Bool,
                 status: AccountConnectionStatus, bindings: [AccountBindingSummary],
-                canReauthorize: Bool = false, pendingRecovery: Bool = false, credentialIssue: AccountCredentialIssue? = nil) {
+                canReauthorize: Bool = false, pendingRecovery: Bool = false, credentialIssue: AccountCredentialIssue? = nil,
+                custodyUnavailable: Bool? = nil) {
         self.id = id
         self.installation = installation
         self.component = component
@@ -89,6 +92,7 @@ public struct AccountConnectionSummary: Codable, Hashable, Sendable, Identifiabl
         self.canReauthorize = canReauthorize
         self.pendingRecovery = pendingRecovery
         self.credentialIssue = credentialIssue
+        self.custodyUnavailable = custodyUnavailable
     }
 }
 

@@ -112,8 +112,11 @@ struct AccountDetails: View {
                 Text(connection.paused ? L10n.text("Also paused individually.") : L10n.text("Paused by the account."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
             }
-            if let owner = connection.owner ?? workspace.files.board.host {
-                Text(L10n.text("Managed on \(workspace.deviceLabel(owner))")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            if connection.custodyUnavailable == true {
+                Text(L10n.text("The server cannot verify this connection. Reopen the original workspace on its server. Removing a device does not transfer credentials."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+            } else {
+                Text(L10n.text("Managed by the workspace server")).desktopUIFont(.callout).foregroundStyle(.secondary)
             }
             if !connection.scopes.isEmpty {
                 let scopes = connection.scopeSummary(connection.scopes)

@@ -1,0 +1,4 @@
+{
+  "Managed by the workspace server": "由工作区服务器保管",
+  "The server cannot verify this connection. Reopen the original workspace on its server. Removing a device does not transfer credentials.": "服务器无法验证此连接，已停止使用。请在原服务器上重新打开原工作区。移除设备不会转移凭据。"
+}

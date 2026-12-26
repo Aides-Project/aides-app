@@ -82,13 +82,19 @@ extension ServerState {
                     }
                 }
             }
+            let trusted = trustsCredential(row)
+            // Legacy desktop labels refer only to an actual paired device.
+            let owner = row["owner"]?.uuid.flatMap { owner in
+                app.devices.contains(where:{ $0.id == owner }) ? owner : nil
+            }
             let summary = AccountConnectionSummary(
                 id:id,installation:installation,component:installed?[installation.uuidString]?.manifest.name ?? entry,
                 entry:entry,declaration:row["declaration"]?.text ?? entry,method:method,name:row["name"]?.text ?? entry,
-                scopes:row["permissions"]?.strings ?? [],owner:row["owner"]?.uuid ?? devices?.host,
+                scopes:row["permissions"]?.strings ?? [],owner:owner,
                 paused:link.paused,status:status,bindings:byConnection[id] ?? [],
-                canReauthorize:method == "oauth" && identity.proof != nil,
-                pendingRecovery:link.recovery?["replacement"] != nil && status == .active,credentialIssue:issue)
+                canReauthorize:trusted && method == "oauth" && identity.proof != nil,
+                pendingRecovery:link.recovery?["replacement"] != nil && status == .active,credentialIssue:issue,
+                custodyUnavailable:trusted ? nil : true)
             grouped[link.account,default:[]].append(summary)
         }
         let summaries = accounts.identities.values.sorted { $0.id.uuidString < $1.id.uuidString }.map { identity in
