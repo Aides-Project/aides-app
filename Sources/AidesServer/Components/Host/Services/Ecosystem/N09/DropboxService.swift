@@ -69,13 +69,21 @@ struct DropboxDrive: Sendable {
     var operation: String { session.route.operation }
     static let queryVersion = "dropbox-folder-v1"
 
+    /// The scheduler constructs ConditionalRead for all network rules, including
+    /// sync. Its ETag must never replace the Dropbox checkpoint cursor.
+    static func acceptsInvocation(action: String, caller: String, conditional: Bool) -> Bool {
+        if action == "refresh" { return caller == "automation" }
+        return !conditional && (caller == "view" || caller == "widget" && action == "read")
+    }
+
     init(_ session: ServiceSession) throws {
         let request = session.request, account = try session.principal()
         guard account.method == "oauth", account.entry == "dropbox", account.declaration == "dropbox",
               account.origin == EcoN09.origin, account.endpoint == nil, !account.privateNetwork, !account.expired,
               account.installation.uuidString == request.binding.component, request.binding.entry == account.entry,
               request.profile == "dropbox", request.operation["connection"] == .string("dropbox"),
-              request.localModel == nil, request.mailBasis == nil, request.conditional == nil,
+              request.localModel == nil, request.mailBasis == nil,
+              Self.acceptsInvocation(action:request.action,caller:request.caller,conditional:request.conditional != nil),
               let selector = request.selector, request.settings["resources"] == .array([.string(selector)]),
               request.input["resource"] == .string(selector) ||
                 request.input["resource"] == nil && ["refresh","read"].contains(request.action),
