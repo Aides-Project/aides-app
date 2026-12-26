@@ -77,7 +77,7 @@ struct ProjectEditDiskTests {
         }
     }
 
-    enum Change: CaseIterable, Sendable { case identicalReplacement, hardLink, symbolicLink, directory }
+    enum Change: CaseIterable, Sendable { case identicalReplacement, hardLink, symbolicLink, directory, readOnly }
 
     @Test(arguments: Change.allCases)
     func selectionIsRecheckedAfterDispatch(_ change: Change) async throws {
@@ -94,6 +94,7 @@ struct ProjectEditDiskTests {
         let permit = try gateway.dispatchEdit(input.id, record: &record, state: state)
         let fm = FileManager.default
         switch change {
+        case .readOnly: try #require(chmod(original.path, 0o400) == 0)
         case .identicalReplacement: try data.write(to: original, options: .atomic)
         case .hardLink: try fm.linkItem(at: original, to: copy)
         case .symbolicLink:

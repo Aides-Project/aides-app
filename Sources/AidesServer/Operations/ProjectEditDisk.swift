@@ -77,6 +77,11 @@ private struct ProjectEditDisk {
             // Includes the case-folded vacancy check for moves and creates.
             try permit.validate(in: state)
             let staged = try incoming.map { try check($0, recovery, storage, slot, after) }
+            // POSIX rename checks the parent, so a writable directory alone
+            // must not turn a read-only source into an editable document.
+            if original != nil, faccessat(project, item.name, W_OK, AT_SYMLINK_NOFOLLOW) != 0 {
+                throw ComponentAdapterError.conflict
+            }
             let source = try original.map { try check($0, root, project, item.name, before) }
             try Task.checkCancellation()
             let output = item.destination ?? item.name
