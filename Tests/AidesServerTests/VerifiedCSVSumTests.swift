@@ -45,6 +45,23 @@ struct VerifiedCSVSumTests {
         }
     }
 
+    @Test func unselectedOrMissingCSVNeverSuppliesAVerifiedSum() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root, question: "Sum minutes.", file: "Unknown.csv",
+                                  contents: "day,minutes\nMonday,20\nTuesday,30")
+        let owner = AttemptToken(workspaceID: f.pin.scope.workspaceID, taskID: f.pin.taskID,
+                                 attemptID: try #require(f.pin.attemptID))
+        let claim = ClaimedReply(owner: owner, run: f.work, reviewModelID: nil)
+        var turn = try await f.session()
+        var plan = try turn.plan(.reply, model: f.model)
+        plan.selectPresentation(for: f.model)
+        let projection = TrustedReplyProjection(claim: claim, plan: plan, state: f.state)
+        #expect(projection.verifiedTotal == nil)
+        #expect(projection.requestedAttachments(plan).isEmpty)
+        #expect(f.audit.opened.isEmpty)
+    }
+
     @Test func correctedTextAndPresentationShareTheSameAuthorization() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
