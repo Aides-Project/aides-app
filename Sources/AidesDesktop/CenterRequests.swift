@@ -18,9 +18,15 @@ final class CenterRequests {
         }
     }
 
+    private struct Slot: Hashable {
+        let session: UUID
+        let key: String
+    }
+
+    private var session = UUID()
     private var requests = [String: Request]()
     private var queue = [String]()
-    private var active = Set<ObjectIdentifier>()
+    private var active = Set<Slot>()
 
     func get(_ key: String, client: ComponentClient, payload: ComponentClient.Payload,
              current: @escaping @MainActor () -> Bool) async -> ComponentJSON? {
@@ -53,12 +59,13 @@ final class CenterRequests {
     }
 
     private func start() {
-        while !queue.isEmpty, active.count < 4 {
-            let key = queue.removeFirst()
+        // A cancelled transport still owns its key until it returns. Let other
+        // rows pass a waiting retry without exceeding the global slot limit.
+        while active.count < 4,
+              let index = queue.firstIndex(where: { !active.contains(Slot(session: session, key: $0)) }) {
+            let key = queue.remove(at: index)
             guard let request = requests[key] else { continue }
-            // Cancellation can arrive before the transport finishes. A disappearing
-            // row releases its consumer immediately, but keeps its slot until then.
-            let slot = ObjectIdentifier(request)
+            let slot = Slot(session: session, key: key)
             active.insert(slot)
             request.task = Task {
                 defer {
@@ -81,6 +88,7 @@ final class CenterRequests {
         }
         requests.removeAll()
         queue.removeAll()
-        // In-flight transports release their slots in defer, even after a reset.
+        // A new session may reuse keys while old transports still count toward the limit.
+        session = UUID()
     }
 }

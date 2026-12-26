@@ -289,6 +289,29 @@ import Testing
         #expect(!f.media.permits(old))
     }
 
+    @Test func immediateRetryWaitsForCancelledTransportWithoutBlockingOtherKeys() async throws {
+        let f = MediaFixture()
+        await f.load()
+        let asset = try #require(f.media.references(for: f.signed, kind: "color", scale: 1).first)
+        f.hold = true
+        let first = Task { await f.image(asset) }
+        try await f.waitFor { f.held.count == 1 }
+        first.cancel()
+        #expect(await first.value == nil)
+        let retry = Task { await f.image(asset) }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(f.active == 1)
+        let detail = Task { await f.media.detail(for: f.signed) }
+        try await f.waitFor { f.requests.last?["kind"] == .string("detail") }
+        #expect(f.active == 2 && f.requests.count == 3)
+        f.hold = false
+        f.held.forEach { $0.resume() }
+        #expect(await retry.value != nil)
+        #expect(await detail.value != nil)
+        #expect(f.peak == 2 && f.requests.count == 4)
+        #expect(f.requests.last?["kind"] == .string("asset"))
+    }
+
     @Test func resetDoesNotReleaseDrainingTransportSlots() async throws {
         let f = MediaFixture()
         f.hold = true
