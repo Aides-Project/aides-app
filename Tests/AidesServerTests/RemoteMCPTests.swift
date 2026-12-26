@@ -21,14 +21,14 @@ private actor MCPPeer {
 
     nonisolated static let schema = #"{"name":"lookup","inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1}},"required":["query"],"additionalProperties":false},"outputSchema":{"type":"object","properties":{"count":{"type":"integer"}},"required":["count"]}}"#
     nonisolated func invoke(_ arguments: [String:CJ] = ["query":.string("light.office")],
-                            url: String = "https://hub.example/api/mcp/assist") async throws -> CJ {
+                            url: String = "https://hub.example/api/mcp/assist", retryReads: Bool = true) async throws -> CJ {
         let client = RemoteMCPClient(exchange: { try await self.respond($0, $1) }, check: {
             if await self.revoked { throw ComponentAdapterError.denied }
         })
         let descriptor = try ComponentJSONDocument.decode(Data(Self.schema.utf8),path:"test")
         let pin = ComponentAdapterHost.digest(try JSONEncoder.sortedComponent(descriptor))
         return try await client.call(url: #require(URL(string:url)), tool:"lookup", schemaDigest:pin,
-                                     arguments:arguments, write:write)
+                                     arguments:arguments, write:write, retryReads:retryReads)
     }
 
     func respond(_ request: URLRequest, _ mutating: Bool) async throws -> (Data, HTTPURLResponse) {
@@ -137,8 +137,10 @@ struct RemoteMCPTests {
     }
 
     @Test func malformedOrUnauthorized() async throws {
+        await #expect(throws:ComponentAdapterError.denied) { try await MCPPeer(.denied).invoke() }
+        await #expect(throws:ComponentAdapterError.limit) { try await MCPPeer(.limited).invoke() }
         for mode in [MCPPeer.Mode.reverse,.duplicate,.truncated,.wrongID,.changedSession,.invalidOutput,
-                     .revoked,.reflected,.denied,.limited] {
+                     .revoked,.reflected] {
             let peer = MCPPeer(mode)
             await #expect(throws:(any Error).self) { try await peer.invoke() }
             #expect(await peer.calls == 1)
@@ -149,6 +151,9 @@ struct RemoteMCPTests {
         let read = MCPPeer(.expired)
         _ = try await read.invoke()
         #expect(await read.initializations == 2)
+        let legacy = MCPPeer(.expired)
+        await #expect(throws:ComponentAdapterError.unavailable) { try await legacy.invoke(retryReads:false) }
+        #expect(await legacy.calls == 1)
         for mode in [MCPPeer.Mode.expired,.unavailable,.revoked,.invalidOutput,.truncated] {
             let write = MCPPeer(mode,write:true)
             await #expect(throws:ComponentAdapterError.unknown) { try await write.invoke() }
@@ -202,6 +207,10 @@ extension RemoteMCPTests {
             try parser.feed(data.dropFirst(index))
             let message = try parser.finish()
             #expect(message["result"]?["text"] == .string("测试"))
+        }
+        let reflected = "data: " + #"{"jsonrpc":"2.0","id":2,"result":{"text":"fixture-\u0073ecret"}}"# + "\n\n"
+        #expect(throws:ComponentAdapterError.denied) {
+            try RemoteMCPResponse.decode(Data(reflected.utf8),mime:"text/event-stream",excluding:["fixture-secret"])
         }
         let bad = #"{"jsonrpc":"2.0","id":4,"\u0069d":4,"result":{}}"#
         #expect(throws:ComponentAdapterError.invalid) {

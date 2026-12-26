@@ -13,7 +13,8 @@ struct RemoteMCPClient: Sendable {
     private static let versions = ["2025-11-25","2025-06-18","2025-03-26"]
     private enum Interruption: Error { case lost }
 
-    func call(url: URL, tool: String, schemaDigest: String, arguments: [String:CJ], write: Bool) async throws -> CJ {
+    func call(url: URL, tool: String, schemaDigest: String, arguments: [String:CJ], write: Bool,
+              retryReads: Bool = true) async throws -> CJ {
         guard url.scheme == "https", url.user == nil, url.password == nil, url.fragment == nil,
               let host = url.host?.lowercased(), !host.hasSuffix("."), !host.isEmpty,
               !GoogleDriveContract.reserves(url.absoluteString), !["gmailmcp.googleapis.com","gmail.googleapis.com"].contains(host),
@@ -30,12 +31,32 @@ struct RemoteMCPClient: Sendable {
             do {
                 return try await invoke(url:url,tool:tool,pin:schemaDigest,arguments:arguments,write:write,deadline:deadline)
             } catch Interruption.lost {
-                guard !write, attempt == 0 else { throw ComponentAdapterError.unavailable }
+                guard retryReads, !write, attempt == 0 else { throw ComponentAdapterError.unavailable }
                 try await check()
                 try await Task.sleep(for:.milliseconds(100))
             }
         }
         throw ComponentAdapterError.unavailable
+    }
+
+    /// Bound the complete request, including slow event streams whose idle
+    /// timeout would otherwise be reset by each incoming frame.
+    private func send(_ request: URLRequest, mutation: Bool, deadline: ContinuousClock.Instant) async throws -> (Data,HTTPURLResponse) {
+        let end = min(deadline,ContinuousClock.now + .seconds(request.timeoutInterval))
+        return try await withThrowingTaskGroup(of:(Data,HTTPURLResponse).self) { group in
+            group.addTask {
+                try Task.checkCancellation()
+                guard ContinuousClock.now < end else { throw ServiceTransportError.timeout }
+                return try await exchange(request,mutation)
+            }
+            group.addTask {
+                try await Task.sleep(until:end,clock:.continuous)
+                throw ServiceTransportError.timeout
+            }
+            defer { group.cancelAll() }
+            guard let value = try await group.next() else { throw CancellationError() }
+            return value
+        }
     }
 
     private struct Session {
@@ -75,7 +96,7 @@ struct RemoteMCPClient: Sendable {
             session.pending = id
             session.dispatched = mutation
             let data: Data, response: HTTPURLResponse
-            do { (data,response) = try await exchange(request,mutation) }
+            do { (data,response) = try await send(request,mutation:mutation,deadline:deadline) }
             catch {
                 try Task.checkCancellation()
                 switch error {
@@ -173,10 +194,10 @@ struct RemoteMCPClient: Sendable {
         await Task {
             if cancel, let id = session.pending, id > 1,
                let request = try? session.request("notifications/cancelled",params:.object(["requestId":.number(Double(id))])) {
-                do { try await check(); _ = try await exchange(request,false) } catch {}
+                do { try await check(); _ = try await send(request,mutation:false,deadline:.now + .seconds(2)) } catch {}
             }
             if session.token != nil, let request = try? session.request(nil) {
-                do { try await check(); _ = try await exchange(request,false) } catch {}
+                do { try await check(); _ = try await send(request,mutation:false,deadline:.now + .seconds(2)) } catch {}
             }
         }.value
     }
