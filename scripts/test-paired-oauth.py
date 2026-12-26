@@ -475,6 +475,55 @@ def signed_exercise(products, root, mirror):
         print("PASS native profile discovery, signIn, lost receipt recovery and one exchange in C")
 
 
+def signed_parity(products, root, mirror):
+    """A real local desktop joins the service fixture alongside two other clients."""
+    with issuer(root) as port, ExitStack() as stack:
+        host, pipe = stack.enter_context(signed_host(products, root, port, mirror))
+        proxy = stack.enter_context(https_proxy(root, host["port"]))
+        clients = [stack.enter_context(desktop(products, root, proxy)) for _ in range(3)]
+        a, b, c = clients
+        for p in clients:
+            p.pair(invite(pipe), "Same Mac")
+            assert p.workspace == host["workspace"]
+        assert len({p.id for p in clients}) == len({p.pid for p in clients}) == 3
+        env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=str(root), CFFIXED_USER_HOME=str(root),
+                   TMPDIR=str(root), AIDES_DATA_DIR=str(root / "workspace"))
+        proof = subprocess.check_output([products / "AidesServer", "desktop-proof", a.workspace, a.id],
+                                        env=env, text=True, timeout=10, stderr=subprocess.PIPE)
+        profile = dict(id=a.id, alias="Same Mac", version=1, enabled=False, lastSeen="2026-01-01T00:00:00Z")
+        board = a.ask("device", body=dict(action="register", workspace=a.workspace, profile=profile,
+                                           accessVersion=1, localProof=proof.strip()))["board"]
+        assert board["host"] == a.id
+        # First publication pins the current verified namespace, not the
+        # fixture identity that installed the package before A registered.
+        custody = dict(host, owner=a.id)
+        for origin, manager, reviewer in [(a, b, c), (b, a, c), (c, b, a)]:
+            response = callback(origin, root, port, start(origin, host["installation"], "Synthetic"))
+            manager.reject("oauthPoll", **response)
+            reviewer.reject("oauthCancel", flow=response["flow"])
+            account = origin.manage("oauthPoll", **response)["connection"]
+            converge(clients, account)
+            request = bind_and_read(manager, account, host["installation"])
+            cross_device_review(origin, reviewer, request)
+            audit(root, proxy, custody, {account: origin.id})
+            if origin is c:
+                b.ask("revoke", id=a.id)
+                assert a.send("sync") == {"http": 401}
+                clients = [b, c]
+                converge(clients, account)
+                assert b.manage("accountStatus", connection=account, revision=b.revision())["status"] == "connected"
+                audit(root, proxy, custody, {account: origin.id})
+            assert manager.manage("disconnect", connection=account, revision=manager.revision())["provider"] == "accepted"
+            converge(clients)
+            audit(root, proxy, custody, {})
+            origin.reject("invoke", requestID=str(uuid.uuid4()).upper(), **request)
+        assert (root / "issuer/calls").read_text().splitlines() == [
+            "authorize", "exchange", "identity", "read", "read", "revoke"
+        ] * 3
+        print("PASS verified desktop A and paired B/C rotate login, binding, review and disconnect,"
+              " exactly three exchanges, six reads and three revocations")
+
+
 if __name__ == "__main__":
     if not __debug__ or len(sys.argv) not in (2, 3):
         raise SystemExit("usage: /usr/bin/python3 -I scripts/test-paired-oauth.py DEBUG_PRODUCTS [SIGNED_MIRROR]")
@@ -485,3 +534,5 @@ if __name__ == "__main__":
     if len(sys.argv) == 3:
         with tempfile.TemporaryDirectory(prefix="aides-paired-signed-") as tmp:
             signed_exercise(products, Path(tmp).resolve(), Path(sys.argv[2]).resolve())
+        with tempfile.TemporaryDirectory(prefix="aides-paired-parity-") as tmp:
+            signed_parity(products, Path(tmp).resolve(), Path(sys.argv[2]).resolve())
