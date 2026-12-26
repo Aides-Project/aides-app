@@ -166,7 +166,9 @@ private struct DesktopColors: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .foregroundStyle(DesktopInk(), DesktopSecondary())
+            // Automatic buttons and dividers use a second foreground style
+            // as their fill. Apply DesktopSecondary only to the labels needing it.
+            .foregroundStyle(DesktopInk())
             .environment(\.desktopAccent, DesktopAccent(theme: theme))
     }
 }
