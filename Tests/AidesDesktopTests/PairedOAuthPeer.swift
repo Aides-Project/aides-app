@@ -127,7 +127,13 @@ final class PeerTrust: NSObject, URLSessionTaskDelegate {
                    "context", "tasks", "state", "events", "sync", "reply-preview"].contains(group),
                   route.allSatisfy({ !$0.contains(".") && !$0.contains("%") }),
                   group != "models" || route.count == 1 else { throw ServerError.invalidAddress }
-            let query = message["after"]?.stringValue.map { [URLQueryItem(name: "after", value: $0)] } ?? []
+            var query = message["after"]?.stringValue.map { [URLQueryItem(name: "after", value: $0)] } ?? []
+            if let mode = message["inspection"]?.stringValue {
+                guard group == "tasks", route.last == "operations", ["pending", "review"].contains(mode) else {
+                    throw ServerError.invalidAddress
+                }
+                query.append(URLQueryItem(name: mode, value: "1"))
+            }
             if message["body"] != nil { return try await server.post(route, body: body, query: query) }
             return try await server.get(route, query: query)
         case "revoke":
