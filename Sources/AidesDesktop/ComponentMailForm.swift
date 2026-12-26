@@ -35,6 +35,7 @@ struct ComponentMailForm: View {
     @Binding var secret: String
     let offered: [String]
     var reservedEndpoint = false
+    @Environment(\.desktopTypography) private var type
 
     private var endpoint: String? {
         profile.endpoint(draft.mailServer, privateNetwork:draft.privateNetwork)
@@ -46,7 +47,6 @@ struct ComponentMailForm: View {
 
     var body: some View {
         Section {
-            Text(profile.title).desktopUIFont(.headline)
             if let replacing {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: replacing.fieldName + " · " + String(replacing.fieldID.prefix(8)))
@@ -63,15 +63,13 @@ struct ComponentMailForm: View {
                         Text(L10n.text("Check the login and choose the matching mail provider."))
                             .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                     }
+                    if !profile.sending {
+                        Text(L10n.text("For replies and forwards, use the same full email address for IMAP and SMTP. A username alone works for receiving only."))
+                            .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    }
                 }
                 if !profile.preset {
                     customServer
-                    Text(L10n.text("For Gmail, Outlook, Fastmail or iCloud, use the dedicated connection. Enter only the server and encrypted port supplied by another provider."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                }
-                if !profile.sending {
-                    Text(L10n.text("For replies and forwards, use the same full email address for IMAP and SMTP. A username alone works for receiving only."))
-                        .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
             }
             if let endpoint {
@@ -97,6 +95,8 @@ struct ComponentMailForm: View {
                         .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 }
             }
+        } header: {
+            DesktopSectionHeader(profile.title)
         }
         Section {
             Text(profile.sending ?
@@ -120,14 +120,18 @@ struct ComponentMailForm: View {
     }
 
     @ViewBuilder private var customServer: some View {
-        DesktopEditableField(L10n.text("Mail server"), text: $draft.mailServer.host,
-                             placeholder: profile.sending ? "smtp.example.com" : "imap.example.com")
-            .onChange(of:draft.mailServer) { _,_ in
-                draft.privateNetwork = false
-                secret = ""
-            }
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            DesktopEditableField(L10n.text("Mail server"), text: $draft.mailServer.host,
+                                 placeholder: profile.sending ? "smtp.example.com" : "imap.example.com")
+                .onChange(of:draft.mailServer) { _,_ in
+                    draft.privateNetwork = false
+                    secret = ""
+                }
+            Text(L10n.text("For Gmail, Outlook, Fastmail or iCloud, use the dedicated connection. Enter only the server and encrypted port supplied by another provider."))
+                .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }
+        VStack(alignment: .leading, spacing: 6) {
+            SettingsPairLayout(labelWidthLimit: type.uiSize * 14) {
                 DesktopEditableField(L10n.text("Port"), text: $draft.mailServer.port)
                 if profile.sending {
                     DesktopPicker(L10n.text("Encryption"), selection: $draft.mailServer.startTLS, options: [
