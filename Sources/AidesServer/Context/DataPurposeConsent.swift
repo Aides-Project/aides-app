@@ -36,12 +36,17 @@ struct DataPurposeConsent {
     }
 
     static func save(_ input: CJ, previous: CJ?, into fields: inout [String:CJ]) throws {
+        guard input["dataPurposes"] != nil || input["resourcePurposes"] != nil ||
+              previous?["dataPurposes"] != nil || previous?["resourcePurposes"] != nil else { return }
         // A client unaware of this setting must not silently undo an opt-out.
         let changed = previous != nil && previous?["connection"] != input["connection"]
         fields["dataPurposes"] = input["dataPurposes"] ?? previous?["dataPurposes"]
         let selected = Set(fields["resources"]?.arrayValue?.compactMap(\.stringValue) ?? [])
         let previousRoots = Set(previous?["resources"]?.arrayValue?.compactMap(\.stringValue) ?? [])
-        let expanded = previous?["dataPurposes"] != nil && !selected.isSubset(of: previousRoots)
+        let operations = Set(fields["operations"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+        let priorOperations = Set(previous?["operations"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+        let expanded = previous != nil &&
+            (!selected.isSubset(of: previousRoots) || !operations.isSubset(of: priorOperations))
         if (changed || expanded) && input["dataPurposes"] == nil {
             let old = try previous.map(Self.init)?.user ?? [.display]
             fields["dataPurposes"] = .array(old.contains(.display) ? [.string("display")] : [])

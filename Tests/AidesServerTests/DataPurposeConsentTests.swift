@@ -64,3 +64,16 @@ struct DataPurposeConsentTests {
         }
     }
 }
+
+extension DataPurposeConsentTests {
+    @Test func legacyAccountChangeKeepsOriginalSettingsShape() throws {
+        var fields = ["connection": CJ.string("new")]
+        try DataPurposeConsent.save(.object(fields), previous: .object(["connection": .string("old")]), into: &fields)
+        #expect(fields == ["connection": CJ.string("new")])
+        let prior = CJ.object(["operations": .array([.string("read")]),
+                               "dataPurposes": .array([.string("localModel")])])
+        fields = ["operations": .array([.string("read"), .string("write")])]
+        try DataPurposeConsent.save(.object(fields), previous: prior, into: &fields)
+        #expect(fields["dataPurposes"] == .array([]))
+    }
+}
