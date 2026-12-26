@@ -230,14 +230,15 @@ final class CenterModel {
         client.invalidate()
     }
 
-    func load() async {
-        guard connected, !checking else { return }
-        await refresh(fresh: nil)
+    func load(ifChanged: Bool = false) async {
+        guard connected, !checking, !client.busy else { return }
+        await refresh(fresh: nil, ifChanged: ifChanged)
     }
 
     func checkUpdates() async {
         guard !checking, !loading, let host = ComponentUpdateHost.current(workspace) else { return }
         let token = session
+        let connection = workspace.connectionRevision
         checking = true
         var target = host
         #if DEBUG
@@ -248,7 +249,8 @@ final class CenterModel {
         let result = await ComponentUpdateResult.fresh(target, client: client)
         guard token == session else { return }
         defer { checking = false }
-        guard ComponentUpdateHost.current(workspace) == host, !Task.isCancelled else { return }
+        guard ComponentUpdateHost.current(workspace) == host, connection == workspace.connectionRevision,
+              !Task.isCancelled else { return }
         switch result {
         case .checked(let rows): await refresh(fresh: rows)
         case .unsupported: checkFailure = ccText("Update the App Server to check all components.", "请更新工作区服务器以检查全部组件。")
@@ -256,19 +258,25 @@ final class CenterModel {
         }
     }
 
-    private func refresh(fresh: [ComponentJSON]?) async {
+    private func refresh(fresh: [ComponentJSON]?, ifChanged: Bool = false) async {
         guard connected, let host = ComponentUpdateHost.current(workspace) else { return }
         let token = UUID()
         loadID = token
         loading = true
         defer { if loadID == token { loading = false } }
+        let connection = workspace.connectionRevision
         func valid() -> Bool {
-            token == loadID && !Task.isCancelled && host == ComponentUpdateHost.current(workspace) && connected
+            token == loadID && !Task.isCancelled && host == ComponentUpdateHost.current(workspace) &&
+                connection == workspace.connectionRevision && connected
         }
-        failure = nil
-        checkFailure = nil
-        await client.refresh(force: true)
+        await client.refresh(force: !ifChanged)
         guard valid() else { return }
+        // A passive reread must not turn a failed manual scan into a success.
+        if ifChanged, let catalog, let revision = client.revision,
+           catalog["revision"]?.intValue == revision,
+           catalog["workspaceID"] == client.catalog?["workspaceID"] { return }
+        failure = nil
+        if !ifChanged { checkFailure = nil }
         do {
             guard client.revision != nil else { throw ServerError.invalidResponse }
             if let fresh {

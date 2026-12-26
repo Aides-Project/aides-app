@@ -44,7 +44,7 @@ struct WorkspaceComponents: View {
     @ViewState private var installedID: String?
     @ViewState private var refresh = 0
     @ViewState private var host: ComponentUpdateHost?
-    @ViewState private var rendered = false
+    @ViewState private var loadedGeneration: Int?
     private let remember: ((CenterPage) -> Void)?
     private let draft: ((String) -> Void)?
     private let preferred: CGSize
@@ -117,20 +117,26 @@ struct WorkspaceComponents: View {
             model.draft = nil
             model.reset()
         }
-        .task(id: refresh) {
-            if !rendered && model.catalog != nil { rendered = true; return }
-            rendered = true
-            await model.load()
-            guard !Task.isCancelled, let id = installedID else { return }
+        .componentRefresh(workspace, client: model.client, blocked: review != nil || model.checking,
+                          generation: refresh) {
+            if loadedGeneration == nil && model.catalog != nil { loadedGeneration = refresh; return }
+            let generation = refresh
+            await model.load(ifChanged: loadedGeneration == generation)
+            guard !Task.isCancelled else { return }
+            loadedGeneration = generation
+            guard let id = installedID else { return }
             installedID = nil
             if let row = model.installed.first(where: { $0.installation?.fieldID == id }) {
                 model.open(row, tab: .manage)
             } else { model.navigate(.installed) }
         }
-        .onChange(of: updates?.noticeStamp) { if review == nil { refresh += 1 } }
+        .onChange(of: updates?.noticeStamp) { refresh += 1 }
         .onChange(of: model.locale) { refresh += 1 }
-        .onChange(of: workspace.state.revision) {
-            if review == nil && !model.checking && !model.client.busy { refresh += 1 }
+        .onChange(of: workspace.connectionRevision) {
+            installedID = nil
+            review = nil
+            model.reset()
+            refresh += 1
         }
         .onChange(of: ComponentUpdateHost.current(workspace)) { _, latest in
             host = latest
