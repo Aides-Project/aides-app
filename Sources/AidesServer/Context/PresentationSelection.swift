@@ -71,7 +71,7 @@ struct PresentationSelection {
                 kinds.insert("chart")
                 rules.append(chart)
                 if !sources.isEmpty {
-                    rules.append("For real tabular data set source on the block and omit points. For line, area, bar, horizontalBar, stackedBar, pie or donut choose xLabel and yLabel from the supplied column names. For map or route omit both axes.")
+                    rules.append("For real tabular data set source on the block and omit points. For line, area, bar, horizontalBar, stackedBar, pie or donut choose xLabel and yLabel from the supplied column names. For map or route omit both axes. For histogram or boxPlot choose yLabel, for scatter xLabel and yLabel from exact numeric columns. For timeline/gantt use CSV label/start[/end], calendarHeatmap start/y, optional timeZone column (IANA, defaults to UTC), ISO8601 timestamps with offsets. Omit unit/timeZone and axes for schedule charts.")
                 }
             }
             if intent.matches(#"代码|\bcode\b"#) {
@@ -117,9 +117,15 @@ struct PresentationSelection {
                      case .document(_, _, .full) = uses.first else { return false }
                return true
            }) {
-            return Self(offer: offer, guidance: chinese
+            let format = """
+            Optional presentation protocol, never repeat the header or source tokens in prose:
+            \(offer.header)
+            Allowed source tokens: \(offer.sources.sorted().joined(separator: ", ")).
+            """
+            let instruction = chinese
                 ? "只根据已提供的表格用一句话回答。如果缺少数据，请明确询问。应用会单独核实图表和导出，不要输出代码、示例、引用标记或完成声明。"
-                : "Answer in one plain sentence from the provided table alone. Ask if data are missing. The host checks charts and exports separately. No code, examples, reference tokens or claims of completion.")
+                : "Answer in one plain sentence from the provided table alone. Ask if data are missing. The host checks charts and exports separately. No code, examples, reference tokens or claims of completion."
+            return Self(offer: offer, guidance: format + "\n" + instruction)
         }
         rules.append("""
         Answer directly when sufficient. If required data are missing, ask for them in plain text. \
@@ -130,7 +136,7 @@ struct PresentationSelection {
 
     // Never infer intent from historical turns, selected files, system text or
     // material the user pasted for explanation. Match only the visible request.
-    private static func intent(in question: String) -> String? {
+    static func intent(in question: String) -> String? {
         guard question.utf8.count <= 16_384 else { return nil }
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !text.isEmpty, !text.hasPrefix(">"), !text.hasPrefix("{"), !text.hasPrefix("[{"),
