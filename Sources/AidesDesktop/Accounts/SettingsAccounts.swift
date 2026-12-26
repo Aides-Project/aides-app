@@ -256,7 +256,7 @@ struct AccountsPane: View {
                     Button { begin(.init(target: choice)) } label: {
                         let suffix = String(choice.item.fieldID.prefix(8))
                         ComponentLabel(item: choice.item, title: [choice.item.packageLabel, suffix,
-                            choice.item.displayName("connector", choice.entry)].joined(separator: " · "))
+                            choice.item.sourceTitle(choice.entry)].joined(separator: " · "))
                     }
                 }
             } label: {

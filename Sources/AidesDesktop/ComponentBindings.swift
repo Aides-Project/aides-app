@@ -30,7 +30,7 @@ struct ComponentEntrySettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text(verbatim: item.displayName(kind, entry)).desktopUIFont(.body, weight: .semibold)
+            Text(verbatim: kind == "connector" ? item.sourceTitle(entry) : item.displayName(kind, entry)).desktopUIFont(.body, weight: .semibold)
                 .fixedSize(horizontal: false, vertical: true)
             if !entry.text("description").isEmpty {
                 Text(verbatim: item.componentCopy.message(kind + "." + entry.fieldID + ".description") ?? entry.text("description"))
@@ -48,6 +48,23 @@ struct ComponentEntrySettings: View {
             }
             if client.areaEnabled && client.project == nil {
                 if connector?.items("connections").isEmpty == false {
+                    if bound.isEmpty, item.serviceEntries.contains(entry.fieldID) {
+                        let rows = client.connections.filter {
+                            $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID
+                        }
+                        if rows.isEmpty {
+                            Text(ccText("No account connected for this source.", "此来源尚未连接账户。"))
+                                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(rows, id: \.fieldID) { row in
+                                let status = client.accountStatus(row.fieldID).label(issue: client.credentialIssue(row.fieldID))
+                                Text(verbatim: [row.fieldName, String(row.fieldID.prefix(8)), status,
+                                                ccText("Not linked in this Area", "未绑定到当前领域")].joined(separator: " · "))
+                                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
                     if let connected, let id = workspace.currentWorkspaceID,
                        let row = ComponentSettingsEntry.connection(connected, in: client.connections, installation: item.fieldID,
                                                                    entry: entry.fieldID) {

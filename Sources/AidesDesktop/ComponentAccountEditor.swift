@@ -428,7 +428,7 @@ struct ComponentAccountEditor: View {
                 Section {
                     ComponentLabel(item: item)
                     if reviewedService {
-                        Text(verbatim:item.displayName("connector",entry)).desktopUIFont(.headline)
+                        Text(verbatim:item.sourceTitle(entry)).desktopUIFont(.headline)
                     }
                     if entry.fieldID == "trakt", item["manifest"]?.fieldID == "movies" {
                         Text(L10n.text("Aides uses Trakt but is not endorsed or certified by Trakt."))
@@ -604,6 +604,13 @@ struct ComponentAccountEditor: View {
             try Task.checkCancellation()
             guard workspace.componentAccountChannel == channel else { throw ComponentAccountAccess.Failure.expired }
             access = options
+            if let reauthorizeConnection, reviewedService, let choice, profile != nil,
+               draft.scopeText.isEmpty, original?.scopeText.isEmpty == true {
+                let previous = GroupSourceChoice.restoreScopes(reauthorizeConnection, installation: item.fieldID,
+                    entry: entry.fieldID, origin: choice.text("origin"), rows: client.connections, offered: oauthScopes)
+                draft.scopeText = previous.joined(separator: ", ")
+                original?.scopeText = draft.scopeText
+            }
             if let replacing, serviceSource != nil {
                 // A route withdrawn by the host can no longer be reselected.
                 let prior = replacing.strings("scopes").filter { options.manualScopes.contains($0) }

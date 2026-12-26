@@ -169,7 +169,12 @@ struct ManagedAccountRow: View {
         } label: {
             let status = client.accountStatus(account.fieldID)
             let suffix = status == .active ? "" : " · " + status.label(issue:client.credentialIssue(account.fieldID))
-            Text(verbatim: account.fieldName + " · " + String(account.fieldID.prefix(8)) + suffix)
+            let entry = account.text("entry")
+            let source = installation.flatMap { item in
+                item.serviceEntries.contains(entry) ? item.sourceTitle(.object(["id": .string(entry)])) : nil
+            }
+            Text(verbatim: [source, account.fieldName, String(account.fieldID.prefix(8))]
+                .compactMap { $0 }.joined(separator: " · ") + suffix)
                 .accessibilityIdentifier("component-account-" + account.fieldID)
         }
         .task(id: expanded) {
