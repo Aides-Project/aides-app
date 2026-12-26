@@ -38,7 +38,7 @@ struct DAVRow: Sendable {
         let known: Set<String> = [
             "d:displayname", "d:getetag", "d:getlastmodified", "d:getcontentlength", "d:getcontenttype",
             "d:resourcetype", "d:current-user-principal", "d:current-user-privilege-set", "d:sync-token",
-            "c:calendar-home-set", "a:addressbook-home-set", "oc:fileid", "c:calendar-data", "a:address-data"
+            "c:calendar-home-set", "a:addressbook-home-set", "oc:fileid", "oc:permissions", "c:calendar-data", "a:address-data"
         ]
         for property in try propstat.one("d:prop").group() where known.contains(property.key) {
             let name = String(property.key.split(separator:":")[1])
