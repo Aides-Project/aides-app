@@ -57,13 +57,30 @@ struct HubSpotNativeSelection {
     let rows: [ComponentJSON]
     let deadline: Date
 
+    /// Re-check the original lease at every use, including paired approval
+    /// pickup. A new connection for the same portal cannot inherit a read.
+    @MainActor static func current(_ form: ComponentActionForm, client: ComponentClient,
+                                   binding: ComponentJSON, page: ComponentPage, lease: ComponentServiceDraft?,
+                                   online: Bool, now: Date = .now) -> Self? {
+        guard let lease, lease.current(client,binding:binding,page:page,online:online,now:now),
+              let access = HubSpotNativeAccess(client,binding:binding,page:page),
+              let selection = Self(form,portal:access.portal,now:now),
+              access.allowed.contains(selection.read.name) else { return nil }
+        if selection.read.name == "followup", !access.allowed.isSuperset(of:["activities","tasks"]),
+           selection.rows.contains(where:{ $0.text("followup") == "review" }) { return nil }
+        return selection
+    }
+
     init?(_ form: ComponentActionForm, portal: String, now: Date = .now) {
         guard let name = form.actionID, let submitted = form.submittedRow, form.submittedFields == form.fields,
               UUID(uuidString:submitted.text("_selection")) != nil,
               let read = HubSpotNativeRead(name,input:submitted.updating("_selection",nil)), read.portal == portal,
               let result = form.result, result.text("source") == "HubSpot", result.text("resource") == portal,
               let stamp = try? Date(result.text("asOf"),strategy:.iso8601),
-              stamp <= now, now < stamp.addingTimeInterval(60),
+              stamp.ISO8601Format() == result.text("asOf"), stamp <= now, now < stamp.addingTimeInterval(60),
+              let fields = result.objectValue, Set(fields.keys).isSubset(of:[
+                  "source","resource","asOf","page","status","next","start","end","items","summary"
+              ]),
               result["page"] == .number(Double(read.page)),
               result["next"] == nil || (read.input["page"] != nil && read.page < 5 &&
                   result["next"] == .number(Double(read.page+1)) && result.text("status") == "partial"),
@@ -76,11 +93,23 @@ struct HubSpotNativeSelection {
         self.deadline = stamp.addingTimeInterval(60)
     }
 
+    // These are the only fields the native renderer may see after URL
+    // removal. Original destinations are held separately by ServiceLinks.
+    private static let projection: [String:Set<String>] = [
+        "pipelines":["id","title"], "stages":["id","title","pipeline"],
+        "deals":["id","title","pipeline","stage","stageTitle","owner","close","updated"],
+        "followup":["id","title","pipeline","stage","stageTitle","owner","close","updated","followup"],
+        "contacts":["id","title"], "activities":["id","kind","at"], "tasks":["id","state","owner","due"]
+    ]
+
     private static func validRows(_ rows: [ComponentJSON], result: ComponentJSON, read: HubSpotNativeRead, stamp: Date) -> Bool {
         let status = result.text("status"), input = read.input
         guard ["ok","empty","partial","unknown"].contains(status),
               !["unknown","empty"].contains(status) || rows.isEmpty,
               status != "ok" || !rows.isEmpty else { return false }
+        if read.name != "followup" && input.text("start").isEmpty {
+            guard result["start"] == nil, result["end"] == nil else { return false }
+        }
         if read.name == "due" {
             if status == "unknown" { return rows.isEmpty }
             guard rows.count == 1, let n = rows.first?["count"]?.intValue, (0...100).contains(n) else { return false }
@@ -94,9 +123,11 @@ struct HubSpotNativeSelection {
                   result.text("end") == week.end.addingTimeInterval(-1).ISO8601Format().prefix(10) else { return false }
         } else if result.text("start") != input.text("start") || result.text("end") != input.text("end") { return false }
         let limits = ["pipelines":100,"stages":100,"activities":12,"followup":4]
-        guard rows.count <= (limits[read.name] ?? 20),
+        guard let columns = projection[read.name], rows.count <= (limits[read.name] ?? 20),
               Set(rows.map { $0.text("kind") + "/" + $0.fieldID }).count == rows.count else { return false }
         return rows.allSatisfy { row in
+            guard let fields = row.objectValue, Set(fields.keys).isSubset(of:columns),
+                  fields.values.allSatisfy({ $0.stringValue != nil }) else { return false }
             if ["pipelines","stages"].contains(read.name) {
                 return HubSpotNativeRead.key(row.fieldID) && !row.text("title").isEmpty &&
                     row["pipeline"] == input["pipeline"]
@@ -105,6 +136,7 @@ struct HubSpotNativeSelection {
             switch read.name {
             case "deals","followup":
                 guard row["pipeline"] == input["pipeline"], HubSpotNativeRead.key(row.text("stage")),
+                      !row.text("title").isEmpty, !row.text("stageTitle").isEmpty,
                       input.text("stage").isEmpty || row["stage"] == input["stage"],
                       input.text("owner").isEmpty || row["owner"] == input["owner"] else { return false }
                 if !result.text("start").isEmpty {
@@ -115,7 +147,9 @@ struct HubSpotNativeSelection {
                 return read.name == "deals" ? row["followup"] == nil :
                     row.text("followup") == "review" || (row.text("followup") == "unknown" && status == "partial")
             case "contacts": return !row.text("title").isEmpty
-            case "activities": return ["calls","meetings","notes","emails"].contains(row.text("kind"))
+            case "activities":
+                guard let at = try? Date(row.text("at"),strategy:.iso8601), at <= stamp else { return false }
+                return ["calls","meetings","notes","emails"].contains(row.text("kind"))
             case "tasks": return ["NOT_STARTED","IN_PROGRESS","WAITING","DEFERRED"].contains(row.text("state"))
             default: return false
             }

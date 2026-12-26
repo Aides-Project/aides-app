@@ -160,7 +160,8 @@ extension GroupHubSpotNativeTests {
         let tasks = try selected(submit(activities.detail("tasks",deal:deal.fieldID),[task]))
         #expect(tasks.read.input["deal"] == deal["id"])
         for invalid in [deal.updating("owner",.string("1")),deal.updating("pipeline",.string("B")),
-                        deal.updating("stage",.string("other"))] {
+                        deal.updating("stage",.string("other")),deal.updating("email",.string("hidden")),
+                        deal.updating("url",.string("https://unexpected.invalid"))] {
             let mismatch = try submit(query,[invalid])
             #expect(HubSpotNativeSelection(mismatch,portal:portal,now:instant) == nil)
         }
@@ -182,7 +183,7 @@ extension GroupHubSpotNativeTests {
         #expect(first.turn(to:3) == nil && first.turn(to:0) == nil)
         let deal = J.object(["id":.string("2"),"pipeline":.string("sale-A"),"owner":.string("12"),
                              "close":.string("2024-01-07T23:59:59Z"),"stage":.string("custom_stage"),
-                             "followup":.string("unknown")])
+                             "title":.string("Deal"),"stageTitle":.string("Review"),"followup":.string("unknown")])
         info["next"] = nil
         let second = try selected(submit(first.turn(to:2),[deal],info))
         #expect(second.turn(to:1) == query && second.turn(to:3) == nil)
@@ -205,5 +206,27 @@ extension GroupHubSpotNativeTests {
         }
         form.fields = form.fields.updating("resource",.string("333"))
         #expect(HubSpotNativeSelection(form,portal:portal,now:instant) == nil)
+    }
+
+    @Test func lateReceiptsCannotSurviveRebindingOrRevocation() async throws {
+        let host = Host()
+        await host.client.refresh(force:true)
+        let page = try host.page()
+        let read = HubSpotNativeRead.root("due",portal:portal)
+        let form = try submit(read,[.object(["count":.number(11)])])
+        let lease = try #require(ComponentServiceDraft(host.client,binding:host.binding,page:page,started:instant))
+        func visible(_ online: Bool = true) -> Bool {
+            HubSpotNativeSelection.current(form,client:host.client,binding:host.binding,page:page,lease:lease,
+                                           online:online,now:instant.addingTimeInterval(5)) != nil
+        }
+        #expect(visible() && !visible(false))
+        host.active = false
+        await host.client.refresh(force:true)
+        #expect(!visible())
+        host.account = UUID().uuidString
+        host.active = true
+        await host.client.refresh(force:true)
+        #expect(!visible())
+        #expect(host.calls.isEmpty)
     }
 }

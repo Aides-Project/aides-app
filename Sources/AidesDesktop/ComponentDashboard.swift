@@ -487,6 +487,8 @@ struct ComponentPanel: View {
     }
     private var draftExpired: Bool {
         guard let serviceDraft, let page else { return false }
+        if isHubSpotView, let name = form.actionID,
+           HubSpotNativeAccess(client,binding:binding,page:page)?.allowed.contains(name) != true { return true }
         return !serviceDraft.current(client,binding:binding,page:page,online:online)
     }
 
@@ -1873,11 +1875,7 @@ struct ComponentPanel: View {
     }
 
     private func hubSpotReceipt(_ page: ComponentPage) -> HubSpotNativeSelection? {
-        guard let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
-              let access = HubSpotNativeAccess(client,binding:binding,page:page),
-              let selection = HubSpotNativeSelection(form,portal:access.portal),
-              access.allowed.contains(selection.read.name) else { return nil }
-        return selection
+        HubSpotNativeSelection.current(form,client:client,binding:binding,page:page,lease:serviceDraft,online:online)
     }
 
     @ViewBuilder private func hubSpotPanel(_ page: ComponentPage) -> some View {
