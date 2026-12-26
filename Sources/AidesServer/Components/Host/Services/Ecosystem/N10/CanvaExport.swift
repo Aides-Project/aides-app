@@ -34,6 +34,26 @@ extension EcoN10 {
 }
 
 enum CanvaExport {
+    static let required: Set<DataPurpose> = [.display, .storage]
+
+    /// A folder handle authorizes a destination only. Match the actual source,
+    /// grant generation and both purposes before any persistent use.
+    static func requirePermission(_ pinned: DataPurposeGrant?, live: DataPurposeGrant?) throws {
+        guard let pinned, let live, pinned.sources == live.sources,
+              required.isSubset(of:live.allowed), live.expiresAt > .now,
+              required.allSatisfy({ pinned.permits($0,current:live.sources) })
+        else { throw ComponentAdapterError.denied }
+    }
+
+    private static func check(_ session: ServiceSession) async throws {
+        try await session.check()
+        let r = session.request
+        guard let resource = r.selector, try !session.principal().expired else { throw ComponentAdapterError.denied }
+        let state = await r.store.snapshot()
+        let current = try DataPurposePolicy.grant(for:r.operation,binding:r.binding,state:state,resource:resource)
+        try requirePermission(r.purposeGrant,live:current)
+    }
+
     static func file(_ session: ServiceSession, args: CJ = .object([:])) throws -> HostRequest {
         let r = session.request
         guard r.profile == "canva", r.caller == "view", r.action == "create", session.route.operation == "export",
@@ -41,10 +61,8 @@ enum CanvaExport {
         return HostRequest(input:args,operation:r.operation,execution:r.execution,settings:r.settings,
             action:"create",capability:"file",caller:r.caller,profile:nil,binding:r.binding,device:r.device,
             id:r.id,target:r.target,directory:nil,host:r.host,store:r.store,selector:r.selector,
-            localModel:nil,conditional:nil,check:{
-                try await session.check()
-                guard try !session.principal().expired else { throw ComponentAdapterError.denied }
-            },credential:{ throw ComponentAdapterError.denied })
+            localModel:nil,conditional:nil,check:{ try await check(session) },
+            credential:{ throw ComponentAdapterError.denied },purposeGrant:r.purposeGrant)
     }
 
     static func destination(_ session: ServiceSession) async throws -> URL {
@@ -85,10 +103,10 @@ enum CanvaExport {
     }
 
     static func download(_ session: ServiceSession, ticket: String, format: String) async throws -> CJ {
-        try await session.check()
+        try await check(session)
         let response = try await session.transport.ticket(ticket,hosts:["export-download.canva.com"],
-                                                         limit:32 << 20,beforeWrite:session.check)
-        try await session.check()
+                                                         limit:32 << 20,beforeWrite:{ try await check(session) })
+        try await check(session)
         try validate(response,format:format)
         let name = try await destination(session).lastPathComponent
         let scope = try await HostFiles.scope(file(session))
@@ -96,6 +114,7 @@ enum CanvaExport {
         do {
             let args = try CJ.object(["directory":.string(session.request.input.field("directory")),
                                       "name":.string(name),"handle":.string(handle)])
+            try await check(session)
             let result = try await FileSaveHost.execute(file(session,args:args))
             await HostFileVault.shared.revoke(handle)
             return result

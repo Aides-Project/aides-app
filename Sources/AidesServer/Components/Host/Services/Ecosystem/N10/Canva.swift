@@ -25,7 +25,8 @@ enum EcoN10: MCPAuthorizationSource {
         ServiceRoute(profile:"canva",operation:operation,action:action,origin:"https://api.canva.com",
                      endpoint:.official("https://api.canva.com"),methods:["oauth"],scopes:extra.union(["read"]),
                      callers:operation == "status" ? ["widget"] : ["view"],inputs:inputs,
-                     optionalScopes:operation == "generate" ? ["brand"] : [],uses:[.display])
+                     optionalScopes:operation == "generate" ? ["brand"] : [],
+                     uses:operation == "export" ? CanvaExport.required : [.display])
     }
     static let routes = [
         route("status",[]), route("search",["query","batch"]), route("inspect",["id","page"]),
