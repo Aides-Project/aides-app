@@ -141,7 +141,7 @@ struct AreaHandoffRoutingTests {
     }
 
     @Test func fridayIsRelativeToTheAcceptedMessageAndEventZone() throws {
-        let command = try #require(AreaHandoffIntent.parse("把周五的例会推迟半小时", areas: []))
+        let command = try #require(try AreaHandoffIntent.parse("把周五的例会推迟半小时", areas: []))
         let row = CJ.object(["date":.string("2035-03-02"),"time":.string("14:00"),
                              "timeZone":.string("America/Los_Angeles"),"title":.string("项目例会")])
         let friday = try Date("2035-03-03T01:00:00Z", strategy: .iso8601)
