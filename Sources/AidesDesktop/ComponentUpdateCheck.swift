@@ -8,12 +8,24 @@ struct ComponentUpdateHost: Equatable {
     let device: UUID
     let address: String
     let reset: Int
+    // A rollback or rebuilt sync log replaces the lease without changing any
+    // of the identifiers above. Synthetic hosts have no connection lifecycle.
+    let connection: Int
+
+    init(workspace: UUID?, device: UUID, address: String, reset: Int, connection: Int = 0) {
+        self.workspace = workspace
+        self.device = device
+        self.address = address
+        self.reset = reset
+        self.connection = connection
+    }
 
     @MainActor static func current(_ workspace: Workspace) -> Self? {
         guard workspace.isConnected, workspace.connectionError == nil,
               !workspace.hasPendingTransition, let device = workspace.deviceID else { return nil }
         return Self(workspace: workspace.currentWorkspaceID, device: device,
-                    address: workspace.address, reset: workspace.workspaceResetRevision)
+                    address: workspace.address, reset: workspace.workspaceResetRevision,
+                    connection: workspace.connectionRevision)
     }
 }
 

@@ -22,12 +22,25 @@ struct DesktopUpdateView: View {
     let updates: DesktopUpdates
     var workspace: Workspace?
     let check: () -> Void
+
+    private struct ArtworkBinding: Equatable {
+        let host: ComponentUpdateHost?
+        let stamp: UUID
+    }
+
     @ViewState private var media = CenterMedia()
-    @ViewState private var boundNotice: UUID?
+    @ViewState private var boundNotice: ArtworkBinding?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.dismissWindow) private var dismissWindow
 
+    private var liveHost: ComponentUpdateHost? {
+        guard let workspace else { return host }
+        return ComponentUpdateHost.current(workspace)
+    }
+
     var body: some View {
+        let host = liveHost
+        let binding = ArtworkBinding(host: host, stamp: updates.noticeStamp)
         VStack(spacing: 0) {
             Form {
                 Section {
@@ -64,16 +77,15 @@ struct DesktopUpdateView: View {
             }
             .padding()
         }
-        .environment(boundNotice == updates.noticeStamp ? media : nil)
-        .environment(\.componentArtworkPending, boundNotice != updates.noticeStamp)
-        .task(id: updates.noticeStamp) {
-            let stamp = updates.noticeStamp
-            guard !Task.isCancelled else { return }
+        .environment(boundNotice == binding ? media : nil)
+        .environment(\.componentArtworkPending, boundNotice != binding)
+        .task(id: binding) {
+            guard !Task.isCancelled, updates.noticeStamp == binding.stamp, host == liveHost else { return }
             guard let workspace, let host, case .checked(let rows) = updates.componentResult(for: host),
                   rows.contains(where: { ComponentUpdateArtwork($0) != nil }),
                   host == ComponentUpdateHost.current(workspace) else {
                 media.reset()
-                boundNotice = stamp
+                boundNotice = binding
                 return
             }
             let client = ComponentClient(workspace: workspace, area: nil)
@@ -82,18 +94,18 @@ struct DesktopUpdateView: View {
             async let prepared: Void = media.prepare(locale: locale, scale: scale)
             let signed = try? await client.request("index")
             await prepared
-            guard !Task.isCancelled, updates.noticeStamp == stamp,
+            guard !Task.isCancelled, updates.noticeStamp == binding.stamp,
                   host == ComponentUpdateHost.current(workspace) else { return }
             guard let signed, signed.text("deviceID") == host.device.uuidString, let id = host.workspace,
                   signed.text("workspaceID") == id.uuidString else {
                 media.reset()
-                boundNotice = stamp
+                boundNotice = binding
                 return
             }
             await media.bind(client: client, catalog: signed, locale: locale, scale: scale, preloadDiscovery: false)
-            guard !Task.isCancelled, updates.noticeStamp == stamp,
+            guard !Task.isCancelled, updates.noticeStamp == binding.stamp,
                   host == ComponentUpdateHost.current(workspace) else { return }
-            boundNotice = stamp
+            boundNotice = binding
             await media.refresh()
         }
         .onChange(of: host) { boundNotice = nil; media.reset(); updates.hostChanged(to: host) }
