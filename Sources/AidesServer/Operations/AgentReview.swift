@@ -13,6 +13,9 @@ extension ServerState {
               let payload = row["payload"], row["digest"]?.text == (try TaskBasis.fingerprint(payload)),
               let bindingID = row["binding"]?.uuid else { throw Abort(.conflict) }
         try validateRequest(run, model: model)
+        if let record = handoff(forTargetTask: id), case .pauseRule = record.proposal.action {
+            return (key, try RuleHandoff.review(record, row: row, in: self))
+        }
         let binding = try activeBinding(bindingID)
         _ = try Policy().agentAction(request, binding: binding, payload: payload, id: key, in: self)
         if let record = handoff(forTargetTask: id), case .rename = record.proposal.action {
