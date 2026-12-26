@@ -114,7 +114,7 @@ extension ServerState {
                           workspaceID: scope.workspaceID, chatID: scope.chatID, messageID: id,
                           areaID: scope.areaID, projectID: scope.projectID, source: attachment.source,
                           expiresAt: attachment.expiresAt, replacing: attachment.replacing) else {
-                    return projection.unavailableMap(block)
+                    return projection.unavailableChart(block)
                 }
                 remaining -= attachment.data.count
                 objects.append(staged)
@@ -131,8 +131,13 @@ extension ServerState {
         if let hostAnswer {
             answer = hostAnswer
             blocks = [Self.summaryBlock(answer)]
-            let recognized = !proposal.blocks.isEmpty && proposal.blocks.allSatisfy {
-                $0.kind == "markdown" || (["chart", "file", "citation"].contains($0.kind) && $0.source != nil)
+            let recognized = (1...8).contains(proposal.blocks.count) && proposal.blocks.allSatisfy { block in
+                switch block.kind {
+                case "markdown": return true
+                case "citation": return projection.resolve(block) != nil
+                case "chart", "file": return projection.attachment(block) != nil
+                default: return false
+                }
             }
             if projection.verifiedTotal != nil, proposal.isPlainAnswer || recognized {
                 blocks += projection.requestedAttachments(plan).compactMap(resolveBlock)
