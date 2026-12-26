@@ -139,10 +139,13 @@ private extension ServerState {
         }
         // The original initiator and locale are provenance. No source model,
         // old selection, cloud use, preference or unrelated target is copied.
+        // Mail belongs to the workspace server. Its vault principal need not
+        // be a currently paired desktop and must never be used as one.
+        let targetDevice = record.proposal.action == .markRead ? nil : source.device
         let input = NewMessage(text: message.text, modelID: model.id, approveCloud: !model.kind.isLocal,
                                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
                                toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection,
-                               targetDevice: source.device, senderDescription: pin.deviceTurn?.initiatorInfo,
+                               targetDevice: targetDevice, senderDescription: pin.deviceTurn?.initiatorInfo,
                                componentTimeZone: pin.componentTimeZone, componentLocale: pin.componentLocale,
                                expectedRoute: confirmed)
         // Stage the frozen task separately. A denied action still leaves a
@@ -150,6 +153,11 @@ private extension ServerState {
         var candidate = self
         try candidate.enqueueMessage(message, input: input, replyID: record.targetTaskID, deviceID: record.deviceID,
                                      scope: resolve(chat), model: model, hostInfo: .current, handoff: record)
+        if case .markRead = record.proposal.action {
+            guard let request = candidate.context.requests[record.targetTaskID],
+                  (try? MailHandoff.authorize(record, request: request, in: candidate)) != nil
+            else { return .needsAuthorization }
+        }
         if case .shiftEvent = record.proposal.action {
             guard let id = source.binding, let binding = bindings?.first(where: { $0.id == id }),
                   let package = installed?[binding.component], let basis = candidate.context.requests[record.targetTaskID]?.basis,
