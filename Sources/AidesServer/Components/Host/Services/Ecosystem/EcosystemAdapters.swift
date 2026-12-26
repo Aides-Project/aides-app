@@ -5,6 +5,7 @@ enum EcosystemAdapters {
         EcoE01a.self,
         EcoE01b.self,
         EcoE02a.self,
+        EcoE02b.self,
         EcoE03.self,
         EcoE04.self,
         EcoE05.self,
