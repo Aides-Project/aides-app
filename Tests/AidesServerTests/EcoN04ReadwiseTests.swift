@@ -175,3 +175,29 @@ extension EcoN04ReadwiseTests {
         }
     }
 }
+
+extension EcoN04ReadwiseTests {
+    @Test func onlyOneMutationPerConnectionCanRunAtOnce() async throws {
+        let gate = ReadwiseWriteGate(), generation = UUID()
+        let result = try await gate.perform(generation) {
+            await #expect(throws: ComponentAdapterError.conflict) {
+                try await gate.perform(generation) { Issue.record("Duplicate change"); return .null }
+            }
+            return try await gate.perform(UUID()) { .bool(true) }
+        }
+        #expect(result == .bool(true))
+        let later = try await gate.perform(generation) { .string("released") }
+        #expect(later == .string("released"))
+    }
+
+    @Test func bookMetadataOmitsDocumentNotesAndPreservesSource() async throws {
+        let page = #"{"next":null,"results":[{"id":7,"title":"Title","author":"A","document_note":"private","source":"demo","updated":"2026-01-02T03:04:05Z"}]}"#
+        let tape = ReadwiseTape([.init(["books"], 200, page, query:["page_size":"8","page":"1","source":"demo"])])
+        let result = try await tape.api.list(.object(["source": .string("demo")]), books: true)
+        let book = try #require(result["items"]?.list.first)
+        #expect(book["url"] == .string("https://readwise.io/bookreview/7"))
+        #expect(book["source"] == .string("demo"))
+        #expect(book["document_note"] == nil)
+        await tape.done()
+    }
+}

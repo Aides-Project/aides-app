@@ -47,3 +47,17 @@ extension ReadwiseV2 {
         return Self.result([try Self.project(actual)], status: "verified")
     }
 }
+
+/// Prevent two local approvals from racing between the same preflight and
+/// read-back. Other devices outside Aides may still change the remote note.
+actor ReadwiseWriteGate {
+    static let shared = ReadwiseWriteGate()
+    private var active = Set<UUID>()
+
+    func perform(_ generation: UUID, apply: @Sendable () async throws -> CJ) async throws -> CJ {
+        guard active.insert(generation).inserted else { throw ComponentAdapterError.conflict }
+        defer { active.remove(generation) }
+        try Task.checkCancellation()
+        return try await apply()
+    }
+}
