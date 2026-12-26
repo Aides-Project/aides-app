@@ -13,19 +13,28 @@ struct ServicePlan {
 enum ServiceCommand: Sendable {
     case get, head, options, propfind(depth: Int)
     case notionQuery(CJ), graphql(StaticString, variables: CJ)
+    case query(CJ), graphqlMutation(StaticString, variables: CJ), replace(CJ), postBatch([CJ])
+    case paperlessUpload(name: String, mime: String, data: Data)
+    case dropboxDownload(CJ), dropboxUpload(CJ, data: Data)
     case post(CJ), patch(CJ), put(Data), delete, mkcol
     case move(to: [String]), copy(to: [String])
 
     func prepare(on endpoint: ServiceEndpoint, path: [String], action: String,
-                 headers: [String: String]) throws -> ServicePlan {
+                 headers: [String: String], profile: String = "") throws -> ServicePlan {
         let denied = ComponentAdapterError.denied
         var allowed: Set<String> = ["accept", "if-match", "if-none-match", "if-modified-since",
                                     "prefer", "consistencylevel", "notion-version"]
         switch self {
-        case .get: allowed.formUnion(["range", "if-range"])
+        case .get:
+            allowed.formUnion(["range", "if-range"])
+            if ["data.sec.gov", "www.sec.gov"].contains(endpoint.authority) { allowed.insert("user-agent") }
         case .post, .patch: allowed.insert("idempotency-key")
         case .put: allowed.insert("content-type")
         default: break
+        }
+        if endpoint.authority == "api.zotero.org", profile == "zotero" {
+            if action == "create" { allowed.insert("zotero-write-token") }
+            if action == "update" { allowed.insert("if-unmodified-since-version") }
         }
         var fields = [String: String]()
         for (name, value) in headers {
@@ -69,13 +78,72 @@ enum ServiceCommand: Sendable {
                   path == ["search"] || (path.count == 3 && path.first == "data_sources" && path.last == "query")
             else { throw denied }
             return try plan("POST", body: json(value))
-        case .graphql(let literal, let variables):
+        case .query(let value):
+            let resource = try endpoint.url(segments: path).path(percentEncoded: true)
+            switch (profile, endpoint.authority) {
+            case ("dropbox", "api.dropboxapi.com"):
+                guard ["/2/files/list_folder", "/2/files/list_folder/continue", "/2/files/get_metadata",
+                       "/2/files/search_v2", "/2/files/search/continue_v2", "/2/files/list_revisions"]
+                    .contains(resource) else { throw denied }
+            case ("airtable", "api.airtable.com"):
+                guard resource.wholeMatch(of: /\/v0\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/listRecords/) != nil else { throw denied }
+            case ("immich", _):
+                guard path == ["api", "search", "metadata"] || path == ["api", "search", "smart"] else { throw denied }
+            default: throw denied
+            }
+            return try plan("POST", body: json(value))
+        case .replace(let value):
+            guard ["toggl", "youtubepublic", "youtube", "immich", "zotero", "raindrop"].contains(profile)
+            else { throw denied }
+            return try plan("PUT", body: json(value), writes: ["update"])
+        case .postBatch(let entries):
+            guard profile == "zotero", endpoint.authority == "api.zotero.org",
+                  try endpoint.url(segments: path).path.wholeMatch(of: /\/(users|groups)\/[0-9]+\/items/) != nil,
+                  (1...50).contains(entries.count), entries.allSatisfy({ $0.objectValue != nil }),
+                  fields["zotero-write-token"] != nil else { throw denied }
+            fields["content-type"] = "application/json"
+            return try plan("POST", body: JSONEncoder().encode(entries), writes: ["create"])
+        case .paperlessUpload(let name, let mime, let data):
+            guard profile == "paperless", path == ["api", "documents", "post_document"],
+                  name.wholeMatch(of: /[A-Za-z0-9_-][A-Za-z0-9_. -]{0,127}/) != nil,
+                  ["application/pdf", "image/jpeg", "image/png", "image/tiff"].contains(mime),
+                  !data.isEmpty, data.count <= 32 << 20 else { throw denied }
+            let boundary = "Aides-" + UUID().uuidString
+            var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"document\"; filename=\"\(name)\"\r\n".utf8)
+            body.append(Data("Content-Type: \(mime)\r\n\r\n".utf8))
+            body.append(data)
+            body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+            fields["content-type"] = "multipart/form-data; boundary=" + boundary
+            return try plan("POST", body: body, writes: ["create"])
+        case .dropboxDownload(let value), .dropboxUpload(let value, _):
+            guard profile == "dropbox", endpoint.authority == "content.dropboxapi.com",
+                  value.objectValue != nil, !endpoint.privateNetwork else { throw denied }
+            let encoded = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+            fields["dropbox-api-arg"] = encoded.utf16.map { unit in
+                unit < 128 ? String(Unicode.Scalar(unit)!) : String(format: "\\u%04X", unit)
+            }.joined()
+            if case .dropboxUpload(_, let data) = self {
+                guard path == ["2", "files", "upload"] else { throw denied }
+                fields["content-type"] = "application/octet-stream"
+                return try plan("POST", body: data, writes: ["create", "update"])
+            }
+            guard path == ["2", "files", "download"] else { throw denied }
+            return try plan("POST", body: Data())
+        case .graphql(let literal, let variables), .graphqlMutation(let literal, let variables):
             // No operation names, fragments, strings or syntax from runtime
             // input. Bind all caller data through the variables object only.
             let query = literal.description.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard path.last == "graphql", variables.objectValue != nil,
-                  query.firstMatch(of: /^query\b/) != nil, query.last == "}",
-                  query.firstMatch(of: /\b(mutation|subscription|fragment)\b/) == nil,
+            var writes = [String]()
+            if case .graphqlMutation = self {
+                guard profile == "linear", endpoint.authority == "api.linear.app",
+                      try endpoint.url(segments: path).path == "/graphql",
+                      query.firstMatch(of: /^mutation\b/) != nil else { throw denied }
+                writes = ["create", "update", "delete"]
+            } else {
+                guard query.firstMatch(of: /^query\b/) != nil,
+                      query.firstMatch(of: /\b(mutation|subscription|fragment)\b/) == nil else { throw denied }
+            }
+            guard path.last == "graphql", variables.objectValue != nil, query.last == "}",
                   !query.contains("#"), !query.contains("\"") else { throw denied }
             var depth = 0
             for index in query.indices {
@@ -86,7 +154,7 @@ enum ServiceCommand: Sendable {
                 }
             }
             guard depth == 0 else { throw denied }
-            return try plan("POST", body: json(.object(["query": .string(query), "variables": variables])))
+            return try plan("POST", body: json(.object(["query": .string(query), "variables": variables])), writes: writes)
         case .post(let value):
             return try plan("POST", body: json(value), writes: ["create", "send", "update"])
         case .patch(let value):

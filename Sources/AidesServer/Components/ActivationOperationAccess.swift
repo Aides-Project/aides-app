@@ -114,6 +114,9 @@ extension ActivationSource {
         guard routes.count == 1, let route = routes.first, operation["execution"]?["action"] == .string(route.action),
               !route.callers.isDisjoint(with:operation["availability"]?.strings ?? []) else { return "unavailable" }
         if route.requiresResource && resources.isEmpty { return "resource" }
+        if case .publicAPI = route.endpoint {
+            return (try? route.publicEndpoint(for: operation)) == nil ? "authorization" : nil
+        }
         if case .anonymous = route.endpoint {
             guard profile == "rss", row == nil, !resources.isEmpty,
                   resources.allSatisfy({ (try? RSSSource($0)) != nil }) else { return "resource" }

@@ -11,6 +11,7 @@ protocol ServiceAdapter: Sendable {
 struct ServiceRoute: Sendable {
     enum Endpoint: Sendable {
         case official(String), bound
+        case publicAPI(StaticString) // Fixed credential-free GETs only.
         case specialized // Separate driver (e.g. IMAP), no HTTP dispatcher.
         case anonymous   // User-selected resources without an account.
     }
@@ -26,6 +27,7 @@ struct ServiceRoute: Sendable {
     let inputs: Set<String>
     var requiresResource = true
     var optionalScopes: Set<String> = []
+    var uses: Set<DataPurpose> = []
 
     func authorize(_ request: HostRequest, transport: ServiceTransport) async throws -> ServiceSession {
         let denied = ComponentAdapterError.denied
@@ -39,9 +41,16 @@ struct ServiceRoute: Sendable {
                   request.selector != nil, ["read", "refresh"].contains(action) else { throw denied }
             return ServiceSession(request, route: self, transport: transport, account: nil, endpoint: nil)
         }
+        if case .publicAPI = endpoint {
+            return ServiceSession(request, route: self, transport: transport, account: nil,
+                                  endpoint: try publicEndpoint(for: request.operation))
+        }
         let account = try await request.account()
         guard account.origin == origin, !account.expired, methods.contains(account.method),
               !scopes.isEmpty, scopes.isSubset(of: account.scopes) else { throw denied }
+        if ComponentServiceSource.source(profile) != nil || ComponentServiceSource.source(account.declaration) != nil {
+            guard profile == account.declaration, profile == account.entry else { throw denied }
+        }
         try ContentUse.authorize(request, account: account)
         let target: ServiceEndpoint?
         switch endpoint {
@@ -50,10 +59,14 @@ struct ServiceRoute: Sendable {
                   base == origin || base.hasPrefix(origin + "/") else { throw denied }
             target = try ServiceEndpoint(official: base)
         case .bound:
-            guard let base = account.endpoint else { throw denied }
-            target = try ServiceEndpoint(bound: base, privateNetwork: account.privateNetwork)
+            if ComponentServiceSource.source(profile) != nil {
+                target = try ServiceEndpoint.selfHosted(account)
+            } else {
+                guard let base = account.endpoint else { throw denied }
+                target = try ServiceEndpoint(bound: base, privateNetwork: account.privateNetwork)
+            }
         case .specialized: target = nil
-        case .anonymous: throw denied
+        case .anonymous, .publicAPI: throw denied
         }
         if let target, target.scheme != "https" { throw denied }
         var authorized = self
@@ -72,6 +85,7 @@ enum ServiceHost {
         MailStatisticsService.self, OneDriveService.self, WebDAVService.self, RSSService.self
     ] + (GmailOAuth.installed == nil ? [] : [GmailService.self, GmailAttachmentService.self])
       + [VercelService.self] // Its dynamic routes require a reviewed registration.
+      + EcosystemAdapters.all
 
     static func execute(_ request: HostRequest, adapters: [any ServiceAdapter.Type] = adapters,
                         transport: ServiceTransport = .init()) async throws -> CJ {
@@ -99,6 +113,7 @@ enum ServiceHost {
                 result = try await adapter.execute(session)
             }
             try await session.check()
+            try session.checkProjection(result)
             return result
         } catch {
             if session.possibleMutation { throw ComponentAdapterError.unknown }
