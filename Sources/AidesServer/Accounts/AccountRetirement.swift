@@ -22,6 +22,7 @@ struct AccountRetirement {
         var evidence = [try CJ.encoding(identity), cleanup]
         var components: [UUID:String] = [:]
         var oauth = 0, manual = 0
+        var nextcloud = [CJ]()
         for id in selected {
             guard let link = state.accounts.links[id], link.account == scope.identity,
                   let row = state.components.connections[id] ?? link.recovery?["row"],
@@ -32,7 +33,11 @@ struct AccountRetirement {
             components[installation] = package?.manifest.name ?? row["entry"]?.text
             evidence.append(.array([.id(id), try .encoding(link), row, package?.generation.map(CJ.id) ?? .null]))
             if state.components.connections[id] != nil {
-                if row["method"] == .string("oauth") { oauth += 1 } else { manual += 1 }
+                if row["method"] == .string("oauth") { oauth += 1 }
+                else if let account = try? HostAccount.decode(row), account.isNextcloud {
+                    nextcloud.append(.object(["connection":.id(id), "entry":.string(account.entry),
+                                              "name":.string(account.name)]))
+                } else { manual += 1 }
             }
         }
         // Do not follow stale recovery IDs. A binding may since have been
@@ -60,6 +65,7 @@ struct AccountRetirement {
         fields["plans"] = .int(plans.count)
         fields["oauth"] = .int(oauth)
         fields["manual"] = .int(manual)
+        if !nextcloud.isEmpty { fields["nextcloud"] = .array(nextcloud) }
         evidence.append(.object(fields))
         ids = selected
         bindings = bindingIDs
@@ -68,7 +74,7 @@ struct AccountRetirement {
     }
 }
 
-/// An OAuth secret can be used once for cleanup by the approved provider.
+/// A reviewed provider grant can be used once for cleanup by the host.
 /// It never enters the confirmation ticket, database, response or retry log.
 struct RetiredOAuthGrant: Sendable {
     let account: HostAccount
@@ -124,7 +130,7 @@ extension ServerState {
                           row["method"] == nil, row["owner"] == nil else { throw ComponentAdapterError.invalid }
                 }
                 receipt.pending.append(.init(generation:generation ?? key, legacy:generation == nil))
-                if row["method"] == .string("oauth") {
+                if row["method"] == .string("oauth") || (try? HostAccount.decode(row).isNextcloud) == true {
                     let account = try HostAccount.decode(row)
                     // Even a user-approved local disconnect must not send
                     // credentials from an unverified vault to a provider.

@@ -59,6 +59,8 @@ extension OAuthCoordinator {
             "connections":.array([.id(connection)])])
         let scope = try RetirementScope(fields, device:device)
         let plan = try AccountRetirement(scope, in:state)
+        // Nextcloud withdrawal requires an explicit list of affected grants.
+        guard plan.impact["nextcloud"] == nil else { throw ComponentAdapterError.denied }
         let receipt = try await retire(scope, id:UUID(), stamp:plan.stamp, service:service)
         let status = receipt.results.first?.provider ?? "unconfirmed"
         var reply: [String:CJ] = ["local":.string("disconnected"),
@@ -89,6 +91,7 @@ extension OAuthCoordinator {
         if let (grants, revoked) = commit {
             await ServiceApprovals.shared.invalidate(store, operations:revoked)
             await AccountConnectionWork.shared.cancelStale(in:store)
+            await NextcloudLoginWire.shared.cancelStale(in:store)
             invalidateSuspended(in:await store.snapshot(), store:store)
             // By now no old token is routable. Failed file deletion remains
             // journaled and cannot suppress the independent withdrawal attempt.
@@ -99,6 +102,11 @@ extension OAuthCoordinator {
                         let key = Key(store:ObjectIdentifier(store), generation:grant.account.generation)
                         let flight = flights[key] ?? refreshing[key]
                         group.addTask {
+                            if grant.account.isNextcloud {
+                                let status = await grant.withdrawNextcloud(scope:scope, receipt:id, service:service,
+                                                                            transport:self.transport)
+                                return (grant.account.id,status)
+                            }
                             let status = await self.withdrawRetired(grant, flight:flight, store:store)
                             return (grant.account.id,status)
                         }
