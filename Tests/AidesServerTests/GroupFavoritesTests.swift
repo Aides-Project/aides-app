@@ -53,14 +53,24 @@ struct GroupFavoritesTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let host = try Host(environment: ["AIDES_DATA_DIR":root.path])
         let service = try await AidesService(host:host)
-        let registry = ComponentRegistry(workspace:host.directory)
+        let registry = ComponentRegistry(workspace:host.directory,testImports:true)
         let area = Area(name:"Reading", icon:.book, sortOrder:0)
         let owner = PairedDevice(name:"First"), remote = PairedDevice(name:"Second")
-        let (binding, page, widget, dataset) = try await service.store.update { state -> (ComponentBinding, ComponentBinding, ComponentBinding, UUID) in
+        try await service.store.update { state in
             state.app.devices += [owner,remote]
             state.app.areas.append(area)
-            try registry.install(Self.archive(entry, detail:detail), state:&state)
-            let id = try #require(state.installed?.keys.first)
+            state.contextRevision = state.contextRevision ?? 0
+            state.revise()
+        }
+        let token = UUID()
+        try Self.archive(entry, detail:detail).stage(in:host.directory,id:token)
+        let before = await service.store.snapshot()
+        let installation = try await OperationGateway(registry:registry).manage(.object([
+            "action":.string("install"), "token":.id(token), "revision":.int(before.contextRevision ?? 0),
+            "hostCapabilities":HostCapability.advertisement]), device:owner.id, service:service)
+        let idString = try installation.field("installation")
+        let (binding, page, widget, dataset) = try await service.store.update { state -> (ComponentBinding, ComponentBinding, ComponentBinding, UUID) in
+            let id = idString
             state.components.areaMembers = [area.id:[id]]
             let created = try state.editDataset(.object(["action":.string("createDataset"), "area":.id(area.id),
                 "installation":.string(id), "entry":.string(entry), "name":.string("Shelf")]), in:registry)
