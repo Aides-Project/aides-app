@@ -49,6 +49,7 @@ extension ServerState {
             rule.status = .interrupted
             rule.current = nil
             rule.result = nil
+            rule.workspaceResultPin = nil
             rule.pending = []
             components.rules[id] = try .encoding(rule)
             automationChanged()
@@ -97,10 +98,13 @@ extension ServerState {
                 let seconds = Int(now.timeIntervalSince1970)
                 rule.resumes = nil
                 if let result {
+                    var reusedPrivateSnapshot = false
                     if rule.isSync(in: self) {
                         guard var checkpoint = try components.checkpoint(id), checkpoint.lock == rule.lock else {
                             throw ComponentAdapterError.denied
                         }
+                        reusedPrivateSnapshot = rule.workspaceResultPin == nil && checkpoint.committed != nil &&
+                            checkpoint.committed?.rows == checkpoint.draft?.data.rows
                         try checkpoint.publish()
                         try components.saveCheckpoint(checkpoint, for: id)
                         rule.syncIssue = nil
@@ -110,8 +114,12 @@ extension ServerState {
                     var incoming = result.objectValue
                     previous?["fetchedAt"] = nil
                     incoming?["fetchedAt"] = nil
-                    if rule.isSync(in: self) || incoming == nil || previous != incoming { rule.result = result }
+                    let changed = rule.isSync(in: self) || incoming == nil || previous != incoming
+                    if changed { rule.result = result }
                     rule.lastRefresh = seconds
+                    if !reusedPrivateSnapshot && (changed || rule.workspaceResultPin != nil) {
+                        rule.workspaceResultPin = try? rule.resultPin(in: self)
+                    }
                     rule.etag = etag
                     rule.failures = 0
                     rule.retryAfter = nil
@@ -135,11 +143,15 @@ extension ServerState {
                         rule.status = .interrupted
                         components.sync?[id] = nil
                         rule.result = nil
+                        rule.workspaceResultPin = nil
                     } else if !rule.isSync(in: self) || faults <= 3 {
                         rule.next = min(rule.next ?? Int.max,rule.retryAfter ?? Int.max)
                     }
                 }
-            } else { rule.result = result }
+            } else {
+                rule.result = result
+                rule.workspaceResultPin = try? rule.resultPin(in: self)
+            }
             if !rule.pending.isEmpty { rule.status = .queued }
         } catch {
             components.sync?[id] = nil

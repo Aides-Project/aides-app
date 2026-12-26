@@ -18,9 +18,11 @@ extension AutomationRule {
         return until
     }
 
-    var syncStale: Bool {
-        guard let lastRefresh else { return true }
-        let now = Int(Date().timeIntervalSince1970)
+    var syncStale: Bool { stale(at: .now) }
+
+    func stale(at date: Date) -> Bool {
+        guard let lastRefresh, lastRefresh > 0 else { return true }
+        let now = Int(date.timeIntervalSince1970)
         let lifetime = weekday == nil ? 25 * 3600 : 169 * 3600
         return syncIssue != nil || failures ?? 0 > 0 || lastRefresh > now ||
             now - lastRefresh >= lifetime || (next ?? Int.max) < now
@@ -44,6 +46,7 @@ extension AutomationRule {
         lastRefresh = nil
         syncIssue = nil
         result = nil
+        workspaceResultPin = nil
         etag = nil
         resumes = nil
     }
@@ -53,6 +56,7 @@ extension AutomationRule {
 /// rule until the service has finished mapping the view or widget output.
 struct SyncLease: Sendable {
     let rule: UUID
+    let reader: UUID
     let version: Int
     let lastRefresh: Int
     let lock: String
@@ -61,8 +65,8 @@ struct SyncLease: Sendable {
     func check(in state: ServerState) throws {
         guard let raw = state.components.rules[rule], let source = try? state.automation(raw),
               source.version == version, source.lock == lock, source.lastRefresh == lastRefresh,
-              source.result == result, state.components.sync?[rule] != nil,
-              (try? source.validate(state)) != nil else { throw ComponentAdapterError.denied }
+              source.id == rule, state.components.sync?[rule] != nil,
+              source.visibleResult(in: state, to: reader) == result else { throw ComponentAdapterError.denied }
     }
 }
 

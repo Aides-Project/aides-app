@@ -282,6 +282,14 @@ struct RSSServiceTests {
             #expect(refreshed.status == .completed && refreshed.result?["items"] == initial.result?["items"])
             #expect(f.calls == ["/feed ", "/feed \"first\""])
             #expect(try await f.call(page,"cached",on:server)["items"] == initial.result?["items"])
+            #expect(try await f.call(page,"cached",device:f.owner.id,on:server)["items"] == initial.result?["items"])
+            #expect(f.calls.count == 2)
+            // A pre-upgrade private subscription still belongs to its subscriber.
+            try await server.store.update { state in
+                var fields = try #require(state.components.rules[key]?.objectValue)
+                fields["workspaceResultPin"] = nil
+                state.components.rules[key] = .object(fields)
+            }
             #expect(try await f.call(page,"cached",device:f.owner.id,on:server)["status"] == .string("unavailable"))
             try f.mode("limited")
             let failed = try await f.sync(key,on:server)

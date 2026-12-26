@@ -17,8 +17,7 @@ struct AutomationRule: Codable, Sendable {
 
     let id: UUID
     let workspace: UUID
-    // Immutable grant origin and private result audience. A different paired
-    // device may manage this rule without inheriting its data or re-routing it.
+    // Immutable grant origin and audience of private or pre-upgrade results.
     let device: UUID
     let executor: UUID?
     let recipient: UUID?
@@ -58,6 +57,7 @@ struct AutomationRule: Codable, Sendable {
     var current: UUID?
     var status = Status.ready
     var result: CJ?
+    var workspaceResultPin: String?
     var call: UUID?
     var modelCalls = 0
     var tokens = 0
@@ -208,7 +208,7 @@ struct AutomationRule: Codable, Sendable {
         status = .running
         current = event.id
         call = nil
-        if network != true { result = nil }
+        if network != true { result = nil; workspaceResultPin = nil }
         syncIssue = nil
         return event.id
     }
@@ -241,11 +241,17 @@ extension ServerState {
             try requirePairedDevice(recipient)
             pins.append("recipient-" + recipient.uuidString)
         }
+        if let execution = op["execution"], execution["adapter"] == .string("storage"),
+           execution["action"] != .string("documents") {
+            guard try grantedDataset(binding, execution: execution).copiesVerified != false else { throw Abort(.forbidden) }
+        }
         if let account = settings["connection"]?.uuid {
-            guard let connection = components.connections[account], let definition = package.definition(binding) else { throw Abort(.forbidden) }
+            guard let connection = components.connections[account], let definition = package.definition(binding),
+                  connection["installation"]?.text == binding.component, connection["entry"]?.text == binding.entry
+            else { throw Abort(.forbidden) }
             try checkConnection(connection,id:account,operation:op,definition:definition)
             pins.append(try TaskBasis.fingerprint(connection))
-        }
+        } else if op["connection"] != nil { throw Abort(.forbidden) }
         if let model {
             let account = settings["connection"]?.uuid.flatMap { components.connections[$0] }
             guard let execution = op["execution"], !ContentUse.isolated(execution,account:account),
@@ -284,9 +290,9 @@ extension ServerState {
         } else if rule.enabled {
             do {
                 try rule.validate(self)
-                if device == rule.device { result["result"] = rule.result }
+                if components.rules[rule.id] == raw { result["result"] = rule.visibleResult(in: self, to: device) }
+                if rule.network == true { result["stale"] = .bool(rule.syncStale) }
                 if rule.isSync(in: self) {
-                    result["stale"] = .bool(rule.syncStale)
                     result["issue"] = rule.syncIssue.map { .string($0.label) }
                     if let until = rule.syncThrottle(in: self), until > Int(Date.now.timeIntervalSince1970) {
                         result["issue"] = .string("throttled")
@@ -365,14 +371,20 @@ extension ServerState {
 }
 
 extension ServerState {
-    func networkCache(for binding:ComponentBinding, operation:String, input:CJ, device:UUID) -> CJ? {
-        for raw in components.rules.values where raw["network"] == .bool(true) && raw["binding"]?.uuid == binding.id {
-            guard let rule = try? automation(raw), rule.device == device, rule.input == input, rule.operation == operation,
-                  (try? rule.validate(self)) != nil, var data = rule.result?.objectValue, let time = rule.lastRefresh else { continue }
+    func networkCache(for binding:ComponentBinding, operation:String, input:CJ, device:UUID, now: Date = .now) -> CJ? {
+        guard let active = try? activeBinding(binding.id), active.generation == binding.generation,
+              active.version == binding.version, active.area == binding.area, active.component == binding.component,
+              active.entry == binding.entry, active.kind == binding.kind else { return nil }
+        var latest: (time: Int, id: String, data: CJ)?
+        for (key, raw) in components.rules where raw["network"] == .bool(true) && raw["binding"]?.uuid == binding.id {
+            guard let rule = try? automation(raw), rule.id == key, rule.input == input, rule.operation == operation,
+                  !rule.isSync(in: self), let time = rule.lastRefresh, time > 0,
+                  (time, key.uuidString) > (latest?.time ?? 0, latest?.id ?? ""),
+                  var data = rule.visibleResult(in: self, to: device)?.objectValue else { continue }
             data["fetchedAt"] = .string(Date(timeIntervalSince1970:Double(time)).ISO8601Format())
-            data["cacheState"] = .string(rule.status == .failed ? "stale" : "cached")
-            return .object(data)
+            data["cacheState"] = .string(rule.stale(at: now) ? "stale" : "cached")
+            latest = (time, key.uuidString, .object(data))
         }
-        return nil
+        return latest?.data
     }
 }

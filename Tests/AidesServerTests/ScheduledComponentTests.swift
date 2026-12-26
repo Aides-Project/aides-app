@@ -189,14 +189,37 @@ struct ScheduledComponentTests {
             let rule = try #require(state.components.rules[id])
             try #require(rule["status"]?.text == expected)
             #expect(rule["modelCalls"] == .int(0))
-            let cache = state.networkCache(for:f.binding,operation:"forecast",input:.object([:]),device:f.device.id)
+            let cache = state.networkCache(for:f.binding,operation:"forecast",input:.object([:]),device:f.device.id,now:date)
+            #expect(state.networkCache(for:f.binding,operation:"forecast",input:.object([:]),device:f.peer.id,now:date) == cache)
+            #expect(state.networkCache(for:f.binding,operation:"forecast",input:.object([:]),device:UUID(),now:date) == nil)
+            #expect(state.networkCache(for:f.binding,operation:"forecast",input:.object(["resource":.string("other")]),
+                                       device:f.peer.id,now:date) == nil)
+            #expect(state.networkCache(for:f.binding,operation:"other",input:.object([:]),device:f.peer.id,now:date) == nil)
+            var changed = f.binding
+            changed.version += 1
+            #expect(state.networkCache(for:changed,operation:"forecast",input:.object([:]),device:f.peer.id,now:date) == nil)
             #expect(cache?["private"] == nil)
             if expected == "revoked" { #expect(cache == nil) }
             else {
                 #expect(cache?["temp"] == .number(18.2))
                 #expect(cache?["cacheState"]?.text == (expected == "failed" ? "stale" : "cached"))
             }
-            #expect(state.networkCache(for:f.binding,operation:"forecast",input:.object([:]),device:f.peer.id) == nil)
+            // Restore the original subscriber-only fixture. A conditional 304 must
+            // never upgrade previously private bytes into a workspace result.
+            var legacy = state
+            var fields = try #require(rule.objectValue)
+            fields["workspaceResultPin"] = nil
+            legacy.components.rules[id] = .object(fields)
+            #expect(legacy.networkCache(for:f.binding,operation:"forecast",input:.object([:]),device:f.peer.id) == nil)
+            #expect(legacy.networkCache(for:f.binding,operation:"forecast",input:.object([:]),device:f.device.id,now:date) == cache)
+            if i == 0 {
+                let next = date.addingTimeInterval(86400)
+                let event = try #require(try legacy.claimAutomation(id,now:next)?.current)
+                try legacy.finishAutomation(id,event:event,result:rule["result"],now:next)
+                #expect(legacy.networkCache(for:f.binding,operation:"forecast",input:.object([:]),device:f.peer.id) == nil)
+                #expect(state.networkCache(for:f.binding,operation:"forecast",input:.object([:]),device:f.peer.id,
+                                           now:next.addingTimeInterval(3601))?["cacheState"] == .string("stale"))
+            }
             let count = await mock.calls
             try await service.automationTick(gateway:gateway,now:date,delivery:io)
             #expect(await mock.calls == count)

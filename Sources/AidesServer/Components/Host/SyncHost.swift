@@ -93,7 +93,7 @@ extension ServiceSession {
     }
 
     /// Exposes the projection only to an independently authorized read on the
-    /// original device, binding, account and resource. Never to a model.
+    /// original binding, account and resource. Never to a model.
     func cachedSync(operation: String, input: CJ, queryVersion: String,
                     project: @Sendable (CJ, [String:CJ]) -> CJ = { result, _ in result }) async throws -> SyncSnapshot? {
         try await check()
@@ -104,14 +104,14 @@ extension ServiceSession {
         var newest: SyncSnapshot?
         var lease: SyncLease?
         for (id, raw) in state.components.rules where raw["binding"]?.uuid == request.binding.id {
-            guard let rule = try? state.automation(raw), rule.device == request.device,
+            guard let rule = try? state.automation(raw), rule.id == id,
                   rule.input == input, rule.operation == operation, rule.isSync(in: state),
-                  (try? rule.validate(state)) != nil, let result = rule.result, let time = rule.lastRefresh,
+                  let result = rule.visibleResult(in: state, to: request.device), let time = rule.lastRefresh,
                   let saved = try? state.components.checkpoint(id), saved.lock == rule.lock,
                   saved.queryVersion == queryVersion, let committed = saved.committed, saved.selector == request.selector,
                   time > (newest?.lastRefresh ?? 0) else { continue }
             newest = SyncSnapshot(result: project(result,committed.rows), lastRefresh: time, stale: rule.syncStale)
-            lease = SyncLease(rule:id, version:rule.version, lastRefresh:time, lock:rule.lock, result:result)
+            lease = SyncLease(rule:id, reader:request.device, version:rule.version, lastRefresh:time, lock:rule.lock, result:result)
         }
         if let lease {
             syncLeases.withLock { $0[lease.rule] = lease }
