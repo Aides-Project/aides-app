@@ -23,18 +23,35 @@ enum BuiltinVisualizationSkill {
         return nil
     }
 
+    /// Select one explicitly requested analysis of the current table. Never
+    /// let a model swap an event for a duration, or invent a second axis.
+    static func observations(in intent: String) -> String? {
+        guard let family = Family.select(intent), family == .distribution || family == .schedule,
+              intent.range(of: #"不(?:需要|用|必)|无需|禁止|别画|不要|\b(?:without|no|not|never)\b"#,
+                           options: [.caseInsensitive, .regularExpression]) == nil else { return nil }
+        let matches = Family.observations.filter {
+            $0.1.firstMatch(in: intent, range: NSRange(intent.startIndex..., in: intent)) != nil
+        }
+        if matches.count == 1 { return matches.first?.0 }
+        guard matches.isEmpty else { return nil }
+        let hints = Family.hints.filter {
+            $0.1.firstMatch(in: intent, range: NSRange(intent.startIndex..., in: intent)) != nil
+        }
+        return hints.count == 1 ? hints.first?.0 : nil
+    }
+
     private static let englishRules = """
     Prefer one sentence for one fact, a small table for exact values. Propose a native chart only if helpful or requested. No scripts, actions or permission grants.
     Verify scope, units and data. Use only this turn's authorized source token on the block for real records. Never invent missing data or reuse prior access. Ask for missing inputs or explain errors in text.
     Provide a readable fallback with the finding, range and any filters or estimates. Label series for the legend, use text alongside color. Explain how to inspect values. On edits preserve unchanged data and recheck access.
-    Chart payload requires kind and title. Optional unit, xLabel, yLabel, timeZone. With a source omit points and sample. Use exact column names for xLabel and yLabel. Sources support line, area, bar variants, pie, donut and offline maps. Without a source always set sample=true, including functions. Use points with optional series. Omit missing values, never insert zeros or null.
+    Chart payload requires kind and title. Optional unit, xLabel, yLabel, timeZone. With a source omit points and sample. Use exact column names for xLabel and yLabel. Sources support line, area, bar variants, pie, donut. Selected CSV also supports distribution, schedule and offline maps. Without a source always set sample=true, including functions. Use points with optional series. Omit missing values, never insert zeros or null.
     """
 
     private static let chineseRules = """
     单一事实用一句话，精确数值用小表。仅在有帮助或明确要求时提议原生图表。不写脚本、不执行操作、不授予权限。
     核对范围、单位和数据。真实记录只用本轮获准的块级 source 标记。不得编造或沿用旧授权，缺数据先问，失败用文字解释。
     fallback 要有可读结论、范围及筛选或估算说明。用系列名作图例，颜色配文字。说明如何查值。后续修改保留未改数据并重新核验授权。
-    chart 的 payload 必填 kind、title，可加 unit、xLabel、yLabel、timeZone。有 source 时省略 points 和 sample，xLabel、yLabel 用原列名。来源支持 line、area、各类柱形图、pie、donut 和离线地图。无来源时必标 sample=true，含函数和自带数值。用 points，每点可带 series。缺失值省略，不补零或 null。
+    chart 的 payload 必填 kind、title，可加 unit、xLabel、yLabel、timeZone。有 source 时省略 points 和 sample，xLabel、yLabel 用原列名。来源支持 line、area、各类柱形图、pie、donut。所选 CSV 还支持分布、排期及离线地图。无来源时必标 sample=true，含函数和自带数值。用 points，每点可带 series。缺失值省略，不补零或 null。
     """
 
     private enum Family {
@@ -63,11 +80,26 @@ enum BuiltinVisualizationSkill {
             #"源码|源代码|写.{0,8}代码|纯文本|只.{0,5}(文字|表格|数值|数字)|(?:不要|不需要|无需|别).{0,5}(?:画|图|可视化)|模拟器|调参数|交互作品|画布|什么是|是什么图|图是什么|怎么画|如何绘制|图论|情节|剧情|函数定义|用法|解释一下|"# +
             #"\b(?:code|canvas|simulat(?:e|ion|or)|webgl|javascript|text only|table only|just the numbers|graph theory|plot (?:of (?:the |this |a )?(?:film|book|movie|story|novel)|twist|summary)|(?:explain|what is|how does)|(?:swift|python|array) map|map function|how (?:do i|to) (?:draw|plot|make)|(?:no|without|don't|do not) (?:a |any )?(?:plot|draw|graphs?|charts?|visualization))\b"#
         )
+        static let observations = [
+            ("histogram", pattern(#"直方图|\bhistograms?\b"#)),
+            ("boxPlot", pattern(#"箱线|箱形图|\bbox ?plots?\b"#)),
+            ("scatter", pattern(#"散点|\bscatter ?(?:plot|chart|graph)s?\b"#)),
+            ("timeline", pattern(#"时间线|时间轴|\btimelines?\b"#)),
+            ("gantt", pattern(#"甘特|\bgantt\b"#)),
+            ("calendarHeatmap", pattern(#"日历热力|\bcalendar heat ?maps?\b"#))
+        ]
+        static let hints = [
+            ("histogram", pattern(#"分布|\bdistribution\b"#)),
+            ("boxPlot", pattern(#"异常点|离群值|\boutliers?\b"#)),
+            ("scatter", pattern(#"相关性|\bcorrelation\b"#)),
+            ("gantt", pattern(#"项目排期|\bproject schedule\b"#)),
+            ("calendarHeatmap", pattern(#"打卡记录|\bhabit tracker\b"#))
+        ]
         private static let specific: [(Family, NSRegularExpression)] = [
             (.function, pattern(#"参数曲线|函数图|函数曲线|\bparametric (?:plot|curve)\b"#)),
             (.schedule, pattern(#"甘特|日历热力|时间线图|\b(?:gantt|calendar heat ?map|timeline chart)\b"#)),
             (.geography, pattern(#"在地图|路线图上|\b(?:on a map|on the map|map these)\b"#)),
-            (.distribution, pattern(#"直方图|箱线|箱形图|散点|\b(?:histogram|scatter ?plot|box ?plot)\b"#)),
+            (.distribution, pattern(#"直方图|箱线|箱形图|散点|\b(?:histograms?|scatter ?(?:plot|chart|graph)s?|box ?plots?)\b"#)),
             (.composition, pattern(#"饼图|饼状图|环形图|\b(?:pie|doughnut|donut) chart\b"#)),
             (.comparison, pattern(#"柱状|柱形|条形图|堆叠图|\b(?:bar|column) (?:chart|graph|plot)\b"#)),
             (.trend, pattern(#"折线|面积图|趋势图|\b(?:line|area|trend) (?:chart|graph|plot)\b"#))
@@ -82,7 +114,7 @@ enum BuiltinVisualizationSkill {
             (.function, pattern(#"函数|曲线|正弦|余弦|[xy]\s*=|\b(?:function|sin|cos|tan|sine|cosine|curve)\b"#)),
             (.geography, pattern(#"地图|地点|经纬度|路线|轨迹|\b(?:map|locations?|coordinates|routes?)\b"#)),
             (.schedule, pattern(#"时间线|时间轴|项目排期|打卡记录|\b(?:timeline|schedule|habit tracker)\b"#)),
-            (.distribution, pattern(#"分布|异常点|相关性|\b(?:distribution|outliers|correlation)\b"#)),
+            (.distribution, pattern(#"分布|异常点|离群值|相关性|\b(?:distribution|outliers|correlation)\b"#)),
             (.composition, pattern(#"占比|构成|比例|\b(?:proportions?|composition|breakdown)\b"#)),
             (.trend, pattern(#"趋势|涨得最快|逐日|按月|走势|\b(?:trends?|over time|(?:daily|monthly) (?:totals|spending|expenses|sales|values|temperatures))\b"#)),
             (.comparison, pattern(#"支出|账本|花费|排名|\b(?:spending|expenses|ledger|ranking)\b"#))
