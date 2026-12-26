@@ -54,3 +54,19 @@ private func scene(_ json: String) throws -> ComponentJSON {
         }
     }
 }
+
+@Test func sceneDocumentsPinThePackagedRendererAcrossRoundTrips() throws {
+    let value = try scene(#"{"nodes":[{"shape":"box"}]}"#)
+    let work = CanvasWork(title: "Box", purpose: "Geometry", summary: "A unit cube", interaction: "Rotate",
+                          controls: [], initialState: .object([:]), script: "return {state}", scene: value)
+    let snapshot = CanvasSnapshot(basis: .example, scope: "Synthetic", capturedAt: Date(timeIntervalSince1970: 100),
+                                  input: .object([:]))
+    let document = CanvasDocument(work: work, snapshot: snapshot)
+    let encoded = try document.encoded(validators: .standard)
+    #expect(document.manifest.dependencies["three"] == "0.180.0")
+    #expect(try CanvasDocument.decode(encoded, validators: .standard) == document)
+    let altered = String(decoding: encoded, as: UTF8.self).replacingOccurrences(of: "0.180.0", with: "0.179.0")
+    #expect(throws: (any Error).self) {
+        try CanvasDocument.decode(Data(altered.utf8), validators: .standard)
+    }
+}
