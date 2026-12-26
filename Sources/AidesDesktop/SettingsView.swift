@@ -124,7 +124,7 @@ struct SettingsOverlay: View {
                                       canBack: target(.back) != nil || (inVariantDetail && !history.blocked),
                                       canForward: target(.forward) != nil,
                                       identifier: "settings")
-                    Divider()
+                    Divider().overlay(palette.edge.color)
                 } content: { layout in
                     content
                         .id(pane)
@@ -205,7 +205,7 @@ struct SettingsOverlay: View {
                                             .padding(.horizontal, 10)
                                             .padding(.bottom, 2)
                                     } else if query.trimmed.isEmpty {
-                                        Divider().padding(.horizontal, 10).padding(.bottom, 6)
+                                        Divider().overlay(palette.edge.color).padding(.horizontal, 10).padding(.bottom, 6)
                                     }
                                     ForEach(matches, id: \.self) { category in
                                         sidebarButton(category)
@@ -483,7 +483,7 @@ private struct ArchivedChatSettings: View {
                 .accessibilityIdentifier("archived-chats-back")
                 .padding(.horizontal, DesktopSurface.pageInset)
                 .padding(.vertical, 12)
-                Divider()
+                Divider().overlay(palette.edge.color)
                 ChatView(workspace: workspace, chat: record.chat, draft: .constant(""),
                          draftAttachments: .constant([]), composition: nil)
                     .id(record.chat.id)
