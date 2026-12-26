@@ -177,7 +177,7 @@ final class DesktopPickerTrigger: DesktopPickerButton {
         case 36, 76, 49: // Return, keypad Enter, Space
             if event.isARepeat { return true }
             if let popup {
-                if let id = popup.highlightedID { confirm(id) }
+                if let id = popup.confirmationID { confirm(id) }
             } else {
                 return open(keyboard: true)
             }

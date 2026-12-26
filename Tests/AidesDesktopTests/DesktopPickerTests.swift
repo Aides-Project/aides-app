@@ -113,7 +113,8 @@ extension DesktopPickerTests {
         defer { window.close() }
         let button = DesktopPickerTrigger(frame: CGRect(x: 50, y: 300, width: 200, height: 32))
         window.contentView?.addSubview(button)
-        let items = ["A", "B", "Offline", "D"].map {
+        let names = ["A", "B", "Offline", "D"] + (4..<40).map(String.init)
+        let items = names.map {
             DesktopPickerItem(DesktopOption($0, $0, disabled: $0 == "Offline"))
         }
         var writes: [AnyHashable] = []
@@ -123,7 +124,7 @@ extension DesktopPickerTests {
         try #require(button.accessibilityPerformPress())
         let panel = try #require(window.childWindows?.first as? DesktopPickerPanel)
         let rows = try #require(panel.contentView?.accessibilityChildren() as? [DesktopPickerButton])
-        try #require(rows.count == 4)
+        try #require(rows.count == items.count)
 
         @MainActor func pointer(_ index: Int, _ kind: NSEvent.EventType) throws {
             let row = rows[index]
@@ -139,6 +140,12 @@ extension DesktopPickerTests {
                 context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
             NSApplication.shared.sendEvent(event)
         }
+        try pointer(1, .mouseEntered)
+        rows[39].scrollToVisible(rows[39].bounds)
+        #expect(panel.confirmationID == nil)
+        try key(49, " ")
+        #expect(writes.isEmpty)
+        rows[0].scrollToVisible(rows[0].bounds)
         try pointer(1, .mouseEntered)
         #expect(rows[1].hovered && panel.highlightedID == AnyHashable("B"))
         // Tracking events can arrive in either order at the boundary.

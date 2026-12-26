@@ -9,7 +9,7 @@ private final class PickerRow: DesktopPickerButton {
     let style: DesktopPickerStyle
     let selected: Bool
     var keyboardFocus = false { didSet { needsDisplay = true } }
-    var onHover: (() -> Void)?
+    var onHover: ((NSEvent) -> Void)?
     var onChoose: ((AnyHashable) -> Void)?
 
     init(frame: CGRect, item: DesktopPickerItem, style: DesktopPickerStyle, selected: Bool) {
@@ -31,7 +31,12 @@ private final class PickerRow: DesktopPickerButton {
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
-        if !item.disabled { onHover?() }
+        onHover?(event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        onHover?(event)
     }
 
     override func isAccessibilityFocused() -> Bool {
@@ -56,6 +61,12 @@ final class DesktopPickerPanel: NSPanel {
     private var pointerAtLastKey: CGPoint?
     private(set) var keyboard = false
     var highlightedID: AnyHashable? { highlighted?.item.id }
+    var confirmationID: AnyHashable? {
+        guard let row = highlighted, let scroll = row.enclosingScrollView,
+              scroll.documentVisibleRect.intersects(row.frame),
+              row.keyboardFocus || row.hovered || row.selected else { return nil }
+        return row.item.id
+    }
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -102,16 +113,16 @@ final class DesktopPickerPanel: NSPanel {
         let document = PickerDocument(frame: NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: height))
         scroll.documentView = document
         var y: CGFloat = 0
-        rows.forEach { $0.onChoose = nil }
+        rows.forEach {
+            $0.onChoose = nil
+            $0.onHover = nil
+        }
         rows = items.map { item in
             let frame = CGRect(x: 0, y: y, width: document.frame.width, height: style.rowHeight(item))
             let row = PickerRow(frame: frame, item: item, style: style, selected: item.id == selection)
             row.onChoose = choose
-            row.onHover = { [weak self, weak row] in
-                // Scrolling to the keyboard target can synthesize an enter
-                // under a stationary pointer. It must not redirect Return.
-                guard let self, let row, self.pointerAtLastKey != NSEvent.mouseLocation else { return }
-                self.highlight(row, keyboard: false)
+            row.onHover = { [weak self, weak row] event in
+                if let row { self?.trackPointer(event, on: row) }
             }
             document.addSubview(row)
             y = frame.maxY
@@ -147,10 +158,35 @@ final class DesktopPickerPanel: NSPanel {
         }
     }
 
+    private func trackPointer(_ event: NSEvent, on row: PickerRow) {
+        if event.type == .mouseExited {
+            // AppKit may deliver an exit after another row has gained focus.
+            guard !keyboard, highlighted === row else { return }
+        } else {
+            // Scrolling to the keyboard target can synthesize an enter
+            // under a stationary pointer. It must not redirect Return.
+            if let position = pointerAtLastKey,
+               convertPoint(toScreen: event.locationInWindow) == position {
+                row.hovered = false
+                return
+            }
+            if !row.item.disabled {
+                highlight(row, keyboard: false)
+                return
+            }
+        }
+        highlighted?.keyboardFocus = false
+        highlighted?.hovered = false
+        highlighted = nil
+        pointerAtLastKey = nil
+        keyboard = false
+    }
+
     private func highlight(_ row: PickerRow, keyboard: Bool) {
         self.keyboard = keyboard
         pointerAtLastKey = keyboard ? NSEvent.mouseLocation : nil
         highlighted?.keyboardFocus = false
+        if keyboard || highlighted !== row { highlighted?.hovered = false }
         highlighted = row
         row.keyboardFocus = keyboard
         if keyboard {
