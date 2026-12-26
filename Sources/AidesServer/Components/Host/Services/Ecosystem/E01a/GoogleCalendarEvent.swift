@@ -83,7 +83,7 @@ struct GoogleCalendarEvent: Sendable {
         return id
     }
 
-    init(_ raw: CJ, resource: String, agent: Bool, editable: Bool = true) throws {
+    init(_ raw: CJ, resource: String, agent: Bool, binding: String = "", editable: Bool = true) throws {
         self.resource = resource
         id = try Self.identifier(raw["id"]?.stringValue)
         guard raw["status"] == .string("confirmed") || raw["status"] == .string("tentative"),
@@ -126,7 +126,7 @@ struct GoogleCalendarEvent: Sendable {
         // Pin all observed properties for MCP, where no conditional write is available.
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        version = ComponentAdapterHost.digest(try encoder.encode([.string(resource),tag.map(CJ.string) ?? raw] as [CJ]))
+        version = ComponentAdapterHost.digest(try encoder.encode([.string(binding),.string(resource),.string(id),tag.map(CJ.string) ?? raw] as [CJ]))
     }
 
     var row: CJ {
