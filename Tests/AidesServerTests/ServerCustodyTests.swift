@@ -103,6 +103,13 @@ struct ServerCustodyTests {
         let (_,page) = try await f.bind(account,in:f.area)
         let copy = root.appending(path:"copy")
         try FileManager.default.copyItem(at:f.service.host.directory,to:copy)
+        // Read-only inspection has no AidesService initializer. Its proof must
+        // come from the opened database and may not be inherited by a copy.
+        let original = try #require(try StateStore<ServerState>.readExisting(directory:f.service.host.directory))
+        let copied = try #require(try StateStore<ServerState>.readExisting(directory:copy))
+        #expect(original.accountState(account.id) == .active)
+        #expect(copied.accountState(account.id) == .reauthorizationRequired)
+        #expect(throws:ComponentAdapterError.self) { try copied.connectionLease(account.id) }
         let server = try await AidesService(host:Host(environment:["AIDES_DATA_DIR":copy.path]))
         let state = await server.store.snapshot()
         #expect(state.workspaceID == account.workspace && state.devices?.host == f.owner.id)

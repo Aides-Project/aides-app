@@ -60,7 +60,12 @@ struct ServerCustody: Codable, Equatable, Sendable {
     }
 }
 
-extension ServerState {
+extension ServerState: WorkspaceDirectoryState {
+    mutating func verifyWorkspaceDirectory(_ directory: URL) {
+        guard let workspaceID, let existing = accounts.custody else { return }
+        accounts.custody = ServerCustody(workspace:workspaceID, directory:directory, previous:existing)
+    }
+
     mutating func attachServerCustody(_ host: Host) {
         guard let workspaceID else { return }
         let empty = components.connections.isEmpty && accounts.links.isEmpty

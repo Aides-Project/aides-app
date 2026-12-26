@@ -20,6 +20,12 @@ package protocol WorkspaceMigration {
     static func migrate(_ payload: Data, rows: [String: Data]) throws -> Data?
 }
 
+/// Revalidate host-only state from the database actually opened by SQLite.
+/// The read-only inspection path must not create or replace persisted proof.
+package protocol WorkspaceDirectoryState {
+    mutating func verifyWorkspaceDirectory(_ directory: URL)
+}
+
 extension StateStore {
     static func restore(_ payload: Data, on db: OpaquePointer, readOnly: Bool = false) throws -> (state: State, migrated: Bool) {
         let rows = State.self is any WorkspaceRows.Type ? try readRows(on: db, readOnly: readOnly) : [:]
@@ -28,7 +34,14 @@ extension StateStore {
         guard var extended = snapshot as? any WorkspaceRows else { return (snapshot, upgraded != nil) }
         let split = extended.needsRowMigration
         try extended.restoreRows(rows)
-        guard let restored = extended as? State else { throw StorageError("Invalid workspace context") }
+        guard var restored = extended as? State else { throw StorageError("Invalid workspace context") }
+        if var scoped = restored as? any WorkspaceDirectoryState,
+           let filename = sqlite3_db_filename(db, "main"), filename.pointee != 0 {
+            let url = URL(fileURLWithFileSystemRepresentation:filename, isDirectory:false, relativeTo:nil)
+            scoped.verifyWorkspaceDirectory(url.deletingLastPathComponent())
+            guard let checked = scoped as? State else { throw StorageError("Invalid workspace directory") }
+            restored = checked
+        }
         return (restored, upgraded != nil || split)
     }
 
