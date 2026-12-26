@@ -13,6 +13,16 @@ struct ServiceSession: Sendable {
     let syncLeases = OSAllocatedUnfairLock(initialState: [UUID:SyncLease]())
     private let credentials = OSAllocatedUnfairLock(initialState: Set<String>())
 
+    func protectCredential(_ secret: String, authorization: String?) {
+        credentials.withLock { values in
+            values.insert(secret)
+            if let basic = authorization, basic.hasPrefix("Basic ") {
+                values.insert(String(basic.dropFirst(6)))
+                values.insert(secret.replacingOccurrences(of: " ", with: ""))
+            }
+        }
+    }
+
     func checkProjection(_ result: CJ) throws {
         let protected = credentials.withLock { $0 }
         guard !protected.contains(where: { result.containsCredential($0) }) else { throw ComponentAdapterError.denied }
@@ -124,14 +134,7 @@ struct ServiceSession: Sendable {
         try ServiceCredentials.apply(secret, account: account, endpoint: endpoint, url: &destination, headers: &fields, method: plan.method)
         let reviewed = HostCapability.isEcosystemProfile(route.profile)
         if reviewed {
-            let authorization = fields["Authorization"]
-            credentials.withLock { values in
-                values.insert(secret)
-                if let basic = authorization, basic.hasPrefix("Basic ") {
-                    values.insert(String(basic.dropFirst(6)))
-                    values.insert(secret.replacingOccurrences(of: " ", with: ""))
-                }
-            }
+            protectCredential(secret, authorization: fields["Authorization"])
         }
         let recheck: @Sendable () async throws -> Void = {
             try await check()
