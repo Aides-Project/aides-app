@@ -1,0 +1,105 @@
+EQ|method and paths (relative to /api/v1)|dispatcher|actions|desktop or service entry|scope and capability|initiator|approval|executor|delivery|denial or equivalent alternative|regression
+EQ09|GET health|route|-|Server|liveness|public|none|server|version|no workspace data|PrivateHTTPTests
+EQ09|POST pair|route|-|Server|one-time invitation|public|issuer|server|new bearer|reject expired or revoked issuer|WorkspaceDeviceAuthorizationTests
+EQ09|POST pair/invites|route|-|Devices|current workspace|member|explicit|server|one code|redeem once|WorkspaceDeviceAuthorizationTests
+EQ09|DELETE devices/:id|route|-|Devices|current membership|member|explicit|server|workspace or empty on self-removal|revoked client must rejoin|WorkspaceSessionTests
+EQ11|GET state,events|route|-|Workspace|current projection|member|none|server|workspace|no private payload|ChatProjectionTests
+EQ11|GET sync/bootstrap,sync/changes,tasks/:id/progress|route|-|Workspace|sync cursor and generation|member|none|server|projected changes|invalid cursor resets to fresh bootstrap|WorkspaceSessionTests
+EQ02|GET reply-preview|route|-|Chat|legacy stream|member|none|server|transient preview|recheck after wait|ChatProjectionTests
+EQ02|POST areas,areas/:id,areas/order/move|route|-|Area settings|area and expected state|member|explicit|server|workspace|stale edit requires reread|WorkspaceSessionTests
+EQ02|POST projects,projects/:id/area|route|-|Project settings|project and owner area|member|explicit|server|workspace|reject foreign area|ContextScopeTests
+EQ02|POST chats,threads,chats/:id/archive,threads/:id/archive|route|-|Chat sidebar|area and project|member|explicit|server|workspace|legacy aliases enforce same scope|ContextScopeTests
+EQ02|POST chats/:id/model,threads/:id/model|route|-|Chat model picker|model and route revision|member|explicit|server|workspace|reject stale model|ChatModelRouteTests
+EQ02|POST chats/:id/messages,threads/:id/messages,chats/:id/attachment-messages,threads/:id/attachment-messages|route|-|Composer|chat and turn grant|member|policy|pinned target|message and permitted attachments|reject absent cloud consent|ChatContextPreparationTests
+EQ02|POST tasks/:id/cancel,tasks/:id/resume,tasks/:id/model|route|-|Task controls|run attempt and model|member|policy|server|workspace|resume cannot retarget|ChatModelSwitchRecoveryTests
+EQ06|POST chats/:id/approval|approval|ask delegate full|Chat permission|chat policy version|member|explicit full|server|workspace|reject stale version|ProjectOperationTests
+EQ02|GET context/memory|route|-|Memory settings|context scope|member|none|server|workspace|no foreign project|ContextScopeTests
+EQ02|POST context/memory|memory|save forget automatic refinement|Memory settings|scope and revision|member|explicit|server|workspace|reject stale context|MemoryWorkspaceAreaReadTests
+EQ10|POST context/search,context/options,context/preview/:id/:revision|route|-|Skills and references|resolved area and source|member|read only|server|scoped preview|reject stale reference|AreaReadTests
+EQ10|GET context/source/:id/:key,context/trace/:id|route|-|Citations|turn and source version|member|read only|server|scoped evidence|never bypass origin restrictions|ChatSourceEvidenceTests
+EQ02|GET chat/:task/cards,chat/:task/cards/:id,chat/:task/cards/:id/labels,chat/:task/cards/:id/view/:index|route|-|Chat cards|task and binding|member|read only|server|scoped card|private data stays with recipient|ChatCardViewTests
+EQ06|POST chat/:task/cards/:id/action|route|-|Chat card action|task and binding|member|policy|fixed target|receipt|decline invalid or stale action|ChatCardActionTests
+EQ02|POST chat/artifacts|route|-|Artifact preview|artifact revision and purpose|member|read only|server|requester|no locator replay|ArtifactAccessTests
+EQ02|POST chat/canvas/start,chat/canvas/event,chat/canvas/stop|route|-|Canvas|private interactive session|member|explicit|runner|requester|start own session instead of borrowing|CanvasSessionTests
+EQ02|POST chat/canvas/origin|route|-|Canvas|revision source|member|read only|server|requester|refresh unavailable parent|CanvasRevisionServiceTests
+EQ02|POST chat/canvas/revise|canvas|save branch restore adopt importCopy|Canvas|parent and grant|member|explicit|server|workspace|reject stale parent|CanvasRevisionServiceTests
+EQ01|POST settings,models,local-models/profile|route|-|Models and preferences|expected settings and model|member|explicit|server|workspace|reject stale settings|CloudExpectationTests
+EQ01|GET local-models,local-models/catalog,local-models/operation-reviewer|route|-|Models|server model inventory|member|read only|server|workspace|no credential disclosure|LocalModelLibraryTests
+EQ01|POST local-models/operation-reviewer|reviewer|enable disable|Review model|model version|member|explicit|server|workspace|missing model not silently replaced|OperationReviewGatewayTests
+EQ01|POST local-models/download,local-models/:id/cancel|route|-|Models|variant|member|explicit|server|workspace|revoke cancels dependent download|LocalModelLibraryTests
+EQ01|DELETE local-models/:id|route|-|Models|installed model|member|explicit|server|workspace|unknown variant denied|LocalModelLibraryTests
+EQ01|POST models/cloud/:connection/key,models/cloud/:connection/enable,models/chatgpt/refresh|route|-|Cloud models|connection and credential generation|member|explicit|server|status only|no secret readback|CloudConnectionTests
+EQ01|DELETE models/cloud/:connection,models/chatgpt|route|-|Cloud models|expected connection|member|explicit|server|status only|wrong generation denied|CloudConnectionTests
+EQ08|POST models/chatgpt/flows,models/chatgpt/flows/:id/finish|route|-|ChatGPT login|flow and nonce|member|browser|initiator then server|status only|start independent flow on another peer|ChatGPTFlowTests
+EQ08|GET models/chatgpt/flows/:id,models/chatgpt/sign-in|route|-|ChatGPT login|flow owner|initiator|none|server|private status|peer starts own flow|ChatGPTFlowTests
+EQ08|DELETE models/chatgpt/flows/:id|route|-|ChatGPT login|flow owner|initiator|explicit|server|private status|peer starts own flow|ChatGPTFlowTests
+EQ08|POST models/chatgpt/sign-in|route|-|Legacy login|verified local legacy channel|legacy|browser|server|private flow|use flows on paired clients|ChatGPTFlowTests
+EQ08|GET /auth/callback|route|-|Legacy callback|local pending flow and nonce|public|browser|server|static status|use flows on paired clients|ChatGPTFlowTests
+EQ06|GET tasks/:id/operations,tasks/:id/service-approval|route|-|Review details|run and decision|member|read only|server|permitted summary|reject foreign purpose|ServiceApprovalTests
+EQ06|POST tasks/:id/commands,tasks/:id/operations/decision,tasks/:id/service-approval|route|-|Run review|run and sealed operands|member|policy|fixed target|receipt|first valid decision wins|ProjectOperationTests
+EQ05|POST projects/:id/check-folder|route|-|Project settings|project and selected folder|member|target selection|server|workspace binding|new selection via resource-choices|ResourceChoiceRouteTests
+EQ05|GET tasks/:id/edits|route|-|Edit history|project and run|member|read only|server|scoped edits|invalidated binding redacted|ProjectEditServiceTests
+EQ05|POST tasks/:id/edits,tasks/:id/edits/proposal|projectEdit|create modify move delete|New proposal|project and selected files|member|preview|grant target|bounded diff|reject arbitrary path or other peer ticket|ProjectEditParityTests
+EQ05|POST tasks/:id/edits/decision,tasks/:id/edits/:operation/undo|route|-|Edit review|plan and identities|member|explicit|grant target|receipt|reject replaced files|ProjectEditUndoTests
+EQ05|POST resource-choices|resource|available start cancel status|Resource picker|resource grants and revision|member|explicit|grant target|initiator ticket|no ticket delegation|ResourceChoiceTests
+EQ05|POST resource-choices|resource|list select reject|Native selector|original file picker|target|OS|grant target|ticket to requester|remote peer uses start|ResourceChoiceRouteTests
+EQ05|POST device-files|device|setAlias|Devices|target and alias revision|member|explicit|server|workspace|stale revision rejected|DeviceAliasTests
+EQ05|POST device-files|device|browseFolder planFromPage|Device browser|folder grant and page identity|member|policy|grant target|requester page|reject expired cursor|DeviceOperationTests
+EQ05|POST device-files|device|register poll claim check receipt deliverFolderPage|Device session|device lease and generation|target|OS|grant target|private execution|peer uses browseFolder or plan|DeviceRegistrationTests
+EQ05|POST device-files|device|access plan decide cancel view|Device operations|plan and access|member|policy|grant target|receipt or private preview|no peer redemption|DeviceOperationTests
+EQ05|POST device-files|access|monitorOn monitorOff filesOn filesOff clearFolder requestFolder cancelFolder|Devices|device resource version|member|policy|grant target|workspace|no implicit bookmark|DeviceAccessTests
+EQ05|POST device-files|access|publishFolder|File picker|bookmark|target|OS|grant target|scope summary|others use requestFolder|DeviceAccessTests
+EQ05|POST device-files|file|list read save organize rename folder|Device browser|frozen operands|member|policy|grant target|receipt or requester read|do not retarget offline|DeviceOperationTests
+EQ04|POST apple-devices|route|-|Apple sources|available brokers|member|none|server|projected capabilities|no grant inferred|AppleSourceRouteTests
+EQ04|POST apple-bridge|apple|register poll claim check complete disconnect|Apple service|target lease and system grants|target|OS|target|bounded result|request via authorized component|AppleHostTests
+EQ04|POST file-locations|location|browse details preview versions download reveal open grapher mkdir rename move select|Files|area project and source|member|policy|source|scoped delivery|reject foreign ticket|FileLocationGatewayTests
+EQ04|POST file-copy|location|read create|Files|source and destination|member|explicit|fixed endpoints|receipt|not direct file-locations actions|FileCopyGatewayTests
+EQ04|POST file-copy|copy|prepare approve cancel status pending|Copy|plan and grant|member|explicit|fixed endpoints|receipt|recheck before write|FileCopyHTTPTests
+EQ04|POST components/file-confirm,components/file-range|route|-|Save copy|pin and chunk|initiator|explicit|server|private download|obtain fresh ticket on other peer|HostFileGatewayTests
+EQ03|GET context/components|route|-|Components|installed versions|member|none|server|inventory|verify inactive packages|ComponentTests
+EQ03|POST context/components|legacy|install uninstall bind remove|Components|legacy edit and revision|member|explicit|server|workspace|no production local installation|ComponentTests
+EQ04|POST context/components|legacy|importFiles deleteDocument importCopies deleteCopy|Document collection|legacy selection or current copy version|member|explicit|server|workspace|use importDocuments for new peers|DocumentImportTests
+EQ03|POST components/manage|manage|catalog revision center index|Component Center and dashboards|area project and capabilities|member|read only|server|workspace|private configuration excluded|ComponentCenterTests
+EQ03|POST components/manage|manage|install updates policy uninstall|Component Center|signed catalog and installation generation|member|policy|server|workspace|reject unsigned or withdrawn version|ComponentUpdateTests
+EQ03|POST components/manage|manage|activationPreview activate activationReceipt|Install review|installation and area revision|member|explicit|server|receipt|verify transaction preconditions|ActivationTransactionTests
+EQ03|POST components/manage|manage|join leave areaEnabled bind remove removeRSS|Area components|membership and resource grants|member|explicit|server|workspace|no automatic grant expansion|AreaComponentsTests
+EQ03|POST components/manage|manage|page widgetLayout|Dashboard|page and layout version|member|policy|server|workspace|reject incompatible presentation|WidgetLayoutTests
+EQ06|POST components/manage|manage|activity receipts invoke approve|Component page and review|area project and page|member|policy|fixed target|receipt or private response|deny unrelated project|PairedDecisionHTTPTests
+EQ04|POST components/manage|manage|importDocuments copyDetail export migrationPreview deleteDataset transfer restore createCollection createDataset|Data collections|dataset owner version and grant|member|explicit|server|workspace or explicit export|no import by remote path|DatasetMigrationTests
+EQ10|POST components/manage|manage|share unshare shares|Legacy sharing|legacy source policy|member|restricted|server|legacy compatibility|use scoped workspace read|DatasetSharingMigrationTests
+EQ08|POST components/manage|manage|googleDriveChoices githubRepositories|Account resources|account scope and installation|member|read only|provider|scoped choices|reject wrong installation|GitHubRepositoryChoicesTests
+EQ08|POST components/manage|manage|googleDrivePickerStart googleDrivePickerFinish googleDrivePickerCancel googleDriveAgentPickerStart googleDriveAgentPickerFinish googleDriveAgentPickerCancel|Drive picker|account purpose and requester|member|browser|initiator and server|private flow|new picker for each peer|GoogleDrivePickerFlowTests
+EQ04|POST components/manage|manage|appleSelect applePoll appleCancel appleGrants|Apple picker|target system grants|member|OS|grant target|requester ticket|new choice on other peer|AppleSourceChoiceTests
+EQ08|POST components/manage|manage|accounts accountMetadata accountStatus probeAccount|Accounts|account and revision|member|explicit probe|server|redacted metadata|never return tokens|WorkspaceAccountDirectoryTests
+EQ08|POST components/manage|manage|accountReminders claimAccountReminder|Account notices|recipient|member|policy|server|targeted delivery|no second delivery|AccountMetadataRouteTests
+EQ08|POST components/manage|manage|connect rotateAccount disconnect pauseAccount|Accounts|credential generation|member|explicit|server|workspace status|old version denied|HostAccountTests
+EQ08|POST components/manage|manage|accountImpact accountDisconnect accountRemove accountCleanup accountReceipts|Disconnect account|retirement impact|member|explicit|server|workspace receipt|no implicit data loss|AccountRetirementTests
+EQ08|POST components/manage|manage|oauthProfiles oauthBegin oauthPoll oauthCancel|Account login|profile purpose and flow|member|browser|initiator and server|private flow|start independent login|OAuthPairedFlowTests
+EQ08|POST components/manage|manage|recoveryPreview restoreBindings reauthorizationImpact|Restore account|connection and affected bindings|member|explicit|server|workspace status|old scope not widened|AccountRecoveryTests
+EQ07|POST components/manage|manage|automate pauseRule removeRule runRule|Automation|rule input and grants|member|policy|fixed executor|authorized result|no use after revocation|AutomationAuthorizationTests
+EQ07|POST components/manage|manage|event|Event producer|producer and rule|producer|policy|fixed executor|receipt|members use runRule|ScheduledComponentTests
+EQ07|POST components/manage|manage|notices noticeReceipt openNotice noticePermission|Notifications|recipient and delivery|recipient|OS|recipient|private notification|peers use rule results|ScheduledComponentTests
+EQ02|POST chats/:id/messages|lookup|search_skills load_skill list_resources search_resources read_resource query_records search_history read_history search_memory|Model context|frozen turn and handles|model|policy|server|turn evidence|reject foreign handle|ContextScopeTests
+EQ06|POST chats/:id/messages|lookup|search_components search_operations describe_operation read_operation invoke_operation|Model tools|operation and pinned turn|model|policy|fixed target|evidence or approval|no implicit desktop powers|AgentOperationTests
+EQ10|POST chats/:id/messages|lookup|search_workspace read_workspace|Model workspace read|owner and source|model|read only|server|scoped evidence|handoff for writes|AreaReadTests
+EQ10|POST chats/:id/messages|handoff|shiftEvent markRead rename pauseRule|Send to owning area|real destination chat|member|destination policy|destination|message and receipt|no direct foreign write|AreaHandoffDeliveryTests
+EQ06|POST tasks/:id/operations/decision|project|inspect validate createReport verifyReport|Project checks|run and folder|member|policy|fixed target|receipt|verify project and script versions|ProjectOperationTests
+EQ04|POST components/manage|host|file.list file.read file.preview file.create file.update file.move file.delete format.inspect format.render format.transform system.sample system.ocr content.render|Host service|file and adapter grant|declared caller|policy|host|purpose-limited output|reject undeclared caller|HostContractTests
+EQ06|POST components/manage|host|account.status sync.refresh service.read service.create service.send service.update service.delete model.generate|Host service|service profile and account|declared caller|policy|server|scoped result|reject changed destination|HostDispatchTests
+EQ06|POST components/manage|host|command.read command.summary command.status command.branches command.history command.diff command.stage command.commit|Git and terminal|approved folder and action|declared caller|policy|host|scope-limited output|no arbitrary command|GitHostTests
+EQ04|POST components/manage|appleProfile|apple.calendar apple.reminders apple.contacts apple.notes apple.translation apple.weather apple.pages apple.numbers apple.keynote apple.shortcuts apple.photos apple.maps apple.music apple.files|Apple component|AppleRoute.all and current grant|declared caller|policy and OS|grant target|scoped output|no rerouting offline|AppleHostTests
+EQ04|POST components/manage|appleProfile|apple.dictionary|Dictionary|restricted system definition|declared caller|source policy|grant target|private result|agent stays on requester or explicitly select remote Mac in View|DictionaryChatTests
+EQ03|LOCAL WorkspaceView|link|OfficialInstallRequest|Component link|public signed directory|member|explicit|server|review only|unsupported link cannot install|ComponentCenterTests
+EQ09|LOCAL Entry|command|workspace-data workspace-stopped workspace-residue workspace-identity workspace-erase desktop-proof invite serve|Server lifecycle|local maintenance and owner recovery|local owner|explicit|host|local only|members use paired invites and devices|HostWorkspaceTests
+EQ03|LOCAL AidesService|background|monitorComponentUpdates|Scheduled updates|installation and update policy|server|signed policy|server|workspace receipt|members use updates|ComponentSchedulerTests
+EQ07|LOCAL AidesService|background|automationTick|Automation|active rule and grants|server|rule|fixed target|authorized output|members use runRule|ScheduledComponentTests
+EQ02|LOCAL AidesService|background|monitorProjectEditRemovals monitorArtifactRemovals|Maintenance|retention and journal|server|retention policy|server|cleanup|cannot authorize new writes|ArtifactAccessTests
+EQ01|LOCAL Desktop|ui|LocalModelCatalogModal LocalModelSettings ChatModelPicker OperationReviewerSettings CloudCredentialTarget|Models|execution labels and secure transport|member|explicit|server|workspace status|TLS on paired endpoint|CloudConnectionTests
+EQ03|LOCAL Desktop|ui|CenterModel CenterWorkspacePages OfficialInstallSheet ComponentSettings|Component Center|origin labels and legacy import|member|explicit|server|workspace|signed catalog on both clients|ComponentCenterTests
+EQ04|LOCAL Desktop|ui|ComponentFilePicker DocumentImportPanel ComponentBindings ComponentGitAccess ComponentLogPanel ResourceChoice ResourceChoiceViews|Resource selection|original picker or download|member|explicit|source|requester|paired resource choices and explicit log read|ComponentResourceChoiceTests
+EQ05|LOCAL Desktop|ui|DeviceFileViews ChatProjectEdits ProjectFolderSettings|Devices and proposals|local picker and device controls|member|explicit|fixed target|review|resource choice for peer|ProjectEditParityTests
+EQ08|LOCAL Desktop|ui|ComponentAccountChannel GoogleDriveResourcePicker DriveAgentPicker|Accounts|transport and browser|member|browser|initiator|private flow|enable paired HTTPS|OAuthPairedFlowTests
+EQ09|LOCAL Desktop|ui|ServerDeviceSettingsView DeviceSession Workspace WorkspaceView|Server and device settings|transport and host management|local owner|explicit|host|maintenance only|members use paired devices|WorkspaceDeviceAuthorizationTests
+EQ09|LOCAL Entry|command|initialize-local invite-local|Owner setup|first workspace or explicit recovery proof|local owner|explicit|host|invitation|no implicit retry after revocation|LocalOwnerPairingTests
+EQ04|LOCAL Desktop|ui|ComponentActivationSource|Activation picker|target selection|member|OS|grant target|scope ticket|peer uses resource choice|ActivationSourceTests
+EQ05|LOCAL Desktop|ui|ChatProjectEditProposal|Proposal picker|selected project files|member|OS|grant target|one-use selection|peer uses resource choice|ProjectEditParityTests
