@@ -63,3 +63,25 @@ struct WorkspacePresentationTests {
         #expect(!first.isVisible && !second.isVisible)
     }
 }
+
+extension WorkspacePresentationTests {
+    @Test func staleAndDuplicateSheetCallbacksCannotNavigate() {
+        let original = WorkspaceRouteLease(workspace: UUID(), device: UUID(), reset: 1, connection: 2)
+        let next = SettingsHistory.Departure.openArea(UUID(), .dashboard)
+        var queue = WorkspaceRouteQueue()
+        queue.enqueue(next, lease: original)
+        queue.enqueue(.pane(.accounts), lease: original)
+        #expect(queue.take(lease: original) == next)
+        #expect(queue.take(lease: original) == nil)
+        for changed in [
+            WorkspaceRouteLease(workspace: UUID(), device: original.device, reset: 1, connection: 2),
+            WorkspaceRouteLease(workspace: original.workspace, device: UUID(), reset: 1, connection: 2),
+            WorkspaceRouteLease(workspace: original.workspace, device: original.device, reset: 2, connection: 2),
+            WorkspaceRouteLease(workspace: original.workspace, device: original.device, reset: 1, connection: 3)
+        ] {
+            queue.enqueue(next, lease: original)
+            #expect(queue.take(lease: changed) == nil)
+            #expect(queue.take(lease: original) == nil)
+        }
+    }
+}

@@ -10,7 +10,12 @@ struct WorkspaceView: View {
     @Environment(\.desktopPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @ViewState private var presentation = WorkspacePresentation()
+    @ViewState private var presentedError: String?
+    @ViewState private var areaEditor: AreaEditor?
+    @ViewState private var routeQueue = WorkspaceRouteQueue()
     @ViewState private var noticeSession = UUID()
+    @ViewState private var noticeRequest = UUID()
     @ViewState private var pendingNotice: (UUID,UUID,NoticeSelection)?
     @ViewState private var showsSettings: Bool
     @ViewState private var settingsPane = SettingsPane.models
@@ -38,7 +43,7 @@ struct WorkspaceView: View {
     private var canCreate: Bool { workspace.isConnected && !workspace.isConnectionBusy && !workspace.isWorking }
     private var allowsWorkspaceCommands: Bool {
         canCreate && !showsComponents && !showsSettings && !showsModelDialog && !showsChatSearch &&
-        creationSheet == nil && installs.review == nil
+        creationSheet == nil && areaEditor == nil && installs.review == nil && presentedError == nil
     }
 
     private var currentArea: Area? { workspace.state.areas.first { $0.id == navigation.location.areaID } }
@@ -72,55 +77,93 @@ struct WorkspaceView: View {
             !workspace.hasPendingTransition && workspace.deviceID != nil
     }
 
-    private func requestSetupPage(_ area: UUID, _ page: WorkspacePage) {
-        showsComponents = false
-        if showsSettings {
-            // An installation sheet can open over a settings draft.
-            setupDeparture = .openArea(area, page)
-        } else {
-            openSetupPage(area, page)
+    private var routeLease: WorkspaceRouteLease {
+        WorkspaceRouteLease(workspace: workspace.currentWorkspaceID, device: workspace.deviceID,
+                            reset: workspace.workspaceResetRevision, connection: workspace.connectionRevision)
+    }
+
+    private func showPage(_ page: WorkspacePage, in area: UUID) {
+        if page == .areaSettings {
+            guard areaEditor == nil, workspace.state.areas.contains(where: { $0.id == area }) else { return }
+            areaEditor = AreaEditor(id: area, reset: workspace.workspaceResetRevision)
+        } else if navigation.location == .area(area) {
+            navigation.show(page)
         }
+    }
+
+    private func requestSetupPage(_ area: UUID, _ page: WorkspacePage) {
+        guard readyForInstall, workspace.state.areas.contains(where: { $0.id == area }) else { return }
+        route(.openArea(area, page))
     }
 
     private func openAccounts(_ id: UUID, destination: AccountDestination?) {
         guard workspace.currentWorkspaceID == id, workspace.componentAccountChannel != nil,
-              !showsModelDialog, creationSheet == nil, readyForInstall else { return }
-        showsComponents = false
+              readyForInstall else { return }
+        if let destination {
+            route(.account(.init(workspace: id, destination: destination)))
+        } else {
+            route(.pane(.accounts))
+        }
+    }
+
+    /// A child asks to navigate only after its own draft/approval check.
+    /// Finish dismissing the native sheet before presenting its destination.
+    private func route(_ target: SettingsHistory.Departure) {
+        guard creationSheet == nil, !showsModelDialog, presentedError == nil,
+              setupDeparture == nil, readyForInstall else { return }
+        if showsComponents || areaEditor != nil {
+            routeQueue.enqueue(target, lease: routeLease)
+            if showsComponents { showsComponents = false }
+            return
+        }
         showsChatSearch = false
-        if !showsSettings {
+        if showsSettings {
+            setupDeparture = target
+        } else if case .openArea(let area, let page) = target {
+            openSetupPage(area, page)
+        } else {
             settingsPane = .accounts
             showsSettings = true
+            setupDeparture = target
         }
-        if let destination {
-            setupDeparture = .account(.init(workspace: id, destination: destination))
-        } else {
-            setupDeparture = .pane(.accounts)
-        }
+    }
+
+    private func resumeRoute() {
+        if let target = routeQueue.take(lease: routeLease) { route(target) }
     }
 
     private func openSetupPage(_ area: UUID, _ page: WorkspacePage) {
         guard readyForInstall, workspace.state.areas.contains(where: { $0.id == area }) else { return }
-        showsChatSearch = false
-        navigate(to: .area(area))
-        navigation.show(page)
+        // An editor should leave the caller's chat, list scroll and selection intact.
+        if page != .areaSettings { navigate(to: .area(area)) }
+        showPage(page, in: area)
     }
 
-    private func openRecord(_ identifier:String) async {
+    private func openRecord(_ identifier: String, lease: WorkspaceRouteLease) async {
+        guard lease == routeLease, presentation.receivesCommands, readyForInstall else { return }
         guard let id = workspace.currentWorkspaceID, let device = workspace.deviceID,
               identifier.hasPrefix("record.\(id).\(device)."), let event = identifier.split(separator:".").last else { return }
+        let request = UUID()
+        noticeRequest = request
         do {
             let client = ComponentClient(workspace:workspace,area:nil)
             let value = try await client.request("openNotice",["workspace":.string(id.uuidString),"event":.string(String(event))])
-            guard let area = UUID(uuidString:value.text("area")), id == workspace.currentWorkspaceID else { return }
+            guard !Task.isCancelled, request == noticeRequest, lease == routeLease,
+                  presentation.receivesCommands, readyForInstall, !showsModelDialog,
+                  let area = UUID(uuidString: value.text("area")),
+                  workspace.state.areas.contains(where: { $0.id == area }) else { return }
             guard let notice = NoticeSelection(value) else { throw ComponentPage.Invalid.upgrade }
             pendingNotice = (id,area,notice)
             requestSetupPage(area,.component(value.text("view")))
             highlightNotice()
-        } catch { workspace.error = L10n.text("This reminder is no longer available.") }
+        } catch {
+            guard request == noticeRequest, lease == routeLease, presentation.receivesCommands else { return }
+            workspace.error = L10n.text("This reminder is no longer available.")
+        }
     }
 
     private func highlightNotice() {
-        guard let (id,area,notice) = pendingNotice, workspace.currentWorkspaceID == id,
+        guard !showsSettings, let (id,area,notice) = pendingNotice, workspace.currentWorkspaceID == id,
               currentArea?.id == area, navigation.page == .component(notice.view), let active,
               active.client.pages("view").contains(where: { $0.fieldID == notice.view }) else { return }
         active.client.noticeSelection = notice
@@ -128,7 +171,8 @@ struct WorkspaceView: View {
     }
 
     private func openInstall(_ target: OfficialInstallRequest) {
-        guard creationSheet == nil, !showsModelDialog, !workspace.isPreview else { return }
+        guard creationSheet == nil, areaEditor == nil, presentedError == nil,
+              !showsModelDialog, !workspace.isPreview else { return }
         if workspace.finishedInitialRestore && !readyForInstall {
             workspace.error = L10n.text("Server not ready. Connect and open the link again.")
             return
@@ -168,19 +212,31 @@ struct WorkspaceView: View {
     private var workspaceWithComponents: some View {
         layeredWorkspace
             .task(id:noticeSession) { await RecordNotifications.shared.run(workspace) }
-            .onChange(of:workspace.deviceID) { noticeSession = UUID(); pendingNotice = nil }
+            .onChange(of: workspace.deviceID) { noticeSession = UUID() }
+            .onChange(of: routeLease) {
+                noticeRequest = UUID()
+                pendingNotice = nil
+                routeQueue = WorkspaceRouteQueue()
+                setupDeparture = nil
+            }
             .onChange(of:workspace.isConnected) { noticeSession = UUID() }
             .onReceive(NotificationCenter.default.publisher(for:RecordNotifications.enabled)) { _ in noticeSession = UUID() }
             .onReceive(NotificationCenter.default.publisher(for:RecordNotifications.selected)) { value in
-                if let identifier = value.object as? String { Task { await openRecord(identifier) } }
+                guard presentation.receivesCommands, let identifier = value.object as? String else { return }
+                let lease = routeLease
+                Task { await openRecord(identifier, lease: lease) }
             }
             .onChange(of:areaSession?.client.revision) { highlightNotice() }
             .onChange(of:navigation.page) { highlightNotice() }
             .focusedSceneValue(\.manageComponents, WorkspaceChatCommand {
-                guard NSApp.keyWindow?.attachedSheet == nil, NSApp.keyWindow?.sheetParent == nil else { return }
+                guard presentation.receivesCommands, !showsChatSearch, !showsModelDialog,
+                      areaEditor == nil, creationSheet == nil, presentedError == nil else { return }
                 showsComponents = true
             })
-            .sheet(isPresented: $showsComponents, onDismiss: { installs.invalidate() }) {
+            .sheet(isPresented: $showsComponents, onDismiss: {
+                installs.invalidate()
+                resumeRoute()
+            }) {
                 componentSheet
             }
             .onOpenURL { url in
@@ -204,15 +260,50 @@ struct WorkspaceView: View {
             }
     }
 
-    var body: some View {
+    private var errorBlocked: Bool {
+        presentedError != nil || showsComponents || showsModelDialog || creationSheet != nil || areaEditor != nil
+    }
+
+    private func presentError() {
+        guard workspace.error != nil else { return }
+        var message = workspace.error
+        if let claimed = WorkspacePresentation.claimError(&message, active: presentation.receivesCommands, blocked: errorBlocked) {
+            workspace.error = message
+            presentedError = claimed
+        }
+    }
+
+    private var workspaceWithAlerts: some View {
         workspaceWithComponents
+            .background { WorkspaceWindowAnchor(owner: presentation).allowsHitTesting(false).accessibilityHidden(true) }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+                presentError()
+            }
+            .onChange(of: workspace.error, initial: true) { presentError() }
+            .onChange(of: errorBlocked) { presentError() }
             .alert("Aides", isPresented: Binding(
-                get: { !showsModelDialog && creationSheet == nil && workspace.error != nil },
-                set: { if !$0 { workspace.error = nil } }
-            )) {
-                Button(L10n.text("OK")) { workspace.error = nil }
-            } message: {
-                Text(L10n.error(workspace.error ?? ""))
+                get: { presentedError != nil },
+                set: { if !$0 { presentedError = nil } }
+            ), presenting: presentedError) { _ in
+                Button(L10n.text("OK")) {}
+            } message: { message in
+                Text(L10n.error(message))
+            }
+    }
+
+    var body: some View {
+        let lease = routeLease
+        workspaceWithAlerts
+            .sheet(item: $areaEditor, onDismiss: resumeRoute) { editor in
+                if editor.reset == workspace.workspaceResetRevision {
+                    ContextSettingsSheet(workspace: workspace, area: editor.id)
+                        .id(editor)
+                }
+            }
+            .onChange(of: workspace.state.areas.map(\.id)) { _, areas in
+                if workspace.isConnected, let areaEditor, !areas.contains(areaEditor.id) {
+                    self.areaEditor = nil
+                }
             }
             .onChange(of: ComponentUpdateHost.current(workspace)) { _, host in
                 componentPage = .discover
@@ -222,20 +313,21 @@ struct WorkspaceView: View {
                 if workspace.error != Workspace.areaAppearanceWarning { workspace.error = nil }
             }, content: creationForm)
             .environment(\.accountNavigation, AccountNavigation { id, connection in
+                guard lease == routeLease else { return }
                 openAccounts(id, destination: connection.map(AccountDestination.connection))
             })
             .onReceive(NotificationCenter.default.publisher(for: Notification.Name("Aides.OpenAccount"))) { note in
                 guard let id = note.userInfo?["workspaceID"] as? UUID,
                       let account = note.userInfo?["accountID"] as? UUID,
-                      NSApp.keyWindow?.attachedSheet == nil, NSApp.keyWindow?.sheetParent == nil else { return }
+                      presentation.receivesCommands else { return }
                 openAccounts(id, destination: .account(account))
             }
             .environment(\.componentSetupNavigation, ComponentSetupNavigation { area, page in
+                guard lease == routeLease else { return }
                 requestSetupPage(area, page)
             })
             .focusedSceneValue(\.createWorkspaceChat, allowsWorkspaceCommands ? WorkspaceChatCommand {
-                guard allowsWorkspaceCommands, NSApp.keyWindow?.sheetParent == nil,
-                      NSApp.keyWindow?.attachedSheet == nil else { return }
+                guard allowsWorkspaceCommands, presentation.receivesCommands else { return }
                 showComposer(at: .init(location: navigation.location, projectID: nil))
             } : nil)
             .modifier(AreaSubscription(workspace: workspace, scope: scope, lease: $areaSession, navigation: $navigation))
@@ -247,6 +339,7 @@ struct WorkspaceView: View {
             WindowSidebarToggle(isExpanded: $showsChatSidebar)
         }
         .background { keyboardCommands }
+        .managementFocusRestore(coveredBy: showsSettings || showsChatSearch)
         .disabled(showsSettings || showsChatSearch)
         .allowsHitTesting(!showsSettings && !showsChatSearch)
         .accessibilityHidden(showsSettings || showsChatSearch)
@@ -256,6 +349,7 @@ struct WorkspaceView: View {
                     showsChatSearch = false
                     selectChat(id)
                 }
+                .accessibilityAddTraits(.isModal)
             }
         }
         .overlay {
@@ -266,8 +360,13 @@ struct WorkspaceView: View {
                     showsSettings = false
                     if case .openArea(let area, let page) = target {
                         openSetupPage(area, page)
+                        highlightNotice()
+                    } else {
+                        pendingNotice = nil
                     }
                 }
+                .accessibilityAddTraits(.isModal)
+                .managementFocusRestore(coveredBy: showsModelDialog)
                 .opacity(showsModelDialog ? 0 : 1)
                 .disabled(showsModelDialog)
                 .allowsHitTesting(!showsModelDialog)
@@ -290,6 +389,9 @@ struct WorkspaceView: View {
         }
         .onChange(of: workspace.workspaceResetRevision) {
             setupDeparture = nil
+            presentedError = nil
+            cloudDialog = nil
+            areaEditor = nil
             showsChatSearch = false
             showsLocalCatalog = false
             localModels.reset()
@@ -350,7 +452,7 @@ struct WorkspaceView: View {
                             Button(page.name) { navigation.show(.component(page.id)) }
                         }
                         Button(L10n.text("Activity")) { navigation.show(.activity) }
-                        Button(L10n.text("Area Settings")) { navigation.show(.areaSettings) }
+                        Button(L10n.text("Area Settings")) { showPage(.areaSettings, in: area.id) }
                         Divider()
                         Button(L10n.text("New Project")) { creationSheet = .project(area.id) }.disabled(!canCreate)
                     }
@@ -483,9 +585,9 @@ struct WorkspaceView: View {
                 id: area.id, name: area.name,
                 projects: workspace.state.projects.filter { $0.areaID == area.id },
                 legacyProjects: workspace.state.projects.filter { $0.areaID == nil },
-                workspace: workspace, pages: pages, current: navigation.page, show: { navigation.show($0) },
+                workspace: workspace, pages: pages, current: navigation.page, show: { showPage($0, in: area.id) },
                 pending: pending, collapsedPages: $navigation.collapsedPages, collapsedProjects: $navigation.collapsedProjects,
-                openSettings: { navigation.show(.areaSettings) },
+                openSettings: { showPage(.areaSettings, in: area.id) },
                 newProject: { creationSheet = .project(area.id) },
                 adoptProject: { projectID in Task { await workspace.adoptProject(projectID, into: area.id) } }
             )
@@ -587,8 +689,7 @@ struct WorkspaceView: View {
                         Button(L10n.text("Retry")) { Task { await workspace.retryConnection() } }
                         if !workspace.isLocalMode && !workspace.hasPendingTransition {
                             Button(L10n.text("Server")) {
-                                settingsPane = .server
-                                showsSettings = true
+                                openSettings(.server)
                             }
                         }
                     }
@@ -611,6 +712,19 @@ struct WorkspaceView: View {
                 ? L10n.text("Starting the local server…") : L10n.text("Connecting to the workspace…")
         }
         return workspace.isLocalMode ? L10n.text("Local server unavailable") : L10n.text("Remote server disconnected")
+    }
+
+    private func openSettings(_ requested: SettingsPane) {
+        guard !showsModelDialog, !showsChatSearch, !showsComponents, creationSheet == nil, areaEditor == nil else { return }
+        let connected = workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil
+        let target = requested.isAvailable(connected: connected, preview: workspace.isPreview,
+                                           previewHost: workspace.previewHost != nil) ? requested : .general
+        if showsSettings {
+            setupDeparture = .pane(target)
+        } else {
+            settingsPane = target
+            showsSettings = true
+        }
     }
 
     private var navigationRail: some View {
@@ -659,8 +773,7 @@ struct WorkspaceView: View {
             }
             .accessibilityIdentifier("workspace-components")
             NavigationRailButton(L10n.text("Settings"), icon: "gearshape", highlighted: showsSettings) {
-                if !workspace.isConnected || workspace.connectionError != nil { settingsPane = .server }
-                showsSettings = true
+                openSettings(!workspace.isConnected || workspace.connectionError != nil ? .server : settingsPane)
             }
             .keyboardShortcut(",", modifiers: .command)
             .accessibilityIdentifier("workspace-settings")
@@ -681,8 +794,7 @@ struct WorkspaceView: View {
                 }
                 .contextMenu {
                     Button {
-                        navigate(to: .area(area.id))
-                        navigation.show(.areaSettings)
+                        showPage(.areaSettings, in: area.id)
                     } label: { Label(L10n.text("Area Settings"), systemImage: "gearshape") }
                     Button { Task { await workspace.moveArea(area.id, up: true) } } label: {
                         Label(L10n.text("Move up"), systemImage: "arrow.up")
@@ -706,12 +818,9 @@ struct WorkspaceView: View {
         } else if case let .compose(destination) = navigation.page, let draft = unsentChats[destination] {
             chatView(draft, destination: destination)
         } else if let area = currentArea {
-            if navigation.page == .areaSettings {
-                AreaSettingsView(workspace: workspace, area: area, browse: { showsComponents = true })
-                    .id(area.id)
-            } else if let active {
+            if let active {
                 AreaDashboard(workspace: workspace, area: area, session: active,
-                    selection: navigation.page, show: { navigation.show($0) }, openChat: selectChat,
+                    selection: navigation.page, show: { showPage($0, in: area.id) }, openChat: selectChat,
                     openSettings: { showsComponents = true })
                     .id(active.scope.id)
                     // Only a child with an explicit active binding may hand off Area content.
@@ -797,8 +906,9 @@ struct WorkspaceView: View {
             ),
             composition: composition,
             manageModels: { setup in
-                settingsPane = .models
-                showsSettings = true
+                guard !showsSettings, ChatSession(workspace) != nil else { return }
+                openSettings(.models)
+                guard showsSettings, settingsPane == .models else { return }
                 switch setup {
                 case .manage: break
                 case .cloud: cloudDialog = .add
@@ -811,6 +921,11 @@ struct WorkspaceView: View {
         .environment(\.selectionContext, chatSelection(chat,destination:destination))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(DesktopSurface.chat(in: colorScheme))
+    }
+
+    private struct AreaEditor: Hashable, Identifiable {
+        let id: UUID
+        let reset: Int
     }
 
     private enum CreationSheet: Hashable, Identifiable {
@@ -856,7 +971,9 @@ extension WorkspaceView {
         self.init(workspace: canvasWorkspace, updates: updates)
         var initialNavigation = WorkspaceNavigation()
         initialNavigation.navigate(to: location)
-        if let page { initialNavigation.show(page) }
+        if page == .areaSettings, let area = location.areaID {
+            _areaEditor = ViewState(initialValue: AreaEditor(id: area, reset: canvasWorkspace.workspaceResetRevision))
+        } else if let page { initialNavigation.show(page) }
         _navigation = ViewState(initialValue: initialNavigation)
         _showsSettings = ViewState(initialValue: settings != nil)
         _settingsPane = ViewState(initialValue: settings ?? .models)

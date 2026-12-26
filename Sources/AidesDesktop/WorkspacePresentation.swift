@@ -122,3 +122,27 @@ private struct ManagementFocusAnchor: NSViewRepresentable {
         }
     }
 }
+
+/// An asynchronous handoff must not cross either a workspace switch or a
+/// replacement connection to the same workspace.
+struct WorkspaceRouteLease: Equatable {
+    let workspace: UUID?
+    let device: UUID?
+    let reset: Int
+    let connection: Int
+}
+
+struct WorkspaceRouteQueue {
+    private var queued: (WorkspaceRouteLease, SettingsHistory.Departure)?
+
+    mutating func enqueue(_ departure: SettingsHistory.Departure, lease: WorkspaceRouteLease) {
+        guard queued == nil else { return }
+        queued = (lease, departure)
+    }
+
+    mutating func take(lease: WorkspaceRouteLease) -> SettingsHistory.Departure? {
+        defer { queued = nil }
+        guard queued?.0 == lease else { return nil }
+        return queued?.1
+    }
+}
