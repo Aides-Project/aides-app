@@ -21,13 +21,13 @@ function fixture(t) {
   return {root,history,preview:row=>writeFileSync(join(root,'upcoming','2.0.1.json'),JSON.stringify(row))}
 }
 
-test('legacy history and a tag-only release render one bilingual body from the reviewed copy',t=>{
+test('legacy history and a tag-only release render an English GitHub body from the reviewed copy',t=>{
   const {root,history}=fixture(t)
   history(draft)
   const body=releaseBody('v2.0.1','github',{root})
   assert.equal(body,releaseBody('2.0.1','github',{root}))
   assert.match(body,/### Added\n\n- Pin a widget\./)
-  assert.match(body,/### 修复\n\n- 将链接保留为文本。/)
+  assert.doesNotMatch(body,/\p{Script=Han}/u)
   assert.ok(body.includes('\\[links\\](test)'))
   assert.doesNotMatch(body,/Improved|改进|2024-|https:|2\.0\.0/)
   assert.match(releaseBody('2.0.0','github',{root}),/Aides 2\.0\.0/)

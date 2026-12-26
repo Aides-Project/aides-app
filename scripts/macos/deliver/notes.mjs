@@ -57,7 +57,7 @@ function validate(row,preview) {
 // accept release destinations or decide whether a version is live from copy.
 function render(row,preview) {
   const blocks=[]
-  for (const [index,copy] of [row.en,row.zh].entries()) {
+  for (const [index,copy] of (preview ? [row.en,row.zh] : [row.en]).entries()) {
     blocks.push('## Aides '+row.version+(index===0?' release notes':' 更新日志'))
     for (const [key,labels] of Object.entries(sections)) {
       if (copy[key].length) {
