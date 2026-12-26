@@ -17,9 +17,16 @@ struct ProjectEditDraftWindowTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let language = DesktopLocalization(preferences: defaults)
+        // SwiftUI layout callbacks can run outside the test's TaskLocal.
+        // Set only the test process's volatile arguments, never saved prefs.
+        let key = UserDefaults.argumentDomain
+        let original = UserDefaults.standard.volatileDomain(forName: key)
+        defer { UserDefaults.standard.setVolatileDomain(original, forName: key) }
         try await DesktopLocalization.$shared.withValue(language) {
             for paired in [false, true] {
                 language.language = paired ? .simplifiedChinese : .english
+                let args = original.merging(["aides.language": language.language.rawValue]) { _, new in new }
+                UserDefaults.standard.setVolatileDomain(args, forName: key)
                 let host = UUID(), peer = UUID()
                 let workspace = Workspace(preview: true)
                 let requester = paired ? peer : host
