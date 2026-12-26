@@ -11,7 +11,8 @@ extension AccountConnectionSummary {
         if entry == "repository", declaration == "account", method == "oauth" {
             return values.map(GitHubPermissions.title).joined(separator:", ")
         }
-        return ComponentStorageProfile.scopeSummary(values, entry:entry, declaration:declaration, method:method)
+        return GroupSourceConsent.summary(values, entry:entry, declaration:declaration, method:method) ??
+            ComponentStorageProfile.scopeSummary(values, entry:entry, declaration:declaration, method:method)
     }
 }
 
