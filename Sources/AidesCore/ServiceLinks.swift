@@ -3,7 +3,7 @@ import Foundation
 /// Derived twice, once from the host adapter's actual reply and once by the
 /// native page. Never interpret a package field, title or markdown as a URL.
 package struct ServiceLinks: Sendable {
-    package enum Source: Sendable { case zoom, sec, worldBank, canva, books, googleOffice, googleCalendar, toggl }
+    package enum Source: Sendable { case zoom, sec, worldBank, canva, books, googleOffice, googleCalendar, outlookCalendar, toggl }
     package let source: Source
     package let destinations: [ComponentDestination]
     private var selectedResource: String?
@@ -16,7 +16,7 @@ package struct ServiceLinks: Sendable {
         else { return false }
         switch execution["profile"]?["id"]?.stringValue {
         case "zoom": return id == "join"
-        case "googledocs", "googlesheets", "googleslides", "googlecalendar", "toggl": return id == "open"
+        case "googledocs", "googlesheets", "googleslides", "googlecalendar", "outlookcalendar", "toggl": return id == "open"
         case "canva": return ["inspect", "generate", "copy", "commit", "create"].contains(id)
         default: return false
         }
@@ -30,7 +30,7 @@ package struct ServiceLinks: Sendable {
               let action = execution["action"]?.stringValue else { return nil }
         let raw: [String]
         switch (profile, id, action) {
-        case ("googlecalendar", "open", "read"), ("toggl", "open", "read"):
+        case ("googlecalendar", "open", "read"), ("outlookcalendar", "open", "read"), ("toggl", "open", "read"):
             guard operation["connection"] == .string(profile), operation["availability"] == .array([.string("view")]),
                   operation["resources"]?.arrayValue?.count == 1, resources.count == 1,
                   let selection = resources.first, result.objectValue?.count == 2,
@@ -38,6 +38,13 @@ package struct ServiceLinks: Sendable {
             if profile == "googlecalendar" {
                 guard Self.googleEvent(item, calendar: selection, link: link) else { return nil }
                 source = .googleCalendar
+            } else if profile == "outlookcalendar" {
+                guard selection.wholeMatch(of: /[A-Za-z0-9_+=-]{1,512}/) != nil,
+                      item.utf8.count <= 512, item.wholeMatch(of: /[A-Za-z0-9_-]+={0,2}/) != nil else { return nil }
+                let path = "/calendar/item/" + item.replacingOccurrences(of: "=", with: "%3D")
+                guard link == "https://outlook.live.com" + path ||
+                      link == "https://outlook.office365.com" + path else { return nil }
+                source = .outlookCalendar
             } else {
                 guard item == selection, Self.timerSelection(item), link == "https://track.toggl.com/timer" else { return nil }
                 source = .toggl
@@ -93,7 +100,7 @@ package struct ServiceLinks: Sendable {
 
     package func matches(resource: String?) -> Bool {
         switch source {
-        case .googleCalendar, .toggl:
+        case .googleCalendar, .outlookCalendar, .toggl:
             // A missing request selector can only resolve to the one selected
             // root verified above, as in HostRequest.hostSelector.
             return resource == nil || resource == selectedResource
@@ -103,6 +110,17 @@ package struct ServiceLinks: Sendable {
             return destinations.first?.url.pathComponents.dropLast().last == resource
         default: return true
         }
+    }
+
+    /// The Graph subject is server-only. A personal Microsoft account uses
+    /// the consumer tenant. A guest in a work tenant uses that tenant's route.
+    package func matchesOutlook(subject: String?) -> Bool {
+        guard source == .outlookCalendar, let subject else { return false }
+        let parts = subject.components(separatedBy: ":")
+        guard parts.count == 2, UUID(uuidString: parts[0])?.uuidString.lowercased() == parts[0],
+              parts[1].wholeMatch(of: /[A-Za-z0-9-]{1,128}/) != nil else { return false }
+        let personal = parts[0] == "9188040d-6c67-4c5b-b112-36a304b66dad"
+        return destinations.first?.domain == (personal ? "outlook.live.com" : "outlook.office365.com")
     }
 
     private static func googleEvent(_ event: String, calendar: String, link: String) -> Bool {

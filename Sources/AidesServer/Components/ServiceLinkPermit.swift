@@ -28,6 +28,11 @@ extension ServerState {
               display.valid(in: self), until > .now,
               (try? requirePairedDevice(origin)) != nil, (try? requirePairedDevice(actor)) != nil
         else { return }
+        if links.source == .outlookCalendar {
+            guard let accountID = settings["connection"]?.uuid, let connection = components.connections[accountID],
+                  let account = try? HostAccount.decode(connection), account.id == accountID,
+                  account.entry == "outlookcalendar", links.matchesOutlook(subject: account.subject) else { return }
+        }
         context.serviceLinks = context.serviceLinks.filter { $0.value.expires > .now }
         guard context.serviceLinks.count < 32, context.serviceLinks[id] == nil else { return }
         context.serviceLinks[id] = ServiceLinkPermit(display: display,
