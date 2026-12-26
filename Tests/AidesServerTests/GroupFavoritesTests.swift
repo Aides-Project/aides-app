@@ -72,7 +72,7 @@ struct GroupFavoritesTests {
         #expect(expired.components.datasets[dataset]?.records.isEmpty == true)
     }
 
-    @Test(arguments: ["wikipedia", "wikidata"])
+    @Test(arguments: ["wikipedia", "wikidata", "met"])
     func nativeApprovalAndWidget(_ entry: String) async throws {
         let detail = entry == "met" ? "object" : (entry == "wikidata" ? "getentity" : "article")
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
