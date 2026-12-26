@@ -107,6 +107,20 @@ struct CanvasReplyCheckTests {
             let seed = try #require(request.localCanvasHeader)
             let text = try response(request.context.applicationInstructions)
             #expect(text.hasPrefix(seed.canvasPrefix))
+            if headers.withLock({ $0.count }) == 2 {
+                if route == .cancelDuringRepair {
+                    _ = try await service.store.update { try $0.cancelReply(claim.run.id) }
+                }
+                if route == .timerWins || route == .delayedTimer {
+                    expired.withLock { $0 = true }
+                    if route == .timerWins {
+                        // Simulate a provider that returns usage despite cancellation.
+                        try? await Task.sleep(for: .seconds(2))
+                        #expect(Task.isCancelled)
+                    }
+                    return ModelOutput(text: "Discard this late reply", inputTokens: 11, outputTokens: 5)
+                }
+            }
             return ModelOutput(text: text, inputTokens: 11, outputTokens: 5)
         })
         let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT, localModels: library, client: client)

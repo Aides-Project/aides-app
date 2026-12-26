@@ -183,9 +183,19 @@ struct TurnPreparation: Sendable {
                 try await clock.sleep(deadline)
                 throw LookupTimedOut()
             }
-            defer { group.cancelAll() }
-            guard let result = try await group.next() else { throw CancellationError() }
-            return result
+            guard let first = await group.nextResult() else { throw CancellationError() }
+            group.cancelAll()
+            switch first {
+            case .success(let result): return result
+            case .failure(let error):
+                // The timeout can win just after the provider has checked
+                // cancellation. Collect its already-returned receipt during
+                // the same structured join, without accepting late content.
+                if error is LookupTimedOut, case .success(let late)? = await group.nextResult() {
+                    try await gateway.account(late, owner: policy.claim.owner)
+                }
+                throw error
+            }
         }
     }
 }
