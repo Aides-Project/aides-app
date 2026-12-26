@@ -1,0 +1,161 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+@MainActor
+struct ComponentActivationClientTests {
+    typealias JSON = ComponentJSON
+    @MainActor private final class Host {
+        let area = UUID()
+        let workspace = UUID()
+        let device = UUID()
+        let installation = UUID()
+        var generation = UUID()
+        var revision = 37
+        var version: JSON? = .number(1)
+        var calls = [String]()
+        var dropped = false
+        var disconnected = false
+        var mismatched = false
+        var committed: JSON?
+        var previewFields: JSON?
+        var receipt: JSON?
+        let binding = UUID()
+        let dataset = UUID()
+
+        var item: JSON {
+            .object([
+                "id": .string(installation.uuidString), "generation": .string(generation.uuidString),
+                "memberAreas": .array(committed == nil ? [] : [.string(area.uuidString)]),
+                "manifest": .object(["version": .string("1.3.0"), "name": .string("Calendar"),
+                    "connectors": .array([.object(["id": .string("calendar")])])])
+            ])
+        }
+        var target: ComponentSetupTarget { ComponentSetupTarget(item, device: device, reset: 1)! }
+        var connector: JSON {
+            .object(["kind": .string("connector"), "entry": .string("calendar"), "version": .number(1),
+                     "id": .string(binding.uuidString), "area": .string(area.uuidString), "enabled": .bool(true),
+                     "installation": .string(installation.uuidString), "operations": .array([.string("list")]),
+                     "slots": .object(["calendar": .object(["dataset": .string(dataset.uuidString),
+                                                           "permissions": .array([.string("read")])])])])
+        }
+
+        func makeClient(project: UUID? = nil) -> ComponentClient {
+            ComponentClient(area: area, project: project) { [self] fields in
+                let input = JSON.object(fields)
+                let action = input.text("action")
+                calls.append(action)
+                if disconnected { throw URLError(.notConnectedToInternet) }
+                if action == "catalog" {
+                    let data: JSON = .object(["id": .string(dataset.uuidString), "area": .string(area.uuidString)])
+                    return JSON.object(["memberships": .bool(true), "areaEnabled": .bool(true),
+                        "workspaceID": .string(workspace.uuidString), "revision": .number(Double(revision)),
+                        "installations": .array([item]), "bindings": .array(committed == nil || mismatched ? [] : [connector]),
+                        "datasets": .array(committed == nil ? [] : [data])]).updating("activationVersion", version)
+                }
+                #expect(input["hostCapabilities"] == HostCapability.advertisement)
+                #expect(!input.items("presentationVersions").isEmpty)
+                let common = fields.filter {
+                    ["workspaceID","area","generation","installation","activationVersion","revision","requestID"].contains($0.key)
+                }
+                switch action {
+                case "activationPreview":
+                    previewFields = input
+                    let resource: JSON = .object(["create": .bool(true), "key": .string("calendar"),
+                                                  "permissions": .array([.string("read")])])
+                    let source = connector.updating("status", .string("ready")).updating("resources", .array([resource]))
+                    return JSON.object(common).updating("entries", .array([source]))
+                        .updating("digest", .string(String(repeating: "a", count: 64)))
+                case "activate":
+                    #expect(input["intent"] == previewFields?["intent"])
+                    #expect(input["revision"] == .number(Double(revision)))
+                    committed = input
+                    revision += 1
+                    let saved = connector.updating("change", .string("created"))
+                    let result = JSON.object(common).updating("bindings", .array([saved]))
+                        .updating("datasets", .array([.string(dataset.uuidString)])).updating("pending", .array([]))
+                        .updating("revision", .number(Double(revision)))
+                    receipt = result
+                    if dropped { throw URLError(.timedOut) }
+                    return result
+                case "activationReceipt":
+                    guard let receipt, input["requestID"] == receipt["requestID"] else { throw ServerError.invalidResponse }
+                    return receipt
+                default: throw ServerError.invalidResponse
+                }
+            }
+        }
+    }
+
+    @Test func oneConfirmationEvenWhenAcknowledgementIsLost() async throws {
+        let host = Host()
+        let client = host.makeClient()
+        await client.refresh()
+        host.dropped = true
+        let review = try await ComponentActivationReview.preview(client, target: host.target, intent: .object([:]))
+        let journal = ComponentActivationJournal(client: client, target: host.target, store: nil)
+        #expect(host.calls == ["catalog", "activationPreview"])
+        _ = try await review.commit(client, journal: journal)
+        await #expect(throws: ComponentActivationError.self) { try await review.commit(client, journal: journal) }
+        #expect(host.calls == ["catalog", "activationPreview", "activate", "activationReceipt", "catalog"])
+        #expect(client.bindings.count == 1 && client.datasets.count == 1)
+    }
+
+    @Test func restartUsesOnlyOpaqueIdentityAndDigest() async throws {
+        let host = Host()
+        let client = host.makeClient()
+        await client.refresh()
+        let review = try await ComponentActivationReview.preview(client, target: host.target, intent: .object([
+            "sources": .object(["calendar": .object(["appleTicket": .string("private-ticket")])]),
+            "configurations": .object(["connector:calendar": .object(["name": .string("private-setting")])])
+        ]))
+        let suite = "AidesActivationTests." + UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let journal = ComponentActivationJournal(client: client, target: host.target, store: store)
+        try journal.save(review.fields)
+        let record = try #require(store.persistentDomain(forName: suite)?.values.first as? Data)
+        let raw = String(decoding: record, as: UTF8.self)
+        for text in ["intent", "private-ticket", "private-setting", "appleTicket", "sources"] {
+            #expect(!raw.contains(text))
+        }
+        _ = try await client.request("activate", review.fields)
+        let restarted = host.makeClient()
+        await restarted.refresh()
+        let next = ComponentActivationJournal(client: restarted, target: host.target, store: store)
+        #expect(next.hasPending)
+        let result = try await next.recover(restarted, target: host.target)
+        #expect(result == host.receipt && !next.hasPending)
+        #expect(host.calls.suffix(2) == ["activationReceipt","catalog"])
+        #expect(host.calls.filter { $0 == "activate" }.count == 1)
+    }
+
+    @Test func rejectsChangedLeaseWrongGenerationMissingReadbackAndLegacyServer() async throws {
+        let host = Host()
+        let client = host.makeClient()
+        await client.refresh()
+        let original = host.target
+        let journal = ComponentActivationJournal(client: client, target: original, store: nil)
+        let review = try await ComponentActivationReview.preview(client, target: original, intent: .object([:]))
+        host.generation = UUID()
+        await client.refresh(force: true)
+        await #expect(throws: ComponentActivationError.self) { try await review.commit(client, journal: journal) }
+        #expect(!host.calls.contains("activate"))
+        host.version = nil
+        await client.refresh(force: true)
+        #expect(!client.supportsActivation)
+        await #expect(throws: ComponentActivationError.self) {
+            try await ComponentActivationReview.preview(client, target: host.target, intent: .object([:]))
+        }
+        host.version = .number(1)
+        let project = host.makeClient(project: UUID())
+        await project.refresh()
+        #expect(!project.supportsActivation)
+        await client.refresh(force: true)
+        host.mismatched = true
+        let second = try await ComponentActivationReview.preview(client, target: host.target, intent: .object([:]))
+        await #expect(throws: ComponentActivationError.self) { try await second.commit(client, journal: journal) }
+        #expect(host.calls.filter { $0 == "activate" }.count == 1)
+    }
+}

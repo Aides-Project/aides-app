@@ -222,7 +222,11 @@ final class ComponentClient {
             // A lost reply may follow a committed edit. Reconcile once while
             // still busy, without retrying a mutation or following a new lease.
             if epoch == start, !Task.isCancelled, !(error is CancellationError) {
-                await refresh(force: true)
+                if action == "activate", let receipt = try? await request("activationReceipt", payload) {
+                    await refresh(force: true)
+                    return receipt
+                }
+                if epoch == start, !Task.isCancelled { await refresh(force: true) }
             }
             throw error
         }
