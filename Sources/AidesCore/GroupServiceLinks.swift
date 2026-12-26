@@ -7,10 +7,22 @@ package struct GroupServiceLinks: Sendable {
     typealias Value = ComponentJSON
     package let profile: String
     package let resource: String?
-    private let rows: [Value]
-    private let cells: [[String: ComponentDestination]]
+    struct Row: Sendable {
+        let index: Int
+        let item: Value
+        let targets: [String: ComponentDestination]
+
+        init?(_ index: Int, _ item: Value, _ expected: [String: String], redact: Bool = false) {
+            guard expected.allSatisfy({ item[$0.key] == .string($0.value) }) else { return nil }
+            targets = expected.compactMapValues(ComponentDestination.init)
+            guard targets.count == expected.count else { return nil }
+            self.index = index
+            self.item = redact ? GroupServiceLinks.removingTargets(item) : item
+        }
+    }
+    private let rows: [Row]
     var destinations: [ComponentDestination] {
-        cells.flatMap { row in row.keys.sorted().compactMap { row[$0] } }
+        rows.flatMap { row in row.targets.keys.sorted().compactMap { row.targets[$0] } }
     }
 
     private static let privateReads: [String: (slot: String, operations: Set<String>)] = [
@@ -30,11 +42,19 @@ package struct GroupServiceLinks: Sendable {
     }
 
     package func destination(column: String, item: ComponentJSON, index: Int) -> ComponentDestination? {
-        guard rows.indices.contains(index), rows[index] == item else { return nil }
-        return cells[index][column]
+        rows.first { $0.index == index && $0.item == item }?.targets[column]
     }
 
     init?(operation: Value, profile: String, id: String, result: Value, resources: [String]) {
+        self.profile = profile
+        if ["wikipedia", "wikidata", "met", "anilist"].contains(profile) {
+            guard resources.isEmpty, operation["connection"] == nil, operation["resources"] == nil,
+                  operation["availability"] == .array([.string("view")]),
+                  let catalog = Self.knowledge(profile, id, result) else { return nil }
+            resource = nil
+            rows = catalog
+            return
+        }
         guard let records = result["items"]?.arrayValue, (1...64).contains(records.count),
               let status = result["status"]?.stringValue, ["ok", "partial"].contains(status),
               let rule = Self.privateReads[profile], rule.operations.contains(id),
@@ -52,8 +72,8 @@ package struct GroupServiceLinks: Sendable {
             guard let value = result["resource"]?.stringValue, resources.contains(value) else { return nil }
             selection = value
         }
-        var links = [[String: ComponentDestination]]()
-        for item in records {
+        var links = [Row]()
+        for (index, item) in records.enumerated() {
             guard let key = item["id"]?.stringValue else { return nil }
             let expected: [String: String]
             switch profile {
@@ -75,15 +95,11 @@ package struct GroupServiceLinks: Sendable {
                 expected = targets
             default: return nil
             }
-            guard expected.allSatisfy({ item[$0.key] == .string($0.value) }) else { return nil }
-            let approved = expected.compactMapValues(ComponentDestination.init)
-            guard approved.count == expected.count else { return nil }
-            links.append(approved)
+            guard let row = Row(index, item, expected, redact: true) else { return nil }
+            links.append(row)
         }
-        self.profile = profile
         resource = selection
-        rows = records.map(Self.removingTargets)
-        cells = links
+        rows = links
     }
 
     /// Subject and endpoint never leave the server. The display grant checks
