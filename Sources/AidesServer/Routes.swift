@@ -9,7 +9,7 @@ private struct PairingFailureMiddleware: AsyncMiddleware {
 
     func respond(to request: Request, chainingTo next: AsyncResponder) async throws -> Response {
         do {
-            return try await next.respond(to: request)
+            return try await ChatProjection.withRequest(request) { try await next.respond(to: request) }
         } catch let error as Abort where error.status == .unauthorized {
             // Check the actual bearer against the latest state, including
             // revocations committed while this request was in flight.
@@ -78,6 +78,7 @@ func configureRoutes(_ app: Application, service: AidesService) {
     registerChatRoutes(api.grouped("chats"), service: service)
     // Older desktop clients still use the original endpoint names.
     registerChatRoutes(api.grouped("threads"), service: service)
+    registerChatContentRoutes(api, service: service)
     registerComponentRoutes(api, service: service)
     registerTurnRoutes(api, service: service)
     registerMemoryRoutes(api, service: service)
