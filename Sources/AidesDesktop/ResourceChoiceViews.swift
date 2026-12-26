@@ -320,6 +320,9 @@ struct HostResourceRequests: View {
                 defer { if let staged { try? FileManager.default.removeItem(at:staged) } }
                 if select {
                     let panel = NSOpenPanel()
+                    if prompt.row.text("purpose") == "projectEdit" {
+                        panel.message = L10n.text("Select for preview only. Writing requires a separate decision.")
+                    }
                     panel.canChooseFiles = !prompt.folder
                     panel.canChooseDirectories = prompt.folder
                     panel.canCreateDirectories = false

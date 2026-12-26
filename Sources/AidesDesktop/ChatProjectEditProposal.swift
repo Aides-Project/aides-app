@@ -219,6 +219,7 @@ struct ChatProjectEditProposal: View {
 
     private func choose(directory: Bool) async {
         let panel = NSOpenPanel()
+        panel.message = L10n.text("Select for preview only. Writing requires a separate decision.")
         panel.canChooseDirectories = directory
         panel.canChooseFiles = !directory
         panel.canCreateDirectories = false
