@@ -101,6 +101,11 @@ struct ComponentInvocation: Sendable {
                       $0["id"] == .string(action) && $0["operation"] == .string(name) && $0["input"]?["transfer"] == .bool(true)
                   }) == true else { throw invalid }
         }
+        // Flight status can incur charges. Never run it during automatic page loads.
+        if execution["profile"]?["id"] == .string("aeroapi") {
+            guard !child, source.name == "view", payload["readOnly"] == .bool(false),
+                  payload["chatGesture"] == nil else { throw invalid }
+        }
         if LogHost.handles(execution) {
             guard !child, LogHost.permits(execution, caller: source.name, automatic: payload["readOnly"] == .bool(true)),
                   state.devices?.host != nil else { throw invalid }
