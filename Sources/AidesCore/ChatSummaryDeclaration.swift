@@ -82,6 +82,13 @@ package struct ChatSummaryDeclaration: Equatable, Sendable {
                   let source = operations.first(where: { $0["id"] == .string(operation) }),
                   source["availability"]?.arrayValue?.contains(.string("agent")) == true, permits(source, "agent")
             else { throw invalid }
+            // Only the native, transient map surface owns Apple Maps results.
+            // Validate the entire Agent route even for offline folder previews.
+            if card.layout == "map" || source["execution"]?["profile"]?["id"] == .string(MapControl.profile) {
+                guard card.mode == "temporary", card.layout == "map",
+                      AppleRoute.resolve(source, caller: "agent")?.profile == MapControl.profile
+                else { throw invalid }
+            }
             for (j, field) in card.fields.enumerated() {
                 guard displayable(field, source: source, connector: body)
                 else { throw StorageError("chat: \(index)/fields/\(j)") }

@@ -25,7 +25,7 @@ struct ChatSummaryContractTests {
 
     @Test func packageAndPreviewMatchSharedCLI() throws {
         let cases = try vectors("chat-summary")
-        #expect(cases.count >= 18)
+        #expect(cases.count >= 22)
         for row in cases {
             let name = try row.field("name")
             let package = try #require(row["files"]?.objectValue)
