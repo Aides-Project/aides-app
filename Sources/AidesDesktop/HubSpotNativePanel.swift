@@ -79,13 +79,9 @@ struct HubSpotNativePanel: View {
     }
 
     private func picker(_ selection: HubSpotNativeSelection, _ title: String) -> some View {
-        Picker(title,selection:$picked) {
-            Text(selection.read.name == "stages" ? label("All stages","全部阶段") : label("Choose…","请选择…")).tag("")
-            ForEach(selection.rows.indices,id:\.self) { index in
-                let item = selection.rows[index]
-                Text(verbatim:item.fieldID + " · " + item.text("title")).tag(item.fieldID)
-            }
-        }
+        DesktopPicker(title, selection: $picked, options: [
+            DesktopOption("", selection.read.name == "stages" ? label("All stages","全部阶段") : label("Choose…","请选择…"))
+        ] + selection.rows.map { DesktopOption($0.fieldID, $0.fieldID + " · " + $0.text("title")) })
         .accessibilityIdentifier("hubspot-select-" + selection.read.name)
     }
 

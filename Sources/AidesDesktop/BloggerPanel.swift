@@ -85,16 +85,13 @@ struct BloggerPanel: View {
             if action == "blogs" {
                 let rows = output.items("items").filter { access.blogs.contains($0.text("resource")) }
                 if !rows.isEmpty {
-                    Menu(text("Choose an authorized blog","选择已授权的博客")) {
-                        ForEach(rows.indices,id:\.self) { index in
-                            let row = rows[index]
-                            Button {
-                                select(.object(["resource":.string(row.text("resource")),"id":.string("")]))
-                            } label: {
-                                Text(verbatim:[row.text("title"),row.text("domain"),row.text("resource")].joined(separator:" · "))
-                            }
-                        }
-                    }
+                    DesktopPicker(text("Choose an authorized blog","选择已授权的博客"), selection: Binding(
+                        get: { form.fields.text("resource") },
+                        set: { select(.object(["resource": .string($0), "id": .string("")])) }),
+                        options: rows.map { row in
+                            let id = row.text("resource")
+                            return DesktopOption(id, [row.text("title"), row.text("domain"), id].joined(separator: " · "))
+                        }, showsLabel: false)
                 }
             } else if action == "posts", output["resource"] == form.fields["resource"] {
                 if output.text("status") == "partial" {
@@ -105,16 +102,13 @@ struct BloggerPanel: View {
                 }
                 let rows = output.items("items").filter { BloggerAccess.valid($0.fieldID) }
                 if !rows.isEmpty {
-                    Menu(text("Choose a post for details","选择文章以查看详情")) {
-                        ForEach(rows.indices,id:\.self) { index in
-                            let row = rows[index]
-                            Button {
-                                select(form.fields.updating("id",row["id"]))
-                            } label: {
-                                Text(verbatim:[row.text("title"),row.text("state"),row.fieldID].joined(separator:" · "))
-                            }
-                        }
-                    }
+                    DesktopPicker(text("Choose a post for details","选择文章以查看详情"), selection: Binding(
+                        get: { form.fields.fieldID },
+                        set: { select(form.fields.updating("id", .string($0))) }),
+                        options: rows.map { row in
+                            let title = [row.text("title"), row.text("state"), row.fieldID].joined(separator: " · ")
+                            return DesktopOption(row.fieldID, title)
+                        }, showsLabel: false)
                 }
             }
         }

@@ -63,10 +63,9 @@ struct LarkWriteEditor: View {
     @ViewBuilder private var editor: some View {
         switch selection.column?.type {
         case "3":
-            Picker(label("Option","选项"),selection:$value) {
-                Text(label("Choose…","请选择…")).tag("")
-                ForEach(selection.column?.options ?? []) { option in Text(verbatim:option.name).tag(option.id) }
-            }
+            DesktopPicker(label("Option","选项"), selection: $value, options: [
+                DesktopOption("", label("Choose…","请选择…"))
+            ] + (selection.column?.options ?? []).map { DesktopOption($0.id, $0.name) })
         case "4":
             Text(label("Select all desired options. This replaces the previous selection.",
                        "请勾选所有需要的选项，本次会替换原有选择。"))
@@ -80,11 +79,11 @@ struct LarkWriteEditor: View {
         case "5":
             DatePicker(label("Date and time","日期与时间"),selection:$date)
         case "7":
-            Picker(label("Checkbox","复选框"),selection:$value) {
-                Text(label("Choose…","请选择…")).tag("")
-                Text(label("Checked","已勾选")).tag("true")
-                Text(label("Unchecked","未勾选")).tag("false")
-            }
+            DesktopPicker(label("Checkbox","复选框"), selection: $value, options: [
+                .init("", label("Choose…","请选择…")),
+                .init("true", label("Checked","已勾选")),
+                .init("false", label("Unchecked","未勾选"))
+            ])
         case "11":
             Toggle(label("Assign to this signed-in account","指定当前登录账号"),
                    isOn:Binding(get:{ value == "me" },set:{ value = $0 ? "me" : "" }))

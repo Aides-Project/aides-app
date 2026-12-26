@@ -145,12 +145,9 @@ private struct JiraReadPicker: View {
         VStack(alignment: .leading, spacing: 8) {
             if case .form(_, let issue, _, _) = first { Text(verbatim: issue.label) }
             Text(title).desktopUIFont(.callout, weight: .medium)
-            Picker(title, selection: $selection) {
-                Text(label("Choose…", "请选择…")).tag("")
-                ForEach(requests.indices, id: \.self) { index in
-                    Text(verbatim: name(requests[index])).tag(id(requests[index]))
-                }
-            }.labelsHidden().accessibilityLabel(title)
+            DesktopPicker(title, selection: $selection, options: [
+                DesktopOption("", label("Choose…", "请选择…"))
+            ] + requests.map { DesktopOption(id($0), name($0)) }, showsLabel: false)
             if let selected { Text(verbatim: name(selected)).fixedSize(horizontal: false, vertical: true) }
             let workflow = first?.action == "transitions"
             Button(workflow ? label("Load transitions", "读取可用转换") : label("Load form", "读取表单")) {

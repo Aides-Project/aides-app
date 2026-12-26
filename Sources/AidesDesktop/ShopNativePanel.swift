@@ -166,13 +166,9 @@ struct ShopNativePanel: View {
 
     @ViewBuilder private func navigate(_ selection: ShopNativeSelection) -> some View {
         let key = selection.read.name
-        Picker(title(key == "low" ? "variants" : key),selection:$selected) {
-            Text(label("Choose…","请选择…")).tag("")
-            ForEach(selection.rows.indices,id:\.self) { index in
-                let item = selection.rows[index]
-                Text(verbatim:item.text("title") + " · " + item.fieldID).tag(item.fieldID)
-            }
-        }
+        DesktopPicker(title(key == "low" ? "variants" : key), selection: $selected, options: [
+            DesktopOption("", label("Choose…","请选择…"))
+        ] + selection.rows.map { DesktopOption($0.fieldID, $0.text("title") + " · " + $0.fieldID) })
         .accessibilityIdentifier("shop-select-" + key)
         if let row = selection.rows.first(where:{ $0.fieldID == selected }) {
             if ["variants","inventory","low"].contains(key) {

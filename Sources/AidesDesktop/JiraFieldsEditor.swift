@@ -116,10 +116,9 @@ private struct JiraFieldInput: View {
             case .day:
                 dayPicker
             case .option:
-                Picker(title, selection: $value) {
-                    Text(label("Choose…", "请选择…")).tag("")
-                    ForEach(field.choices) { choice in Text(verbatim: choice.label).tag(choice.id) }
-                }.labelsHidden().accessibilityLabel(title)
+                DesktopPicker(title, selection: $value, options: [
+                    DesktopOption("", label("Choose…", "请选择…"))
+                ] + field.choices.map { DesktopOption($0.id, $0.label) }, showsLabel: false)
             case .options:
                 ForEach(field.choices) { choice in
                     Toggle(choice.label, isOn: selection(choice.id)).toggleStyle(.checkbox)

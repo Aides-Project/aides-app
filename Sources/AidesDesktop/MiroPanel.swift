@@ -96,12 +96,11 @@ struct MiroPanel: View {
 
     private func panel(_ session: MiroSession) -> some View {
         VStack(alignment:.leading,spacing:12) {
-            Picker(words("Team and board","团队与白板"),selection:Binding(
-                get:{ session.resource },set:{ session.choose(resource:$0) })) {
-                ForEach(session.resources,id:\.self) { root in
-                    Text(verbatim:root.dropFirst(5).replacingOccurrences(of:".",with:"  /  ")).tag(root)
-                }
-            }.desktopSelectionControl()
+            DesktopPicker(words("Team and board","团队与白板"), selection: Binding(
+                get: { session.resource }, set: { session.choose(resource: $0) }),
+                options: session.resources.map { root in
+                    DesktopOption(root, root.dropFirst(5).replacingOccurrences(of: ".", with: "  /  "))
+                })
             HStack {
                 Button(session.board == nil && session.receipts.isEmpty ?
                        words("Open board","打开白板") : words("Refresh board","刷新白板"),action:session.read)

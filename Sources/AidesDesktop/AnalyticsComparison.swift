@@ -117,18 +117,16 @@ private struct AnalyticsComparisonSheet: View {
 
     private func picker(_ label: String, source: String, value: Binding<String>) -> some View {
         let rows = choices.filter { $0.source == source }
-        return Picker(label, selection: value) {
-            Text(rows.isEmpty ? ccText("No access", "暂无权限") : ccText("Not selected", "未选择")).tag("")
-            ForEach(rows) { row in Text(verbatim: row.label).tag(row.id) }
-        }
+        return DesktopPicker(label, selection: value, options: [
+            DesktopOption("", rows.isEmpty ? ccText("No access", "暂无权限") : ccText("Not selected", "未选择"))
+        ] + rows.map { DesktopOption($0.id, $0.label) })
         .disabled(rows.isEmpty)
         .help(rows.first { $0.id == value.wrappedValue }?.label ?? label)
     }
 
     @ViewBuilder private var filters: some View {
-        Picker(ccText("Days per period", "每期天数"), selection: $days) {
-            ForEach([7, 14, 28], id: \.self) { days in Text(String(days)).tag(days) }
-        }.fixedSize()
+        DesktopPicker(ccText("Days per period", "每期天数"), selection: $days,
+                      options: [7, 14, 28].map { DesktopOption($0, String($0)) }).fixedSize()
         DatePicker(ccText("Through", "截至"), selection: $end,
                    in: (CivilDate.calendar.date(byAdding: .day, value: -365, to: Date.now) ?? .now)...Date.now,
                    displayedComponents: .date).fixedSize()

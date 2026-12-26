@@ -36,13 +36,12 @@ struct XeroNativePanel: View {
                 Text(text("Load connected organisations. Review access for a demo company, choose the actions you want and save.",
                           "载入已连接的组织。为演示公司复核访问权限，选择所需操作并保存。"))
             } else {
-                Picker(text("Organisation","组织"),selection:selection("resource")) {
-                    Text(text("Choose an organisation","选择组织")).tag("")
-                    ForEach(access.tenants,id:\.self) { id in
-                        let name = selectedOrganisation?.fieldID == id ? selectedOrganisation?.fieldName : nil
-                        Text(verbatim:name.map { $0 + " · " + id } ?? id).tag(id)
-                    }
-                }.desktopSelectionControl()
+                DesktopPicker(text("Organisation","组织"), selection: selection("resource"), options: [
+                    DesktopOption("", text("Choose an organisation","选择组织"))
+                ] + access.tenants.map { id in
+                    let name = selectedOrganisation?.fieldID == id ? selectedOrganisation?.fieldName : nil
+                    return DesktopOption(id, name.map { $0 + " · " + id } ?? id)
+                })
                 if access.tenants.contains(tenant) {
                     controls
                 }
@@ -133,10 +132,10 @@ struct XeroNativePanel: View {
                 Button(text("Bills due this week · Mon–Sun UTC","本周到期未清应付 · UTC 周一至周日")) { perform(.read("week")) }
             }
             if access.allowed.contains("profit") {
-                Picker(text("Accounting basis","会计口径"),selection:selection("basis")) {
-                    Text(text("Accrual","权责发生制")).tag("accrual")
-                    Text(text("Cash","收付实现制")).tag("cash")
-                }.desktopSelectionControl()
+                DesktopPicker(text("Accounting basis","会计口径"), selection: selection("basis"), options: [
+                    .init("accrual", text("Accrual","权责发生制")),
+                    .init("cash", text("Cash","收付实现制"))
+                ])
                 Button(text("Profit and loss","损益表")) { perform(.read("profit")) }.disabled(!periodValid)
             } else {
                 Text(text("Profit and loss requires separate report access in Xero and Area settings.",

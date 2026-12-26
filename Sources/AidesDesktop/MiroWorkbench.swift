@@ -40,13 +40,11 @@ struct MiroWorkbench: View {
     @ViewBuilder private var header: some View {
         Text(verbatim:board.name).desktopUIFont(.headline)
         Text(verbatim:board.asOf).foregroundStyle(.secondary).desktopUIFont(.caption)
-        Picker(words("Frame","画框"),selection:Binding(get:{ session.frame },set:{ session.choose(frame:$0) })) {
-            Text(words("All frames","全部画框")).tag("")
-            Text(words("Top level","顶层画布")).tag("canvas")
-            ForEach(board.items.filter(\.isFrame)) { item in
-                Text(verbatim:item.title+"  #"+item.id).tag(item.id)
-            }
-        }.desktopSelectionControl()
+        DesktopPicker(words("Frame","画框"), selection: Binding(
+            get: { session.frame }, set: { session.choose(frame: $0) }), options: [
+                DesktopOption("", words("All frames","全部画框")),
+                DesktopOption("canvas", words("Top level","顶层画布"))
+            ] + board.items.filter(\.isFrame).map { DesktopOption($0.id, $0.title + "  #" + $0.id) })
         if board.partial {
             Text(words("Incomplete board. Refresh before editing.","白板内容不完整，请刷新后再编辑。"))
                 .foregroundStyle(DesktopWarning())
@@ -176,13 +174,13 @@ struct MiroWorkbench: View {
     private var fields: some View {
         VStack(alignment:.leading,spacing:8) {
             if editor == "create" {
-                Picker(words("Object","对象"),selection:$shape) {
-                    Text(words("Sticky note","便签")).tag("square")
-                    Text(words("Rectangle","矩形")).tag("rectangle")
-                    Text(words("Circle","圆形")).tag("circle")
-                    Text(words("Triangle","三角形")).tag("triangle")
-                    Text(words("Diamond","菱形")).tag("rhombus")
-                }.desktopSelectionControl()
+                DesktopPicker(words("Object","对象"), selection: $shape, options: [
+                    .init("square", words("Sticky note","便签")),
+                    .init("rectangle", words("Rectangle","矩形")),
+                    .init("circle", words("Circle","圆形")),
+                    .init("triangle", words("Triangle","三角形")),
+                    .init("rhombus", words("Diamond","菱形"))
+                ])
             }
             if editor != "edit" {
                 Text(editor == "move" ? words("Offset from current positions","相对当前位置的偏移量") :

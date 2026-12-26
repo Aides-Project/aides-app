@@ -99,13 +99,9 @@ struct ConfluencePanel: View {
             }
         }
         if !response.rows.isEmpty {
-            Picker(l("Choose page","选择页面"),selection:$selected) {
-                Text(l("Choose…","请选择…")).tag("")
-                ForEach(response.rows.indices,id:\.self) { index in
-                    let row = response.rows[index]
-                    Text(verbatim:row.text("title") + " · " + row.fieldID).tag(row.fieldID)
-                }
-            }
+            DesktopPicker(l("Choose page","选择页面"), selection: $selected, options: [
+                DesktopOption("", l("Choose…","请选择…"))
+            ] + response.rows.map { DesktopOption($0.fieldID, $0.text("title") + " · " + $0.fieldID) })
             .accessibilityIdentifier("confluence-page")
             if let read = response.open(selected) {
                 if access.allowed.contains(read.operation) {
@@ -128,11 +124,11 @@ struct ConfluencePanel: View {
             Text(l("Local text stays in this page session. Keep a separate copy before leaving or changing roots.",
                    "本地文字仅在本次页面会话中保留。离开或更换根页面前请另存自己的文字。"))
                 .desktopUIFont(.callout).foregroundStyle(.secondary)
-            Picker(l("Change","变更方式"),selection:$book.mode) {
-                Text(l("New child draft","新建子页面草稿")).tag("save")
-                Text(l("Publish a draft","发布远端草稿")).tag("publish")
-                Text(l("Append to a page","向页面追加段落")).tag("update")
-            }
+            DesktopPicker(l("Change","变更方式"), selection: $book.mode, options: [
+                .init("save", l("New child draft","新建子页面草稿")),
+                .init("publish", l("Publish a draft","发布远端草稿")),
+                .init("update", l("Append to a page","向页面追加段落"))
+            ])
             let target = mode == "save" ? l("Parent page ID","父页面 ID") :
                 mode == "publish" ? l("Remote draft ID","远端草稿 ID") : l("Page ID","页面 ID")
             TextField(target,text:$book.target).textFieldStyle(.roundedBorder).accessibilityLabel(target)

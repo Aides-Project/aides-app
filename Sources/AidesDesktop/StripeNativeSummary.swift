@@ -88,11 +88,9 @@ struct StripeNativeSummary: View {
             let invoice = result.operation == "invoices"
             let label = invoice ? copy("Fill invoice ID for allocations","为分摊核对填入发票 ID")
                                 : copy("Fill payment ID for charge attempts","为扣款尝试填入支付 ID")
-            Menu(label) {
-                ForEach(result.rows,id:\.fieldID) { row in
-                    Button(row.fieldID) { select(.prefill(row.fieldID)) }
-                }
-            }
+            DesktopPicker(label, selection: Binding(
+                get: { "" }, set: { select(.prefill($0)) }),
+                options: result.rows.map { DesktopOption($0.fieldID, $0.fieldID) }, showsLabel: false)
             .accessibilityIdentifier("stripe-prefill")
         }
     }

@@ -120,13 +120,9 @@ struct LarkNativePanel: View {
     }
 
     private func picker(_ title: String, _ rows: [ComponentJSON]) -> some View {
-        Picker(title,selection:$selected) {
-            Text(label("Choose…","请选择…")).tag("")
-            ForEach(rows.indices,id:\.self) { index in
-                let item = rows[index]
-                Text(verbatim:item.text("title") + " · " + item.fieldID).tag(item.fieldID)
-            }
-        }
+        DesktopPicker(title, selection: $selected, options: [
+            DesktopOption("", label("Choose…","请选择…"))
+        ] + rows.map { DesktopOption($0.fieldID, $0.text("title") + " · " + $0.fieldID) })
         .accessibilityIdentifier("lark-select-" + selection.operation)
     }
 

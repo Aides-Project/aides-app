@@ -134,11 +134,10 @@ struct SentryNativeContent: View {
 
     @ViewBuilder private var filters: some View {
         let window = t("Time window (UTC)","时间范围（UTC）")
-        Picker(window,selection:Binding(get:{ query.days },set:{ session.edit(days:$0,version:query.version) })) {
-            Text(t("Last 24 hours","过去 24 小时")).tag(1)
-            ForEach([7,14,30],id:\.self) { day in Text(t("Last \(day) days","过去 \(day) 天")).tag(day) }
-        }
-        .pickerStyle(.menu)
+        DesktopPicker(window, selection: Binding(get: { query.days }, set: { session.edit(days: $0, version: query.version) }),
+                      options: [DesktopOption(1, t("Last 24 hours","过去 24 小时"))] + [7,14,30].map { day in
+            DesktopOption(day, t("Last \(day) days","过去 \(day) 天"))
+        })
         .accessibilityIdentifier("sentry-window")
         if session.access.allowed.contains("issues") {
             let version = t("First release (optional)","首次版本（可选）")

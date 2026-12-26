@@ -163,11 +163,10 @@ struct BotChannelForm: View {
         return VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: origin).desktopUIFont(.callout).foregroundStyle(.secondary)
             if !others.isEmpty {
-                Menu(label("Switch source", "切换来源")) {
-                    ForEach(others, id: \.fieldID) { row in
-                        Button(client.pagePresentation(row).label) { show(.component(row.fieldID)) }
-                    }
-                }.fixedSize()
+                DesktopPicker(label("Switch source", "切换来源"), selection: Binding(
+                    get: { session.binding.fieldID }, set: { show(.component($0)) }),
+                    options: others.map { DesktopOption($0.fieldID, client.pagePresentation($0).label) },
+                    showsLabel: false)
             }
             Label(label("Receive commands", "接收指令"), systemImage: "tray.and.arrow.down")
             if session.permits(.outbox) {
@@ -192,11 +191,10 @@ struct BotChannelForm: View {
             if let inbox = data.inbox {
                 diagnostics(inbox)
                 if let last = data.lastDelivery { receipt(last) }
-                Picker(label("Section", "分区"), selection: $tab) {
-                    Text(label("Inbox", "收件箱")).tag(0)
-                    Text(label("Bindings", "绑定")).tag(1)
-                    if session.permits(.outbox) { Text(label("Notifications", "通知")).tag(2) }
-                }.desktopSelectionControl()
+                DesktopPicker(label("Section", "分区"), selection: $tab, options: [
+                    DesktopOption(0, label("Inbox", "收件箱")),
+                    DesktopOption(1, label("Bindings", "绑定"))
+                ] + (session.permits(.outbox) ? [DesktopOption(2, label("Notifications", "通知"))] : []))
                 VStack(alignment: .leading, spacing: 12) {
                     switch tab {
                     case 1: bindings

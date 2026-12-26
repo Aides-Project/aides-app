@@ -36,19 +36,18 @@ struct MastoNativeComposer: View {
                     .lineLimit(3...10).desktopInput(.multiline).accessibilityIdentifier("mastodon-body")
                 TextField(words("Content warning (optional)","内容警告（可选）"),text:edit(\.warning))
                     .textFieldStyle(.roundedBorder)
-                Picker(words("Audience","受众"),selection:edit(\.visibility)) {
-                    ForEach(["","private","direct","unlisted","public"],id:\.self) { option in
-                        Text(words.audience(option)).tag(option)
-                    }
-                }.desktopSelectionControl()
+                DesktopPicker(words("Audience","受众"), selection: edit(\.visibility),
+                              options: ["","private","direct","unlisted","public"].map {
+                    DesktopOption($0, words.audience($0))
+                })
                 if !session.draft.visibility.isEmpty { Text(words.audience(session.draft.visibility)) }
                 TextField(words("Language · two-letter code, e.g. en","语言 · 两位小写代码，如 zh"),text:edit(\.language))
                     .textFieldStyle(.roundedBorder)
-                Picker(words("Writing","创作方式"),selection:edit(\.authorship)) {
-                    Text(words("Choose…","请选择…")).tag("")
-                    Text(words("Written by me","本人撰写")).tag("self")
-                    Text(words("AI-assisted","AI 辅助")).tag("assisted")
-                }.desktopSelectionControl()
+                DesktopPicker(words("Writing","创作方式"), selection: edit(\.authorship), options: [
+                    .init("", words("Choose…","请选择…")),
+                    .init("self", words("Written by me","本人撰写")),
+                    .init("assisted", words("AI-assisted","AI 辅助"))
+                ])
                 Text(words("For AI-assisted writing, include #AI separated by spaces. Do not use email addresses or @ in warnings. Direct posts need an explicit mention.",
                            "AI 辅助文字须用空格隔开 #AI。请勿使用邮箱地址或在内容警告中写 @。仅发给被提及账号时必须明确写出提及对象。"))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)

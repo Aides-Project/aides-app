@@ -105,11 +105,9 @@ private struct BotChannelEvents: View {
     let session: BotChannelSession
     @Binding var event: BotChannelEvent
     var body: some View {
-        Picker(session.copy("Event", "事件"), selection: $event) {
-            ForEach(BotChannelEvent.allCases, id: \.self) { kind in
-                Text(kind.body(session.copy("status.en", "status.zh")) ?? kind.rawValue).tag(kind)
-            }
-        }.desktopSelectionControl()
+        DesktopPicker(session.copy("Event", "事件"), selection: $event, options: BotChannelEvent.allCases.map { kind in
+            DesktopOption(kind, kind.body(session.copy("status.en", "status.zh")) ?? kind.rawValue)
+        })
     }
 }
 
@@ -124,15 +122,15 @@ private struct BotChannelSubscribe: View {
         let session = form.session
         VStack(alignment: .leading, spacing: 10) {
             BotChannelEvents(session: session, event: $event)
-            Picker(session.copy("Template", "模板"), selection: $template) {
-                Text(verbatim: "English").tag("status.en")
-                Text(verbatim: "简体中文").tag("status.zh")
-            }.desktopSelectionControl()
-            Picker(session.copy("Duration", "有效期"), selection: $duration) {
-                Text(session.copy("1 hour", "1 小时")).tag("1h")
-                Text(session.copy("1 day", "1 天")).tag("1d")
-                Text(session.copy("7 days", "7 天")).tag("7d")
-            }.desktopSelectionControl()
+            DesktopPicker(session.copy("Template", "模板"), selection: $template, options: [
+                .init("status.en", "English"),
+                .init("status.zh", "简体中文")
+            ])
+            DesktopPicker(session.copy("Duration", "有效期"), selection: $duration, options: [
+                .init("1h", session.copy("1 hour", "1 小时")),
+                .init("1d", session.copy("1 day", "1 天")),
+                .init("7d", session.copy("7 days", "7 天"))
+            ])
             Text(form.audience)
             Text(verbatim: session.copy("Status only", "仅状态") + " · " + (event.body(template) ?? ""))
             Text(session.copy("Each notification needs separate approval.", "每次通知仍须单独审批。"))
