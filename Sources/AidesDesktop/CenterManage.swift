@@ -264,31 +264,60 @@ struct CenterAccess: View {
 struct CenterSettingsPanel<Content: View>: View {
     let name: String
     @ViewBuilder var content: () -> Content
+    @Environment(CenterModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @ViewState private var dirty = false
-    @ViewState private var blocked = false
-    @ViewState private var pending: Bool?
+    @ViewState private var history = History(entry: .component)
 
-    private func leave() {
-        guard !blocked else { return }
-        if dirty { pending = true } else { dismiss() }
+    private enum Page: Hashable {
+        case component
+        case accounts(AccountLocation?)
+    }
+    private typealias History = ManagementHistory<Page>
+    private var workspace: Workspace { model.workspace }
+    private var back: History.Departure? { history.target(.back, available: available) }
+    private var forward: History.Departure? { history.target(.forward, available: available) }
+
+    private func available(_ page: Page) -> Bool {
+        if case .accounts(let location) = page {
+            guard let id = workspace.currentWorkspaceID, workspace.componentAccountChannel != nil else { return false }
+            return location == nil || location?.workspace == id
+        }
+        return true
+    }
+
+    private func leave(_ target: History.Departure, discard: Bool = false) {
+        guard history.leave(target, discarding: discard, available: available) else { return }
+        if target == .close { dismiss() }
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(verbatim: name).desktopUIFont(.body, weight: .semibold).lineLimit(2).help(name)
-                Spacer()
-                Button(L10n.text("Done"), action: leave).disabled(blocked)
-            }.padding(16)
+            ManagementToolbar(compact: false, title: history.page == .component ? name : L10n.text("Accounts"),
+                              showSidebar: {}, done: { leave(.close) },
+                              back: { if let back { leave(back) } }, forward: { if let forward { leave(forward) } },
+                              canBack: back != nil, canForward: forward != nil, identifier: "component-settings")
+                .disabled(history.blocked)
             Divider()
-            content()
+            switch history.page {
+            case .component: content()
+            case .accounts(let location):
+                SettingsAccounts(workspace: workspace, location: location) { next in
+                    if next == nil, let previous = history.previous(ifMatching: .accounts(nil)) {
+                        leave(.revisit(previous))
+                    } else {
+                        leave(.page(.accounts(next)))
+                    }
+                }
+            }
         }
+        .environment(\.accountNavigation, AccountNavigation { id, connection in
+            guard id == workspace.currentWorkspaceID else { return }
+            leave(.page(.accounts(connection.map { AccountLocation(workspace: id, destination: .connection($0)) })))
+        })
         .buttonStyle(.desktopFlat)
-        .onExitCommand(perform: leave)
-        .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $pending) { _ in
-            pending = nil
-            dismiss()
+        .onExitCommand { leave(back ?? .close) }
+        .managementDraftGuard(dirty: $history.dirty, blocked: $history.blocked, pending: $history.pending) {
+            leave($0, discard: true)
         }
         .managementSheetSize()
     }

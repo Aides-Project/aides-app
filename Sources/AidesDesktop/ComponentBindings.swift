@@ -13,6 +13,8 @@ struct ComponentEntrySettings: View {
     @Binding var error: String?
     let edit: (ComponentJSON?) -> Void
     @ViewState private var creatingAccount = false
+    @ViewState private var connected: UUID?
+    @Environment(\.accountNavigation) private var accounts
     @ViewState private var datasetName = ""
     @ViewState private var schemaID = ""
 
@@ -46,6 +48,19 @@ struct ComponentEntrySettings: View {
             }
             if client.areaEnabled && client.project == nil {
                 if connector?.items("connections").isEmpty == false {
+                    if let connected, let id = workspace.currentWorkspaceID,
+                       let row = ComponentSettingsEntry.connection(connected, in: client.connections, installation: item.fieldID,
+                                                                   entry: entry.fieldID) {
+                        Text(verbatim: client.accountLabel(row)).desktopUIFont(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let accounts {
+                            Button(L10n.text("Manage connection…")) {
+                                guard workspace.currentWorkspaceID == id, client.connections.contains(row) else { return }
+                                accounts.open(id, connected)
+                            }
+                            .accessibilityIdentifier("component-connected-" + connected.uuidString)
+                        }
+                    }
                     Button(L10n.text("Connect account…")) { creatingAccount = true }
                         .disabled(workspace.componentAccountChannel == nil)
                 }
@@ -60,7 +75,8 @@ struct ComponentEntrySettings: View {
         .accessibilityIdentifier("component-entry-" + item.fieldID + "-" + kind + "-" + entry.fieldID)
         .preference(key: SettingsDraftKey.self, value: !datasetName.isEmpty || !schemaID.isEmpty)
         .sheet(isPresented: $creatingAccount) {
-            ComponentAccountEditor(workspace: workspace, client: client, revision: revision, item: item, entry: entry)
+            ComponentAccountEditor(workspace: workspace, client: client, revision: revision, item: item, entry: entry,
+                                   connected: { connected = $0 })
         }
     }
 
@@ -227,7 +243,7 @@ struct ComponentBindingEditor: View {
     @ViewState private var original: ComponentJSON?
     @ViewState private var confirmDiscard = false
 
-    private var savingOrChecking: Bool { client.busy || saving || verifyingDrive || reviewingSource }
+    private var savingOrChecking: Bool { client.busy || saving || verifyingDrive || reviewingSource || choosingFolder != nil }
     private var scopeChanged: Bool { client.revision != revision }
     private var schema: ComponentJSON? {
         guard activation == nil else { return nil }
@@ -252,6 +268,7 @@ struct ComponentBindingEditor: View {
     private var hasEdits: Bool {
         draft.vercelTarget != nil || draft.appleTicket != nil || fileChoices.changed || directorySelected || (original != nil && original != draft.value)
     }
+    @ViewState private var choosingFolder: Task<Void, Never>?
     @ViewState private var directory: URL?
     @ViewState private var remoteDirectory: ReadyResource?
     private var directorySelected: Bool { directory != nil || remoteDirectory != nil }
@@ -504,7 +521,7 @@ struct ComponentBindingEditor: View {
             Form {
                 Section {
                     let area = workspace.state.areas.first { $0.id == client.area }?.name
-                    Text(verbatim: [area, item.packageLabel].compactMap { $0 }.joined(separator: " · "))
+                    Text(verbatim: [area, item.settingsLabel].compactMap { $0 }.joined(separator: " · "))
                         .desktopUIFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if let error { Text(verbatim: error).foregroundStyle(DesktopWarning()).textSelection(.enabled) }
                     if staleScope {
@@ -605,6 +622,7 @@ struct ComponentBindingEditor: View {
             if let old, old != current { client.cancelAppleSelection(old.id, workspace: old.workspace) }
         }
         .onDisappear {
+            choosingFolder?.cancel()
             activation?.cancel()
             for value in scopedResources { workspace.discardResource(value) }
             if let old = draft.appleTicket { client.cancelAppleSelection(old.id, workspace: old.workspace) }
@@ -775,8 +793,18 @@ struct ComponentBindingEditor: View {
                         let panel = NSOpenPanel()
                         panel.canChooseDirectories = true
                         panel.canChooseFiles = false
-                        panel.resolvesAliases = false
-                        panel.begin { result in if result == .OK { directory = panel.url; put("revokeDirectory",nil) } }
+                        panel.message = SourcePanel.bindingFolder
+                        panel.canCreateDirectories = false
+                        let session = ChatSession(workspace)
+                        let connection = workspace.connectionRevision
+                        choosingFolder = Task {
+                            defer { choosingFolder = nil }
+                            guard let session, await SourcePanel.choose(panel), session == ChatSession(workspace),
+                                  workspace.connectionRevision == connection, !scopeChanged, workspace.isLocalMode,
+                                  let url = panel.url else { return }
+                            directory = url
+                            put("revokeDirectory", nil)
+                        }
                     }
                     if let directory { Text(directory.path).textSelection(.enabled).desktopUIFont(.caption) }
                 } else {
@@ -859,7 +887,11 @@ struct ComponentBindingEditor: View {
     }
 
     private func link(_ key: String, _ title: String, _ choices: [ComponentJSON]) -> some View {
-        Picker(title, selection: string(key, optional: true)) {
+        func titleForRow(_ row: ComponentJSON) -> String {
+            key == "connector" ? client.entryTitle(row) : (key == "connection" ? client.accountLabel(row) : row.fieldName)
+        }
+        let groups = Dictionary(grouping: choices, by: { titleForRow($0) })
+        return Picker(title, selection: string(key, optional: true)) {
             Text(L10n.text("None")).tag("")
             if !draft.value.text(key).isEmpty && !choices.contains(where: { $0.fieldID == draft.value.text(key) }) {
                 let current = draft.value.text(key)
@@ -873,12 +905,14 @@ struct ComponentBindingEditor: View {
                 }
             }
             ForEach(choices, id: \.fieldID) { item in
-                let name = key == "connector" ? client.entryTitle(item) :
-                    (key == "connection" ? client.accountLabel(item) : item.fieldName)
+                let name = titleForRow(item)
                 let source = key == "connector" ? client.bindingSource(item, workspace: workspace) :
                     (key == "connection" ? (ComponentMailProfile.account(item)?.title ?? item.accountDetail) : "")
-                let shortID = String(item.fieldID.prefix(8))
-                Text(verbatim: [name, source, name.hasSuffix(" · " + shortID) ? "" : shortID].filter { !$0.isEmpty }.joined(separator: " · ")).tag(item.fieldID)
+                let matches = groups[name] ?? []
+                let prefix = String(item.fieldID.prefix(8))
+                let suffix = matches.filter { $0.fieldID.hasPrefix(prefix) }.count == 1 ? prefix : item.fieldID
+                let identity = matches.count > 1 && !name.hasSuffix(" · " + suffix) ? suffix : ""
+                Text(verbatim: [name, source, identity].filter { !$0.isEmpty }.joined(separator: " · ")).tag(item.fieldID)
             }
         }.desktopSelectionControl()
     }

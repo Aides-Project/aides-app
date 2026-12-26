@@ -90,9 +90,9 @@ struct ComponentSettings: View {
         .onChange(of: current, initial: true) { _, value in
             if !loading { previous = value }
         }
-        .onChange(of: client.revision) { _, revision in
-            confirmation = nil
-            guard revision != nil, let editing, !editing.isVisible(in: client) else { return }
+        .onChange(of: client.revision) { confirmation = nil }
+        .onChange(of: editing.map { loading || $0.isVisible(in: client) }) { _, valid in
+            guard valid == false else { return }
             self.editing = nil
             error = L10n.text("This source is no longer available. Check the component in Area Settings.")
         }
@@ -157,7 +157,7 @@ struct ComponentSettings: View {
             Text(verbatim: item.componentSummary).desktopUIFont(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } header: {
-            ComponentSectionHeader(item: item, title: item.packageLabel)
+            ComponentSectionHeader(item: item, title: item.settingsLabel)
         }
         .preference(key: ActivationMembershipKey.self, value: detail.joined)
         if !detail.enabled {
@@ -200,6 +200,10 @@ struct ComponentSettings: View {
                 }
             }
         }
+        DisclosureGroup(L10n.text("Package details")) {
+            Text(verbatim: item.trustedPackageLabel).textSelection(.enabled)
+            Text(verbatim: item.fieldID).desktopUIFont(.callout).textSelection(.enabled)
+        }
     }
 }
 
@@ -214,6 +218,11 @@ struct ComponentConfirmation {
 extension ComponentJSON {
     var trustedPackageLabel: String {
         [self["manifest"]?.fieldName, self["manifest"]?["version"]?.stringValue, sourceLabel]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+    var settingsLabel: String {
+        let origin = isOfficial ? L10n.text("Official") : (text("source") == "local" ? L10n.text("Local") : L10n.text("Community"))
+        return [componentName, self["manifest"]?["version"]?.stringValue, origin]
             .compactMap { $0 }.joined(separator: " · ")
     }
     var packageLabel: String {

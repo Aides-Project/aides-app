@@ -70,25 +70,27 @@ struct ComponentDetailTests {
             "entry": source["id"]!, "kind": .string("connector"), "id": .string(UUID().uuidString),
             "version": .number(1), "enabled": .bool(true), "name": .string("Agenda")])
         let sibling = row.updating("id", .string(UUID().uuidString))
-        var snapshot = ComponentJSON.object(["workspaceID": .string(UUID().uuidString), "revision": .number(1),
+        final class Fixture { var value: ComponentJSON = .null }
+        let snapshot = Fixture()
+        snapshot.value = ComponentJSON.object(["workspaceID": .string(UUID().uuidString), "revision": .number(1),
             "memberships": .bool(true), "areaEnabled": .bool(true), "installations": .array([picked]),
             "bindings": .array([row, sibling])])
-        let client = ComponentClient(area: area) { _ in snapshot }
+        let client = ComponentClient(area: area) { _ in snapshot.value }
         await client.refresh(force: true)
         let editor = try #require(ComponentBindingSession(client: client, revision: 1, item: picked,
                                                          entry: source, kind: "connector", existing: sibling))
         #expect(editor.draft.value.fieldID == sibling.fieldID)
         #expect(ComponentBindingSession(client: client, revision: 1, item: picked, entry: source,
                                         kind: "skill", existing: sibling) == nil)
-        snapshot = snapshot.updating("revision", .number(2))
+        snapshot.value = snapshot.value.updating("revision", .number(2))
         await client.refresh(force: true)
         #expect(editor.isVisible(in: client))
         #expect(editor.revision != client.revision)
         await #expect(throws: (any Error).self) { try await client.change("bind", [:], at: editor.revision) }
-        snapshot = snapshot.updating("bindings", .array([row]))
+        snapshot.value = snapshot.value.updating("bindings", .array([row]))
         await client.refresh(force: true)
         #expect(!editor.isVisible(in: client))
-        snapshot = snapshot.updating("bindings", .array([row, sibling])).updating("workspaceID", .string(UUID().uuidString))
+        snapshot.value = snapshot.value.updating("bindings", .array([row, sibling])).updating("workspaceID", .string(UUID().uuidString))
         await client.refresh(force: true)
         #expect(!editor.isVisible(in: client))
     }
@@ -119,5 +121,22 @@ extension ComponentDetailTests {
         #expect(!pending.current(fields: draft, binding: binding.updating("version", .number(2)), page: page))
         #expect(!pending.current(fields: draft, binding: nil, page: page))
         #expect(!pending.current(fields: draft, binding: binding, page: .null))
+    }
+}
+
+extension ComponentDetailTests {
+    @Test func returningFromSignInCannotChooseAnAccountByItsName() {
+        let id = UUID()
+        let account = ComponentJSON.object(["name": .string("Personal"), "installation": .string("selected"),
+                                            "entry": .string("agenda"), "id": .string(id.uuidString)])
+        let other = account.updating("id", .string(UUID().uuidString))
+        func match(_ choices: [ComponentJSON]) -> ComponentJSON? {
+            ComponentSettingsEntry.connection(id, in: choices, installation: "selected", entry: "agenda")
+        }
+        #expect(match([other, account]) == account)
+        #expect(match([other]) == nil)
+        #expect(match([account.updating("entry", .string("another"))]) == nil)
+        #expect(match([account.updating("installation", .string("another"))]) == nil)
+        #expect(match([account, account]) == nil)
     }
 }

@@ -74,6 +74,14 @@ struct ComponentBindingSession: Identifiable {
 }
 
 extension ComponentSettingsEntry {
+    static func connection(_ id: UUID, in rows: [ComponentJSON], installation: String, entry: String) -> ComponentJSON? {
+        let matches = rows.filter { $0.fieldID == id.uuidString }
+        guard matches.count == 1, let row = matches.first,
+              row.text("installation") == installation, row.text("entry") == entry else { return nil }
+        return row
+    }
+
+
     static func configuration(_ item: ComponentJSON, kind: String, entry: String) -> ComponentJSON? {
         if kind == "connector" { return item["connectors"]?[entry]?["configuration"] }
         if let schema = item["entryConfigurations"]?[kind + "." + entry] { return schema }
