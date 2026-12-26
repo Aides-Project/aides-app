@@ -127,7 +127,8 @@ struct ComponentRefreshTests {
 
     @Test func layoutOnlyChangesReorderWidgetsWithoutRebindingTheConnector() async throws {
         let area = UUID()
-        var layout = 1
+        @MainActor final class Layout { var revision = 1 }
+        let state = Layout()
         let connector = ComponentJSON.object([
             "id": .string("source"), "kind": .string("connector"), "enabled": .bool(true),
             "area": .string(area.uuidString), "version": .number(9), "installation": .string("calendar")
@@ -140,6 +141,7 @@ struct ComponentRefreshTests {
                      "widgetLayout": .object(["order": .number(Double(order)), "hidden": .bool(false)])])
         }
         let client = ComponentClient(area: area) { _ in
+            let layout = state.revision
             let first = widget("first", order: layout), second = widget("second", order: 3 - layout)
             return .object(["revision": .number(3), "widgetRevision": .number(Double(layout)),
                             "installations": .array([]), "bindings": .array([connector, first, second,
@@ -151,7 +153,7 @@ struct ComponentRefreshTests {
         let original = try #require(client.displayPages("widget").first)
         let epoch = client.epoch
         #expect(client.displayPages("widget").map(\.fieldID) == ["first", "second"])
-        layout = 2
+        state.revision = 2
         await client.refresh()
         #expect(client.displayPages("widget").map(\.fieldID) == ["second", "first"])
         #expect(client.epoch == epoch && client.revision == 3 && client.widgetRevision == 2)
