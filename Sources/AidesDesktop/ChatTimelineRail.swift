@@ -91,6 +91,7 @@ extension EnvironmentValues {
 
 struct ChatTimelineTurns {
     let userMessages: [Message]
+    private(set) var indices: [UUID: Int] = [:]
     private let userIDByMessage: [UUID: UUID]
 
     init(_ transcript: [Message]) {
@@ -99,6 +100,7 @@ struct ChatTimelineTurns {
         var currentUserID: UUID?
         for message in transcript {
             if message.isUser {
+                if indices[message.id] == nil { indices[message.id] = userMessages.count }
                 userMessages.append(message)
                 currentUserID = message.id
             }
@@ -143,17 +145,17 @@ struct ChatTimelineRail: View {
     private let indices: [UUID: Int]
 
     init(
-        messages: [Message], visibleIDs: Set<UUID>, bookmarkedIDs: Set<UUID>,
+        turns: ChatTimelineTurns, visibleIDs: Set<UUID>, bookmarkedIDs: Set<UUID>,
         jump: @escaping (UUID, Bool) -> Void, scrub: @escaping (CGFloat) -> Void,
         toggleBookmark: @escaping (UUID) -> Void
     ) {
-        self.messages = messages
+        self.messages = turns.userMessages
         self.visibleIDs = visibleIDs
         self.bookmarkedIDs = bookmarkedIDs
         self.jump = jump
         self.scrub = scrub
         self.toggleBookmark = toggleBookmark
-        indices = Dictionary(messages.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        indices = turns.indices
     }
 
     var body: some View {

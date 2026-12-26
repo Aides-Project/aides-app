@@ -2,8 +2,6 @@ import AidesCore
 import SwiftUI
 
 struct ChatView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("aides.chatTimeline.bookmarks") private var storedBookmarks = ""
     let workspace: Workspace
     let chat: Chat
     @Binding var draft: String
@@ -48,13 +46,6 @@ struct ChatView: View {
     @ViewState private var isPickingFiles = false
     @ViewState private var showsArchive = false
     @ViewState private var showsPreference = false
-    @ViewState private var followsLatestReply = true
-    @ViewState private var isScrollingManually = false
-    @ViewState private var visibleMessages: Set<UUID> = []
-    @ViewState private var scrollPosition = ScrollPosition(idType: UUID.self)
-    @ViewState private var scrollableHeight: CGFloat = 0
-    @ViewState private var scrubHeight: CGFloat?
-
     private var availableModels: [ModelProfile] {
         workspace.state.chatModels
     }
@@ -185,7 +176,6 @@ struct ChatView: View {
         let replies = ChatReplyRows(chat: chat, tasks: workspace.state.tasks, origins: workspace.replyOrigins)
         let isWaiting = preview == nil && replies.hasDetachedPending
         let turns = ChatTimelineTurns(chat.messages)
-        let hasTimeline = !turns.userMessages.isEmpty
 
         return ScrollViewReader { scroll in
             ScrollView {
@@ -238,100 +228,11 @@ struct ChatView: View {
                 .padding(.vertical, 34)
                 .frame(maxWidth: .infinity)
             }
-            .onPreferenceChange(ChatOpenBlockKey.self) { open in
-                if open { followsLatestReply = false }
-            }
-            .contentMargins(.top, headerHeight, for: .scrollContent)
-            .contentMargins(.leading, hasTimeline ? ChatTimelineRail.gutter : 0, for: .scrollContent)
-            .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.02) { ids in
-                visibleMessages = Set(ids)
-            }
-            .mask(alignment: .top) {
-                VStack(spacing: 0) {
-                    LinearGradient(
-                        // Leave the title and its menu clear, including when a
-                        // copy control scrolls behind the title's baseline.
-                        stops: [.init(color: .clear, location: 0.65), .init(color: .black, location: 1)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                    .frame(height: headerHeight + 14)
-                    Color.black
-                }
-            }
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .scrollPosition($scrollPosition)
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                max(0, geometry.contentSize.height - geometry.containerSize.height
-                    + geometry.contentInsets.top + geometry.contentInsets.bottom)
-            } action: { _, height in
-                scrollableHeight = height
-            }
-            .overlay {
-                if hasTimeline {
-                    let committedVisible = turns.visibleUserIDs(for: visibleMessages)
-                    let visibleTurns = if let preview, hasPreview && visibleMessages.contains(preview.id) {
-                        committedVisible.union([preview.originMessageID])
-                    } else {
-                        committedVisible
-                    }
-                    ChatTimelineRail(
-                        messages: turns.userMessages, visibleIDs: visibleTurns,
-                        bookmarkedIDs: Set(storedBookmarks.split(separator: ",").compactMap { UUID(uuidString: String($0)) }),
-                        jump: { id, animate in
-                            scrubHeight = nil
-                            followsLatestReply = id == chat.messages.last?.id
-                            // Far jumps land directly. Animating through hundreds of lazily measured rows
-                            // can change the scroll estimate while the animation is already in flight.
-                            let animation: Animation? = animate && !reduceMotion && visibleMessages.contains(id)
-                                ? .easeOut(duration: 0.16) : nil
-                            withAnimation(animation) {
-                                scroll.scrollTo(id, anchor: .top)
-                            }
-                        },
-                        scrub: { fraction in
-                            followsLatestReply = false
-                            let height = scrubHeight ?? scrollableHeight
-                            scrubHeight = height
-                            scrollPosition.scrollTo(y: fraction * height)
-                        },
-                        toggleBookmark: toggleBookmark
-                    )
-                    .padding(.top, headerHeight)
-                    .padding(.bottom, 12)
-                }
-            }
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                Self.isNearEnd(geometry)
-            } action: { _, nearEnd in
-                if isScrollingManually { followsLatestReply = nearEnd }
-            }
-            .onScrollPhaseChange { _, phase, context in
-                switch phase {
-                case .tracking, .interacting, .decelerating:
-                    isScrollingManually = true
-                case .idle:
-                    if isScrollingManually { followsLatestReply = Self.isNearEnd(context.geometry) }
-                    isScrollingManually = false
-                default:
-                    break
-                }
-            }
-            .onChange(of: ChatReplyTail(messages.last)) { _, _ in
-                if followsLatestReply, !isScrollingManually {
-                    scrollPosition.scrollTo(edge: .bottom)
-                }
-            }
+            .modifier(ChatTimelineScrolling(
+                scroll: scroll, turns: turns, preview: hasPreview ? preview : nil,
+                lastMessageID: chat.messages.last?.id, tail: ChatReplyTail(messages.last), headerHeight: headerHeight
+            ))
         }
-    }
-
-    private func toggleBookmark(_ id: UUID) {
-        var bookmarks = Set(storedBookmarks.split(separator: ",").map(String.init))
-        if !bookmarks.insert(id.uuidString).inserted { bookmarks.remove(id.uuidString) }
-        storedBookmarks = bookmarks.sorted().joined(separator: ",")
-    }
-
-    private static func isNearEnd(_ geometry: ScrollGeometry) -> Bool {
-        geometry.contentSize.height - geometry.visibleRect.maxY < 44
     }
 
     private struct ServiceRunKey: Hashable { let task: UUID; let session: ChatSession }
@@ -695,6 +596,124 @@ private struct ChatReplyTail: Equatable {
         id = message?.id
         text = message?.text
         revision = message?.presentation?.revision
+    }
+}
+
+/// Keep high-frequency geometry and visibility changes local to the scroll
+/// view. They must not rebuild the transcript, turn index or reply rows.
+private struct ChatTimelineScrolling: ViewModifier {
+    let scroll: ScrollViewProxy
+    let turns: ChatTimelineTurns
+    let preview: ReplyPreview?
+    let lastMessageID: UUID?
+    let tail: ChatReplyTail
+    let headerHeight: CGFloat
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("aides.chatTimeline.bookmarks") private var storedBookmarks = ""
+    @ViewState private var followsLatestReply = true
+    @ViewState private var isScrollingManually = false
+    @ViewState private var visibleMessages: Set<UUID> = []
+    @ViewState private var scrollPosition = ScrollPosition(idType: UUID.self)
+    @ViewState private var scrollableHeight: CGFloat = 0
+    @ViewState private var scrubHeight: CGFloat?
+
+    func body(content: Content) -> some View {
+        let hasTimeline = !turns.userMessages.isEmpty
+        content
+            .onPreferenceChange(ChatOpenBlockKey.self) { open in
+                if open { followsLatestReply = false }
+            }
+            .contentMargins(.top, headerHeight, for: .scrollContent)
+            .contentMargins(.leading, hasTimeline ? ChatTimelineRail.gutter : 0, for: .scrollContent)
+            .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.02) { ids in
+                visibleMessages = Set(ids)
+            }
+            .mask(alignment: .top) {
+                VStack(spacing: 0) {
+                    LinearGradient(
+                        // Leave the title and its menu clear, including when a
+                        // copy control scrolls behind the title's baseline.
+                        stops: [.init(color: .clear, location: 0.65), .init(color: .black, location: 1)],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                    .frame(height: headerHeight + 14)
+                    Color.black
+                }
+            }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .scrollPosition($scrollPosition)
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                max(0, geometry.contentSize.height - geometry.containerSize.height
+                    + geometry.contentInsets.top + geometry.contentInsets.bottom)
+            } action: { _, height in
+                scrollableHeight = height
+            }
+            .overlay {
+                if hasTimeline {
+                    let committedVisible = turns.visibleUserIDs(for: visibleMessages)
+                    let visibleTurns = if let preview, visibleMessages.contains(preview.id) {
+                        committedVisible.union([preview.originMessageID])
+                    } else {
+                        committedVisible
+                    }
+                    ChatTimelineRail(
+                        turns: turns, visibleIDs: visibleTurns,
+                        bookmarkedIDs: Set(storedBookmarks.split(separator: ",").compactMap { UUID(uuidString: String($0)) }),
+                        jump: { id, animate in
+                            scrubHeight = nil
+                            followsLatestReply = id == lastMessageID
+                            // Far jumps land directly. Animating through hundreds of lazily measured rows
+                            // can change the scroll estimate while the animation is already in flight.
+                            let animation: Animation? = animate && !reduceMotion && visibleMessages.contains(id)
+                                ? .easeOut(duration: 0.16) : nil
+                            withAnimation(animation) {
+                                scroll.scrollTo(id, anchor: .top)
+                            }
+                        },
+                        scrub: { fraction in
+                            followsLatestReply = false
+                            let height = scrubHeight ?? scrollableHeight
+                            scrubHeight = height
+                            scrollPosition.scrollTo(y: fraction * height)
+                        },
+                        toggleBookmark: toggleBookmark
+                    )
+                    .padding(.top, headerHeight)
+                    .padding(.bottom, 12)
+                }
+            }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                Self.isNearEnd(geometry)
+            } action: { _, nearEnd in
+                if isScrollingManually { followsLatestReply = nearEnd }
+            }
+            .onScrollPhaseChange { _, phase, context in
+                switch phase {
+                case .tracking, .interacting, .decelerating:
+                    isScrollingManually = true
+                case .idle:
+                    if isScrollingManually { followsLatestReply = Self.isNearEnd(context.geometry) }
+                    isScrollingManually = false
+                default:
+                    break
+                }
+            }
+            .onChange(of: tail) { _, _ in
+                if followsLatestReply, !isScrollingManually {
+                    scrollPosition.scrollTo(edge: .bottom)
+                }
+            }
+    }
+
+    private func toggleBookmark(_ id: UUID) {
+        var bookmarks = Set(storedBookmarks.split(separator: ",").map(String.init))
+        if !bookmarks.insert(id.uuidString).inserted { bookmarks.remove(id.uuidString) }
+        storedBookmarks = bookmarks.sorted().joined(separator: ",")
+    }
+
+    private static func isNearEnd(_ geometry: ScrollGeometry) -> Bool {
+        geometry.contentSize.height - geometry.visibleRect.maxY < 44
     }
 }
 
