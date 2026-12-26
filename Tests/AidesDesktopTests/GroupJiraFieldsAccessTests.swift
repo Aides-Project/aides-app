@@ -36,7 +36,7 @@ extension GroupJiraFieldsTests {
 
     @Test func rejectForeignActionAndIncompletePresentation() {
         let fields = J.array(["id","title","kind","required","choices"].map(J.string))
-        let result = J.object(["type": .string("result"),"action": .string("fields"),"fields": fields])
+        let result = J.object(["itemsKey":.string("items"), "type": .string("result"),"action": .string("fields"),"fields": fields])
         let reference = action("fields")
         #expect(JiraFieldsAccess.accepts(reference,result:result))
         #expect(!JiraFieldsAccess.accepts(reference.updating("operation",.string("create")),result:result))
@@ -64,7 +64,7 @@ extension GroupJiraFieldsTests {
 
     @MainActor
     @Test(arguments: ["valid","readOnly","disabled","expired","disconnected","wrongAccount","wrongOrigin",
-                      "otherSite","hidden","operationOff","wrongProfile","wrongSlot","wrongAction","oldBinding","widget"])
+                      "otherSite","hidden","operationOff","wrongProfile","wrongSlot","wrongAction","oldBinding","widget","areaOff","otherArea","notMember","otherConnector"])
     func boundGrant(_ change: String) async throws {
         let area = UUID(), accountID = UUID().uuidString
         let names = J.array([.string("create")]), display = J.array([.string("display")])
@@ -87,16 +87,19 @@ extension GroupJiraFieldsTests {
                 "action":.string(change == "wrongAction" ? "read" : "create"),"capability":.string("service"),
                 "profile":.object(["id":.string(change == "wrongProfile" ? "asana" : "jira")])])])
         let definition = J.object(["operations":.array([operation]),"purposeUses":.object(["create":display])])
-        let item = J.object(["id":.string("package"),"generation":.string(UUID().uuidString),"connectors":.object(["jira":definition])])
-        let catalog = J.object(["workspaceID":.string(UUID().uuidString),"revision":.number(1),"installations":.array([item]),
+        let requires = J.array([.string(change == "otherConnector" ? "connector:trello" : "connector:jira")])
+        let manifest = J.object(["views":.array([.object(["id":.string("jira"),"requires":requires])])])
+        let members = J.array(change == "notMember" ? [] : [.string(area.uuidString)])
+        let item = J.object(["id":.string("package"),"manifest":manifest,"memberAreas":members,"generation":.string(UUID().uuidString),"connectors":.object(["jira":definition])])
+        let catalog = J.object(["memberships":.bool(true),"areaEnabled":.bool(change != "areaOff"),"workspaceID":.string(UUID().uuidString),"revision":.number(1),"installations":.array([item]),
             "bindings":.array([view,source]),"connections":.array([account]),
             "accountAccess":.object([accountID:.object(["status":.string(change == "disconnected" ? "disconnected" : "active")])])])
-        let client = ComponentClient(area:area) { request in
+        let client = ComponentClient(area:change == "otherArea" ? UUID() : area) { request in
             guard request["action"] == .string("catalog") else { throw ServerError.invalidResponse }
             return catalog
         }
         await client.refresh(force:true)
-        let result = J.object(["type":.string("result"),"action":.string("create"),
+        let result = J.object(["itemsKey":.string("items"), "type":.string("result"),"action":.string("create"),
                                "fields":.array(["id","key","title","state"].map(J.string))])
         let page = try ComponentPage(.object(["presentationVersion":.number(2),"title":.string("Jira"),
             "actions":.array([action("create")]),"layout":.array([result])]))

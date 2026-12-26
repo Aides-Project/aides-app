@@ -17,7 +17,8 @@ struct JiraFieldsPanel: View {
     @ViewState private var pending: Pending?
 
     private var access: JiraFieldsAccess? {
-        JiraFieldsAccess(client, binding: binding, page: page, fields: form.fields)
+        guard page.content["presentationVersion"]?.intValue == 4 else { return nil }
+        return JiraFieldsAccess(client, binding: binding, page: page, fields: form.fields)
     }
 
     private var chinese: Bool { page.copy.languages.first == "zh-Hans" }
