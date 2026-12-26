@@ -39,6 +39,15 @@ extension ServerState {
     mutating func recoverAutomations() throws {
         for (id, raw) in components.rules where raw["status"]?.text == "running" {
             var rule = try automation(raw)
+            // A recorded rate limit is already a definitive read failure.
+            // Settle it exactly once through the normal authorization and
+            // backoff path, retaining the last success and validated pages.
+            if case .throttled = rule.syncIssue, rule.isSync(in: self), rule.id == id,
+               rule.call == nil, rule.spent > 0, let event = rule.current,
+               rule.events.contains(where: { $0.id == event }) {
+                try finishAutomation(id, event: event, result: nil, recoveringThrottle: true)
+                continue
+            }
             if rule.recoverSync(in: self) {
                 components.rules[id] = try .encoding(rule)
                 automationChanged()
@@ -87,7 +96,8 @@ extension ServerState {
         return rule.current == nil ? nil : rule
     }
 
-    mutating func finishAutomation(_ id: UUID, event: UUID, result: CJ?, etag:String? = nil, now:Date = .now, denied:Bool = false) throws {
+    mutating func finishAutomation(_ id: UUID, event: UUID, result: CJ?, etag:String? = nil, now:Date = .now,
+                                   denied:Bool = false, recoveringThrottle: Bool = false) throws {
         guard let raw = components.rules[id] else { return }
         var rule = try automation(raw)
         guard rule.current == event else { return }
@@ -129,7 +139,10 @@ extension ServerState {
                     rule.failures = faults
                     var delay = 30 << faults
                     if case .throttled(let requested) = rule.syncIssue {
-                        delay = max(delay, min(requested, 253_402_300_799 - seconds))
+                        // A restart must not add the entire Retry-After period
+                        // again when the absolute account deadline is known.
+                        let remaining = recoveringThrottle ? rule.syncThrottle(in: self).map { max(seconds, $0) - seconds } : nil
+                        delay = max(delay, min(remaining ?? requested, 253_402_300_799 - seconds))
                         if let connection = components.settings[rule.binding]?["connection"]?.uuid {
                             let prior = components.syncThrottle?[connection] ?? 0
                             if components.syncThrottle == nil { components.syncThrottle = [:] }

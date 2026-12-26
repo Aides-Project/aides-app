@@ -26,8 +26,8 @@ enum SyncHost {
             return result
         } catch {
             let reflected = error is SyncCredentialReflection
-            if !reflected { try Task.checkCancellation() }
             let issue = reflected ? SyncIssue.invalid : SyncIssue(error)
+            if !reflected, !(error is SyncFailure), issue != .unknown { try Task.checkCancellation() }
             let previous = EncodedSyncCheckpoint(storedIn: state.components, for: key)
             try await request.store.update { current in
                 var active = try current.ownedRule(key, event: request.id)
