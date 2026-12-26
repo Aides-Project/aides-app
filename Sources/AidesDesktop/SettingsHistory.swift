@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 
 /// State belongs to a single presentation, never to the shared workspace.
@@ -86,14 +87,38 @@ struct SettingsHistory {
     enum Departure: Equatable {
         case close
         case openArea(UUID, WorkspacePage)
+        case components(String?)
         case pane(SettingsPane)
         case account(AccountLocation)
+        case archived(UUID)
+        case model(ModelStep)
         case revisit(Int)
     }
 
-    private struct Visit: Equatable {
+    enum ModelStep: Hashable {
+        case add
+        case replace(UUID, revision: Int?)
+        case catalog
+    }
+
+    struct Visit: Equatable {
         let pane: SettingsPane
-        var location: AccountLocation? = nil
+        var location: AccountLocation?
+        var archived: UUID?
+        var model: ModelStep?
+
+        func isCurrent(in state: AppState, workspace: UUID?) -> Bool {
+            if let location { return location.workspace == workspace }
+            if let archived {
+                return state.chats.contains { $0.id == archived && $0.archivedAt != nil }
+            }
+            if case let .replace(id, revision) = model {
+                return state.cloudConnections?.contains {
+                    $0.id == id && $0.credentialRevision == revision
+                } == true
+            }
+            return true
+        }
     }
 
     private var history: ManagementHistory<Visit>
@@ -115,34 +140,51 @@ struct SettingsHistory {
     var pending: Departure? {
         didSet { if pending == nil { history.pending = nil } }
     }
+    var visit: Visit { history.page }
     var pane: SettingsPane { history.page.pane }
     var accountLocation: AccountLocation? { history.page.location }
 
     init(entry: SettingsPane) { history = .init(entry: Visit(pane: entry)) }
 
-    var accountsListTarget: Departure {
-        if accountLocation != nil, let index = history.previous(ifMatching: .init(pane: .accounts)) {
-            return .revisit(index)
-        }
-        return .pane(.accounts)
+    var accountsListTarget: Departure { parentTarget(.accounts) }
+
+    func parentTarget(_ parent: SettingsPane) -> Departure {
+        if let index = history.previous(ifMatching: .init(pane: parent)) { return .revisit(index) }
+        return .pane(parent)
     }
 
-    func target(_ direction: Direction, available: (SettingsPane) -> Bool) -> Departure? {
-        guard case .revisit(let index) = history.target(direction, available: { available($0.pane) }) else {
+    /// Decisions are made for one connection lease. Keep the user's place
+    /// on reconnect, but never carry a credential editor into another lease.
+    mutating func invalidateLease(from previous: WorkspaceRouteLease, to next: WorkspaceRouteLease) {
+        guard previous != next else { return }
+        pending = nil
+        if previous.reset != next.reset || visit.model != nil ||
+            (previous.workspace != nil && next.workspace != nil && previous.workspace != next.workspace) ||
+            (previous.device != nil && next.device != nil && previous.device != next.device) {
+            self = .init(entry: pane)
+        }
+    }
+
+    func target(_ direction: Direction, valid: (Visit) -> Bool = { _ in true },
+                available: (SettingsPane) -> Bool) -> Departure? {
+        guard case .revisit(let index) = history.target(direction, available: { available($0.pane) && valid($0) }) else {
             return nil
         }
         return .revisit(index)
     }
 
-    mutating func leave(_ target: Departure, discarding: Bool = false, available: (SettingsPane) -> Bool) -> Bool {
+    mutating func leave(_ target: Departure, discarding: Bool = false,
+                        valid: (Visit) -> Bool = { _ in true }, available: (SettingsPane) -> Bool) -> Bool {
         guard pending == nil || (discarding && pending == target) else { return false }
         let action: ManagementHistory<Visit>.Departure = switch target {
-        case .close, .openArea: .close
+        case .close, .openArea, .components: .close
+        case .archived(let id): .page(Visit(pane: .archivedChats, archived: id))
+        case .model(let step): .page(Visit(pane: .models, model: step))
         case .pane(let next): .page(Visit(pane: next))
         case .account(let location): .page(Visit(pane: .accounts, location: location))
         case .revisit(let index): .revisit(index)
         }
-        let accepted = history.leave(action, discarding: discarding, available: { available($0.pane) })
+        let accepted = history.leave(action, discarding: discarding, available: { available($0.pane) && valid($0) })
         pending = history.pending != nil ? target : nil
         if accepted && action == .close { self = SettingsHistory(entry: pane) }
         return accepted

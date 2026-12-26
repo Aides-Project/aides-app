@@ -143,7 +143,7 @@ struct UsageSettingsView: View {
         let count = Text(WorkspaceUsage.Totals.display(number))
             .desktopUIFont(.body, monospacedDigit: true)
             .textSelection(.enabled)
-        ViewThatFits(in: .horizontal) {
+        return ViewThatFits(in: .horizontal) {
             HStack {
                 Text(title).fixedSize()
                 Spacer(minLength: 8)

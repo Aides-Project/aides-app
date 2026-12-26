@@ -18,7 +18,7 @@ struct WorkspaceView: View {
     @ViewState private var noticeRequest = UUID()
     @ViewState private var pendingNotice: (UUID,UUID,NoticeSelection)?
     @ViewState private var showsSettings: Bool
-    @ViewState private var settingsPane = SettingsPane.models
+    @ViewState private var settingsPane = SettingsPane.general
     @ViewState private var setupDeparture: SettingsHistory.Departure?
     @ViewState private var navigation = WorkspaceNavigation()
     @ViewState private var scrollPositions = [WorkspaceLocation: ScrollPosition]()
@@ -35,14 +35,11 @@ struct WorkspaceView: View {
     @ViewState private var showsChatSidebar = true
     @ViewState private var chatSidebarWidthScale: CGFloat = 1
     @ViewState private var showsChatSearch = false
-    @ViewState private var cloudDialog: CloudProviderDialog?
-    @ViewState private var showsLocalCatalog = false
     @ViewState private var localModels = LocalModelLibrary()
 
-    private var showsModelDialog: Bool { cloudDialog != nil || showsLocalCatalog }
     private var canCreate: Bool { workspace.isConnected && !workspace.isConnectionBusy && !workspace.isWorking }
     private var allowsWorkspaceCommands: Bool {
-        canCreate && !showsComponents && !showsSettings && !showsModelDialog && !showsChatSearch &&
+        canCreate && !showsComponents && !showsSettings && !showsChatSearch &&
         creationSheet == nil && areaEditor == nil && installs.review == nil && presentedError == nil
     }
 
@@ -69,6 +66,7 @@ struct WorkspaceView: View {
         self.updates = updates
         let startsInWorkspace = Bundle.main.object(forInfoDictionaryKey: "AidesPreviewStartsInWorkspace") as? Bool ?? false
         _showsSettings = ViewState(initialValue: workspace.isPreview && !startsInWorkspace)
+        if workspace.isPreview { _settingsPane = ViewState(initialValue: .models) }
         if workspace.previewHost != nil && !startsInWorkspace { _showsComponents = ViewState(initialValue: true) }
     }
 
@@ -109,7 +107,7 @@ struct WorkspaceView: View {
     /// A child asks to navigate only after its own draft/approval check.
     /// Finish dismissing the native sheet before presenting its destination.
     private func route(_ target: SettingsHistory.Departure) {
-        guard creationSheet == nil, !showsModelDialog, presentedError == nil,
+        guard creationSheet == nil, presentedError == nil,
               setupDeparture == nil, readyForInstall else { return }
         if showsComponents || areaEditor != nil {
             routeQueue.enqueue(target, lease: routeLease)
@@ -119,6 +117,8 @@ struct WorkspaceView: View {
         showsChatSearch = false
         if showsSettings {
             setupDeparture = target
+        } else if case .components(nil) = target {
+            showsComponents = true
         } else if case .openArea(let area, let page) = target {
             openSetupPage(area, page)
         } else {
@@ -149,7 +149,7 @@ struct WorkspaceView: View {
             let client = ComponentClient(workspace:workspace,area:nil)
             let value = try await client.request("openNotice",["workspace":.string(id.uuidString),"event":.string(String(event))])
             guard !Task.isCancelled, request == noticeRequest, lease == routeLease,
-                  presentation.receivesCommands, readyForInstall, !showsModelDialog,
+                  presentation.receivesCommands, readyForInstall,
                   let area = UUID(uuidString: value.text("area")),
                   workspace.state.areas.contains(where: { $0.id == area }) else { return }
             guard let notice = NoticeSelection(value) else { throw ComponentPage.Invalid.upgrade }
@@ -172,9 +172,13 @@ struct WorkspaceView: View {
 
     private func openInstall(_ target: OfficialInstallRequest) {
         guard creationSheet == nil, areaEditor == nil, presentedError == nil,
-              !showsModelDialog, !workspace.isPreview else { return }
+              !workspace.isPreview else { return }
         if workspace.finishedInitialRestore && !readyForInstall {
             workspace.error = L10n.text("Server not ready. Connect and open the link again.")
+            return
+        }
+        if showsSettings {
+            if setupDeparture == nil { setupDeparture = .components(target.id) }
             return
         }
         installs.open(target, restored: workspace.finishedInitialRestore, connected: readyForInstall)
@@ -213,7 +217,10 @@ struct WorkspaceView: View {
         layeredWorkspace
             .task(id:noticeSession) { await RecordNotifications.shared.run(workspace) }
             .onChange(of: workspace.deviceID) { noticeSession = UUID() }
-            .onChange(of: routeLease) {
+            .onChange(of: routeLease) { old, _ in
+                // Initial restore owns any queued URL. Once attached, a new
+                // lease must never reuse the preceding host's review.
+                if old.device != nil { installs.invalidate() }
                 noticeRequest = UUID()
                 pendingNotice = nil
                 routeQueue = WorkspaceRouteQueue()
@@ -229,9 +236,13 @@ struct WorkspaceView: View {
             .onChange(of:areaSession?.client.revision) { highlightNotice() }
             .onChange(of:navigation.page) { highlightNotice() }
             .focusedSceneValue(\.manageComponents, WorkspaceChatCommand {
-                guard presentation.receivesCommands, !showsChatSearch, !showsModelDialog,
+                guard presentation.receivesCommands, !showsChatSearch,
                       areaEditor == nil, creationSheet == nil, presentedError == nil else { return }
-                showsComponents = true
+                if showsSettings {
+                    if setupDeparture == nil { setupDeparture = .components(nil) }
+                } else {
+                    showsComponents = true
+                }
             })
             .sheet(isPresented: $showsComponents, onDismiss: {
                 installs.invalidate()
@@ -261,7 +272,7 @@ struct WorkspaceView: View {
     }
 
     private var errorBlocked: Bool {
-        presentedError != nil || showsComponents || showsModelDialog || creationSheet != nil || areaEditor != nil
+        presentedError != nil || showsComponents || creationSheet != nil || areaEditor != nil
     }
 
     private func presentError() {
@@ -296,8 +307,11 @@ struct WorkspaceView: View {
         workspaceWithAlerts
             .sheet(item: $areaEditor, onDismiss: resumeRoute) { editor in
                 if editor.reset == workspace.workspaceResetRevision {
-                    ContextSettingsSheet(workspace: workspace, area: editor.id)
-                        .id(editor)
+                    ContextSettingsSheet(workspace: workspace, area: editor.id, browse: {
+                        guard lease == routeLease, areaEditor == editor else { return }
+                        routeQueue.enqueue(.components(nil), lease: lease)
+                    })
+                    .id(editor)
                 }
             }
             .onChange(of: workspace.state.areas.map(\.id)) { _, areas in
@@ -371,10 +385,13 @@ struct WorkspaceView: View {
         .overlay {
             if showsSettings {
                 SettingsOverlay(workspace: workspace, updates: updates, pane: $settingsPane,
-                                cloudDialog: $cloudDialog, showsLocalCatalog: $showsLocalCatalog,
-                                localModels: localModels, setupDeparture: $setupDeparture) { target in
+                                lease: routeLease, localModels: localModels, setupDeparture: $setupDeparture) { target in
                     showsSettings = false
-                    if case .openArea(let area, let page) = target {
+                    if case .components(let id) = target {
+                        pendingNotice = nil
+                        if let id { openInstall(OfficialInstallRequest(id: id)) }
+                        else { showsComponents = true }
+                    } else if case .openArea(let area, let page) = target {
                         openSetupPage(area, page)
                         highlightNotice()
                     } else {
@@ -382,34 +399,14 @@ struct WorkspaceView: View {
                     }
                 }
                 .accessibilityAddTraits(.isModal)
-                .managementFocusRestore(coveredBy: showsModelDialog)
-                .opacity(showsModelDialog ? 0 : 1)
-                .disabled(showsModelDialog)
-                .allowsHitTesting(!showsModelDialog)
-                .accessibilityHidden(showsModelDialog)
-                .ignoresSafeArea(.container, edges: .top)
-            }
-        }
-        .overlay {
-            if let cloudDialog {
-                CloudProviderModal(workspace: workspace, dialog: cloudDialog) {
-                    self.cloudDialog = nil
-                }
-                .ignoresSafeArea(.container, edges: .top)
-            } else if showsLocalCatalog {
-                LocalModelCatalogModal(workspace: workspace, library: localModels) {
-                    showsLocalCatalog = false
-                }
                 .ignoresSafeArea(.container, edges: .top)
             }
         }
         .onChange(of: workspace.workspaceResetRevision) {
             setupDeparture = nil
             presentedError = nil
-            cloudDialog = nil
             areaEditor = nil
             showsChatSearch = false
-            showsLocalCatalog = false
             localModels.reset()
         }
     }
@@ -702,6 +699,7 @@ struct WorkspaceView: View {
                 Spacer(minLength: 6)
                 if !workspace.isConnectionBusy {
                     SettingsActions(alignment: .trailing) {
+                        LocalPairingRecoveryButton(workspace: workspace)
                         Button(L10n.text("Retry")) { Task { await workspace.retryConnection() } }
                         if !workspace.isLocalMode && !workspace.hasPendingTransition {
                             Button(L10n.text("Server")) {
@@ -723,6 +721,7 @@ struct WorkspaceView: View {
     }
 
     private var connectionTitle: String {
+        if workspace.localRecovery != nil { return L10n.text("Pairing required") }
         if workspace.isConnectionBusy {
             return workspace.isLocalMode && !workspace.hasPendingTransition
                 ? L10n.text("Starting the local server…") : L10n.text("Connecting to the workspace…")
@@ -731,10 +730,9 @@ struct WorkspaceView: View {
     }
 
     private func openSettings(_ requested: SettingsPane) {
-        guard !showsModelDialog, !showsChatSearch, !showsComponents, creationSheet == nil, areaEditor == nil else { return }
-        let connected = workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil
-        let target = requested.isAvailable(connected: connected, preview: workspace.isPreview,
-                                           previewHost: workspace.previewHost != nil) ? requested : .general
+        guard !showsChatSearch, !showsComponents, creationSheet == nil, areaEditor == nil else { return }
+        let target = requested.entry(connected: ChatSession(workspace) != nil, preview: workspace.isPreview,
+                                     previewHost: workspace.previewHost != nil)
         if showsSettings {
             setupDeparture = .pane(target)
         } else {
@@ -789,7 +787,7 @@ struct WorkspaceView: View {
             }
             .accessibilityIdentifier("workspace-components")
             NavigationRailButton(L10n.text("Settings"), icon: "gearshape", highlighted: showsSettings) {
-                openSettings(!workspace.isConnected || workspace.connectionError != nil ? .server : settingsPane)
+                openSettings(ChatSession(workspace) == nil ? .server : settingsPane)
             }
             .keyboardShortcut(",", modifiers: .command)
             .accessibilityIdentifier("workspace-settings")
@@ -927,8 +925,8 @@ struct WorkspaceView: View {
                 guard showsSettings, settingsPane == .models else { return }
                 switch setup {
                 case .manage: break
-                case .cloud: cloudDialog = .add
-                case .local: showsLocalCatalog = true
+                case .cloud: setupDeparture = .model(.add)
+                case .local: setupDeparture = .model(.catalog)
                 }
             },
             documentRequest: $documentRequest

@@ -1,6 +1,8 @@
 {
   "Changes the Aides interface on this Mac.": "更改这台 Mac 上的 Aides 界面语言。",
   "Choose a separate language for components on this Mac or follow Aides. Missing translations use English.": "这台 Mac 上的组件可以单独选择语言或跟随 Aides。缺少翻译时显示英文。",
+  "Find settings": "搜索设置",
+  "This item is no longer available.": "此项已不可用。",
   "Sample chat text": "对话正文示例",
   "Your provider plan covers eligible requests.": "符合条件的请求使用服务商套餐。",
   "Runs on the workspace host.": "在工作区主机上运行。"
