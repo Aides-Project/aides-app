@@ -12,10 +12,12 @@ struct PresentationOffer: Sendable {
     let kinds: Set<String>
     let sources: Set<String>
     let chinese: Bool
+    private let projectDrafts: Bool
     private let nonce = UUID().uuidString.lowercased()
     var header: String { Self.marker + "1 " + nonce }
 
-    init(kinds: Set<String>, sources: Set<String> = [], chinese: Bool = false) {
+    init(kinds: Set<String>, sources: Set<String> = [], chinese: Bool = false, projectDrafts: Bool = false) {
+        self.projectDrafts = projectDrafts && kinds == ["code"] && sources.isEmpty
         let tokens = sources.filter { token in
             (1...64).contains(token.utf8.count) && token.utf8.allSatisfy(Self.tokenByte)
         }
@@ -25,12 +27,30 @@ struct PresentationOffer: Sendable {
         self.chinese = chinese
     }
 
+    // Only a code-only draft offer can label a block as a candidate.
+    // These presentation IDs never designate a destination or an operation.
+    fileprivate func blockID(_ index: Int) -> String {
+        projectDrafts ? "draft.\(index)" : "b\(index)"
+    }
+
     fileprivate static func tokenByte(_ byte: UInt8) -> Bool {
         (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 95
     }
 
     var instruction: String {
         guard !kinds.isEmpty else { return "" }
+        if projectDrafts {
+            return """
+            Draft complete file contents for display only. No files are selected, read or changed. \
+            Use only requirements and public examples given by the user. If information is missing, ask in plain text. \
+            Otherwise return this exact first line, followed by one JSON object without fences:
+            \(header)
+            {"summary":"Two proposed drafts for review.","blocks":[{"kind":"code","text":"First draft\\n"},{"kind":"code","text":"Second draft\\n"}]}
+            Use one code block per requested file, in order, with its complete text including exact newlines. \
+            Use a short plain summary in the user's language. No paths, IDs, commands, actions, approvals or status claims. \
+            At most 16 drafts, 64 KiB per draft and 128 KiB for the entire response.
+            """
+        }
         var lines = [
             "For rich display only, return this exact first line, then one JSON object without fences:",
             header,
@@ -146,7 +166,7 @@ struct PresentationProposal: Sendable {
               (1...MessagePresentationLimits.maxBlocks).contains(items.count) else { return invalid }
 
         let blocks = items.enumerated().map { offset, item in
-            offer.block(item, id: "b\(offset + 1)")
+            offer.block(item, id: offer.blockID(offset + 1))
         }
         return Self(text: summary, blocks: blocks)
     }
