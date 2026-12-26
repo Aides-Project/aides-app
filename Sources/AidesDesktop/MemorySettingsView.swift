@@ -131,31 +131,3 @@ struct MemorySettingsView: View {
         }
     }
 }
-
-struct ContextSettingsSheet: View {
-    let workspace: Workspace
-    let area: UUID?
-    var project: UUID?
-    var installationID: String? = nil
-    private enum Section { case components, memory, checks }
-    @ViewState private var section = Section.components
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack {
-            Picker("", selection: $section) {
-                Text(L10n.text("Components")).tag(Section.components)
-                Text(L10n.text("Memory & Instructions")).tag(Section.memory)
-                if project != nil { Text(L10n.text("Project checks")).tag(Section.checks) }
-            }.pickerStyle(.segmented).desktopSelectionControl()
-            if section == .checks, let project {
-                ProjectFolderSettings(workspace: workspace, projectID: project)
-            } else if section == .components {
-                ComponentSettings(workspace: workspace, areaID: area, projectID: project, installationID: installationID)
-            } else {
-                MemorySettingsView(workspace: workspace, initial: project.map(ContextScope.project) ?? area.map(ContextScope.area) ?? .global)
-            }
-            Button(L10n.text("Done")) { dismiss() }.keyboardShortcut(.cancelAction)
-        }.padding().frame(width: 500, height: 490)
-    }
-}
