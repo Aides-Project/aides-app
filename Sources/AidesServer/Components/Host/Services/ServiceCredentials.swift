@@ -62,7 +62,12 @@ enum ServiceCredentials {
         let roots: [String]
         switch source.id {
         case "paperless": roots = ["/api/"]
-        case "immich": roots = ["/api/"]
+        case "immich":
+            if method == "DELETE" {
+                let segments = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                guard parts.query == nil, ImmichWrite.membership(segments) else { throw denied }
+            }
+            roots = ["/api/"]
         case "wordpress": roots = ["/wp-json/wp/v2/"]
         case "homehistory":
             guard method == "GET" else { throw denied }

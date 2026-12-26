@@ -95,6 +95,10 @@ struct ServiceSession: Sendable {
         let url = try endpoint.url(segments: path, query: query, trailingSlash: trailingSlash)
         let plan = try command.prepare(on: endpoint, path: path, action: route.action, headers: headers,
                                        profile: route.profile)
+        if route.profile == "immich", plan.mutating {
+            guard query.isEmpty, !trailingSlash else { throw ComponentAdapterError.denied }
+            try ImmichWrite.authorize(command, route: route, caller: request.caller, selector: request.selector, path: path)
+        }
         return try await deliver(plan, url: url, limit: limit, destinationEndpoint: endpoint)
     }
 
