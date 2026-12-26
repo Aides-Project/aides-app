@@ -4,19 +4,67 @@ import Foundation
 /// Resolve policy from the installed operation, live binding and host-owned
 /// routes. A package can narrow callers, never grant a use or provide a pin.
 enum DataPurposePolicy {
-    private static let legacy: Set<String> = [
-        "fastmail", "outlook", "gmail", "gmailagent", "icloud", "imap", "smtp", "icloudsmtp",
-        "googledrive", "googledriveagent", "notion", "onedrive", "webdav", "rss", "cloudflare", "vercel"
-    ]
+    #if DEBUG
+    // Private, task-scoped fixtures cannot replace a production route.
+    @TaskLocal static var fixtureRoutes: [ServiceRoute] = []
+    #endif
+
+    private static func routes(for profile: String) -> [ServiceRoute] {
+        #if DEBUG
+        if profile.hasPrefix("fixture.") {
+            return fixtureRoutes.filter { $0.profile == profile }
+        }
+        #endif
+        return EcosystemAdapters.all.flatMap { $0.routes.filter { $0.profile == profile } }
+    }
 
     static func managed(_ execution: CJ) -> Bool {
         guard execution["adapter"] == .string("host"),
               execution["capability"] == .string("service") || execution["capability"] == .string("sync"),
               let profile = execution["profile"]?["id"]?.stringValue else { return false }
-        if profile.hasPrefix("oauth.") { return profile.hasPrefix("oauth.v2.") }
-        if legacy.contains(profile) { return false }
-        // Custom test adapters are not registered production capabilities.
-        return ServiceHost.adapters.contains { adapter in adapter.routes.contains { $0.profile == profile } }
+        return profile.hasPrefix("oauth.v2.") || OAuthServiceProfile.requiresNative(profile) ||
+            ComponentServiceSource.source(profile) != nil ||
+            !routes(for: profile).isEmpty
+    }
+
+    private static func route(for operation: CJ) -> ServiceRoute? {
+        guard let execution = operation["execution"],
+              let profile = execution["profile"]?["id"]?.stringValue,
+              let name = operation["id"]?.stringValue, let action = execution["action"]?.stringValue,
+              let callers = operation["availability"]?.strings, !callers.isEmpty else { return nil }
+        let routes = Self.routes(for: profile).filter { $0.operation == name }
+        guard routes.count == 1, let route = routes.first, route.action == action,
+              route.callers.isSuperset(of: callers),
+              !route.requiresResource || operation["resources"]?.arrayValue?.isEmpty == false,
+              execution["capability"] == .string(action == "refresh" ? "sync" : "service")
+        else { return nil }
+        return route
+    }
+
+    /// Management metadata only. An absent or withdrawn profile keeps its
+    /// managed marker but no available uses. No account or secret is required.
+    static func catalog(_ definition: CJ, entry: String, package: InstalledComponent, state: ServerState) -> CJ? {
+        var result = [String:CJ]()
+        for op in definition["operations"]?.list ?? [] {
+            guard let execution = op["execution"], managed(execution),
+                  let profile = execution["profile"]?["id"]?.stringValue,
+                  let name = op["id"]?.stringValue else { continue }
+            result[name] = .array([])
+            var uses = sensitivity(for: profile)
+            let standard = profile.hasPrefix("oauth.v2.")
+            if standard || OAuthServiceProfile.requiresNative(profile) {
+                guard let identity = state.oauthIdentity(entry), identity.profile.isActive,
+                      identity.profile.matches(package), let signed = identity.profile.action(for: op)
+                else { continue }
+                uses.formIntersection(signed.uses.compactMap(DataPurpose.init(rawValue:)))
+            }
+            if !standard {
+                guard let route = route(for: op) else { continue }
+                uses.formIntersection(route.uses)
+            }
+            result[name] = .array(uses.map(\.rawValue).sorted().map(CJ.string))
+        }
+        return result.isEmpty ? nil : .object(result)
     }
 
     /// Never substitute a configurable endpoint for the in-process model.
@@ -45,7 +93,7 @@ enum DataPurposePolicy {
         // These sources may contain private locations, health data or files.
         // A route declaration alone does not authorize cloud processing.
         let id = profile.hasPrefix("oauth.v2.") ? String(profile.dropFirst("oauth.v2.".count)) : profile
-        if ["homeassistant", "immich", "paperless", "usda", "aeroapi", "dropbox"].contains(id) {
+        if ["homeassistant", "homehistory", "immich", "paperless", "usda", "aeroapi", "dropbox"].contains(id) {
             ceiling.remove(.cloudModel)
         }
         return ceiling
@@ -64,7 +112,6 @@ enum DataPurposePolicy {
               let settings = state.components.settings[binding.id],
               let name = operation["id"]?.stringValue, settings["operations"]?.strings.contains(name) == true,
               let profile = execution["profile"]?["id"]?.stringValue,
-              let action = execution["action"]?.stringValue,
               let callers = operation["availability"]?.strings, !callers.isEmpty,
               callers.allSatisfy({ HostContract.permits(operation, $0) }),
               state.connectionEnabled(for: binding.id) else { throw denied }
@@ -116,13 +163,7 @@ enum DataPurposePolicy {
             pins += [identity.profile.semanticDigest, String(identity.epoch)]
         }
         if !standard {
-            let routes = ServiceHost.adapters.flatMap { $0.routes }.filter {
-                $0.profile == profile && $0.operation == name
-            }
-            guard routes.count == 1, let route = routes.first, route.action == action,
-                  route.callers.isSuperset(of: callers), !route.requiresResource || scoped,
-                  execution["capability"] == .string(action == "refresh" ? "sync" : "service")
-            else { throw denied }
+            guard let route = route(for: operation) else { throw denied }
             if let principal {
                 guard route.methods.contains(principal.method), principal.origin == route.origin,
                       !route.scopes.isEmpty, route.scopes.isSubset(of: principal.scopes) else { throw denied }
@@ -133,7 +174,7 @@ enum DataPurposePolicy {
         }
         guard !platform.isEmpty else { throw denied }
         let consent = try DataPurposeConsent(settings)
-        let sensitivity = sensitivity(for: profile)
+        let sensitivity = Self.sensitivity(for: profile)
         pins += [try TaskBasis.fingerprint(platform.map(\.rawValue).sorted()),
                  try TaskBasis.fingerprint(sensitivity.map(\.rawValue).sorted())]
         return DataPurposeGrant(source: try TaskBasis.fingerprint(pins), expiresAt: expiry, platform: platform,
