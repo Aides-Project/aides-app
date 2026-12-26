@@ -43,7 +43,7 @@ extension DataPurposePolicyTests {
     @Test func publicOperationPinsOnlyTheLiveResourceAndInstalledGrant() throws {
         let route = ServiceRoute(profile: "fixture.public", operation: "read", action: "read",
             origin: "", endpoint: .anonymous, methods: [], scopes: [], callers: ["view", "agent"],
-            inputs: ["resource"], uses: [.display, .localModel, .index])
+            inputs: ["resource"], uses: [.display, .localModel, .cloudModel, .index])
         let area = Area(name: "Fixture", icon: .book, sortOrder: 0)
         let installation = UUID()
         let manifest = try JSONDecoder().decode(ComponentManifest.self, from: Data(#"""
@@ -68,10 +68,10 @@ extension DataPurposePolicyTests {
         state.installed = [package.storageKey: package]
         state.components.areaMembers = [area.id: [package.storageKey]]
         state.bindings = [binding]
-        let both = CJ.array([.string("display"), .string("localModel")])
+        let permitted = CJ.array([.string("display"), .string("localModel"), .string("cloudModel")])
         var settings: [String:CJ] = ["operations": .array([.string("read")]),
             "resources": .array([.string("one"), .string("two")]),
-            "resourcePurposes": .object(["one": both, "two": .array([.string("display")])]),
+            "resourcePurposes": .object(["one": permitted, "two": .array([.string("display")])]),
             "dataPurposes": .array(DataPurpose.allCases.map { .string($0.rawValue) })]
         state.components.settings[binding.id] = .object(settings)
 
@@ -81,9 +81,16 @@ extension DataPurposePolicyTests {
         }
         try DataPurposePolicy.$fixtureRoutes.withValue([route]) {
             let catalog = DataPurposePolicy.catalog(definition, entry: binding.entry, package: package, state: state)
-            #expect(catalog?["read"]?.strings == ["display", "index", "localModel"])
+            #expect(catalog?["read"]?.strings == ["cloudModel", "display", "index", "localModel"])
             let first = try live("one")
             #expect(first.allowed == [.display, .localModel])
+            binding.eligible = true
+            state.bindings = [binding]
+            let cloud = try live("one")
+            #expect(cloud.allowed == [.display, .localModel, .cloudModel])
+            binding.eligible = false
+            state.bindings = [binding]
+            #expect(try !cloud.permits(.cloudModel, current: live("one").sources))
             #expect(try live(nil).allowed == [.display])
             #expect(try !first.permits(.display, current: live("two").sources))
             #expect(try first.permits(.localModel, current: live("one").sources))

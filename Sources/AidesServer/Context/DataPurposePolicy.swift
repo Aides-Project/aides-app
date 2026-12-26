@@ -177,8 +177,12 @@ enum DataPurposePolicy {
         let sensitivity = Self.sensitivity(for: profile)
         pins += [try TaskBasis.fingerprint(platform.map(\.rawValue).sorted()),
                  try TaskBasis.fingerprint(sensitivity.map(\.rawValue).sorted())]
+        var user = consent.user
+        // An older client can revoke cloud eligibility without knowing about
+        // dataPurposes. Do not wait until dispatch to honor that revocation.
+        if !binding.eligible { user.remove(.cloudModel) }
         return DataPurposeGrant(source: try TaskBasis.fingerprint(pins), expiresAt: expiry, platform: platform,
-            user: consent.user, resource: consent.ceiling(for: roots),
+            user: user, resource: consent.ceiling(for: roots),
             selection: Set(DataPurpose.allCases), sensitivity: sensitivity)
     }
 }
