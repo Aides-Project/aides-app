@@ -38,9 +38,11 @@ struct OAuthTableRequest: Sendable {
         var data = [String:CJ]()
         var inputs = values
         if let page = plan.pagination {
-            let maximum = inputs[page.limit]?.intValue ?? page.maximum
+            let declared = schema["properties"]?[page.limit]?["maximum"]?.intValue ?? page.maximum
+            let maximum = inputs[page.limit]?.intValue ?? min(page.maximum,declared)
             guard (1...page.maximum).contains(maximum) else { throw ComponentAdapterError.limit }
             inputs[page.limit] = .int(maximum)
+            try ComponentSchema.check(.object(inputs),schema)
             rowLimit = maximum
             if let token = inputs[page.cursor] { cursor = try Self.opaque(token) }
             else { cursor = nil }

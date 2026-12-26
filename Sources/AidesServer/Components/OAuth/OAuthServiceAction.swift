@@ -107,7 +107,11 @@ extension OAuthServiceProfile {
 
     func permits(_ selected: Set<String>) -> Bool {
         guard !selected.isEmpty, selected.isSubset(of:scopes.keys) else { return false }
-        return actions.isEmpty || actions.contains { $0.scopes.isSubset(of:selected) }
+        if actions.isEmpty { return true }
+        // Avoid requesting orphan permissions that cannot be used by any
+        // operation under this selection (e.g. write without its read scope).
+        let usable = actions.filter { $0.scopes.isSubset(of:selected) }
+        return Set(usable.flatMap(\.scopes)) == selected
     }
 
     func permits(_ selected: Set<String>, for op: CJ) -> Bool {
@@ -141,7 +145,8 @@ extension OAuthServiceProfile {
               }),
               let output = op["output"]?["properties"]?.objectValue else { return nil }
         if let result = plan.result {
-            guard let fields = output[result]?["items"]?["properties"]?.objectValue,
+            guard output[result]?["type"] == .string("array"),
+                  let fields = output[result]?["items"]?["properties"]?.objectValue,
                   Set(fields.keys) == plan.fields, op["output"]?["required"]?.strings == [result]
             else { return nil }
             if let page = plan.pagination {
