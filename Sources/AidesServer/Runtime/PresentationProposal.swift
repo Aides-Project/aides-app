@@ -71,10 +71,8 @@ struct PresentationOffer: Sendable {
             if !references.isEmpty {
                 lines.append("For " + references.sorted().joined(separator: ", ") + " use source and fallback, no payload.")
             }
-            let optional = kinds.intersection(["chart", "canvas"])
-            if !optional.isEmpty {
-                lines.append("For " + optional.sorted().joined(separator: ", ") + " source is optional.")
-            }
+            if kinds.contains("chart") { lines.append("For chart source is optional.") }
+            if kinds.contains("canvas") { lines.append("For canvas a source token is required.") }
             lines.append("Allowed source tokens: " + sources.sorted().joined(separator: ", ") + ".")
         }
         lines.append("No block IDs, tokens in prose, paths, approvals or action claims. If unsure or asked for source code, answer in ordinary Markdown.")
@@ -277,6 +275,7 @@ private extension PresentationOffer {
         guard Self.structured.contains(kind),
               keys.isSubset(of: ["kind", "fallback", "payload", "source"]),
               kind != "table" || source == nil,
+              kind != "canvas" || sources.isEmpty || source != nil,
               payload?.objectValue != nil else { return rejected }
         return .init(id: id, kind: kind, fallback: fallback, payload: payload, source: source)
     }

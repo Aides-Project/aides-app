@@ -53,7 +53,7 @@ struct PresentationProposalTests {
         let reply = envelope(#"""
             {"kind":"markdown","text":"First"},
             {"kind":"chart","fallback":"20, 30 min","source":"R1","payload":{"kind":"line"}},
-            {"kind":"canvas","fallback":"Adjust n","payload":{"script":"return {state}"}},
+            {"kind":"canvas","source":"R2","fallback":"Adjust n","payload":{"script":"return {state}"}},
             {"kind":"file","fallback":"Practice data","source":"R2"},
             {"kind":"citation","fallback":"Data","source":"R1"},
             {"kind":"code","text":"diff --git a b","payload":{"language":"diff"}}
@@ -81,6 +81,14 @@ struct PresentationProposalTests {
         #expect(projection?.blocks.compactMap(\.artifact) == [ref])
         #expect(projection?.blocks.map(\.kind) == ["markdown", "chart", "fallback", "fallback", "fallback", "code"])
         #expect(attempts == ["chart", "canvas", "file", "citation"])
+    }
+
+    @Test func cannotRemoveTheSourceFromAnAuthorizedCanvas() {
+        let block = #"{"kind":"canvas","fallback":"View totals","payload":{}}"#
+        #expect(PresentationProposal.parse(envelope(block), offer: offer).blocks.first?.kind == "fallback")
+        let example = PresentationOffer(kinds: ["canvas"])
+        let plain = envelope(block).replacingOccurrences(of: offer.header, with: example.header)
+        #expect(PresentationProposal.parse(plain, offer: example).blocks.first?.kind == "canvas")
     }
 
     @Test func fakeActionsAndMalformedBlocksCannotReachResolver() throws {
