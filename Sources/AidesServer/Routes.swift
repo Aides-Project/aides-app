@@ -39,7 +39,7 @@ private struct SelfRevoked: StorageKey { typealias Value = Bool }
 
 /// Clients discard the whole pairing on 401. A membership check deep in
 /// an operation may have failed for its origin, executor or approver instead.
-private struct PairingFailureMiddleware: AsyncMiddleware {
+struct WorkspaceSessionMiddleware: AsyncMiddleware {
     let service: AidesService
 
     func respond(to request: Request, chainingTo next: AsyncResponder) async throws -> Response {
@@ -74,7 +74,7 @@ func configureRoutes(_ app: Application, service: AidesService) {
         return try await json(service.pair(code: input.code, name: input.name))
     }
 
-    let api = v1.grouped(PairingFailureMiddleware(service: service))
+    let api = v1.grouped(WorkspaceSessionMiddleware(service: service))
     if ProcessInfo.processInfo.environment["AIDES_DISABLE_SYNC"] != "1" {
         api.get("sync", "bootstrap") { request in
             let device = try await service.authenticatedDevice(request)
