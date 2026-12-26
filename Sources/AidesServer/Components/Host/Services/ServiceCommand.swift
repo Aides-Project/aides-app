@@ -19,6 +19,7 @@ enum ServiceCommand: Sendable {
     case post(CJ), patch(CJ), put(Data), delete, mkcol
     case wordpressUpload(name: String, mime: String, data: Data, alt: String)
     case move(to: [String]), copy(to: [String])
+    case traktUndo(Int64)
 
     func prepare(on endpoint: ServiceEndpoint, path: [String], action: String,
                  headers: [String: String], profile: String = "") throws -> ServicePlan {
@@ -41,6 +42,21 @@ enum ServiceCommand: Sendable {
             if action == "create" { allowed.insert("zotero-write-token") }
             if action == "update" { allowed.insert("if-unmodified-since-version") }
         }
+        if profile == "trakt" || endpoint.authority == "api.trakt.tv" {
+            guard profile == "trakt", !endpoint.privateNetwork,
+                  try endpoint.url().absoluteString == TraktHTTP.api else { throw denied }
+            let resource = try endpoint.url(segments: path).path(percentEncoded: true)
+            switch self {
+            case .get:
+                guard resource != "/sync/history/remove" else { throw denied }
+            case .post:
+                guard resource != "/sync/history/remove", TraktHTTP.writes[resource]?.action == action else { throw denied }
+            case .traktUndo:
+                guard resource == "/sync/history/remove" else { throw denied }
+            default: throw denied
+            }
+            allowed = TraktHTTP.required
+        }
         var fields = [String: String]()
         for (name, value) in headers {
             let key = name.lowercased()
@@ -48,6 +64,7 @@ enum ServiceCommand: Sendable {
                   value.utf8.allSatisfy({ (32...126).contains($0) }) else { throw denied }
             fields[key] = value
         }
+        if profile == "trakt", !TraktHTTP.valid(fields) { throw denied }
         if let tag = fields["if-match"] {
             guard tag.wholeMatch(of: /"[^" ]*"/) != nil, fields["if-none-match"] == nil else { throw denied }
         }
@@ -187,6 +204,11 @@ enum ServiceCommand: Sendable {
             fields["overwrite"] = "F"
             if case .move = self { return try plan("MOVE", writes: ["update"]) }
             return try plan("COPY", writes: ["create"])
+        case .traktUndo(let id):
+            // A watch record is distinct from a media ID. Encoding CJ.number
+            // here can round an Int64 to a different watch record.
+            guard profile == "trakt", id > 0 else { throw denied }
+            return try plan("POST", body: JSONEncoder().encode(["ids": [id]]), writes: ["update"])
         }
     }
 }
