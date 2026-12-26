@@ -283,7 +283,7 @@ extension ServiceTransport {
                 status = Int(head.status.code)
                 for (name, value) in head.headers {
                     let key = name.lowercased()
-                    if (options && key == "allow") || key == "link" {
+                    if (options && (key == "allow" || key == "dav")) || key == "link" {
                         fields[key] = [fields[key], value].compactMap { $0 }.joined(separator: ",")
                     } else if (trakt && TraktHTTP.pagination.contains(key)) ||
                         ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",

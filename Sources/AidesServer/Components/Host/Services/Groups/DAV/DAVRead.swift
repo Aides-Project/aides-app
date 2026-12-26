@@ -4,6 +4,7 @@ import Foundation
 /// from an operation, a manifest or a data provider.
 enum DAVRead: Sendable {
     case find(depth: Int)
+    case scheduling
     case calendar(start: String, end: String)
     case contacts(text: String)
     case multiget(names: [String])
@@ -63,6 +64,16 @@ enum DAVRead: Sendable {
                                                 "accept":"application/xml, text/xml"], body:Data(xml.utf8), mutating:false)
         }
         switch self {
+        case .scheduling:
+            guard profile == "caldav", path.count == 5 else { throw denied }
+            let properties: String
+            if path[2] == "calendars" {
+                properties = "<d:current-user-principal/><d:owner/><d:resourcetype/><d:current-user-privilege-set/>"
+            } else if path[2] == "principals", path[3] == "users" {
+                properties = "<c:calendar-home-set/><c:calendar-user-address-set/>"
+            } else { throw denied }
+            return body("<d:propfind \(namespaces)><d:prop>\(properties)</d:prop></d:propfind>",
+                        depth:0, method:"PROPFIND")
         case .find(let depth):
             guard depth == 0 || depth == 1 else { throw denied }
             let extra: String
@@ -102,13 +113,13 @@ enum DAVRead: Sendable {
                 throw denied
             }
             let target = profile == "caldav" ? "c:calendar-multiget" : "a:addressbook-multiget"
-            let field = profile == "caldav" ? "c:calendar-data" : "a:address-data"
+            let fields = profile == "caldav" ? "<c:schedule-tag/><c:calendar-data/>" : "<a:address-data/>"
             let hrefs = try names.map { name in
                 try Self.checkSegment(name)
                 let href = try endpoint.url(segments:path + [name]).path(percentEncoded:true)
                 return "<d:href>\(Self.escape(href))</d:href>"
             }.joined()
-            return body("<\(target) \(namespaces)><d:prop><d:getetag/><\(field)/></d:prop>\(hrefs)</\(target)>",depth:0)
+            return body("<\(target) \(namespaces)><d:prop><d:getetag/>\(fields)</d:prop>\(hrefs)</\(target)>",depth:0)
         case .sync(let token):
             guard action == "refresh" else { throw denied }
             if let token { try Self.checkToken(token) }
