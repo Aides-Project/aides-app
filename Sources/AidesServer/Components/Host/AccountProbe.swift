@@ -97,7 +97,7 @@ private struct AccountProbe: Sendable {
     }
 
     private enum Target: Sendable {
-        case github, cloudflare, notion, webdav, incoming, outgoing
+        case github, cloudflare, notion, webdav, incoming, outgoing, service(ServiceIdentityProbe)
     }
 
     private let target: Target
@@ -136,7 +136,9 @@ private struct AccountProbe: Sendable {
                   $0["connection"] == .string(principal.declaration) &&
                   $0["execution"]?["adapter"] == .string("host") &&
                   $0["execution"]?["capability"] == .string("service") &&
-                  $0["execution"]?["profile"]?["id"] == .string(principal.declaration)
+                  $0["execution"]?["profile"]?["id"] == .string(principal.declaration) &&
+                  (ComponentServiceSource.source(principal.declaration) == nil ||
+                   $0["execution"]?["action"] == .string("read"))
               }) else { throw denied }
         account = principal
         operation = op
@@ -183,11 +185,21 @@ private struct AccountProbe: Sendable {
         let path: [String]
         var headers = ["Authorization":"Bearer " + secret]
         switch target {
+        case .service(let plan):
+            var url = try plan.url()
+            var fields = ["Accept":"application/json"]
+            try ServiceCredentials.apply(secret,account:plan.account,endpoint:endpoint,url:&url,headers:&fields)
+            let response = try await transport.send(endpoint,url:url,method:"GET",headers:fields,
+                                                     limit:65536,timeout:15,beforeWrite:check)
+            if [401,403].contains(response.status) { return .rejected }
+            guard response.status == 200, OAuthStandardService.isJSON(response) else { return .failed }
+            let identity = try ComponentJSONDocument.decode(response.body,path:"accountProbe",maxDepth:16)
+            return try plan.matches(identity) ? .verified : .rejected
         case .incoming, .outgoing:
             guard let account else { return .unavailable }
             try await transport.mail(endpoint,timeout:15) { stream in
                 try await check()
-                if target == .incoming {
+                if case .incoming = target {
                     try await IMAPWire.probe(stream,user:account.subject,password:secret,check:check)
                 } else {
                     try await SMTPClient.probe(stream,user:account.subject,password:secret,
@@ -221,7 +233,8 @@ private struct AccountProbe: Sendable {
             path = account.scopes.contains("account.read")
                 ? ["accounts",account.subject] : ["user","tokens","verify"]
         }
-        headers["Accept"] = target == .github ? "application/vnd.github+json" : "application/json"
+        if case .github = target { headers["Accept"] = "application/vnd.github+json" }
+        else { headers["Accept"] = "application/json" }
         let response = try await transport.send(endpoint,url:endpoint.url(segments:path),method:"GET",
                                                  headers:headers,limit:65536,timeout:15,beforeWrite:check)
         if [401,403].contains(response.status) { return .rejected }
@@ -244,5 +257,49 @@ private struct AccountProbe: Sendable {
         default: return .failed
         }
         return .verified
+    }
+}
+
+/// An explicit user-initiated check, never a source of workspace identity
+/// proofs. In particular a successful check must not group manual accounts.
+struct ServiceIdentityProbe: Sendable {
+    let account: HostAccount
+    let endpoint: ServiceEndpoint
+
+    init(_ account: HostAccount) throws {
+        guard let source = ComponentServiceSource.source(account.entry), account.declaration == source.id,
+              source.method == account.method, account.origin == source.origin, !account.expired,
+              source.validSubject(account.subject) else { throw ComponentAdapterError.denied }
+        self.account = account
+        switch account.entry {
+        case "wordpress": endpoint = try ServiceEndpoint.selfHosted(account)
+        case "zotero","toggl":
+            guard account.endpoint == nil, !account.privateNetwork else { throw ComponentAdapterError.denied }
+            endpoint = try ServiceEndpoint(official:source.origin)
+        default: throw ComponentAdapterError.denied
+        }
+    }
+
+    func url() throws -> URL {
+        switch account.entry {
+        case "wordpress":
+            return try endpoint.url(segments:["wp-json","wp","v2","users","me"],query:[
+                .init(name:"context",value:"edit"),.init(name:"_fields",value:"id,username")
+            ])
+        case "zotero": return try endpoint.url(segments:["keys","current"])
+        case "toggl": return try endpoint.url(segments:["api","v9","me"])
+        default: throw ComponentAdapterError.denied
+        }
+    }
+
+    func matches(_ identity: CJ) throws -> Bool {
+        let field = account.entry == "zotero" ? "userID" : "id"
+        guard identity["error"] == nil, let id = identity[field]?.intValue,
+              (1...9_007_199_254_740_991).contains(id) else { throw ComponentAdapterError.invalid }
+        if account.entry == "wordpress" {
+            guard let user = identity["username"]?.stringValue else { throw ComponentAdapterError.invalid }
+            return user.utf8.elementsEqual(account.subject.utf8)
+        }
+        return String(id) == account.subject
     }
 }
