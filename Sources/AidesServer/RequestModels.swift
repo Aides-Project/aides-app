@@ -44,6 +44,7 @@ struct SettingsChange: Decodable {
     let reviewModelID: UUID?
     let clearReviewModel: Bool?
     let preference: String?
+    var expected: SettingsBaseline? = nil
 }
 struct NewModel: Decodable {
     let name: String

@@ -24,8 +24,27 @@ extension AidesService {
             guard let index = state.app.areas.firstIndex(where: { $0.id == id }) else {
                 throw Abort(.notFound, reason: "This Area no longer exists.")
             }
-            state.app.areas[index].name = name
-            input.applyAppearance(to: &state.app.areas[index])
+            guard let base = input.expected else {
+                state.app.areas[index].name = name
+                input.applyAppearance(to: &state.app.areas[index])
+                return
+            }
+            let current = state.app.areas[index]
+            // Merge disjoint edits on the host even if the subscription has not
+            // delivered a peer's change yet. Never overwrite a divergent value.
+            func merge<T: Equatable>(_ original: T, _ latest: T, _ edit: T) throws -> T {
+                if edit == original { return latest }
+                guard latest == original || latest == edit else {
+                    throw Abort(.conflict, reason: "These settings changed. Refresh before saving.")
+                }
+                return edit
+            }
+            guard base.id == id else { throw Abort(.conflict) }
+            var updated = current
+            updated.name = try merge(base.name, current.name, name)
+            updated.icon = try merge(base.icon, current.icon, input.selectedIcon)
+            updated.tint = try merge(base.tint, current.tint, input.selectedTint)
+            state.app.areas[index] = updated
         }
     }
 

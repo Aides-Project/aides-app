@@ -422,7 +422,9 @@ struct AidesService: Sendable {
         }
         let result = try await change(deviceID: deviceID) { state in
             try state.requirePairedDevice(deviceID)
-            let before = current.app.settings
+            // Check the editor's baseline inside the transaction, including changes
+            // committed before this request reached the host.
+            let before = input.expected ?? SettingsBaseline(current.app.settings)
             let latest = state.app.settings
             guard input.defaultModelID == nil || before.defaultModelID == latest.defaultModelID,
                   (input.reviewModelID == nil && input.clearReviewModel != true) || before.reviewModelID == latest.reviewModelID,

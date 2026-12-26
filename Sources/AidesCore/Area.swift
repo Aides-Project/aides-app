@@ -166,6 +166,8 @@ public struct AreaDetails: Codable, Sendable {
     // reset to the projected folder/color from an old client's rename.
     private let extendedSymbol: AreaIcon?
     private let extendedColor: AreaTint?
+    // Older clients do not supply a base snapshot. Keep their projected appearance semantics.
+    package var expected: Area?
 
     public init(id: UUID? = nil, name: String, icon: AreaIcon, tint: AreaTint) {
         self.id = id
@@ -193,6 +195,7 @@ public struct AreaDetails: Codable, Sendable {
         }
         extendedSymbol = try box.decodeIfPresent(AreaIcon.self, forKey: .extendedSymbol)
         extendedColor = try box.decodeIfPresent(AreaTint.self, forKey: .extendedColor)
+        expected = try box.decodeIfPresent(Area.self, forKey: .expected)
     }
 
     package var selectedIcon: AreaIcon { extendedSymbol ?? symbol ?? icon }
