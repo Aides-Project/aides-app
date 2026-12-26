@@ -362,9 +362,14 @@ extension OperationGateway {
     func documentRows(binding: ComponentBinding, device: UUID, query: String?,
                       document: UUID? = nil, version: Int? = nil, detailed: Bool = false,
                       slot:String? = nil, location:String? = nil, bounded:Bool = false,
-                      store: StateStore<ServerState>) async throws -> CJ {
+                      includeRevision: Bool = false, store: StateStore<ServerState>) async throws -> CJ {
+        struct Selection: Encodable {
+            let documents: [LibraryDocument]
+            let dataset: UUID?
+            let revision: Int?
+        }
         let permission = document != nil ? "read" : query != nil ? "search" : "list"
-        func authorized() async throws -> [LibraryDocument] {
+        func authorized() async throws -> Selection {
             let state = await store.snapshot()
             _ = try policy.page(device, in:state)
             let active = try state.activeBinding(binding.id)
@@ -372,9 +377,18 @@ extension OperationGateway {
                   state.installed?[binding.component]?.definition(active)?["resources"]?.list.contains(where:{
                       $0["type"] == .string("documents")
                   }) == true else { throw ComponentAdapterError.denied }
-            return try state.grantedDocuments(binding,slot:slot,permission:permission)
+            let copies = try state.grantedDocuments(binding,slot:slot,permission:permission)
+            guard includeRevision else { return Selection(documents: copies, dataset: nil, revision: nil) }
+            guard permission == "search", let slot else { throw ComponentAdapterError.denied }
+            // Capture the revision with the allowed copies. Never attach a newer
+            // stamp to older passages if an import races this read.
+            let dataset = try state.grantedDataset(binding, execution: .object([
+                "action": .string("documents"), "slot": .string(slot)
+            ]))
+            return Selection(documents: copies, dataset: dataset.id, revision: dataset.revision)
         }
-        let docs = try await authorized()
+        let selection = try await authorized()
+        let docs = selection.documents
         let deadline = ContinuousClock.now + .seconds(8)
         if document != nil || version != nil {
             guard let document, let version, query == nil, !detailed,
@@ -392,7 +406,7 @@ extension OperationGateway {
                 CJ.object(["id":.id(doc.id), "version":.int(doc.version), "name":.string(doc.name),
                            "location":.string(part.location.position), "text":.string(String(part.text.prefix(1200)))])
             }
-            guard try await TaskBasis.fingerprint(authorized()) == TaskBasis.fingerprint(docs) else {
+            guard try await TaskBasis.fingerprint(authorized()) == TaskBasis.fingerprint(selection) else {
                 throw ComponentAdapterError.conflict
             }
             return .object(["items":.array(rows),"partial":.bool(selected.count > rows.count || selected.prefix(rows.count).contains { $0.text.count > 1200 })])
@@ -422,7 +436,7 @@ extension OperationGateway {
                 }
                 rows.append(.object(row))
             }
-            guard try await TaskBasis.fingerprint(authorized()) == TaskBasis.fingerprint(docs) else {
+            guard try await TaskBasis.fingerprint(authorized()) == TaskBasis.fingerprint(selection) else {
                 throw ComponentAdapterError.conflict
             }
             return .object(["items":.array(rows)])
@@ -444,8 +458,10 @@ extension OperationGateway {
             }
             if rows.count >= (bounded ? 4 : 40) { break }
         }
-        guard try await TaskBasis.fingerprint(authorized()) == TaskBasis.fingerprint(docs) else { throw ComponentAdapterError.conflict }
+        guard try await TaskBasis.fingerprint(authorized()) == TaskBasis.fingerprint(selection) else { throw ComponentAdapterError.conflict }
         let limit = bounded ? 4 : 40
-        return .object(["items":.array(Array(rows.prefix(limit))),"partial":.bool(rows.count >= limit)])
+        var result: [String:CJ] = ["items":.array(Array(rows.prefix(limit))),"partial":.bool(rows.count >= limit)]
+        result["revision"] = selection.revision.map(CJ.int)
+        return .object(result)
     }
 }
