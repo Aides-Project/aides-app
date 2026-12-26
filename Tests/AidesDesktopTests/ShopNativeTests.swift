@@ -112,3 +112,43 @@ struct GroupShopNativeTests {
         #expect(ShopNativeSelection(levels,shop:shop)?.result["tracked"] == .bool(false))
     }
 }
+
+extension GroupShopNativeTests {
+    @Test func grantsFollowLiveOperationAndResource() {
+        let id = J.string(UUID().uuidString)
+        let names = J.array([.string("low"),.string("orders")])
+        let binding = J.object(["kind":.string("view"),"enabled":.bool(true),"entry":.string("shopify"),
+                                "connector":.string("link"),"area":.string("area"),"installation":.string("app"),
+                                "connectorVersion":.number(1)])
+        let link = J.object(["kind":.string("connector"),"id":.string("link"),"enabled":.bool(true),
+                             "entry":.string("shopify"),"connection":id,"operations":names,"area":.string("area"),
+                             "installation":.string("app"),"version":.number(1),"resources":.array([.string(shop)])])
+        let account = J.object(["id":id,"entry":.string("shopify"),"declaration":.string("shopify"),
+                                "origin":.string("https://shopify.invalid"),"method":.string("oauth"),
+                                "installation":.string("app"),"serviceOperations":names])
+        let low = J.object(["id":.string("low"),"connection":.string("shopify"),"resources":.array([.string("shop")]),
+                            "availability":.array([.string("view"),.string("widget")]),
+                            "execution":.object(["adapter":.string("host"),"version":.number(1),
+                                "capability":.string("service"),"action":.string("read"),
+                                "profile":.object(["id":.string("shopify")])])])
+        let orders = low.updating("id",.string("orders"))
+        let restricted = account.updating("serviceOperations",.array([.string("low")]))
+        #expect(ShopNativeAccess.granted(orders,connector:link,account:account,binding:binding,shop:shop))
+        #expect(!ShopNativeAccess.granted(orders,connector:link,account:restricted,binding:binding,shop:shop))
+        #expect(ShopNativeAccess.granted(low,connector:link,account:restricted,binding:binding,shop:shop))
+        let tile = binding.updating("kind",.string("widget"))
+        #expect(!ShopNativeAccess.granted(low,connector:link,account:account,binding:tile,shop:shop))
+        #expect(ShopNativeAccess.allowsSource(low,connector:link,account:account,binding:tile,shop:shop))
+        #expect(!ShopNativeAccess.allowsSource(orders,connector:link,account:account,binding:tile,shop:shop))
+        let changed = account.updating("id",.string(UUID().uuidString))
+        #expect(!ShopNativeAccess.granted(low,connector:link,account:changed,binding:binding,shop:shop))
+        for otherLink in [link.updating("resources",.array([.string(other)])),
+                          link.updating("resources",.array([.string(shop),.string(other)])),
+                          link.updating("version",.number(2)),link.updating("enabled",.bool(false)),
+                          link.updating("availableOperations",.array([])),link.updating("area",.string("another")),
+                          link.updating("dataPurposes",.array([.string("external")])),
+                          link.updating("resourcePurposes",.object([other:.array([.string("display")])]))] {
+            #expect(!ShopNativeAccess.granted(low,connector:otherLink,account:account,binding:binding,shop:shop))
+        }
+    }
+}

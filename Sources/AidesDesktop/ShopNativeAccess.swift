@@ -20,10 +20,16 @@ struct ShopNativeAccess: Equatable {
 
     static func granted(_ operation: ComponentJSON, connector: ComponentJSON, account: ComponentJSON,
                         binding: ComponentJSON, shop: String) -> Bool {
-        let name = operation.fieldID
+        binding.text("kind") == "view" && binding["configuration"]?.objectValue?.isEmpty != false &&
+            allowsSource(operation,connector:connector,account:account,binding:binding,shop:shop)
+    }
+
+    static func allowsSource(_ operation: ComponentJSON, connector: ComponentJSON, account: ComponentJSON,
+                             binding: ComponentJSON, shop: String) -> Bool {
+        let name = operation.fieldID, kind = binding.text("kind")
         guard inputs[name] != nil, validShop(shop),
-              binding.text("kind") == "view", binding.text("entry") == "shopify", binding.flag("enabled"),
-              binding["configuration"]?.objectValue?.isEmpty != false,
+              kind == "view" || (kind == "widget" && name == "low"),
+              binding.text("entry") == "shopify", binding.flag("enabled"),
               connector.text("kind") == "connector", connector.text("entry") == "shopify", connector.flag("enabled"),
               connector["id"] == binding["connector"], connector["installation"] == binding["installation"],
               connector["area"] == binding["area"], connector["version"] == binding["connectorVersion"],
@@ -34,7 +40,7 @@ struct ShopNativeAccess: Equatable {
               account["installation"] == binding["installation"], account.text("entry") == "shopify",
               account.text("declaration") == "shopify", account.text("method") == "oauth",
               account.text("origin") == "https://shopify.invalid", account.strings("serviceOperations").contains(name),
-              operation.text("connection") == "shopify", operation.strings("availability").contains("view"),
+              operation.text("connection") == "shopify", operation.strings("availability").contains(kind),
               operation.strings("resources") == ["shop"], let execution = operation["execution"],
               execution.text("adapter") == "host", execution["version"]?.intValue == 1,
               execution.text("capability") == "service", execution.text("action") == "read",
