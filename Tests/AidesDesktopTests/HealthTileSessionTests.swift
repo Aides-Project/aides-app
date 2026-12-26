@@ -66,7 +66,7 @@ struct HealthTileSessionTests {
     @Test func unexpectedSourceOrUnitAndMissingDaysAreNotMeasurements() async {
         let session = HealthTileSession()
         let until = Date.now.addingTimeInterval(60)
-        for value in [reply(source:"Google Health"),reply(unit:"kg"),reply(valid:8),reply(-1),reply(.nan)] {
+        for value in [reply(source:"Google Health"),reply(unit:"kg"),reply(valid:8),reply(-1),reply(.nan),reply(.greatestFiniteMagnitude)] {
             await session.show(.sleep, source:"Polar", until:until, current:{ true }) { value }?.value
             #expect(session.result == .unavailable)
         }

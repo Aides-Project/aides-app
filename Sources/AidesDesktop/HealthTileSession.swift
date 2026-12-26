@@ -37,7 +37,8 @@ final class HealthTileSession {
                     return
                 }
                 if days == 0 { self = .empty; return }
-                guard case .number(let value) = current["mean"], value.isFinite, value >= 0 else {
+                guard case .number(let value) = current["mean"], value.isFinite, value >= 0,
+                      value < Double(Int.max), metric != .weight || value <= 2205 else {
                     self = .unavailable
                     return
                 }
