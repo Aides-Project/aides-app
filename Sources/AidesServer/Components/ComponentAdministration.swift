@@ -296,7 +296,8 @@ extension ServerState {
         guard devices?.host == target else { throw Abort(.forbidden) }
     }
 
-    mutating func saveBinding(_ raw:CJ, registry:ComponentRegistry, device:UUID, github:GitHubSelection? = nil) throws {
+    @discardableResult
+    mutating func saveBinding(_ raw:CJ, registry:ComponentRegistry, device:UUID, github:GitHubSelection? = nil) throws -> UUID {
         try requirePairedDevice(device)
         let installation = try raw.identifier("installation")
         let area = try raw.identifier("area")
@@ -480,6 +481,7 @@ extension ServerState {
         }
         try bind(b, reservedGeneration: reservedGeneration)
         components.settings[b.id] = .object(fields)
+        return b.id
     }
 
     mutating func editDataset(_ payload:CJ, in registry:ComponentRegistry) throws -> CJ {

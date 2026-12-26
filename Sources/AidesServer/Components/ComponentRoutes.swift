@@ -296,6 +296,7 @@ extension OperationGateway {
         case "page":
             let page = try state.activeBinding(p.identifier("binding"))
             guard [.view,.widget].contains(page.kind), page.area == p["area"]?.uuid, page.version == p["version"]?.intValue,
+                  page.kind != .widget || state.components.widgetLayout?[page.id]?["hidden"] != .bool(true),
                   let package = state.installed?[page.component], let definition = package.definition(page) else { throw Abort(.forbidden) }
             guard NativePresentation.accepts(definition, capability:p["presentationVersion"]) else {
                 throw StorageError("This page requires a newer Aides client.")
