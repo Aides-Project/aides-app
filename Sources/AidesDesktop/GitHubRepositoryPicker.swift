@@ -155,6 +155,7 @@ struct GitHubRepositoryPicker: View {
     @ViewState private var loading = false
     @ViewState private var error: GitHubRepositoryDirectory.Failure?
     @ViewState private var search = ""
+    @FocusState private var searching: Bool
     @ViewState private var installation = 0
     @ViewState private var reload = UUID()
 
@@ -187,30 +188,46 @@ struct GitHubRepositoryPicker: View {
     @ViewBuilder private func choices(_ directory: GitHubRepositoryDirectory) -> some View {
         let selection = directory.selection(draft.value,epoch:client.epoch)
         let groups = Dictionary(grouping:directory.rows,by:\.installation)
-        let rows = (groups[installation] ?? []).filter {
-            $0.id == selection?.id || search.trimmed.isEmpty || $0.fullName.localizedCaseInsensitiveContains(search.trimmed)
-        }
+        let rows = Self.filtered(groups[installation] ?? [], search: search, keeping: selection?.id)
         let installations = groups.keys.sorted().map { id in
             DesktopOption(id, (groups[id]?.first?.raw.text("owner") ?? "") + " · #" + String(id))
         }
         DesktopPicker(L10n.text("App installation"), selection: Binding(get: { installation }, set: { next in
             if next != installation { installation = next; search = ""; draft.clearGitHubSelection() }
         }), options: [DesktopOption(0, L10n.text("None"))] + installations)
-        if installation != 0 {
-            TextField("", text: $search).desktopInput(.search, label: L10n.text("Find a repository"))
-            DesktopPicker(L10n.text("Repository"), selection: Binding(get: { selection?.id ?? 0 }, set: { id in
-                draft.selectGitHubRepository(rows.first { $0.id == id })
-            }), options: [DesktopOption(0, L10n.text("None"))] + rows.map { DesktopOption($0.id, $0.fullName) })
+        if installation != 0 || draft.value["githubRepository"] != nil {
+            VStack(alignment: .leading, spacing: 6) {
+                if installation != 0 {
+                    HStack(spacing: 5) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
+                        TextField(L10n.text("Find a repository"), text: $search)
+                            .focused($searching).accessibilityIdentifier("github-repository-search")
+                        DesktopClearSearch(text: $search) { searching = true }
+                    }.desktopInput(.search)
+                    DesktopPicker(L10n.text("Repository"), selection: Binding(get: { selection?.id ?? 0 }, set: { id in
+                        draft.selectGitHubRepository(rows.first { $0.id == id })
+                    }), options: [DesktopOption(0, L10n.text("None"))] + rows.map { DesktopOption($0.id, $0.fullName) })
+                }
+                if selection == nil, draft.value["githubRepository"] != nil {
+                    Text(L10n.text("This repository or its access changed. Select it again and review permissions."))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                } else if let selection {
+                    let granted = Set(account.strings("scopes")).intersection(selection.raw.strings("scopes"))
+                    Text(granted.isEmpty ? L10n.text("The account and installation have no permissions in common.") :
+                            granted.sorted().map(GitHubPermissions.title).joined(separator:" · "))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
-        if selection == nil, draft.value["githubRepository"] != nil {
-            Text(L10n.text("This repository or its access changed. Select it again and review permissions."))
-                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-        } else if let selection {
-            let granted = Set(account.strings("scopes")).intersection(selection.raw.strings("scopes"))
-            Text(granted.isEmpty ? L10n.text("The account and installation have no permissions in common.") :
-                    granted.sorted().map(GitHubPermissions.title).joined(separator:" · "))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
-        }
+    }
+
+    /// Search only the verified installation already in memory. Filtering or
+    /// clearing the query must not drop a selection or reload the directory.
+    static func filtered(_ rows: [GitHubRepositoryDirectory.Repository], search: String,
+                         keeping selected: Int?) -> [GitHubRepositoryDirectory.Repository] {
+        let query = search.trimmed
+        guard !query.isEmpty else { return rows }
+        return rows.filter { $0.id == selected || $0.fullName.localizedCaseInsensitiveContains(query) }
     }
 
     private func load() async {
