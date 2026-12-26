@@ -265,6 +265,16 @@ extension ContextSettingsTests {
                     try #require(button.accessibilityPerformPress?() == true)
                     try await Task.sleep(for: .milliseconds(150))
                 }
+                @MainActor func checkToolbar() async throws {
+                    // A second layout pass can update toolbar controls independently
+                    // of the page heading. Check the actual AX strings in both passes.
+                    for (id, title) in [("done", narrow ? "完成" : "Done"),
+                                        ("arrow.left", narrow ? "返回" : "Back")] {
+                        let button = try await control("context-settings-" + id)
+                        let labels = [button.accessibilityTitle?(), button.accessibilityLabel?()].compactMap { $0 }
+                        #expect(labels.contains(title))
+                    }
+                }
                 @MainActor func capture(_ name: String) throws {
                     host.layoutSubtreeIfNeeded()
                     let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -274,14 +284,17 @@ extension ContextSettingsTests {
                 }
                 if narrow {
                     _ = try await control("project-area-settings")
+                    try await checkToolbar()
                     try capture("project-550-zh-Hans-dark")
                     try await press("context-settings-sidebar.left")
                     try await press("context-settings-checklist")
                     _ = try await control("context-project-checks")
+                    try await checkToolbar()
                     try capture("project-checks-550-zh-Hans-dark")
                     try await press("context-settings-arrow.left")
                     _ = try await control("project-area-settings")
                 } else {
+                    try await checkToolbar()
                     try await press("context-settings-square.stack.3d.up")
                     try await press("area-component-management")
                     _ = try await control("context-area-members")

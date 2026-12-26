@@ -170,6 +170,9 @@ struct ManagementToolbar: View {
     let identifier: String
     var information: (label: String, action: () -> Void)? = nil
 
+    // A width change can cause a separate SwiftUI update outside the
+    // presenting task. Keep its observable localization, not a language snapshot.
+    private let localization = DesktopLocalization.shared
     @Environment(\.desktopTypography) private var typography
     @ViewState private var availableWidth: CGFloat = 0
 
@@ -196,15 +199,16 @@ struct ManagementToolbar: View {
     }
 
     private func controls(wrap: Bool) -> some View {
-        HStack(spacing: 0) {
+        let language = localization.language
+        return HStack(spacing: 0) {
             if compact {
-                tool("sidebar.left", L10n.text("Show sidebar"), action: showSidebar)
+                tool("sidebar.left", L10n.lookup("Show sidebar", language: language), action: showSidebar)
             }
-            tool("arrow.left", identifier == "settings" ? L10n.text("Back in Settings") : L10n.text("Back"),
+            tool("arrow.left", L10n.lookup(identifier == "settings" ? "Back in Settings" : "Back", language: language),
                  action: back)
                 .keyboardShortcut("[", modifiers: .command)
                 .disabled(!canBack)
-            tool("arrow.right", identifier == "settings" ? L10n.text("Forward in Settings") : L10n.text("Forward"),
+            tool("arrow.right", L10n.lookup(identifier == "settings" ? "Forward in Settings" : "Forward", language: language),
                  action: forward)
                 .keyboardShortcut("]", modifiers: .command)
                 .disabled(!canForward)
@@ -213,7 +217,7 @@ struct ManagementToolbar: View {
             if let information {
                 tool("info.circle", information.label, action: information.action)
             }
-            Button(L10n.text("Done"), action: done)
+            Button(L10n.lookup("Done", language: language), action: done)
                 .desktopUIFont(.body, weight: .semibold)
                 .buttonStyle(.desktopFlat)
                 .focusable(true, interactions: .activate)
