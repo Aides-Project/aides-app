@@ -184,7 +184,10 @@ struct PresentationSelection {
               !request.matches(#"示例|例子|样例|模拟|虚构|随便|举例|随机|假设|假数据|函数|[xy]\s*=|\b(?:sin|cos|tan|exp|log|f)\s*\(|\b(?:samples?|examples?|dummy|random|illustrative|synthetic|fictional|hypothetical|functions?)\b"#)
         else { return false }
         let numbers = #"[0-9]+\D+[0-9]+|[一二三四五六七八九十]+[、,，和][一二三四五六七八九十]+|\b(?:one|two|three|four|five|six|seven|eight|nine|ten)[, ]+(?:and )?(?:one|two|three|four|five|six|seven|eight|nine|ten)\b"#
-        return !request.matches(numbers) && !input.history.suffix(2).contains { $0.text.matches(numbers) }
+        // Intent matching strips quotations and inline code. The values
+        // themselves may be in that quoted data, e.g. `20,30,25`.
+        return !input.currentMessage.text.lowercased().matches(numbers) &&
+            !input.history.suffix(2).contains { $0.text.matches(numbers) }
     }
 
     static func requestsCanvas(_ question: String) -> Bool {

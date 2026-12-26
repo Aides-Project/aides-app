@@ -165,6 +165,7 @@ struct PresentationSelectionTests {
             #expect(plan(question, sources: true).chartClarification != nil)
         }
         for question in ["给我画三个数的趋势，1、2、3", "Plot the trend of these numbers: 20, 30, 25",
+                         "给我画三个数的趋势：`1,2,3`", "Plot the trend of these numbers: “20, 30, 25”",
                          "Draw an example line chart of 4 values"] {
             #expect(plan(question).presentationOffer?.kinds.contains("chart") == true)
             #expect(plan(question).chartClarification == nil)
@@ -247,8 +248,12 @@ extension PresentationSelectionTests {
                                                          value: "LOCAL-ONLY"))), device: device)
             }
         }
-        let question = route.ordinaryQuestion ? "Hello!" : route.clarification
-            ? "给我画三个数的趋势" : "展示一个 LaTeX 公式，求解 x + 1 = 3"
+        let question: String = switch route {
+        case .ordinary, .localOrdinary: "Hello!"
+        case .missingValues: "Plot the trend of these numbers"
+        case .localMissingValues: "给我画三个数的趋势"
+        default: "展示一个 LaTeX 公式，求解 x + 1 = 3"
+        }
         let message = NewMessage(text: question, modelID: model.id, approveCloud: !model.kind.isLocal,
                                  cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
                                  toolkitResourceID: nil, toolkitMailAccountID: nil)
@@ -302,8 +307,9 @@ extension PresentationSelectionTests {
             return ModelOutput(text: text, inputTokens: 101, outputTokens: 4)
         })
         let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT, localModels: library, client: client)
-        let runner = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
-                                  registry: ComponentRegistry(workspace: host.directory))
+        let notifications = ReplyNotifications()
+        let registry = ComponentRegistry(workspace: host.directory)
+        let runner = AgentRuntime(claim, gateway: gateway, notifications: notifications, registry: registry)
         let status = await runner.run()
         let result = await service.store.snapshot()
         try #require(status == .completed, "\(result.runs.first?.error ?? "missing reply")")
@@ -324,8 +330,20 @@ extension PresentationSelectionTests {
         #expect(!reply.text.contains("AIDES-PRESENTATION"))
         switch route {
         case .missingValues, .localMissingValues:
-            #expect(reply.text == "请按顺序提供要绘制的数值，如有单位也请注明。")
+            let expected = route.localModel ? "请按顺序提供要绘制的数值，如有单位也请注明。" :
+                "What values should I plot, in order, and what units do they use?"
+            #expect(reply.text == expected)
             #expect(reply.presentation == nil)
+            let preview = try await notifications.preview(after: claim.owner.attemptID, byteCount: 0)
+            #expect(preview.preview == nil)
+            let duplicate = AgentRuntime(claim, gateway: gateway, notifications: notifications, registry: registry)
+            #expect(await duplicate.run() == .cancelled)
+            let reopened = try await AidesService(host: host)
+            let persisted = await reopened.store.snapshot()
+            #expect(persisted.app.chats.first?.messages.map(\.text) == [question, expected])
+            #expect(persisted.app.metrics.requests == 0)
+            #expect(persisted.context.traces[claim.run.id]?.calls == 0)
+            #expect(calls.withLock { $0 } == 0)
         case .ordinary, .localOrdinary: #expect(reply.text == "Hello!" && reply.presentation == nil)
         case .plainReply: #expect(reply.text == "**x = 2**" && reply.presentation == nil)
         case .local, .cloud:
