@@ -1,0 +1,90 @@
+import AidesCore
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Only bytes reauthorized for Save As may cross into a user-selected path.
+/// In particular, the display lease and the suggested name grant no file access.
+struct ChatArtifactSaveButton: View {
+    let context: ChatBlockContext
+    let format: ArtifactFormat
+    let sha256: String
+
+    @ViewState private var panel: NSSavePanel?
+    @ViewState private var pending: Task<Void, Never>?
+    @ViewState private var saved = false
+    @ViewState private var failed = false
+
+    var body: some View {
+        if let ext = Self.suffix(for: format) {
+            Button {
+                save(ext)
+            } label: {
+                Label(saved ? fileLabel("Saved on this Mac", "已存到本机") : fileLabel("Save to this Mac…", "存到本机…"),
+                      systemImage: saved ? "checkmark.circle" : "square.and.arrow.down")
+            }
+            .help(fileLabel("Save a new copy on this Mac", "在本机另存为新文件"))
+            .accessibilityIdentifier("chat-file-save")
+            .disabled(pending != nil || !context.isCurrent)
+            .alert(fileLabel("Could not save this file", "未能保存文件"), isPresented: $failed) {
+                Button(L10n.text("OK")) {}
+            } message: {
+                Text(fileLabel("Check access, then choose a new filename. Existing files are never replaced.",
+                               "请检查访问权限并选择新文件名。不会覆盖已有文件。"))
+            }
+            .onDisappear {
+                pending?.cancel()
+                pending = nil
+                panel?.cancel(nil)
+                panel = nil
+            }
+        }
+    }
+
+    static func suffix(for format: ArtifactFormat) -> String? {
+        switch format {
+        case .text: "txt"
+        case .markdown: "md"
+        case .jpeg: "jpg"
+        case .pdf, .png, .csv, .json: format.rawValue
+        case .canvas, .chart: nil
+        }
+    }
+
+    private func save(_ ext: String) {
+        guard pending == nil, context.isCurrent else { return }
+        saved = false
+        pending = Task {
+            defer { if !Task.isCancelled { pending = nil; panel = nil } }
+            do {
+                let picker = NSSavePanel()
+                panel = picker
+                picker.allowedContentTypes = [UTType(filenameExtension: ext) ?? .data]
+                picker.nameFieldStringValue = (format == .csv ? fileLabel("Data", "数据") : "Aides") + "." + ext
+                picker.message = fileLabel("Choose a new file on this Mac. Existing files will be kept.",
+                                           "请选择本机的新文件名，已有文件将保留。")
+                guard await picker.begin() == .OK, let url = picker.url, context.isCurrent else { return }
+                try Task.checkCancellation()
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                try ChatAttachmentFiles.validate(name: url.lastPathComponent)
+                let target = try ArtifactFileDestination(url, format: format)
+                let result = try await context.artifact(for: .saveAs)
+                guard result.sha256 == sha256, result.format == format, context.isCurrent else { throw CancellationError() }
+                try await Self.write(result.data, to: target, expires: context.lifetime.expiresAt)
+                saved = true
+            } catch {
+                if !Task.isCancelled && context.isCurrent { failed = true }
+            }
+        }
+    }
+
+    @concurrent private static func write(_ data: Data, to target: ArtifactFileDestination,
+                                           expires: Date?) async throws {
+        try target.write(data, expiresAt: expires)
+    }
+}
+
+func fileLabel(_ english: String, _ chinese: String) -> String {
+    DesktopLocalization.shared.language.resolved == .simplifiedChinese ? chinese : english
+}
