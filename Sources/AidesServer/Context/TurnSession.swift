@@ -65,6 +65,7 @@ struct TurnSession: Sendable {
     private let actionSuffix: String
     private var results = [String]()
     private(set) var mailSources = Set<UUID>()
+    private(set) var serviceReceipt: UUID?
     private var filePlanning = FilePlanning()
     private var fileResults = [(source: SourceLocation, text: String)]()
     private var directory = [String]()
@@ -216,7 +217,12 @@ struct TurnSession: Sendable {
     // Like a search result, a verified Gmail draft contains opaque
     // references only. Its body and recipient fields are never evidence.
     private func permitsMailFollowup(_ item: ContextItem) -> Bool {
-        item.source.position.hasPrefix("operation/find/") ||
+        // An unrelated service may also name a tool "find". Never interpret
+        // its response as a set of approved mail follow-up references.
+        if catalog.operations.contains(where: {
+            $0.binding.id == item.source.id && $0.descriptor["execution"].map(DataPurposePolicy.managed) == true
+        }) { return false }
+        return item.source.position.hasPrefix("operation/find/") ||
             (item.source.position.hasPrefix("operation/details/") && isDrive(item)) ||
             (item.source.position.hasPrefix("operation/draft/") &&
              catalog.operations.contains { $0.binding.id == item.source.id && $0.binding.entry == "gmailagent" &&
@@ -867,7 +873,7 @@ struct TurnSession: Sendable {
             for (op,target) in zip(batch,targets) where [.invoke_operation,.read_operation].contains(op.op) {
                 guard let target else { throw LookupFailure.invalidResponse }
                 let action = try catalog.operation(target)
-                if action.descriptor["execution"].map(LogHost.extract) == true ||
+                if action.descriptor["execution"].map(ContentUse.privateTurn) == true ||
                     action.mutatingAction || (action.effects.contains("outbound") && op.input != .object([:])) {
                     throw LookupFailure.invalidResponse
                 }
@@ -1168,7 +1174,8 @@ extension TurnSession {
             // A dictionary read is never an approval-backed action.
             guard !DictionaryChat.matches(action.descriptor["execution"]) else { throw CheckpointError() }
             let digest: String
-            if [DriveUse.agent,"gmailagent"].contains(action.binding.entry) {
+            if [DriveUse.agent,"gmailagent"].contains(action.binding.entry) ||
+                action.descriptor["execution"].map(DataPurposePolicy.managed) == true {
                 guard let turn = fresh.context.mail[request.taskID], turn.binding == binding,
                       turn.active(request.taskID,in:fresh), turn.evidence[id] == evidence else { throw CheckpointError() }
                 digest = try TaskBasis.fingerprint(evidence)
@@ -1176,6 +1183,11 @@ extension TurnSession {
                 digest = saved
             } else { throw UnconfirmedEffect() }
             if let execution = action.descriptor["execution"], ContentUse.privateTurn(execution) {
+                if DataPurposePolicy.managed(execution) {
+                    guard let use = fresh.context.mail[request.taskID]?.serviceUse, use.receipt == id,
+                          use.operation == action.descriptor else { throw CheckpointError() }
+                    serviceReceipt = id
+                }
                 if DriveUse.matches(execution) {
                     guard local, fresh.context.mail[request.taskID]?.driveUse != nil else { throw CheckpointError() }
                 }

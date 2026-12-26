@@ -52,12 +52,43 @@ struct DispatchPolicy: Sendable {
             }
             try claim.validate(in: state, model: model, status: status)
             try checkPurpose(state)
+            try validateServiceReceipt(state)
             if let pin = state.context.requests[claim.owner.taskID] {
                 try plan.dependencies.validate(pin, state: state, registry: registry, verifyFiles: verifyFiles)
             }
         } catch is CancellationError { throw CancellationError() }
         catch is ObsoleteAttempt { throw ObsoleteAttempt() }
         catch { throw ApprovalExpired(error) }
+    }
+
+    /// Preserve the receipt dependency across fitting and local review. The
+    /// only recipient after a service answer is the approved reply route.
+    private func validateServiceReceipt(_ state: ServerState) throws {
+        let task = claim.owner.taskID
+        let turn = state.context.mail[task]
+        if plan.dependencies.serviceReceipt == nil && turn?.serviceUse == nil { return }
+        if plan.purpose == .title && plan.dependencies.serviceReceipt == nil { return }
+        guard plan.purpose == .reply, plan.dependencies.mail, let turn, let use = turn.serviceUse,
+              plan.dependencies.serviceReceipt == use.receipt, turn.active(task, in: state),
+              turn.evidence[use.receipt] != nil,
+              let row = state.components.receipts[use.receipt], row["mail"] == .bool(true),
+              row["task"] == .id(task), row["binding"] == .id(turn.binding), row["status"] == .string("ok"),
+              let approver = row["approver"]?.uuid else { throw ComponentAdapterError.denied }
+        try state.requirePairedDevice(approver)
+    }
+
+    /// Called in the same transaction that reserves an actual dispatch.
+    /// A timed out cloud handoff cannot be replayed with the old consent.
+    func checkServiceDestination(_ recipient: ModelProfile, purpose: ContextPurpose, in state: ServerState) throws {
+        guard plan.dependencies.serviceReceipt != nil else { return }
+        guard let basis = state.context.requests[claim.owner.taskID]?.basis,
+              (purpose == .reply && basis.target == TaskBasis.Model(recipient)) ||
+              (purpose == .review && recipient.kind.isLocal && basis.reviewer == TaskBasis.Model(recipient)),
+              !state.context.calls.values.contains(where: {
+                  $0.taskID == claim.owner.taskID && $0.purpose == .reply && $0.dispatchedAt != nil
+              }) else {
+            throw ApprovalExpired(StorageError("Review the service and receiving model again."))
+        }
     }
 
     private func checkPurpose(_ state: ServerState) throws {
