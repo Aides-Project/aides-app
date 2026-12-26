@@ -177,6 +177,16 @@ struct PresentationRows: View {
         choose(index)
     }
 
+    /// Compact rows have no shared column headers. Omit a secondary label
+    /// only when its formatted value is blank, keeping explicit placeholders.
+    static func compactDetails(_ item: ComponentJSON, columns: [PageColumn]) -> String {
+        columns.lazy.filter { !$0.detailOnly }.dropFirst().compactMap { field -> String? in
+            let value = field.display(item[field.key])
+            guard !value.trimmed.isEmpty else { return nil }
+            return field.label + " " + value
+        }.joined(separator:"  ·  ")
+    }
+
     @ViewBuilder private func cells(_ item: ComponentJSON) -> some View {
         if wide {
             ForEach(visible,id:\.key) { field in
@@ -189,9 +199,7 @@ struct PresentationRows: View {
                 if let first = visible.first {
                     Text(first.display(item[first.key])).fontWeight(.medium).lineLimit(2)
                 }
-                let more = visible.dropFirst().map { field in
-                    field.label+" "+field.display(item[field.key])
-                }.joined(separator:"  ·  ")
+                let more = Self.compactDetails(item,columns:columns)
                 if !more.isEmpty {
                     Text(more).desktopUIFont(.callout).foregroundStyle(.secondary).monospacedDigit()
                         .lineLimit(3).fixedSize(horizontal:false,vertical:true)
