@@ -1292,6 +1292,26 @@ final class Workspace {
         return serviceReviews[running.id]
     }
 
+    func startHandoff(_ id: UUID, route: ChatModelRoute, session: ChatSession) async {
+        guard ChatSession(self) == session, route.available(in: state) else { return }
+        await perform {
+            try await update(["handoffs", id.uuidString, "start"],
+                             HandoffStart(route: route, approveCloud: !route.kind.isLocal))
+        }
+    }
+
+    /// A check after interrupted delivery only reads back server receipts.
+    /// It never submits another operation or resumes a suspended worker.
+    func refreshHandoff(session: ChatSession) async {
+        guard ChatSession(self) == session else { return }
+        await perform {
+            let client = try authenticated()
+            let current: AppState = try await client.get(["state"])
+            try requireCurrentSession(client)
+            apply(current)
+        }
+    }
+
     func resume(_ id: UUID, after sequence: Int? = nil) async {
         guard state.tasks.first(where: { $0.id == id })?.hasOperations != true,
               taskProgress?[id]?.operation == nil else { return }
