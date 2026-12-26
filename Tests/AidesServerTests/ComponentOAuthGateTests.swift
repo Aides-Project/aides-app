@@ -77,11 +77,14 @@ struct ComponentOAuthGateTests {
         }
         for (id,resource) in [("linearagent","https://mcp.linear.app/mcp/readonly"),
                               ("airtableagent","https://mcp.airtable.com/mcp"),
-                              ("zoomagent","https://zoom.us/mcp/meeting/streamable"),
+                              ("zoomagent","https://mcp.zoom.us/mcp/meeting/streamable"),
                               ("readwiseagent","https://mcp2.readwise.io/mcp")] {
             #expect(try registration(id,resource).resource == resource)
             #expect(throws:ComponentAdapterError.invalid) { try registration("alias",resource) }
             #expect(throws:ComponentAdapterError.invalid) { try registration(id,"https://other.example.org/mcp") }
+        }
+        #expect(throws:ComponentAdapterError.invalid) {
+            try registration("zoomagent","https://zoom.us/mcp/meeting/streamable")
         }
         #expect(throws:ComponentAdapterError.invalid) { try registration("linear","https://api.linear.app/mcp") }
         #expect(throws:ComponentAdapterError.invalid) { try registration("gmailagent","https://gmailmcp.googleapis.com/mcp") }
