@@ -60,7 +60,7 @@ struct GroupX03aLoginTests {
 
 #if DEBUG
 extension GroupX03aLoginTests {
-    @Test func loginThroughProxyAndSelectFolder() async throws {
+    func isolatedNextcloud(_ test: (URL, ServiceTransport) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -78,19 +78,25 @@ extension GroupX03aLoginTests {
         let port = try #require(Int(line.trimmingCharacters(in: .whitespacesAndNewlines)))
         let anchor = try Data(contentsOf: root.appending(path: "ca.der"))
         let transport = ServiceTransport(loopbackTestAnchor: anchor, port: port)
-        let login = try NextcloudLogin(bound: base, privateNetwork: false, transport: transport, check: {})
-        let browser = try await login.begin()
-        #expect(browser.absoluteString == base + "/login/v2/flow/synthetic-browser-only-5678")
-        let waiting = try await login.poll()
-        #expect(waiting == nil)
-        let issued = try await login.poll()
-        let credential = try #require(issued)
-        #expect(credential.uid == "id1")
-        await #expect(throws: (any Error).self) { try await login.poll() }
-        let site = try ServiceInstance(bound: base, privateNetwork: false)
-        let names = try await credential.folders(in: site, parent: "/", transport: transport, check: {})
-        #expect(names == ["/Work Space"])
-        try await credential.revoke(in: site, transport: transport, check: {})
+        try await test(root, transport)
+    }
+
+    @Test func loginThroughProxyAndSelectFolder() async throws {
+        try await isolatedNextcloud { _, transport in
+            let login = try NextcloudLogin(bound: base, privateNetwork: false, transport: transport, check: {})
+            let browser = try await login.begin()
+            #expect(browser.absoluteString == base + "/login/v2/flow/synthetic-browser-only-5678")
+            let waiting = try await login.poll()
+            #expect(waiting == nil)
+            let issued = try await login.poll()
+            let credential = try #require(issued)
+            #expect(credential.uid == "id1")
+            await #expect(throws: (any Error).self) { try await login.poll() }
+            let site = try ServiceInstance(bound: base, privateNetwork: false)
+            let names = try await credential.folders(in: site, parent: "/", transport: transport, check: {})
+            #expect(names == ["/Work Space"])
+            try await credential.revoke(in: site, transport: transport, check: {})
+        }
     }
 }
 #endif

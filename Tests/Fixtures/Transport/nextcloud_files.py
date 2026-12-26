@@ -44,6 +44,7 @@ token = 'synthetic-host-only-1234'
 browser = 'synthetic-browser-only-5678'
 auth = 'Basic ' + base64.b64encode(b'alias@example.test:synthetic-credential').decode()
 polls = 0
+files = {'notes.txt':'143'}
 
 class Nextcloud(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -55,6 +56,65 @@ class Nextcloud(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+    def workspace(self):
+        root = '/cloud/remote.php/dav/files/id1/Work%20Space'
+        history = '/cloud/remote.php/dav/versions/id1/versions/143'
+        tag = '"file-v2"'
+        target = self.path.rstrip('/')
+        assert target in (root, root+'/notes.txt', root+'/copy.txt', root+'/moved.txt', history)
+        item = target.rsplit('/', 1)[-1]
+        if self.command == 'GET':
+            assert target == root+'/notes.txt' and item in files
+            assert self.headers['If-Match'] == tag
+            self.send_response(200)
+            self.send_header('Content-Length', '9')
+            self.send_header('ETag', tag)
+            self.end_headers()
+            self.wfile.write(b'file-body')
+            return
+        if self.command == 'HEAD':
+            assert target == root+'/notes.txt'
+            assert self.headers['If-Match'] and self.headers['If-Match'] != tag
+            return self.reply(412, b'')
+        if self.command in ('COPY', 'MOVE'):
+            assert target == root+'/notes.txt' and item in files
+            assert self.headers['If-Match'] == tag and self.headers['Overwrite'] == 'F'
+            new = 'copy.txt' if self.command == 'COPY' else 'moved.txt'
+            assert self.headers['Destination'] == 'https://origin.test:8443'+root+'/'+new
+            assert new not in files
+            files[new] = '144' if new == 'copy.txt' else '143'
+            if self.command == 'MOVE':
+                del files[item]
+            return self.reply(201, b'')
+        assert self.command == 'PROPFIND'
+        if target not in (root, history) and item not in files:
+            return self.reply(404)
+        depth = self.headers['Depth']
+        assert depth in ['0', '1']
+
+        def row(key, id_):
+            kind = '<d:collection/>' if id_ is None else ''
+            identity = f'<oc:fileid>{id_}</oc:fileid>' if id_ else ''
+            return f"""<d:response><d:href>{key}</d:href><d:propstat><d:prop>
+                <d:resourcetype>{kind}</d:resourcetype>{identity}
+                <d:getcontentlength>9</d:getcontentlength><d:getetag>{tag}</d:getetag>
+                <d:getlastmodified>Sun, 06 Nov 1994 08:49:37 GMT</d:getlastmodified>
+                <d:current-user-privilege-set><d:privilege><d:all/></d:privilege></d:current-user-privilege-set>
+                </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"""
+
+        if target == history:
+            assert depth == '1' and 'notes.txt' in files
+            content = row(history+'/', None) + row(history+'/1740000000', '143')
+        elif target == root:
+            content = row(root+'/', None)
+            if depth == '1':
+                content += ''.join(row(root+'/'+k, v) for k, v in files.items())
+        else:
+            assert depth == '0'
+            content = row(target, files[item])
+        return self.reply(207, ('<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">'
+                                + content + '</d:multistatus>').encode())
 
     def execute(self):
         global polls
@@ -79,6 +139,8 @@ class Nextcloud(http.server.BaseHTTPRequestHandler):
         if self.command == 'DELETE' and self.headers.get('Authorization') != auth:
             return self.reply(403)
         assert self.headers['Authorization'] == auth
+        if self.path.startswith(('/cloud/remote.php/dav/files/id1/Work%20Space', '/cloud/remote.php/dav/versions/')):
+            return self.workspace()
         if self.command == 'PROPFIND':
             assert self.path == '/cloud/remote.php/dav/files/id1/' and self.headers['Depth'] == '1'
             assert b'current-user-privilege-set' in data
@@ -98,7 +160,7 @@ class Nextcloud(http.server.BaseHTTPRequestHandler):
         assert self.command == 'DELETE' and self.path == '/cloud/ocs/v2.php/core/apppassword'
         return self.reply(200, dict(ocs=dict(meta=dict(status='ok',statuscode=200),data=[])))
 
-    do_GET = do_DELETE = do_POST = do_PROPFIND = execute
+    do_GET = do_DELETE = do_POST = do_PROPFIND = do_HEAD = do_COPY = do_MOVE = execute
 
 with http.server.HTTPServer(('127.0.0.1', 0), Nextcloud) as server:
     server.socket = tls.wrap_socket(server.socket, server_side=True)
