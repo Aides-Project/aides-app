@@ -79,7 +79,20 @@ struct PresentationCommitTests {
         #expect(unchanged.context.calls[f.answer.id]?.receivedAt == nil && unchanged.context.traces.isEmpty)
         let afterFailure = try await f.store.inspect { _, tx in try TaskLedger(tx).head().cursor }
         #expect(cursor == afterFailure)
-        try await f.store.auxiliary { _, tx in try tx.write("DROP TRIGGER fault") }
+        try await f.store.auxiliary { _, tx in
+            try tx.write("DROP TRIGGER fault")
+            try tx.write("""
+                CREATE TRIGGER journal_fault BEFORE INSERT ON sync_v1_log
+                BEGIN SELECT RAISE(ABORT, 'interrupt after artifact insert'); END
+                """)
+        }
+        await #expect(throws: StorageError.self) { try await f.commit(prepared) }
+        let rolledBack = try #require(try StateStore<ServerState>.readExisting(directory: root))
+        #expect(rolledBack.artifacts.isEmpty && rolledBack.app.chats[0].messages.count == 1)
+        #expect(rolledBack.context.calls[f.answer.id]?.receivedAt == nil && rolledBack.app.metrics.requests == 0)
+        let afterJournalFailure = try await f.store.inspect { _, tx in try TaskLedger(tx).head().cursor }
+        #expect(afterJournalFailure == cursor)
+        try await f.store.auxiliary { _, tx in try tx.write("DROP TRIGGER journal_fault") }
         try await f.commit(prepared)
         await #expect(throws: ObsoleteAttempt.self) { try await f.commit(prepared) }
         let saved = try #require(try StateStore<ServerState>.readExisting(directory: root))
@@ -101,6 +114,25 @@ struct PresentationCommitTests {
         }
         let afterCommit = try await f.store.inspect { _, tx in try TaskLedger(tx).head().cursor }
         #expect(afterCommit.position == cursor.position + 1)
+    }
+
+    @Test func fileLostAfterPreparationCommitsOnlyTheSafeSummary() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try Fixture(root)
+        let before = await f.store.snapshot()
+        let prepared = before.prepareReply(claim: f.claim, result: f.answer, plan: f.plan, workspace: root)
+        let workspace = try #require(before.workspaceID)
+        let folder = root.appending(path: ArtifactFiles.folderName).appending(path: workspace.uuidString)
+        let entries = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let blob = try #require(entries.first(where: { $0.pathExtension == "blob" }))
+        try FileManager.default.removeItem(at: blob)
+        try await f.commit(prepared)
+        let result = try #require(try StateStore<ServerState>.readExisting(directory: root))
+        #expect(result.artifacts.isEmpty && result.runs[0].status == .completed)
+        #expect(result.app.chats[0].messages.count == 2 && result.app.chats[0].messages.last?.presentation == nil)
+        #expect(result.app.chats[0].messages.last?.text == "Drag the slider to double the number.")
+        #expect(result.app.metrics.requests == 1)
     }
 
     @Test func cancelledOrSubstitutedResultsCannotAdoptPreparedFiles() async throws {
