@@ -43,6 +43,9 @@ struct AreaDashboard: View {
                       let issue = client.accountIssue(for:page) {
                 Text(verbatim:client.entryTitle(page)).desktopUIFont(.title2,weight:.semibold)
                 AccountAccessNotice(workspace:workspace,issue:issue)
+                BotChannelRecovery(client: client, binding: page,
+                    online: workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition,
+                    unavailableAccount: true)
             } else if case let .component(id) = selection,
                       let selected = client.pages("view").first(where: { $0.fieldID == id }),
                       let page = client.filesPage(selected) {
@@ -254,6 +257,9 @@ struct BoundComponentPanel: View {
             VStack(alignment:.leading,spacing:10) {
                 Text(verbatim:title).desktopUIFont(.title3,weight:.semibold)
                 AccountAccessNotice(workspace:workspace,issue:issue)
+                BotChannelRecovery(client: client, binding: item,
+                    online: workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition,
+                    unavailableAccount: true)
             }
         } else if client.noteSource(for: item) != nil {
             ComponentNotesPanel(workspace: workspace, client: client, binding: item, alias: title)

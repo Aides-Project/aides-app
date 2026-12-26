@@ -1,6 +1,66 @@
 import AidesCore
 import SwiftUI
 
+/// Recovery is display-only. It does not request a page, authorize an account
+/// or re-enable an operation the user turned off.
+struct BotChannelRecovery: View {
+    let client: ComponentClient
+    let binding: ComponentJSON
+    let online: Bool
+    var unavailableAccount = false
+
+    var guidance: String? {
+        let entry = binding.text("entry")
+        guard ["discord","telegram"].contains(entry), client.botPackage(for: binding) != nil else { return nil }
+        let languages = ComponentCopy.order(client.componentPreferences ?? ComponentCopy.preferred)
+        let chinese = languages.first(where: { $0 == "en" || $0 == "zh-Hans" }) == "zh-Hans"
+        let platform = entry == "discord" ? "Discord" : "Telegram"
+        guard online else {
+            return chinese ?
+                "请在「设置 → 服务器」中重新连接到同一工作区，再打开 \(platform) 收件箱。" :
+                "Reconnect to the same workspace in Settings → Server, then reopen the \(platform) inbox."
+        }
+        let operation = entry == "discord" ? "Review command deliveries" : "Review private deliveries"
+        let area = chinese ?
+            "在「领域设置 → 组件」中打开机器人频道，选择并启用 \(platform) 来源，在「允许的操作」中勾选“\(operation)”以读取收件箱，然后保存。" :
+            "In Area Settings → Components, open Bot Channels. Choose and enable the \(platform) source, select “\(operation)” under Allowed operations, then save."
+        let connector = client.bindings.first { $0["id"] == binding["connector"] && $0.text("entry") == entry }
+        let account = client.connections.first {
+            $0["id"] == connector?["connection"] && $0["entry"] == connector?["entry"] &&
+                $0["installation"] == binding["installation"]
+        }
+        let accountStep: String
+        if unavailableAccount {
+            accountStep = chinese ?
+                "请在「设置 → 账户」中恢复现有的 \(platform) 机器人连接，确认已授权「接收已绑定会话的指令」（bot.receive）。" :
+                "Restore the existing \(platform) bot connection in Settings → Accounts and check “Receive commands from linked chats” (bot.receive)."
+        } else if account == nil || account?.strings("scopes").contains("bot.receive") != true {
+            accountStep = chinese ?
+                "请在「设置 → 账户」中连接专用的 \(platform) 机器人，勾选「接收已绑定会话的指令」（bot.receive）。首次连接请选择「添加账户…」。" :
+                "In Settings → Accounts, connect a dedicated \(platform) bot and select “Receive commands from linked chats” (bot.receive). Choose Add account… for a new connection."
+        } else if connector?.strings("operations").contains("inbox") == true &&
+                    account?.strings("serviceOperations").contains("inbox") == true {
+            return chinese ?
+                "请先重新加载。若仍无法读取收件箱，请在「设置 → 账户」中核对 \(platform) 机器人的 bot.receive 权限，再到「领域设置 → 组件」检查机器人频道的来源和显示权限。" :
+                "Reload first. If the inbox still won’t open, check bot.receive for the \(platform) bot in Settings → Accounts. In Area Settings → Components, check the Bot Channels source and display permission."
+        } else {
+            accountStep = chinese ?
+                "请在「设置 → 账户」中核对专用的 \(platform) 机器人连接和 bot.receive 权限。" :
+                "Check the dedicated \(platform) bot connection and bot.receive permission in Settings → Accounts."
+        }
+        return accountStep + "\n\n" + area
+    }
+
+    var body: some View {
+        if let guidance {
+            Text(verbatim: guidance)
+                .desktopUIFont(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("bot-channel-recovery")
+        }
+    }
+}
+
 struct BotChannelPanel: View {
     let workspace: Workspace
     let client: ComponentClient
@@ -20,10 +80,12 @@ struct BotChannelPanel: View {
             Text(verbatim: alias).desktopUIFont(.title2, weight: .semibold)
             if !online {
                 Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                BotChannelRecovery(client: client, binding: binding, online: false)
             } else if let session, session.current {
                 BotChannelForm(workspace: workspace, session: session, show: show)
             } else if failed || session != nil {
                 Text(L10n.text("Review required")).foregroundStyle(DesktopWarning())
+                BotChannelRecovery(client: client, binding: binding, online: true)
                 Button(L10n.text("Reload")) { reload = UUID() }
             } else {
                 ProgressView().controlSize(.small)
@@ -192,7 +254,7 @@ struct BotChannelForm: View {
                     .accessibilityIdentifier("bot-outbox")
             }
         } else {
-            Text(label("Enable inbox reads to confirm a chat.", "请启用收件箱读取权限后确认绑定。"))
+            BotChannelRecovery(client: session.client, binding: session.binding, online: true)
         }
     }
 
