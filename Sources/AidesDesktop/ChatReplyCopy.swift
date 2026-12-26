@@ -5,6 +5,7 @@ import Foundation
 /// a source, materialize an attachment, or retrieve a live component result.
 enum ChatReplyCopy {
     static func text(for message: Message) -> String {
+        guard ChatPresentationMode.enabled else { return ChatPresentationMode.durableText(message) }
         guard message.privateReplyExpiry == nil, let presentation = message.presentation else { return message.text }
         let parts = presentation.blocks.compactMap { block -> String? in
             if block.kind == "citation" { return nil }

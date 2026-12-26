@@ -4,10 +4,15 @@ import SwiftUI
 /// Decide once per row. Message has already checked the structural limits at
 /// construction/decoding time; never re-encode a presentation during layout.
 enum ChatReplyBody: Equatable {
+    case literal(String)
     case markdown(String, transient: Bool)
     case blocks(MessagePresentation)
 
     init(_ message: Message, streaming: Bool) {
+        guard ChatPresentationMode.enabled else {
+            self = .literal(ChatPresentationMode.durableText(message))
+            return
+        }
         let transient = streaming || message.privateReplyExpiry != nil
         if !transient, message.role == .assistant, let presentation = message.presentation {
             self = .blocks(presentation)
@@ -56,7 +61,7 @@ struct ChatAttachmentRows {
     let snapshots: MessagePresentation?
 
     init(message: Message, streaming: Bool) {
-        let retained = !streaming && message.role == .user ? message.presentation : nil
+        let retained = ChatPresentationMode.enabled && !streaming && message.role == .user ? message.presentation : nil
         let ids = Set(retained?.blocks.map(\.id) ?? [])
         labels = (message.attachments ?? []).filter { !ids.contains($0.id.uuidString) }
         snapshots = retained
@@ -70,6 +75,14 @@ struct ChatMessageBlocks: View {
     let presentation: MessagePresentation
 
     var body: some View {
+        if ChatPresentationMode.enabled {
+            blocks
+        } else {
+            ChatDurableText(text: ChatPresentationMode.durableText(message))
+        }
+    }
+
+    private var blocks: some View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(ChatGallerySequence.rows(presentation.blocks)) { block in
                 if block.kind == "markdown", let source = block.text, !source.isEmpty, block.artifact == nil {
@@ -86,6 +99,20 @@ struct ChatMessageBlocks: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The emergency reader never parses old Markdown into active affordances.
+struct ChatDurableText: View {
+    let text: String
+
+    var body: some View {
+        Text(verbatim: text)
+            .desktopContentFont()
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("chat-durable-text")
     }
 }
 
@@ -183,7 +210,7 @@ struct ChatBlockContext {
 
     /// A client-side stale-result guard, never a substitute for host checks.
     var isCurrent: Bool {
-        guard isVisible, scope.session != nil, scope == ChatBlockScope(workspace, chat, message, block),
+        guard ChatPresentationMode.enabled, isVisible, scope.session != nil, scope == ChatBlockScope(workspace, chat, message, block),
               let owner = workspace.state.chats.first(where: { $0.id == chat.id }),
               owner.areaID == chat.areaID, owner.projectID == chat.projectID,
               owner.archivedAt == chat.archivedAt,

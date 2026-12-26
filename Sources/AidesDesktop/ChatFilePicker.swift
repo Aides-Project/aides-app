@@ -34,8 +34,10 @@ enum ChatFilePicker {
         accessory.alignment = .leading
         accessory.spacing = 4
         accessory.setFrameSize(accessory.fittingSize)
-        panel.accessoryView = accessory
-        panel.isAccessoryViewDisclosed = true
+        if ChatPresentationMode.enabled {
+            panel.accessoryView = accessory
+            panel.isAccessoryViewDisclosed = true
+        }
 
         let response = await withCheckedContinuation { continuation in
             panel.begin { continuation.resume(returning: $0) }
@@ -74,7 +76,7 @@ enum ChatFilePicker {
             result[index] = ChatFileAttachment(name: result[index].name + ".ocr.txt",
                 text: "Local OCR · text only, may contain recognition errors\n" + text)
         }
-        if retention.indexOfSelectedItem > 0 {
+        if ChatPresentationMode.enabled, retention.indexOfSelectedItem > 0 {
             for index in existing.count..<result.count where result[index].image != nil || result[index].text?.isEmpty == false {
                 result[index].keepSnapshot = true
                 if retention.indexOfSelectedItem == 2, result[index].image != nil {

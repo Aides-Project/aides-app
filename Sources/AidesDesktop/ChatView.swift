@@ -203,9 +203,11 @@ struct ChatView: View {
                                 if message.role == .assistant && !streaming {
                                     HStack(alignment: .top, spacing: 6) {
                                         ChatCopyButton(value: ChatReplyCopy.text(for: message), label: L10n.text("Copy reply"))
-                                        UsedContext(workspace: workspace, messageID: message.id)
-                                            .padding(.top, 5)
-                                        ChatProjectEditButton(workspace: workspace, chat: chat, message: message)
+                                        if ChatPresentationMode.enabled {
+                                            UsedContext(workspace: workspace, messageID: message.id)
+                                                .padding(.top, 5)
+                                            ChatProjectEditButton(workspace: workspace, chat: chat, message: message)
+                                        }
                                     }
                                 }
                             }.id(message.id)
@@ -417,16 +419,20 @@ struct ChatView: View {
         .popover(isPresented: $showsFilesMenu, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 TargetPicker(workspace: workspace, chat: chat) { showsFilesMenu = false }
-                ChatComponentEntryButton { showsFilesMenu = false }
+                if ChatPresentationMode.enabled {
+                    ChatComponentEntryButton { showsFilesMenu = false }
+                }
                 Button { showsFilesMenu = false; devicePanel = true } label: {
                     Label(L10n.text("Device files"), systemImage: "folder")
                 }.buttonStyle(.borderless)
-                if composition == nil {
-                    ChatCanvasImportButton(workspace: workspace, chat: chat) { showsFilesMenu = false }
+                if ChatPresentationMode.enabled {
+                    if composition == nil {
+                        ChatCanvasImportButton(workspace: workspace, chat: chat) { showsFilesMenu = false }
+                    }
+                    Divider()
+                    ChatLocalDocumentButton(close: { showsFilesMenu = false })
+                    ChatJUnitImportButton { showsFilesMenu = false; importingJUnit = true }
                 }
-                Divider()
-                ChatLocalDocumentButton(close: { showsFilesMenu = false })
-                ChatJUnitImportButton { showsFilesMenu = false; importingJUnit = true }
                 Divider()
                 Button {
                     showsFilesMenu = false
@@ -457,13 +463,13 @@ struct ChatView: View {
             HStack(spacing: 8) {
                 ForEach(draftAttachments) { attachment in
                     HStack(spacing: 6) {
-                        if attachment.image != nil {
+                        if ChatPresentationMode.enabled, attachment.image != nil {
                             ChatDraftThumbnail(attachment: attachment)
                             Text(verbatim: attachment.name).lineLimit(1)
                         } else {
                             Label(attachment.name, systemImage: attachment.label.icon)
                                 .lineLimit(1)
-                            if attachment.keepSnapshot == true {
+                            if ChatPresentationMode.enabled, attachment.keepSnapshot == true {
                                 Image(systemName: "pin.fill")
                                     .help(L10n.text("Keep file snapshots in this chat"))
                                     .accessibilityLabel(L10n.text("Keep file snapshots in this chat"))
@@ -594,8 +600,8 @@ private struct ChatReplyTail: Equatable {
 
     init(_ message: Message?) {
         id = message?.id
-        text = message?.text
-        revision = message?.presentation?.revision
+        text = ChatPresentationMode.enabled ? message?.text : message.map(ChatPresentationMode.durableText)
+        revision = ChatPresentationMode.enabled ? message?.presentation?.revision : nil
     }
 }
 
@@ -752,6 +758,8 @@ private struct ChatMessageView: View {
                 }
             } else if message.role == .assistant {
                 switch ChatReplyBody(message, streaming: isPreview) {
+                case .literal(let text):
+                    ChatDurableText(text: text)
                 case .markdown(let source, let transient):
                     // Drafts and private messages never enter a block renderer or shared cache.
                     ChatMarkdownView(source: source, streaming: transient)

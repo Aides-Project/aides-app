@@ -1,5 +1,6 @@
 #if DEBUG
 import AidesCore
+import AppKit
 import Foundation
 import Testing
 @testable import AidesDesktop
@@ -8,6 +9,55 @@ import Testing
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["AIDES_DISABLE_PRESENTATION"] == "1"))
 @MainActor
 struct ChatPresentationModeTests {
+    @Test func existingMessagesUseOnlyDurableTextAndLabelsWithoutMutatingHistory() {
+        let attachment = ChatFileAttachment(name: "kept.txt", text: "Attachment body")
+        let ref = ArtifactRef(id: UUID(), revision: 1)
+        let snap = MessageBlock(id: attachment.id.uuidString, kind: "file", fallback: attachment.name, artifact: ref)
+        let question = Message("Prompt", role: .user, attachments: [attachment.label], presentation: .init(blocks: [snap]))
+        let rows = ChatAttachmentRows(message: question, streaming: false)
+        #expect(rows.snapshots == nil)
+        #expect(rows.labels == [attachment.label])
+        #expect(question.presentation?.blocks == [snap])
+        let block = MessageBlock(id: "w", kind: "canvas", fallback: "Canvas", artifact: ref)
+        let reply = Message("Summary", role: .assistant, presentation: .init(blocks: [block]))
+        let secret = reply.displaying("Private", until: .distantFuture)
+        for message in [reply, secret] {
+            #expect(ChatReplyBody(message, streaming: false) == .literal("Summary"))
+            #expect(ChatReplyCopy.text(for: message) == "Summary")
+        }
+        #expect(reply.presentation?.blocks == [block])
+        #expect(secret.text == "Private")
+        let workspace = Workspace(preview: true)
+        var chat = Chat(title: "Rollback", role: .task)
+        chat.messages = [question, reply]
+        workspace.state.chats = [chat]
+        let context = ChatBlockContext(workspace: workspace, chat: chat, message: reply, block: block,
+                                       scope: .init(workspace, chat, reply, block), lifetime: ChatBlockLifetime())
+        #expect(!context.isCurrent)
+        #expect(!context.expanded.isCurrent)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_NATIVE"] == "1"))
+    func visibleHistoryDoesNotMountAnInteractiveTable() async throws {
+        let workspace = Workspace(preview: true)
+        var chat = Chat(title: "Rollback", role: .task)
+        let body: ComponentJSON = .object([
+            "columns": .array([.string("Column")]),
+            "rows": .array([.array([.string("Hidden")])])
+        ])
+        chat.messages = [Message("Prompt", role: .user), Message("Readable summary", role: .assistant,
+            presentation: .init(blocks: [.init(id: "a", kind: "table", fallback: "Table", payload: body)]))]
+        workspace.state.chats = [chat]
+        let fixture = ChatTimelineFixture(workspace: workspace, chat: chat)
+        defer { fixture.window.close() }
+        try await fixture.settle { !fixture.find(SelectionTextView.self).isEmpty }
+        try await fixture.settle()
+        #expect(fixture.find(NSTableView.self).isEmpty)
+        if let path = ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_EVIDENCE"] {
+            try fixture.capture(to: URL(fileURLWithPath: path).appending(path: "rollback-text.png"))
+        }
+    }
+
     @Test func textOnlyTransportStillAuthenticatesAndIgnoresUnsolicitedDisplayFields() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [TextOnlyPeer.self]
