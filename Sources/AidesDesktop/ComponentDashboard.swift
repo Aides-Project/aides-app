@@ -9,6 +9,7 @@ struct AreaDashboard: View {
     let show: (WorkspacePage) -> Void
     let openChat: (UUID) -> Void
     let openSettings: () -> Void
+    @ViewState private var stripeFocus = StripeTileFocus()
     @ViewState private var xeroFocus = XeroTileFocus()
     @ViewState private var miroFocus = MiroWidgetFocus()
     @ViewState private var projectFocus = ProjectWidgetFocus()
@@ -99,11 +100,13 @@ struct AreaDashboard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("area-dashboard")
+        .environment(\.stripeTileFocus,stripeFocus)
         .environment(\.xeroTileFocus,xeroFocus)
         .environment(\.miroFocus,miroFocus)
         .environment(\.projectWidgetFocus,projectFocus)
         .environment(\.shopTileFocus,shopFocus)
         .onChange(of:selection) {
+            stripeFocus.keepOnly(selection)
             xeroFocus.keepOnly(selection)
             projectFocus.keepOnly(selection)
             shopFocus.keepOnly(selection)
@@ -111,6 +114,7 @@ struct AreaDashboard: View {
         }
         .onChange(of:client.epoch) {
             daySelection = nil
+            stripeFocus.keepOnly(nil)
             projectFocus.keepOnly(nil)
             shopFocus.keepOnly(nil)
         }
@@ -290,6 +294,9 @@ struct BoundComponentPanel: View {
         } else if client.usesAppleWeather(item) {
             ComponentWeatherPanel(workspace:workspace, client:client, binding:item, alias:title, navigate:navigate)
                 .id(client.epoch.uuidString + item.fieldID)
+        } else if StripeTileFocus.applies(item,client:client) {
+            StripeTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if XeroTileFocus.applies(item,client:client) {
             XeroTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
                 .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
@@ -450,6 +457,7 @@ struct PageReadBatch {
 
 struct ComponentPanel: View {
     let workspace: Workspace
+    @Environment(\.stripeTileFocus) private var stripeFocus
     @Environment(\.xeroTileFocus) private var xeroFocus
     @Environment(\.projectWidgetFocus) private var projectFocus
     @Environment(\.shopTileFocus) private var shopFocus
@@ -1467,10 +1475,12 @@ struct ComponentPanel: View {
 
     private func refresh(cardSave: CardDAVPage.Receipt? = nil) async {
         guard !busy, !(isMetric || isRSS || isArtWidget) || canRead else { return }
+        let stripeLocation = stripeFocus?.take(binding)
         let xeroLocation = xeroFocus?.take(binding)
         let projectLocation = projectFocus?.take(binding)
         let shopLocation = shopFocus?.take(binding)
-        let requests = [projectLocation != nil, shopLocation != nil, xeroLocation != nil].filter { $0 }.count
+        let requests = [projectLocation != nil, shopLocation != nil, xeroLocation != nil,
+                        stripeLocation != nil].filter { $0 }.count
         guard requests <= 1 else { return }
         if requests == 1 {
             // A late navigation must not reset an existing form or its approval.
@@ -1544,6 +1554,12 @@ struct ComponentPanel: View {
                     return
                 }
                 form = initial
+            } else if let stripeLocation {
+                guard isStripeView, stripeLocation.prefill(&form,view:binding,page:loaded,client:client,
+                      device:workspace.deviceID,connection:workspace.connectionRevision,online:online) else {
+                    message = L10n.text("Choose a compatible view in Area Settings.")
+                    return
+                }
             } else if let xeroLocation {
                 guard isXeroView, xeroLocation.prefill(&form,view:binding,page:loaded,client:client,
                     device:workspace.deviceID,connection:workspace.connectionRevision,online:online) else {
