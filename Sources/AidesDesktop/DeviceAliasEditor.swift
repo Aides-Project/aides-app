@@ -63,7 +63,7 @@ struct DeviceAliasEditor: View {
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
         } else {
             Text(L10n.text("Only this workspace uses the alias. Leave it blank to show the paired name."))
-                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
         SettingsActions {
             Button(L10n.text("Cancel")) { finish() }

@@ -132,7 +132,7 @@ private struct ServerSettings: View {
                 else { Image(systemName: workspace.isLocalMode ? "desktopcomputer" : "server.rack").accessibilityHidden(true) }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: serverTitle)
-                    Text(verbatim: workspace.address).desktopUIFont(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(verbatim: workspace.address).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).textSelection(.enabled)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -142,16 +142,16 @@ private struct ServerSettings: View {
                 Label(L10n.text("Connected"), systemImage: "checkmark.circle")
                 if workspace.files.board.host == nil {
                     Text(L10n.text("Workspace host pending verification"))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 } else if workspace.isLocalMode {
                     Text(verbatim: workspace.workspaceHostLabel)
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
             } else {
                 Label(L10n.text("Not connected"), systemImage: "wifi.slash")
             }
             Text(verbatim: L10n.lookup(workspace.localServerStatus))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityIdentifier("server-status")
@@ -184,7 +184,7 @@ private struct ServerSettings: View {
         }
         if !workspace.isLocalMode {
             Text(L10n.text("Switching changes this connection only. The other server keeps its data and tasks."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -211,7 +211,7 @@ private struct ServerSettings: View {
                     .privacySensitive()
                     .accessibilityIdentifier("server-pair-code")
                 Text(L10n.text("Create a pairing code in Devices on a Mac already connected to that server."))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
             }
             SettingsActions {
@@ -312,7 +312,7 @@ private struct ServerSettings: View {
                 .accessibilityIdentifier(renameItem?.id == item.id ? "server-rename-input" :
                     "server-rename-" + item.id.uuidString)
             }
-            Text(verbatim: item.owner + " · " + item.lastUsed.deviceTimestamp).desktopUIFont(.caption).foregroundStyle(.secondary)
+            Text(verbatim: item.owner + " · " + item.lastUsed.deviceTimestamp).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             Text(verbatim: item.identity.path).desktopUIFont(.caption).textSelection(.enabled)
             if let original = renameItem, original.id == item.id {
                 if original != item { warning(L10n.text("The local workspace changed. Check the current workspace and try again.")) }
@@ -436,7 +436,7 @@ private struct PairedDeviceSettings: View {
                             .privacySensitive()
                     }
                     Text(L10n.text("Enter this code only on your other device. It grants workspace access and expires in 10 minutes."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
             }
         } header: { DesktopSectionHeader(L10n.text("Paired devices")) }
@@ -480,14 +480,14 @@ private struct PairedDeviceSettings: View {
                 let details = [profile.description?.family?.rawValue, profile.description?.platform?.rawValue,
                                status, profile.verifiedHost == true ? L10n.text("Local proof verified") : nil]
                 Text(verbatim: details.compactMap { $0 }.joined(separator: " · "))
-                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 Text(L10n.text("Last seen \(profile.lastSeen.deviceTimestamp)"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 if let grant = profile.grant {
                     Label(grant.label, systemImage: "folder").desktopUIFont(.callout)
                 }
             } else {
-                Text(L10n.text("Paired")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                Text(L10n.text("Paired")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             Button(L10n.text("Revoke"), role: .destructive) {
                 changed = false

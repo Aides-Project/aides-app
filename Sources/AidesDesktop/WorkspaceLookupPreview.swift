@@ -158,7 +158,7 @@ struct WorkspaceLookupActions: View {
                     Text(L10n.text("Clear this workspace reference and search again."))
                 } else {
                     Text(verbatim: chatTitle(draft) + " · " + model.name)
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     if requesting {
                         requestControls(target)
                     } else {
@@ -190,7 +190,7 @@ struct WorkspaceLookupActions: View {
                           options: [DesktopOption<UUID?>(nil, L10n.text("From other Areas"))] + targets)
                 .accessibilityIdentifier("workspace-request-target")
             Text(L10n.text("Describe the change in your message. The owning Area handles the request and any approvals."))
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             HStack {
                 Button(L10n.text("Cancel")) { destination = nil; requesting = false }
                 Button(L10n.text("Continue in chat")) { attach() }.buttonStyle(.desktopFlatProminent)

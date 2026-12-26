@@ -18,7 +18,7 @@ struct WorkspaceChoiceView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         SettingsDetail(L10n.text("Local workspace"), value: item.name)
                         Text(verbatim: item.identity.path)
-                            .desktopUIFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).textSelection(.enabled)
                     }
                     Picker(L10n.text("Local workspace"), selection: $deleting) {
                         Text(L10n.text("Keep on this Mac")).tag(false)
@@ -28,7 +28,7 @@ struct WorkspaceChoiceView: View {
                     .labelsHidden()
                     .accessibilityIdentifier("server-workspace-choice")
                     Text(L10n.text("Chats, projects, documents, memories, components, credentials and schedules stay separate. Saved workspaces stop running. External files and shared models are kept. Unsaved drafts will close."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)

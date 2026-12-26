@@ -109,7 +109,7 @@ private struct WorkspaceLookupBrowser: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(verbatim: preview.title).desktopUIFont(.headline)
                         Text(verbatim: preview.source.lookupLabel(in: workspace.state))
-                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         WorkspaceLookupPreview(workspace: workspace, source: preview.source, chat: draft) {
                             WorkspaceLookupActions(workspace: workspace, source: preview.source, draft: draft,
                                                    composing: composing, options: options, current: current,
@@ -155,7 +155,7 @@ private struct WorkspaceLookupBrowser: View {
         VStack(spacing: 6) {
             HStack {
                 HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary())
                     TextField(L10n.text("Search workspace"), text: $query)
                         .focused($focused)
                         .accessibilityIdentifier("workspace-search-input")
@@ -204,7 +204,7 @@ private struct WorkspaceLookupBrowser: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(verbatim: hit.source.lookupLabel(in: workspace.state))
-                                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                                     Text(verbatim: hit.title).desktopUIFont(.body, weight: .medium).lineLimit(2)
                                     Text(verbatim: hit.excerpt).desktopUIFont(.callout).lineLimit(2)
                                 }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
@@ -219,7 +219,7 @@ private struct WorkspaceLookupBrowser: View {
                         ForEach(Array(page.issues.enumerated()), id: \.offset) { _, issue in
                             let owner = workspace.state.areas.first { $0.id == issue.area }?.name
                             let parts = [owner, issue.kind.lookupTitle, issue.explanation].compactMap { $0 }
-                            Text(verbatim: parts.joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
+                            Text(verbatim: parts.joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         }
                         HStack {
                             if !cursors.isEmpty {
@@ -239,7 +239,7 @@ private struct WorkspaceLookupBrowser: View {
                         Text(L10n.text("Shorten your search to 512 bytes or fewer."))
                     } else {
                         Text(L10n.text("Press Return to search. Connected services may receive the search terms."))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DesktopSecondary())
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
