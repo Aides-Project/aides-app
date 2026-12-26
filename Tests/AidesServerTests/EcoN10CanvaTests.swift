@@ -107,7 +107,8 @@ struct EcoN10CanvaTests {
         for route in EcoN10.routes {
             #expect(route.methods == ["oauth"])
             #expect(route.requiresResource)
-            #expect(route.uses == [.display])
+            let required: Set<DataPurpose> = route.operation == "export" ? [.display, .storage] : [.display]
+            #expect(route.uses == required)
             #expect(route.callers == (route.operation == "status" ? ["widget"] : ["view"]))
         }
         #expect(throws: ComponentAdapterError.denied) { try CanvaScope("team/root/none",subject:"other:user") }
@@ -115,6 +116,27 @@ struct EcoN10CanvaTests {
         for bad in ["https://www.canva.com/d/slug?secret=1","https://www.canva.com.invalid/d/slug",
                     "https://export-download.canva.com/ticket","https://www.canva.com/d/slug#token"] {
             #expect(throws: ComponentAdapterError.invalid) { try CanvaAPI.link(.string(bad)) }
+        }
+    }
+
+    @Test func storageIsRequiredOnlyForExportAndCannotBeGrantedByTheFolder() throws {
+        let all: Set<DataPurpose> = [.display, .storage]
+        func grant(_ purposes: Set<DataPurpose>, source: String = "scope", expiry: Date = .distantFuture) -> DataPurposeGrant {
+            DataPurposeGrant(source:source,expiresAt:expiry,platform:all,user:all,
+                             resource:purposes,selection:all,sensitivity:all)
+        }
+        let approved = grant(all)
+        try CanvaExport.requirePermission(approved,live:approved)
+        let preview = try #require(EcoN10.routes.first { $0.operation == "formats" })
+        #expect(preview.uses == [.display])
+        #expect(approved.restricted(to:preview.uses).allowed == [.display])
+        let rejected: [DataPurposeGrant?] = [
+            nil, grant([]), grant([.storage]), grant([.display]),
+            grant(all,source:"other"), grant(all,expiry:.distantPast)
+        ]
+        for value in rejected {
+            #expect(throws:ComponentAdapterError.denied) { try CanvaExport.requirePermission(value,live:approved) }
+            #expect(throws:ComponentAdapterError.denied) { try CanvaExport.requirePermission(approved,live:value) }
         }
     }
 
