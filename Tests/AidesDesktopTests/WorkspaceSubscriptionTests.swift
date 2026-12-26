@@ -15,6 +15,44 @@ struct WorkspaceSubscriptionTests {
     private let unsupported = ServerError.response(status: 404, message: "Old host")
     private let revoked = ServerError.response(status: 401, message: "Revoked")
 
+    @Test(arguments: [true, false])
+    func consecutiveInvalidationsThrottleOnlyStalledBaselines(advancing: Bool) async {
+        let subscriptions = WorkspaceSubscriptions()
+        let workspace = UUID(), generation = UUID()
+        func cursor(_ value: Int) -> SyncCursor {
+            SyncCursor(workspaceID: workspace, generation: generation, position: Int64(value))
+        }
+        func baseline(_ value: Int) -> SyncBootstrap {
+            SyncBootstrap(state: state(value), cursor: cursor(value), progress: [])
+        }
+        var reads = 0, value = 0
+        var sleeps = [Duration]()
+        let source = WorkspaceSubscriptions.Source(state: { _ in throw unsupported },
+            preview: { _ in throw unsupported }, sync: .init(bootstrap: {
+                reads += 1
+                return baseline(advancing ? reads : 0)
+            }, changes: { after in
+                #expect(after == cursor(value))
+                let next = value + 1
+                let commit = SyncCommit(position: Int64(next), previousRevision: value, revision: next,
+                                        events: [], patches: [], invalidate: true)
+                return SyncPage(cursor: cursor(next), revision: next, hasMore: false, reset: false, commits: [commit])
+            }, progress: { _, _ in throw unsupported }), pause: { sleeps.append($0) })
+        let task = subscriptions.start(using: source, after: WorkspaceSync(baseline(0)),
+                                       state: { state(value) }, revision: { value }) { update in
+            guard case .baseline(let result) = update else {
+                Issue.record("Expected a baseline for each invalidation")
+                subscriptions.stop()
+                return
+            }
+            value = result.state.revision
+            if reads == 4 { subscriptions.stop() }
+        }
+        await task.value
+        #expect(value == (advancing ? 4 : 0))
+        #expect(sleeps == (advancing ? [] : [.seconds(1), .seconds(2), .seconds(3)]))
+    }
+
     @Test(arguments: [false, true])
     func replacingConnectionRejectsLateStateDraftAndRevocation(revokedWhileSwitching: Bool) async throws {
         let subscriptions = WorkspaceSubscriptions()

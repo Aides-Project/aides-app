@@ -115,9 +115,16 @@ final class WorkspaceSubscriptions {
                         guard current() else { return }
                         receive(.baseline(baseline))
                         guard let sync = baseline.sync else { return await pollState() }
+                        // A normal business invalidation (settings, membership,
+                        // layout) advances the journal via a new baseline. Only
+                        // throttle repeated resets that fail to make progress.
+                        let advanced = sync.cursor.workspaceID == confirmed.cursor.workspaceID &&
+                            sync.cursor.generation == confirmed.cursor.generation &&
+                            sync.cursor.position > confirmed.cursor.position
+                        resets = advanced ? 0 : min(8, resets + 1)
+                        delay = 1
                         confirmed = sync
                         refreshing = false
-                        resets += 1
                     }
                     guard current() else { return }
                     let page = try await api.changes(confirmed.cursor)
