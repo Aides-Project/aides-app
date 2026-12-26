@@ -44,7 +44,7 @@ struct DropboxRoot: Sendable {
     }
 }
 
-enum EcoN09 {
+enum EcoN09: Sendable {
     static let origin = "https://api.dropboxapi.com"
     static let metadata: Set<String> = ["account_info.read","files.metadata.read"]
     static let content: Set<String> = ["files.content.read"]
