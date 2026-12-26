@@ -54,7 +54,7 @@ struct SentryRead: Sendable {
         guard reply.body.count <= 1 << 20, OAuthStandardService.isJSON(reply) else { throw ComponentAdapterError.invalid }
         let bytes = Data(#"{"data":"#.utf8) + reply.body + Data("}".utf8)
         guard let doc = try? ComponentJSONDocument.decode(bytes, path: "sentry", maxDepth: 32,
-                unsignedNumberKeys: ["lineNo", "colNo"]),
+                unsignedNumberKeys: ["lineNo", "colNo", "id", "organizationID", "projectID"]),
               doc.objectValue?.count == 1, let data = doc["data"],
               path == base ? data.arrayValue != nil : data.objectValue != nil,
               data["error"] == nil, data["detail"] == nil else { throw ComponentAdapterError.invalid }

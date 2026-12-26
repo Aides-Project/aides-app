@@ -14,8 +14,10 @@ struct SentryIssue: Sendable {
     }
 
     static func validate(_ row: CJ, scope: SentryScope) throws {
-        guard row["project"]?["id"] == .string(scope.project),
-              row["organization"]?["id"].map({ $0 == .string(scope.org) }) ?? true,
+        try scope.validateOwnership(row)
+        // The issue endpoints must positively identify their project even
+        // when a second, matching projectID is present.
+        guard row["project"] != nil,
               row["environment"].map({ $0 == .string(scope.environment) }) ?? true,
               row["matchingEventEnvironment"].map({ $0 == .null || $0 == .string(scope.environment) }) ?? true,
               row["status"] == .string("unresolved"),
