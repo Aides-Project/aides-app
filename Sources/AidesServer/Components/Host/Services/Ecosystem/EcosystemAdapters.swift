@@ -39,5 +39,5 @@ enum EcosystemAdapters {
         EcoN19.self,
         EcoN20b.self,
         EcoN20c.self,
-    ]
+    ] + GroupAdapters.all
 }
