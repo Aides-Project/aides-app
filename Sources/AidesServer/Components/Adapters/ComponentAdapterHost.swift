@@ -15,6 +15,7 @@ struct ComponentAdapterHost: Sendable {
     var credential: @Sendable () async throws -> String? = { nil }
     var read: @Sendable (String, ComponentJSON) async throws -> ComponentJSON = { _,_ in throw ComponentAdapterError.denied }
     var storage: @Sendable (ComponentJSON, ComponentJSON) async throws -> ComponentJSON = { _,_ in throw ComponentAdapterError.denied }
+    var commandCapture: ComponentCommandCapture?
     var bindingID = UUID()
     var operationID = UUID()
     var directory: URL?

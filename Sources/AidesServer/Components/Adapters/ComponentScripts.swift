@@ -10,17 +10,35 @@ extension ComponentAdapterHost {
         guard ComponentExecutionContract.allowsProgram(program, arguments:arguments) else {
             throw ComponentAdapterError.denied
         }
-        let child = try withDirectory { fd in
-            try ComponentProcess(program: program, arguments: arguments, directory: fd, timeout: timeout)
+        let started = ContinuousClock.now
+        do {
+            let child = try withDirectory { fd in
+                try ComponentProcess(program: program, arguments: arguments, directory: fd, timeout: timeout,
+                                     commandDiagnostics: commandCapture != nil)
+            }
+            defer { child.finish() }
+            async let diagnostics = child.receiveDiagnostics()
+            let bytes = try await child.receive(line: false, limit: 64 << 10)
+            let errors = try await diagnostics
+            let code = try await child.wait()
+            guard ContinuousClock.now < deadline else { throw ComponentAdapterError.limit }
+            _ = try withDirectory { _ in () }
+            try await recheck(actual)
+            guard code == 0, let text = String(data: bytes, encoding: .utf8) else {
+                throw ComponentAdapterError.failed
+            }
+            commandCapture?.record(started, .exited, code: code, stdout: bytes, stderr: errors)
+            return .object(["exitCode":.number(Double(code)), "output":.string(text)])
+        } catch {
+            let outcome: CommandDisplay.Outcome
+            switch error {
+            case is CancellationError: outcome = .cancelled
+            case ComponentAdapterError.limit: outcome = .now >= deadline ? .timedOut : .limit
+            default: outcome = .unavailable
+            }
+            commandCapture?.record(started, outcome)
+            throw error
         }
-        defer { child.finish() }
-        let bytes = try await child.receive(line: false, limit: 64 << 10)
-        let code = try await child.wait()
-        guard ContinuousClock.now < deadline else { throw ComponentAdapterError.limit }
-        guard code == 0, let text = String(data: bytes, encoding: .utf8) else { throw ComponentAdapterError.failed }
-        _ = try withDirectory { _ in () }
-        try await recheck(actual)
-        return .object(["exitCode":.number(Double(code)), "output":.string(text)])
     }
 
     private func runner() throws -> String {

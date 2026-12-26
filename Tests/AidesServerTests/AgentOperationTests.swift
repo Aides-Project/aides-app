@@ -372,8 +372,18 @@ extension AgentOperationTests {
             _ = try #require(try await f.service.store.claimQueuedReply())
             var resumed = try await f.turn(f.service)
             try await resumed.continueActions(latest:f.latest)
-            #expect(try resumed.plan(.reply,model:f.model).input.reviewableText().contains("check.sh"))
+            let modelInput = try resumed.plan(.reply,model:f.model).input.reviewableText()
+            #expect(!modelInput.contains("check.sh") && modelInput.contains("exitCode"))
+            let request = CommandDisplayRequest(chatID: f.base.chat.id, operationID: nil, purpose: .display)
+            let result = try #require(try await f.service.commandDisplays(f.request.taskID, request: request,
+                                                                        device: f.base.peer).first)
+            #expect(result.program == .entries && result.output.contains("check.sh"))
+            #expect(result.standardError == "" && result.exitCode == 0 && result.junit == nil)
+            let copy = CommandDisplayRequest(chatID: f.base.chat.id, operationID: result.id, purpose: .copy)
             try await f.service.store.update { $0.uninstallComponent(f.binding.component) }
+            await #expect(throws: (any Error).self) {
+                try await f.service.commandDisplays(f.request.taskID, request: copy, device: f.base.owner)
+            }
             #expect(FileManager.default.fileExists(atPath:f.base.folder.appending(path:"check.sh").path))
         }
     }

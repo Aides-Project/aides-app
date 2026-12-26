@@ -57,6 +57,7 @@ final class ComponentProcess: Sendable {
     private let pid: pid_t
     private let input: FileHandle
     private let output: FileHandle
+    private let diagnostics: FileHandle?
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let timer: DispatchSourceTimer
 
@@ -68,7 +69,9 @@ final class ComponentProcess: Sendable {
     }
 
     init(program: String, arguments: [String] = [], directory: Int32? = nil, timeout: Duration = .seconds(8),
-         formatWorker: Bool = false, gitSnapshot: Bool = false) throws {
+         formatWorker: Bool = false, gitSnapshot: Bool = false, commandDiagnostics: Bool = false) throws {
+        guard !commandDiagnostics || (!formatWorker && !gitSnapshot && directory != nil &&
+            ComponentExecutionContract.allowsProgram(program, arguments: arguments)) else { throw ComponentAdapterError.denied }
         guard !gitSnapshot || (directory != nil && GitTool.programs.contains(program))
         else { throw ComponentAdapterError.denied }
         guard !formatWorker || directory == nil else { throw ComponentAdapterError.denied }
@@ -78,6 +81,11 @@ final class ComponentProcess: Sendable {
         let feed = Pipe(), stream = Pipe()
         input = feed.fileHandleForWriting
         output = stream.fileHandleForReading
+        let errors = commandDiagnostics ? Pipe() : nil
+        diagnostics = errors?.fileHandleForReading
+        if let diagnostics, fcntl(diagnostics.fileDescriptor, F_SETFL, O_NONBLOCK) != 0 {
+            throw ComponentAdapterError.unavailable
+        }
         guard fcntl(input.fileDescriptor, F_SETFL, O_NONBLOCK) == 0,
               fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1) == 0,
               fcntl(output.fileDescriptor, F_SETFL, O_NONBLOCK) == 0 else { throw ComponentAdapterError.unavailable }
@@ -100,7 +108,9 @@ final class ComponentProcess: Sendable {
         command += ["-p", profile, program] + arguments
         guard ContinuousClock.now < deadline else { throw ComponentAdapterError.limit }
         pid = try Self.launch(command, directory, feed.fileHandleForReading.fileDescriptor,
-                              stream.fileHandleForWriting.fileDescriptor, formatWorker, gitSnapshot)
+                              stream.fileHandleForWriting.fileDescriptor, formatWorker, gitSnapshot,
+                              diagnostics: errors?.fileHandleForWriting.fileDescriptor)
+        try? errors?.fileHandleForWriting.close()
         try? feed.fileHandleForReading.close()
         try? stream.fileHandleForWriting.close()
         var clock = mach_timebase_info_data_t()
@@ -149,7 +159,8 @@ final class ComponentProcess: Sendable {
         }
     }
 
-    private static func launch(_ command: [String], _ directory: Int32?, _ input: Int32, _ output: Int32, _ formatWorker: Bool, _ gitSnapshot: Bool) throws -> pid_t {
+    private static func launch(_ command: [String], _ directory: Int32?, _ input: Int32, _ output: Int32, _ formatWorker: Bool,
+                               _ gitSnapshot: Bool, diagnostics: Int32?) throws -> pid_t {
         var actions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
         guard posix_spawn_file_actions_init(&actions) == 0 else { throw ComponentAdapterError.unavailable }
@@ -164,12 +175,13 @@ final class ComponentProcess: Sendable {
             if let directory { change = posix_spawn_file_actions_addfchdir_np(&actions, directory) }
             else { change = posix_spawn_file_actions_addchdir_np(&actions, "/") }
         }
-        guard change == 0,
+        let stderrAction = diagnostics.map { posix_spawn_file_actions_adddup2(&actions, $0, 2) } ??
+            posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
+        guard change == 0, stderrAction == 0,
               posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP)) == 0,
               posix_spawnattr_setpgroup(&attributes, 0) == 0,
               posix_spawn_file_actions_adddup2(&actions, input, 0) == 0,
-              posix_spawn_file_actions_adddup2(&actions, output, 1) == 0,
-              posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0) == 0 else {
+              posix_spawn_file_actions_adddup2(&actions, output, 1) == 0 else {
             throw ComponentAdapterError.unavailable
         }
         var args = command.map { (value: String) in strdup(value) }
@@ -225,11 +237,20 @@ final class ComponentProcess: Sendable {
     }
 
     func receive(line: Bool, limit: Int = 1 << 20) async throws -> Data {
+        try await receive(output, line: line, limit: limit)
+    }
+
+    func receiveDiagnostics() async throws -> Data {
+        guard let diagnostics else { return Data() }
+        return try await receive(diagnostics, line: false, limit: 16 << 10)
+    }
+
+    private func receive(_ stream: FileHandle, line: Bool, limit: Int) async throws -> Data {
         var buffer = [UInt8](repeating: 0, count: 8192)
         var result = Data()
         while true {
             try budget(0)
-            let n = Darwin.read(output.fileDescriptor, &buffer, buffer.count)
+            let n = Darwin.read(stream.fileDescriptor, &buffer, buffer.count)
             if n > 0 {
                 try budget(n)
                 guard result.count + n <= limit else { throw ComponentAdapterError.limit }

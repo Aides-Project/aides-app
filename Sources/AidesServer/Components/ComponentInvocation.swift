@@ -244,6 +244,11 @@ struct ComponentInvocation: Sendable {
         #endif
         client.bindingID = binding.generation ?? binding.id
         client.operationID = id
+        if adapter == "cli", !child, case .agent(let request) = source {
+            guard let program = CommandDisplay.Program(execution: execution) else { throw ComponentAdapterError.denied }
+            client.commandCapture = ComponentCommandCapture(cache: state.context.commandOutputs, task: request.taskID,
+                operation: id, fingerprint: try TaskBasis.fingerprint(payload), program: program)
+        }
         if adapter == "javascript" {
             let zone: String?, locale:String?
             switch source {
@@ -686,7 +691,13 @@ struct ComponentInvocation: Sendable {
             // can ask for this short-lived projection.
             let map = apple && source.name == "agent" &&
                 op["execution"]?["profile"]?["id"] == .string(MapControl.profile)
-            let answer = map ? AppleReview.mapReceipt : data
+            // CLI bytes are for the authorized native display only. Even local
+            // inference and recovery receive just the verified process status.
+            let answer: CJ
+            if case .agent = source, op["execution"]?["adapter"] == .string("cli") {
+                guard data["exitCode"]?.intValue == 0 else { throw ComponentAdapterError.failed }
+                answer = .object(["exitCode": .int(0)])
+            } else { answer = map ? AppleReview.mapReceipt : data }
             if sensitive {
                 try await store.update { state in
                     // A completed effect is final even if authority changed during delivery.
