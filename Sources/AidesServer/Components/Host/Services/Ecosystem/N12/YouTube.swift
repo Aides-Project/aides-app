@@ -123,7 +123,7 @@ struct YouTubeLibrary: Sendable {
         var values = metadata
         values["source"] = .string("YouTube")
         values["items"] = .array(rows)
-        if !widget { values["next"] = doc["nextPageToken"] ?? .string("") }
+        if !widget { values["next"] = doc["nextPageToken"] }
         return .object(values)
     }
 
@@ -137,7 +137,7 @@ struct YouTubeLibrary: Sendable {
 
     private func subscriptions() async throws -> CJ {
         let doc = try await page("subscriptions",["part":"snippet","mine":"true","order":"alphabetical"])
-        return try result(doc,doc["items"]!.list.map { try subscription($0).1 })
+        return try result(doc,(doc["items"]?.list ?? []).map { try subscription($0).1 })
     }
 
     private func uploads() async throws -> CJ {
@@ -177,7 +177,7 @@ struct YouTubeLibrary: Sendable {
     private func playlists() async throws -> CJ {
         let doc = try await page("playlists",["part":"snippet,status","mine":"true"])
         var rows = [CJ]()
-        for row in doc["items"]!.list {
+        for row in (doc["items"]?.list ?? []) {
             let id = try row.field("id")
             if Self.ordinary(id) { rows.append(try Self.listRow(row,owner:owner)) }
         }
@@ -192,19 +192,23 @@ struct YouTubeLibrary: Sendable {
               let videoID = ref["videoId"]?.stringValue, video(videoID) else { throw ComponentAdapterError.denied }
         return .object(["item":.string(id),"playlist":.string(playlist),"position":.string(String(position)),
             "version":.string(try row.field("etag")),"title":.string(try snippet.field("title")),
-            "creator":snippet["videoOwnerChannelTitle"] ?? snippet["channelTitle"] ?? .string(""),
+            "creator":snippet["videoOwnerChannelTitle"] ?? .string(""),
             "video":.string(videoID),"url":.string("https://www.youtube.com/watch?v=" + videoID),
             "time":.string(try snippet.field("publishedAt"))])
     }
 
     private func items(_ id: String, list: CJ? = nil, channel: String? = nil) async throws -> CJ {
         let doc = try await page("playlistItems",["part":"snippet","playlistId":id])
-        var rows = try doc["items"]!.list.map { try Self.itemRow($0,playlist:id,channel:channel ?? owner) }
+        var rows = try (doc["items"]?.list ?? []).map { try Self.itemRow($0,playlist:id,channel:channel ?? owner) }
         if widget {
             rows = rows.map { row in
                 .object((row.objectValue ?? [:]).filter { ["title","creator","url","time"].contains($0.key) })
             }
         }
-        return result(doc,rows,metadata:list?.objectValue ?? [:])
+        var details = list?.objectValue ?? [:]
+        if !widget, channel != nil, let next = doc["nextPageToken"] {
+            details["paging"] = .array([.object(["next":next])])
+        }
+        return result(doc,rows,metadata:details)
     }
 }

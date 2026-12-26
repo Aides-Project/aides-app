@@ -67,7 +67,7 @@ extension YouTubeLibrary {
               movie["status"]?["uploadStatus"] == .string("processed")
         else { throw ComponentAdapterError.unavailable }
         let matches = try await get("playlistItems",["part":"snippet","playlistId":id,"videoId":video,"maxResults":"50"])
-        let rows = try matches["items"]!.list.map { try Self.itemRow($0,playlist:id,channel:owner) }
+        let rows = try (matches["items"]?.list ?? []).map { try Self.itemRow($0,playlist:id,channel:owner) }
         guard rows.allSatisfy({ $0["video"] == .string(video) }) else { throw ComponentAdapterError.invalid }
         let count = String(rows.count) + (matches["nextPageToken"] == nil ? "" : "+")
         let basis: CJ = .array([.string(owner),list,.string(video),.string(try movie.field("etag")),.array(rows),.string(count)])

@@ -98,3 +98,22 @@ struct EcoN12ReadTests {
         }
     }
 }
+
+extension EcoN12ReadTests {
+    @Test func uploadPaginationIsVisibleInNativeResultAndRejectsLoops() async throws {
+        let exchange: YouTubeLibrary.Exchange = { _,path,fields,_ in
+            if fields["mine"] == "true" { return try Self.response([Self.mine]) }
+            if path == "channels" {
+                return try Self.response([.object(["id":.string(Self.owner),"contentDetails":.object([
+                    "relatedPlaylists":.object(["uploads":.string(Self.uploads)])])])])
+            }
+            return try Self.response([Self.item("a",0,playlist:Self.uploads)],next:"x")
+        }
+        let input: CJ = .object(["channel":.string(Self.owner)])
+        let first = try await YouTubeLibrary(owner:Self.owner,input:input,send:exchange).perform("uploads")
+        #expect(first["paging"]?.list.first?["next"] == .string("x"))
+        let next: CJ = .object(["channel":.string(Self.owner),"page":.string("x")])
+        let looping = YouTubeLibrary(owner:Self.owner,input:next,send:exchange)
+        await #expect(throws:ComponentAdapterError.invalid) { try await looping.perform("uploads") }
+    }
+}
