@@ -44,6 +44,22 @@ extension EcoUIQATests {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_GROUP_UIQA_INPUT"] != nil))
+    func projectFieldsAndScroll() async throws {
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["AIDES_GROUP_UIQA_INPUT"]))
+        for path in ["asana", "trello", "jira"] {
+            for lang in ["en", "zh-Hans"] {
+                let file = root.appending(path: "project-management/views/" + path + ".json")
+                let fixture = try ComponentPreview.Fixture(arguments: [
+                    "--component-preview", file.path, "--component-language", lang
+                ])
+                try #require(fixture.page.copy.languages.first == lang)
+                try await exercise(fixture, toggle: "filters", query: "resource")
+                print("UIQA keyboard, AX switch, focus, draft and scroll", path, lang)
+            }
+        }
+    }
+
     private func exercise(_ fixture: ComponentPreview.Fixture, toggle: String, query: String) async throws {
         let draft = Draft()
         draft.state = try #require(fixture.page.content["state"])

@@ -12,9 +12,6 @@ extension EcoUIQATests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_ECO_UIQA_BUTTONS"] != nil))
     func nativeButtons() async throws {
         let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["AIDES_ECO_UIQA_BUTTONS"]))
-        func read(_ name: String) throws -> ComponentJSON {
-            try ComponentJSONDocument.decode(Data(contentsOf: root.appending(path: name)), path: name)
-        }
         let app = AXUIElementCreateApplication(getpid())
         var windows: CFTypeRef?
         if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
@@ -34,6 +31,41 @@ extension EcoUIQATests {
         let input = try ComponentPage.parameters(action, state: state, row: .null, data: [:], result: nil)
         #expect(input == state)
 
+        try await skillButtons(root: root)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_GROUP_UIQA_BUTTONS"] != nil))
+    func groupButtons() async throws {
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["AIDES_GROUP_UIQA_BUTTONS"]))
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
+        for language in ["en", "zh-Hans"] {
+            let fixture = try ComponentPreview.Fixture(arguments: ["--component-preview",
+                root.appending(path: "encyclopedia/views/wikipedia.json").path, "--component-language", language])
+            let state = try #require(fixture.page.content["state"])
+                .updating("language", .string("fr")).updating("query", .string("Paris"))
+            var actions = [String]()
+            let form = ComponentRenderer(page: fixture.page, data: [:], state: .constant(state), perform: { id, row in
+                #expect(row == .null)
+                actions.append(id)
+            }, navigate: { _ in Issue.record("Unexpected navigation") }, preview: true)
+            try await press(form, "component-action-search")
+            try #require(actions == ["search"])
+            let action = try #require(fixture.page.action("search"))
+            let input = try ComponentPage.parameters(action, state: state, row: .null, data: [:], result: nil)
+            #expect(input == .object(["language": .string("fr"), "query": .string("Paris")]))
+            print("UIQA encyclopedia search", language)
+        }
+        try await skillButtons(root: root)
+    }
+
+    private func skillButtons(root: URL) async throws {
+        func read(_ name: String) throws -> ComponentJSON {
+            try ComponentJSONDocument.decode(Data(contentsOf: root.appending(path: name)), path: name)
+        }
         let workspace = Workspace(preview: true)
         let client = ComponentClient(area: UUID()) { _ in
             Issue.record("Unexpected skill transport")
