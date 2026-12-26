@@ -136,6 +136,8 @@ extension ServiceTransport {
             "range", "content-range", "prefer", "consistencylevel", "notion-version", "depth", "destination",
             "overwrite", "mcp-protocol-version", "mcp-session-id", "idempotency-key"
         ]
+        if endpoint.authority == "content.dropboxapi.com", method == "POST", !endpoint.privateNetwork,
+           ["/2/files/download", "/2/files/upload"].contains(url.path) { allowed.insert("dropbox-api-arg") }
         allowed.insert("x-api-key") // Immich instance or USDA, injected only by the host.
         if endpoint.authority == "aeroapi.flightaware.com" { allowed.insert("x-apikey") }
         if endpoint.authority == "api.zotero.org" {

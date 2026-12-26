@@ -56,17 +56,32 @@ struct ServiceSession: Sendable {
     }
 
     func send(_ command: ServiceCommand, path: [String], query: [URLQueryItem] = [],
-              headers: [String: String] = [:], limit: Int = 2_097_152) async throws -> ServiceResponse {
-        let endpoint = try endpoint()
-        let url = try endpoint.url(segments: path, query: query)
-        let plan = try command.prepare(on: endpoint, path: path, action: route.action, headers: headers)
-        return try await deliver(plan, url: url, limit: limit)
+              headers: [String: String] = [:], limit: Int = 2_097_152,
+              trailingSlash: Bool = false) async throws -> ServiceResponse {
+        var endpoint = try endpoint()
+        switch command {
+        case .dropboxDownload, .dropboxUpload:
+            guard route.profile == "dropbox", route.origin == "https://api.dropboxapi.com",
+                  endpoint.authority == "api.dropboxapi.com", !endpoint.privateNetwork,
+                  query.isEmpty, !trailingSlash, try principal().method == "oauth" else {
+                throw ComponentAdapterError.denied
+            }
+            endpoint = try ServiceEndpoint(official: "https://content.dropboxapi.com")
+        case .query, .graphqlMutation, .postBatch, .paperlessUpload:
+            guard query.isEmpty else { throw ComponentAdapterError.denied }
+        default: break
+        }
+        let url = try endpoint.url(segments: path, query: query, trailingSlash: trailingSlash)
+        let plan = try command.prepare(on: endpoint, path: path, action: route.action, headers: headers,
+                                       profile: route.profile)
+        return try await deliver(plan, url: url, limit: limit, destinationEndpoint: endpoint)
     }
 
-    private func deliver(_ plan: ServicePlan, url: URL, limit: Int) async throws -> ServiceResponse {
+    private func deliver(_ plan: ServicePlan, url: URL, limit: Int,
+                         destinationEndpoint: ServiceEndpoint? = nil) async throws -> ServiceResponse {
         guard (0...ServiceTransport.maximum).contains(limit),
               (plan.body?.count ?? 0) <= ServiceTransport.maximum else { throw ComponentAdapterError.limit }
-        let endpoint = try endpoint()
+        let endpoint = try destinationEndpoint ?? endpoint()
         if case .publicAPI = route.endpoint {
             let expected = try route.publicEndpoint(for: request.operation)
             guard account == nil, try expected.url() == endpoint.url() else { throw ComponentAdapterError.denied }

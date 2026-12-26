@@ -75,7 +75,7 @@ struct ServiceEndpoint: Sendable {
         base = parts
     }
 
-    func url(segments: [String] = [], query: [URLQueryItem] = []) throws -> URL {
+    func url(segments: [String] = [], query: [URLQueryItem] = [], trailingSlash: Bool = false) throws -> URL {
         var target = base
         for segment in segments {
             guard !segment.isEmpty, let encoded = segment.addingPercentEncoding(
@@ -84,6 +84,7 @@ struct ServiceEndpoint: Sendable {
             if !target.percentEncodedPath.hasSuffix("/") { target.percentEncodedPath += "/" }
             target.percentEncodedPath += encoded
         }
+        if trailingSlash, !target.percentEncodedPath.hasSuffix("/") { target.percentEncodedPath += "/" }
         if !query.isEmpty {
             target.queryItems = query
             target.percentEncodedQuery = target.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
