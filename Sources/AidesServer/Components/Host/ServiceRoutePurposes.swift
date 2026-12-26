@@ -13,6 +13,8 @@ extension ServiceRoute {
             }
             required.remove(.display)
         }
-        guard required.isSubset(of: grant.allowed) else { throw ComponentAdapterError.denied }
+        guard required.isSubset(of: DataPurposePolicy.sensitivity(for: profile)),
+              required.allSatisfy({ grant.permits($0, current: grant.sources, now: now) })
+        else { throw ComponentAdapterError.denied }
     }
 }
