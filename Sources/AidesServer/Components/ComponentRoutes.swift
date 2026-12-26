@@ -342,8 +342,13 @@ extension OperationGateway {
             return try state.componentCatalog(p, iconRegistry: p["includeIcons"] == .bool(true) ? registry : nil, device:device)
         case "importDocuments": return try await importDocuments(p,device:device,service:service)
         case "share","unshare","shares": return try await manageShares(p,device:device,service:service)
-        case "activity": return try state.projectedActivity(area:p.identifier("area"),device:device)
-        case "receipts": return try state.projectedReceipts(area:p.identifier("area"),device:device)
+        case "activity", "receipts":
+            let area = try p.identifier("area")
+            let project = p["project"] == nil ? nil : try p.identifier("project")
+            if action == "activity" {
+                return try state.projectedActivity(area:area, device:device, project:project)
+            }
+            return try state.projectedReceipts(area:area, device:device, project:project)
         case "page":
             let page = try state.activeBinding(p.identifier("binding"))
             guard [.view,.widget].contains(page.kind), page.area == p["area"]?.uuid, page.version == p["version"]?.intValue,
@@ -353,6 +358,7 @@ extension OperationGateway {
                 throw StorageError("This page requires a newer Aides client.")
             }
             try package.requireClient(p)
+            try state.requirePageProject(page, payload:p)
             try state.checkPageDependencies(page,definition:definition)
             if p["checkMetric"] == .bool(true) {
                 try WorkbookMetric.checkCurrent(page, in: state)

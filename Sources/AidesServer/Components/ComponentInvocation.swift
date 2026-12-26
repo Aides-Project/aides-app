@@ -155,6 +155,7 @@ struct ComponentInvocation: Sendable {
         switch source {
         case .page(let original):
             let page = try state.activeBinding(original.id)
+            try state.requirePageProject(page, payload:payload)
             // Recheck visibility before dispatch and before delivering joined
             // reads. Hiding a card does not cancel its existing approval.
             if page.kind == .widget, reviewer == nil,
@@ -468,6 +469,7 @@ struct ComponentInvocation: Sendable {
             "operation":payload["operation"] ?? .null, "timestamp":.int(Int(Date().timeIntervalSince1970))]
         if case .page(let page) = source {
             row["chatGesture"] = payload["chatGesture"]
+            row["project"] = payload["project"]
             row["page"] = .id(page.id)
             row["pageVersion"] = .int(page.version)
             row["pageGeneration"] = page.generation.map(CJ.id) ?? .null
@@ -907,32 +909,44 @@ extension ServerState {
         components.receipts[id] = .object(fields)
     }
 
-    func projectedReceipts(area:UUID, device:UUID, now:Date = .now) throws -> CJ {
+    func projectedReceipts(area:UUID, device:UUID, project:UUID? = nil, now:Date = .now) throws -> CJ {
         try requirePairedDevice(device)
         try requireArea(area)
+        if let project { _ = try chatArea(area, projectID:project) }
+        let scope = project.map(CJ.id)
         let items = components.receipts.compactMap { id,raw -> CJ? in
-            guard raw["project"] == nil else { return nil }
+            guard raw["project"] == scope else { return nil }
             let row = appleReview(raw,id:id)
             guard let origin = row["device"]?.uuid, row["area"]?.uuid == area,
                   let pageID = row["page"]?.uuid, let page = try? activeBinding(pageID),
+                  page.projects.isEmpty || project.map(page.projects.contains) == true,
                   page.area == area, page.generation == row["pageGeneration"]?.uuid, page.version == row["pageVersion"]?.intValue,
                   let binding = try? pageConnector(page), binding.id == row["binding"]?.uuid,
                   binding.generation == row["generation"]?.uuid, binding.version == row["version"]?.intValue,
                   let name = row["operation"],
                   let time = row["timestamp"]?.intValue, let status = row["status"]?.text else { return nil }
             let summary: CJ
-            let explicit = origin != device || row["modelTask"] != nil || row["chatGesture"] != nil
+            let explicit = project != nil || origin != device || row["modelTask"] != nil || row["chatGesture"] != nil
             switch status {
             case "waiting":
                 guard now.timeIntervalSince1970 < Double(time)+300, (try? requirePairedDevice(origin)) != nil,
                       row["pageGrant"] != nil || origin == device,
                       row["modelTask"] == nil || context.modelApprovals[id]?.active(id,in:self) == true,
                       let display = row["summary"] ?? context.modelApprovals[id]?.summary else { return nil }
+                // Project summaries reveal only the operation, even to the
+                // initiator. Check the live grant and original source without
+                // sending the review, inputs or a reusable digest in this list.
+                if project != nil || row["chatGesture"] != nil {
+                    var lookup: [String:CJ] = ["area":.id(area), "binding":.id(page.id), "version":.int(page.version)]
+                    lookup["project"] = scope
+                    lookup["workspaceID"] = workspaceID.map(CJ.id)
+                    guard (try? reviewPage(id, payload:.object(lookup), device:device)) != nil else { return nil }
+                }
                 summary = explicit ? name : display
             case "unknown","dispatching": summary = .string(name.text+" · "+id.uuidString)
             default: return nil
             }
-            return .object(["id":.id(id),"status":.string(status == "waiting" ? "waiting" : "unknown"),
+            var item: [String:CJ] = ["id":.id(id),"status":.string(status == "waiting" ? "waiting" : "unknown"),
                             "appleFailure":row["appleFailure"] ?? .null,
                             "operation":name,"summary":summary,"binding":.id(pageID),
                             "needsReview":.bool(explicit && status == "waiting"),
@@ -940,7 +954,9 @@ extension ServerState {
                             "originDevice":.id(origin),"executionDevice":row["executionDevice"] ?? .null,
                             "approver":row["approver"] ?? .null,
                             "review":status == "waiting" && !explicit ? (row["review"] ?? .null) : .null,
-                            "area":.id(area),"version":.int(page.version),"timestamp":.int(time),"expires":status == "waiting" ? .int(time+300) : .null])
+                            "area":.id(area),"version":.int(page.version),"timestamp":.int(time),"expires":status == "waiting" ? .int(time+300) : .null]
+            item["project"] = scope
+            return .object(item)
         }.sorted { ($0["timestamp"]?.intValue ?? 0) > ($1["timestamp"]?.intValue ?? 0) }
         return .object(["items":.array(items)])
     }

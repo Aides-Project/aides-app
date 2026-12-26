@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import AidesServer
 
-private struct AppleHostFixture: Sendable {
+struct AppleHostFixture: Sendable {
     let service: AidesService
     let origin = PairedDevice(name:"Twin")
     let executor = PairedDevice(name:"Twin")
@@ -15,7 +15,7 @@ private struct AppleHostFixture: Sendable {
     let session = UUID()
     let grant = UUID()
 
-    init(_ root: URL, files: Bool = false, translation: Bool = false, pages: Bool = false) async throws {
+    init(_ root: URL, files: Bool = false, translation: Bool = false, pages: Bool = false, projects: [UUID] = []) async throws {
         let server = try Host(environment:["AIDES_DATA_DIR":root.path])
         service = try await AidesService(host:server)
         let manifest = #"""
@@ -79,6 +79,7 @@ private struct AppleHostFixture: Sendable {
             }
             state.devices = board
             state.app.areas.append(area)
+            state.app.projects += projects.map { Project(name:"Twin",areaID:area.id,id:$0) }
             try registry.install(LocalImport(source:"test",files:files),state:&state)
             let key = try #require(state.installed?.keys.first)
             try state.bind(ComponentBinding(area:area.id,component:key,kind:.connector,entry:"source"))
@@ -91,7 +92,7 @@ private struct AppleHostFixture: Sendable {
                                  "grant":.id(grant),"resource":.string("opaque-device-owned"),
                                  "label":.string("Selected test source"),"revision":.int(binding.version),"cloud":.bool(false)])])
             try state.saveBinding(.object(["installation":.string(key),"area":.id(area.id),"kind":.string("view"),
-                "entry":.string("panel"),"connector":.id(binding.id)]),registry:registry)
+                "entry":.string("panel"),"connector":.id(binding.id),"projects":.array(projects.map(CJ.id))]),registry:registry)
             return (try #require(state.workspaceID),binding,try #require(state.bindings?.last))
         }
     }

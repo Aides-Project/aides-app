@@ -47,12 +47,14 @@ extension AidesService {
         if deciding {
             guard let prior = state.components.receipts[key], prior["payload"] == edit.payload,
                   prior["device"] == .id(device), let digest = body["reviewDigest"] else { throw conflict }
-            _ = try await invokePage(.object([
+            var decision: [String:CJ] = [
                 "action": .string("approve"), "approval": .id(key), "allow": .bool(phase == "confirm"),
                 "reviewDigest": digest, "binding": .id(edit.page.id), "area": .id(edit.page.area),
                 "version": .int(edit.page.version), "presentationVersion": .int(4),
                 "hostCapabilities": HostCapability.advertisement
-            ]), device: device)
+            ]
+            decision["project"] = edit.payload["project"]
+            _ = try await invokePage(.object(decision), device: device)
         } else {
             guard let settings = state.components.settings[edit.connector.id] else { throw conflict }
             let invocation = ComponentInvocation(device: device, source: .page(edit.page), binding: edit.connector,
@@ -74,7 +76,9 @@ extension ServerState {
               receipt["source"] == .string("view"), receipt["device"] == .id(device),
               let page = receipt["page"], let version = receipt["pageVersion"], let area = receipt["area"],
               let time = receipt["timestamp"], let status = receipt["status"]?.stringValue else { throw denied }
-        let lookup = CJ.object(["binding": page, "area": area, "version": version])
+        var fields = ["binding": page, "area": area, "version": version]
+        fields["project"] = receipt["project"]
+        let lookup = CJ.object(fields)
         _ = try pageReceipt(key, payload: lookup, device: device)
         if status == "waiting" {
             return try reviewPage(key, payload: lookup, device: device)

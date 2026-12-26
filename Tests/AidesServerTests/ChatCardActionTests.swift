@@ -158,6 +158,10 @@ struct ChatCardActionTests {
         #expect(payload["input"]?["records"] == .array([Self.row("B", status: "done")]))
         await #expect(throws: (any Error).self) { try await service.invokePage(payload, device: f.peer) }
         #expect(pending.components.datasets[dataset]?.revision == 0)
+        #expect(payload["project"] == .id(f.project.id))
+        #expect(try pending.projectedActivity(area:area,device:f.owner)["items"]?.list.isEmpty == true)
+        let projectFeed = try pending.projectedActivity(area:area,device:f.owner,project:f.project.id)
+        #expect(projectFeed["items"]?.list.first?["id"] == .id(key))
         let completed = Self.row("B", status: "done", version: 2)
         switch scenario {
         case "pauseAndResume", "removeSource", "leaveAndRejoin", "uninstall":
@@ -224,6 +228,7 @@ struct ChatCardActionTests {
             #expect(proof != digest)
             _ = try await service.invokePage(.object(["action": .string("approve"), "approval": .id(key),
                 "allow": .bool(true), "reviewDigest": proof, "binding": .id(page), "area": .id(area),
+                "project": .id(f.project.id),
                 "version": try #require(payload["version"]), "presentationVersion": .int(4),
                 "hostCapabilities": HostCapability.advertisement]), device: f.owner)
             #expect(try await call("receipt")["status"] == .string("ok"))

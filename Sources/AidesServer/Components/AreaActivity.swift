@@ -4,26 +4,29 @@ import Vapor
 extension ServerState {
     /// Cross-device status only. Another device must explicitly open a pending
     /// review, and can never access its result through this feed.
-    func projectedActivity(area: UUID, device: UUID) throws -> CJ {
-        let pending = try projectedReceipts(area: area, device: device)["items"]?.list ?? []
+    func projectedActivity(area: UUID, device: UUID, project: UUID? = nil) throws -> CJ {
+        let scope = project.map(CJ.id)
+        let pending = try projectedReceipts(area: area, device: device, project: project)["items"]?.list ?? []
         let history = components.receipts.compactMap { id, entry -> CJ? in
-            guard entry["project"] == nil, let origin = entry["device"]?.uuid, entry["area"]?.uuid == area,
+            guard entry["project"] == scope, let origin = entry["device"]?.uuid, entry["area"]?.uuid == area,
                   let status = entry["status"]?.text, ["ok", "failed", "denied", "cancelled"].contains(status),
                   let pageID = entry["page"]?.uuid, let page = try? activeBinding(pageID),
-                  page.area == area, page.projects.isEmpty, page.generation == entry["pageGeneration"]?.uuid,
+                  page.area == area, page.projects.isEmpty || project.map(page.projects.contains) == true, page.generation == entry["pageGeneration"]?.uuid,
                   page.version == entry["pageVersion"]?.intValue,
                   let connector = try? pageConnector(page), connector.id == entry["binding"]?.uuid,
                   connector.generation == entry["generation"]?.uuid, connector.version == entry["version"]?.intValue,
                   let operation = entry["operation"], let time = entry["timestamp"]?.intValue else { return nil }
-            return .object(["id": .id(id), "status": .string(status), "operation": operation,
+            var item: [String:CJ] = ["id": .id(id), "status": .string(status), "operation": operation,
                             "binding": .id(pageID), "area": .id(area), "version": .int(page.version),
                             "appleFailure": entry["appleFailure"] ?? .null,
                             "originDevice": .id(origin), "approver": entry["approver"] ?? .null,
                             "executionDevice": entry["executionDevice"] ?? .null,
-                            "cancelledBy": entry["cancelledBy"] ?? .null, "timestamp": .int(time)])
+                            "cancelledBy": entry["cancelledBy"] ?? .null, "timestamp": .int(time)]
+            item["project"] = scope
+            return .object(item)
         }.sorted { ($0["timestamp"]?.intValue ?? 0) > ($1["timestamp"]?.intValue ?? 0) }
         let rules = components.rules.values.compactMap { raw -> CJ? in
-            guard let rule = try? automation(raw), rule.area == area,
+            guard project == nil, let rule = try? automation(raw), rule.area == area,
                   let binding = try? activeBinding(rule.binding), binding.kind == .connector,
                   binding.area == area, binding.projects.isEmpty, binding.version == rule.bindingVersion,
                   let status = automationProjection(raw)?["status"] else { return nil }

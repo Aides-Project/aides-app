@@ -59,13 +59,16 @@ struct ChatCardEdit {
         guard try JSONEncoder().encode(input).count <= 8192 else { throw ComponentAdapterError.limit }
         self.page = page
         connector = binding
-        payload = .object([
+        var fields: [String:CJ] = [
             "action": .string("invoke"), "requestID": .id(request), "workspaceID": .id(workspace),
             "binding": .id(page.id), "area": .id(page.area), "version": .int(page.version),
             "presentationVersion": .int(4), "hostCapabilities": HostCapability.advertisement,
             "readOnly": .bool(false), "source": .string(action), "operation": .string(name),
             "input": input, "chatGesture": gesture
-        ])
+        ]
+        // checkedChatCard verified this request against the original chat.
+        fields["project"] = state.context.requests[record.task]?.scope.projectID.map(CJ.id)
+        payload = .object(fields)
     }
 
     /// Only plain, always-visible row fields can be reconstructed. Any other

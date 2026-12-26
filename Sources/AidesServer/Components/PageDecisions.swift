@@ -43,15 +43,29 @@ extension ServerState {
         ])
     }
 
+    /// A page can be bound to multiple projects. Never infer which one the user
+    /// opened from the binding, or promote an unscoped receipt to a project.
+    func requirePageProject(_ page: ComponentBinding, payload: CJ) throws {
+        guard let value = payload["project"] else {
+            guard page.projects.isEmpty else { throw Abort(.forbidden) }
+            return
+        }
+        guard let project = value.uuid, value == .id(project),
+              page.projects.isEmpty || page.projects.contains(project) else { throw Abort(.forbidden) }
+        _ = try chatArea(page.area, projectID: project)
+    }
+
     func pageReceipt(_ key: UUID, payload: CJ, device: UUID) throws -> CJ {
         try requirePairedDevice(device)
         let page = try activeBinding(payload.identifier("binding"))
+        try requirePageProject(page, payload: payload)
         let binding = try pageConnector(page)
         guard let row = components.receipts[key], let origin = row["device"]?.uuid,
               row["page"]?.uuid == page.id, row["pageGeneration"]?.uuid == page.generation,
               row["pageVersion"] == .int(page.version), row["pageVersion"] == payload["version"],
               row["binding"]?.uuid == binding.id, row["generation"]?.uuid == binding.generation,
               row["version"] == .int(binding.version), row["source"] == .string(page.kind.rawValue),
+              row["project"] == payload["project"],
               row["area"] == .id(page.area), row["area"] == payload["area"] else { throw Abort(.conflict) }
         try requirePairedDevice(origin)
         if let pin = row["pageGrant"] {
@@ -59,11 +73,10 @@ extension ServerState {
         } else if origin != device { throw Abort(.conflict) }
         if row["apple"] == .bool(true) {
             guard let workspaceID, payload["workspaceID"] == .id(workspaceID),
-                  row["project"] == payload["project"], let target = row["executionDevice"]?.uuid else {
+                  let target = row["executionDevice"]?.uuid else {
                 throw Abort(.conflict)
             }
             try requirePairedDevice(target)
-            if let project = row["project"]?.uuid { _ = try chatArea(page.area,projectID:project) }
         }
         return appleReview(row,id:key)
     }
@@ -73,6 +86,7 @@ extension ServerState {
         guard row["status"] == .string("waiting"), let time = row["timestamp"]?.intValue,
               Date().timeIntervalSince1970 < Double(time)+300,
               let original = row["payload"] ?? modelApproval(key,device:device),
+              original["project"] == row["project"], original["area"] == row["area"],
               original["binding"] == row["page"], original["requestID"] == .id(key),
               row["digest"] == .string(try TaskBasis.fingerprint(original)),
               let summary = row["summary"] ?? context.modelApprovals[key]?.summary,
