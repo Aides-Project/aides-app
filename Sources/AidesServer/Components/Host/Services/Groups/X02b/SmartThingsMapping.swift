@@ -26,7 +26,7 @@ enum SmartThingsMapping {
             guard match["attr.device_class"] == nil, match["attr.unit_of_measurement"] == nil else { return false }
             if offline { return true }
             guard state == "on" || state == "off" else { return false }
-            return validBrightness(match, on: state == "on")
+            return HomeLightReading.validBrightness(match, on: state == "on")
         }
 
         // Unavailable sensors may lose attributes. Never replace an outage
@@ -47,10 +47,12 @@ enum SmartThingsMapping {
         default: return false
         }
     }
+}
 
+enum HomeLightReading {
     /// Assist may omit brightness for an off or power-only lamp. In that
     /// case HomeRoom.permits also withholds dimming until a level is observed.
-    private static func validBrightness(_ match: [String: String], on: Bool) -> Bool {
+    static func validBrightness(_ match: [String: String], on: Bool) -> Bool {
         let raw = match["attr.brightness"]
         guard let reported = match["attr.brightness_pct"] else {
             return raw == nil || raw == "null"
