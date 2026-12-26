@@ -21,16 +21,19 @@ struct ComponentFileCopySheet: View {
             if permissions() != nil {
                 ScrollView {
                     VStack(alignment:.leading,spacing:10) {
-                        Text(verbatim:source).foregroundStyle(.secondary)
+                        SettingsDetail(L10n.text("Source"), value: source)
                         Text(verbatim:item.name).desktopUIFont(.headline)
                         Text(verbatim:"\(item.size) B · SHA-256\n" + item.digest)
                             .desktopCodeFont().textSelection(.enabled).foregroundStyle(.secondary)
                         Divider()
-                        Text(verbatim:receiver).foregroundStyle(.secondary)
+                        SettingsDetail(L10n.text("Destination"), value: receiver)
                         if let destination {
                             Text(verbatim:destination.url.path).textSelection(.enabled)
                         }
-                        if !finished && !saving {
+                        if !receiverActive {
+                            Text(L10n.text("Connection interrupted. Reconnect to the same workspace and retry."))
+                                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                        } else if !finished && !saving {
                             Button(L10n.text("Choose destination folder…")) { choose() }
                                 .disabled(panel != nil)
                             Text(L10n.text("The original stays on the host. Existing files cannot be replaced."))
@@ -46,20 +49,24 @@ struct ComponentFileCopySheet: View {
                     .frame(maxWidth:.infinity,alignment:.leading)
                 }
             }
-            HStack {
-                Spacer()
+            Divider()
+            SettingsActions(alignment: .trailing) {
                 Button(L10n.text(finished ? "Close" : "Cancel")) {
                     saving = false
                     dismiss()
                 }.keyboardShortcut(.cancelAction)
                 if !finished {
-                    Button(L10n.text("Save Copy")) { saving = true }
-                        .disabled(saving || destination == nil || panel != nil || permissions() == nil)
+                    Button(L10n.text("Save Copy")) {
+                        guard !saving, !finished, destination != nil, panel == nil, permissions() != nil else { return }
+                        saving = true
+                    }
+                        .disabled(saving || destination == nil || panel != nil || permissions() == nil || !receiverActive)
                         .accessibilityIdentifier("component-save-copy")
                 }
             }
         }
-        .desktopUIFont(.body).padding(20).frame(minWidth:330,idealWidth:490,minHeight:315,idealHeight:420)
+        .desktopUIFont(.body).padding(18).privacySensitive()
+        .managementSheetSize(SourcePanel.size(width: 490, height: 420))
         .accessibilityIdentifier("component-file-copy")
         .onChange(of:permissions() != nil,initial:true) { if permissions() == nil { dismiss() } }
         .onDisappear { saving = false; panel?.cancel(nil); panel = nil }
@@ -69,8 +76,12 @@ struct ComponentFileCopySheet: View {
         }
     }
 
+    private var receiverActive: Bool {
+        server?.credential?.deviceID == item.device && server?.requests != nil
+    }
+
     private func choose() {
-        guard let window = NSApp.keyWindow, permissions() != nil, panel == nil, !saving else { return }
+        guard let window = NSApp.keyWindow, receiverActive, permissions() != nil, panel == nil, !saving else { return }
         let picker = NSOpenPanel()
         picker.canChooseFiles = false
         picker.canChooseDirectories = true
@@ -85,7 +96,7 @@ struct ComponentFileCopySheet: View {
         picker.beginSheetModal(for:window) { result in
             guard self.panel === picker else { return }
             self.panel = nil
-            guard result == .OK, picker.urls.count == 1, let url = picker.url, let protected = permissions() else { return }
+            guard result == .OK, receiverActive, picker.urls.count == 1, let url = picker.url, let protected = permissions() else { return }
             do { destination = try item.choose(url,protected:protected) }
             catch ComponentFileCopy.Failure.conflict { status = L10n.text("A file with this name exists. Choose another folder.") }
             catch { status = L10n.text("Choose a different folder outside protected locations.") }
@@ -102,6 +113,7 @@ struct ComponentFileCopySheet: View {
                 guard saving, permissions() != nil else { throw CancellationError() }
                 progress = Double(done) / Double(max(total,1))
             })
+            guard saving, permissions() != nil, !Task.isCancelled else { return }
             status = L10n.text("Saved and verified on this Mac.")
         } catch ComponentFileCopy.Failure.unknown {
             status = L10n.text("Save could not be verified. Check the destination before trying again.")

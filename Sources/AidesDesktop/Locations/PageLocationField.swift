@@ -106,26 +106,25 @@ struct PageLocationSheet: View {
     let finish: (PageLocationPicks.Pick?) -> Void
     @ViewState private var active: Task<Void,Never>?
     @ViewState private var choice: FileLocationItem?
+    @ViewState private var submitting = false
     @FocusState private var searching: Bool
 
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(verbatim:title).desktopUIFont(.headline)
-            Label(L10n.text("Workspace host") + " · " + host,systemImage:"desktopcomputer")
-            if !model.current {
-                Text(FileLocationStatus.denied.locationNotice)
-                Spacer()
-            } else if let directory = model.directory {
-                Text(verbatim:[directory.location.name,directory.location.root].joined(separator:" · "))
-                    .desktopUIFont(.callout,weight:.medium).fixedSize(horizontal:false,vertical:true)
+            if model.current, let directory = model.directory {
                 toolbar
                 results(directory)
             } else {
-                if let notice = model.notice { Text(verbatim:notice) }
-                Spacer()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        scope
+                        if !model.current { Text(FileLocationStatus.denied.locationNotice) }
+                        else if let notice = model.notice { Text(verbatim:notice) }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             Divider()
-            HStack {
+            SettingsActions(alignment: .trailing) {
                 if model.busy { ProgressView().controlSize(.small) }
                 else if model.current {
                     Button {
@@ -134,21 +133,22 @@ struct PageLocationSheet: View {
                     } label: { Label(L10n.text("Reload"),systemImage:"arrow.clockwise") }
                         .labelStyle(.iconOnly).buttonStyle(DesktopIconButtonStyle()).help(L10n.text("Reload"))
                 }
-                Spacer()
                 Button(L10n.text("Cancel")) { close(nil) }.buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction)
                 Button(L10n.text("Choose file")) {
-                    guard let choice else { return }
+                    guard !submitting, let choice else { return }
+                    submitting = true
                     active = Task {
+                        defer { submitting = false }
                         if let pick = await model.choose(choice), !Task.isCancelled { close(pick) }
                         else { self.choice = nil }
                     }
                 }
                 .buttonStyle(.desktopFlatProminent).keyboardShortcut(.defaultAction)
-                .disabled(model.busy || !model.current || choice == nil || model.directory == nil)
+                .disabled(submitting || model.busy || !model.current || choice == nil || model.directory == nil)
             }
         }
         .padding(18)
-        .frame(minWidth:328,idealWidth:464,maxWidth:650,minHeight:340,idealHeight:472,maxHeight:640)
+        .managementSheetSize(SourcePanel.size(width: 464, height: 472))
         .desktopUIFont(.body).privacySensitive()
         .task {
             if model.directory == nil { await model.load() }
@@ -173,6 +173,17 @@ struct PageLocationSheet: View {
         finish(value)
     }
 
+    private var scope: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            DesktopSectionHeader(title)
+            Label(L10n.text("Workspace host") + " · " + host,systemImage:"desktopcomputer")
+            if model.current, let location = model.directory?.location {
+                Text(verbatim: [location.name, location.root].joined(separator: " · "))
+                    .desktopUIFont(.callout, weight: .medium)
+            }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+
     private var toolbar: some View {
         HStack {
             HStack {
@@ -195,6 +206,7 @@ struct PageLocationSheet: View {
         let items = model.visible
         return ScrollView {
             LazyVStack(alignment:.leading,spacing:3) {
+                scope.padding(.bottom, 8)
                 if directory.partial { Text(FileLocationStatus.partial.locationNotice).foregroundStyle(DesktopWarning()) }
                 if items.isEmpty {
                     Text(directory.next == nil ? L10n.text("No matching authorized files.") :
