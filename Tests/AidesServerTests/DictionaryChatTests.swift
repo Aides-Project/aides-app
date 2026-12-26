@@ -93,6 +93,25 @@ struct DictionaryChatTests {
         }
         #expect(observation.verified == 1)
         #expect(try turn.evidence().checked(for: pin).operations.isEmpty)
+        // Simulate an interrupted older host's excerpt and action in memory.
+        // The legacy preview even has an internally consistent checkpoint.
+        let oldRead = VerifiedEvidence.Read(operation: .read_operation, target: op.location,
+            fingerprint: "old", outcome: .hit, points: [.init(op.location, definition)])
+        let oldEvidence = try VerifiedEvidence(pin, consulted: [op.dependency], operations: [oldRead])
+        var older = pending
+        older.components.receipts[UUID()] = .object(["source":.string("agent"), "task":.id(task),
+            "binding":.id(binding.id), "actionKey":.string("old"), "status":.string("excerpt"),
+            "preview":.string(definition)])
+        older.components.receipts[UUID()] = .object(["source":.string("agent"), "task":.id(task),
+            "device":.id(f.owner), "requestDigest":.string(try older.actionStamp(pin)), "binding":.id(binding.id),
+            "actionKey":.string("older"), "operation":.string("lookup"), "status":.string("ok"),
+            "evidence":.string(definition), "resultDigest":.string(try TaskBasis.fingerprint(CJ.string(definition)))])
+        let stale: @Sendable () async -> ServerState = { [older] in older }
+        var recovered = try await TurnSession(pin, latest: stale, work: claim.run, model: f.model, registry: registry,
+            base: context, recovering: true, componentStore: store, componentHost: f.service.host)
+        await #expect(throws: CheckpointError.self) { try await recovered.restore(oldEvidence, latest: stale) }
+        await #expect(throws: CheckpointError.self) { try await recovered.continueActions(latest: stale) }
+        #expect(!recovered.items.contains(where: { $0.text.contains(marker) }))
         let plan = try turn.plan(.reply, model: f.model)
         let promptText = try plan.input.reviewableText()
         #expect(!promptText.contains(marker) && promptText.contains("System dictionary results are for local display only"))
