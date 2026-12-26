@@ -79,7 +79,8 @@ enum EcoE01a: ServiceAdapter {
             let lock = try TaskBasis.fingerprint([account.workspace.uuidString,service.resource.lowercased()])
             return try await GoogleCalendarGate.shared.perform(lock) { try await service.run() }
         }
-        return try await service.run()
+        let result = try await service.run()
+        return try CalendarWidgetInterval.project(result, caller: request.caller, operation: request.operation)
     }
 }
 
