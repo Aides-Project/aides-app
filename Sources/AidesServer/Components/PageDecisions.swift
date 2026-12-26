@@ -106,6 +106,7 @@ extension ServerState {
     }
 
     mutating func keepPageResult(_ result: CJ, id: UUID, serviceView: ServiceDisplayUse? = nil) {
+        if let serviceView { offerComparisonExport(result, id: id, display: serviceView) }
         guard let row = components.receipts[id], row["status"] == .string("ok"),
               row["page"] != nil, let origin = row["device"]?.uuid, let actor = row["approver"]?.uuid,
               actor != origin, let bytes = try? JSONEncoder.sortedComponent(result), bytes.count <= 1 << 20,

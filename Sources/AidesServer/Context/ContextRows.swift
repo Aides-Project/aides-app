@@ -30,6 +30,7 @@ struct ContextRows: Sendable {
     var mail = [UUID:MailTurn]()
     var modelApprovals = [UUID:ModelTaskApproval]()
     var pageResults = [UUID:PageDecisionResult]()
+    var comparisonExports = [UUID:ComparisonExport]()
     var appleReviews = [UUID:AppleReview]()
     var driveChoices = [String:GoogleDriveChoiceLease]()
     var fileLocationTickets = FileLocationTickets()

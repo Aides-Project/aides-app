@@ -378,6 +378,15 @@ extension OperationGateway {
             try package.requireClient(p)
             try state.requirePageProject(page, payload:p)
             try state.checkPageDependencies(page,definition:definition)
+            if p["comparisonExport"] != nil {
+                guard page.kind == .view else { throw Abort(.forbidden) }
+                return try await service.store.update { current in
+                    guard try policy.page(device, in: current) == principal,
+                          try TaskBasis.fingerprint(current.activeBinding(page.id)) == TaskBasis.fingerprint(page) else { throw Abort(.forbidden) }
+                    try current.checkPageDependencies(page, definition: definition)
+                    return try current.authorizeComparisonExport(p, device: device)
+                }
+            }
             if p["checkMetric"] == .bool(true) {
                 try WorkbookMetric.checkCurrent(page, in: state)
                 return .object(["current":.bool(true)])
