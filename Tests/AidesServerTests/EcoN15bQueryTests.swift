@@ -69,8 +69,22 @@ struct EcoN15bQueryTests {
         }
     }
 
+    @Test func avoidChargeOutsidePartialDayAndPreserveDST() async throws {
+        for (day, time) in [("2026-12-24", "08:30"), ("2026-12-28", "09:30")] {
+            let blocked = try await query(["day": .string(day), "time": .string(time)]).lookup(now: now) { _, _ in
+                Issue.record("Out-of-window time sent to FlightAware")
+                throw ComponentAdapterError.denied
+            }
+            #expect(status(blocked) == "outOfRange")
+        }
+        let spring = try query(["day": .string("2026-03-08"), "zone": .string("America/New_York")])
+        let autumn = try query(["day": .string("2026-11-01"), "zone": .string("America/New_York")])
+        #expect(spring.day.duration == 23 * 3600)
+        #expect(autumn.day.duration == 25 * 3600)
+    }
+
     @Test func sameNumberNeverSelectsFirstOrFetchesNextPage() async throws {
-        let second = flight.replacingOccurrences(of: "one\"", with: "two\"")
+        let second = flight.replacingOccurrences(of: "\"one\"", with: "\"two\"")
             .replacingOccurrences(of: "T00:30", with: "T01:30")
         let other = flight.replacingOccurrences(of: "HND", with: "NRT")
         let moved = flight.replacingOccurrences(of: "Asia/Tokyo", with: "Asia/Shanghai")

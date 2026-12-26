@@ -47,6 +47,20 @@ struct AeroFlightQuery: Sendable {
         let start = max(day.start, now.addingTimeInterval(-48 * 3600))
         let end = min(day.end.addingTimeInterval(-1), now.addingTimeInterval(48 * 3600 - 1))
         guard end > start else { return result("outOfRange", now) }
+        // A partially covered day may exclude the explicitly selected time.
+        // Both instances of a repeated hour remain eligible for disambiguation.
+        if !time.isEmpty {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = zone
+            let components = DateComponents(hour: Int(time.prefix(2)), minute: Int(time.suffix(2)))
+            let policies: [Calendar.RepeatedTimePolicy] = [.first, .last]
+            guard policies.contains(where: { policy in
+                guard let occurrence = calendar.nextDate(after: day.start.addingTimeInterval(-1),
+                    matching: components, matchingPolicy: .strict, repeatedTimePolicy: policy)
+                else { return false }
+                return occurrence < day.end && occurrence.addingTimeInterval(60) > start && occurrence <= end
+            }) else { return result("outOfRange", now) }
+        }
         let query: [URLQueryItem] = [
             .init(name: "ident_type", value: "designator"), .init(name: "max_pages", value: "1"),
             .init(name: "start", value: start.ISO8601Format()), .init(name: "end", value: end.ISO8601Format())
