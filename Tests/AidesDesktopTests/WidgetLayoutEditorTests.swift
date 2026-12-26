@@ -5,6 +5,34 @@ import Testing
 
 @MainActor
 struct WidgetLayoutEditorTests {
+    @Test func lostLayoutReplyDoesNotReplayChangesOrDiscardTheDraft() async throws {
+        let area = UUID()
+        var writes = 0
+        let client = ComponentClient(area: area) { payload in
+            if payload["action"] == .string("widgetLayout") {
+                writes += 1
+                throw URLError(.networkConnectionLost)
+            }
+            let layout = ComponentJSON.object(["name": .string(writes == 0 ? "" : "Saved"),
+                                               "hidden": .bool(false), "size": .string("large")])
+            let item = ComponentJSON.object([
+                "kind": .string("widget"), "id": .string("card"), "version": .number(1),
+                "area": .string(area.uuidString), "enabled": .bool(true), "widgetLayout": layout
+            ])
+            return .object(["revision": .number(7), "widgetRevision": .number(Double(writes)),
+                            "bindings": .array([item]), "installations": .array([])])
+        }
+        await client.refresh()
+        var draft = try #require(WidgetLayoutDraft(client))
+        draft.rows[0].name = "Saved"
+        await #expect(throws: URLError.self) { try await draft.save(to: client) }
+        #expect(draft.changed && !draft.current(in: client))
+        let recovered = try #require(draft.reviewingChanges(in: client))
+        #expect(!recovered.changed && recovered.rows.first?.name == "Saved")
+        await #expect(throws: ServerError.self) { try await draft.save(to: client) }
+        #expect(writes == 1)
+    }
+
     @Test func placementIsExplicitAndLayoutConflictsCanBeReviewedBeforeSaving() async throws {
         let area = UUID(), workspace = UUID()
         var generation = UUID()

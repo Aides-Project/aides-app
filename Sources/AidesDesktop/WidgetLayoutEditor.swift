@@ -394,8 +394,9 @@ struct WidgetLayoutEditor: View {
                 try await draft.save(to: client)
                 dismiss()
             } catch {
+                // ComponentClient.change already reconciles a lost reply on
+                // the original lease. Never refresh a replacement session.
                 failure = L10n.error(error.localizedDescription)
-                await client.refresh(force: true)
             }
         }
     }
