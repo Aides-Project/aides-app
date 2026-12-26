@@ -14,6 +14,37 @@ struct TurnPreparation: Sendable {
     let clock: LookupClock
     let useLoop: Bool
 
+    /// Route before opening a model stream or exposing any component tools.
+    /// On delivery the transaction itself finishes this claim. The serial
+    /// scheduler is free to pick the independent destination task immediately.
+    func routeAreaHandoff(_ model: ModelProfile, state: ServerState) async throws -> Bool {
+        let operations = OperationGateway(registry: registry)
+        let issue: AreaHandoffIntent.Issue
+        do {
+            guard let proposal = try await operations.proposeHandoff(claim: claim, in: state, host: gateway.host,
+                                                                     store: gateway.store) else { return false }
+            guard useLoop else { throw AreaHandoffIntent.Issue.unavailable }
+            _ = try await operations.deliverHandoff(proposal, claim: claim, store: gateway.store)
+            return true
+        } catch is CancellationError { throw CancellationError() }
+        catch is ObsoleteAttempt { throw ObsoleteAttempt() }
+        catch let problem as AreaHandoffIntent.Issue { issue = problem }
+        catch { issue = .unavailable }
+
+        try Task.checkCancellation()
+        try await gateway.store.update { current in
+            try claim.validate(in: current, model: model)
+            guard let chat = current.app.chats.first(where: { $0.id == claim.chatID }),
+                  let pin = current.context.requests[claim.run.id], pin.handoffDigest == nil else {
+                throw ObsoleteAttempt()
+            }
+            let message = try claim.run.acceptedInput(in: chat, request: pin).message
+            let chinese = message.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+            try current.completeAreaClarification(claim, model: model, question: issue.message(chinese: chinese))
+        }
+        return true
+    }
+
     func prepare(_ model: ModelProfile, state: ServerState) async throws -> ContextPlan {
         let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
         guard let pin = state.context.requests[claim.run.id] else {

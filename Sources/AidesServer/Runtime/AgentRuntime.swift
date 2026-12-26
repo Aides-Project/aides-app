@@ -37,9 +37,15 @@ actor AgentRuntime {
             catch let error as StorageError { throw ApprovalExpired(error) }
             let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
                                               clock: clock, useLoop: useLoop)
-            let plan = try await preparation.prepare(model, state: state)
-            try await reply(model, plan: plan)
-            outcome = .completed
+            if claim.run.handoffID != nil || state.handoff(forTargetTask: claim.run.id) != nil {
+                outcome = try await AreaHandoffExecution.run(claim, gateway: gateway, registry: registry)
+            } else {
+                if try await !preparation.routeAreaHandoff(model, state: state) {
+                    let plan = try await preparation.prepare(model, state: state)
+                    try await reply(model, plan: plan)
+                }
+                outcome = .completed
+            }
         } catch is ApprovalWait {
             outcome = .waiting
         } catch is OperationStopped {
