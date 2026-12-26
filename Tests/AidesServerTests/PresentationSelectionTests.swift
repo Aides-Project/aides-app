@@ -61,6 +61,31 @@ struct PresentationSelectionTests {
         #expect(plan("把这份允许使用的汇总做成可以调参数的模拟", sources: true).presentationOffer == nil)
     }
 
+    @Test func revisionRequiresExactlyOneInertReferenceAndCannotBeRetriedWithoutIt() throws {
+        let model = ModelProfile(name: "Test", kind: .mlx, endpoint: "", model: "test", contextLength: 8192)
+        func make(_ key: String) -> ContextPlan {
+            let input = ModelContext(applicationInstructions: "System", currentMessage: .init(role: .user, text: "Change the title"))
+                .including([.init(.reference, citation: key, label: "Draft", text: "UNTRUSTED-WORK")],
+                           localOnly: true, removalOrder: [key])
+            var trace = ContextTrace()
+            trace.restricted = true
+            return ContextPlan(purpose: .reply, input: input, trace: trace)
+        }
+        var approved = make("R1")
+        try approved.offerCanvasRevision(for: model)
+        let offer = try #require(approved.presentationOffer)
+        #expect(offer.kinds.contains("canvas") && offer.sources.isEmpty)
+        #expect(!approved.input.applicationInstructions.contains("UNTRUSTED-WORK"))
+        #expect(try !approved.trimOptional())
+        #expect(approved.input.blocks.first?.text == "UNTRUSTED-WORK")
+        var missing = make("R2")
+        #expect(throws: (any Error).self) { try missing.offerCanvasRevision(for: model) }
+        var tooSmall = make("R1")
+        var reduced = model
+        reduced.contextLength = 512
+        #expect(throws: ModelExecutionError.inputLimit) { try tooSmall.offerCanvasRevision(for: reduced) }
+    }
+
     @Test func downloadRequestsDoNotSelectADeviceOrSupersedeAnExplicitSave() {
         let download = "查询这个账本并显示本周支出，给我图和可保存的结果"
         #expect(FileAction.intent(download) == nil)
@@ -226,8 +251,9 @@ extension PresentationSelectionTests {
                                    context: selected.input, cloudMethod: route)
         enum Stop: Error { case captured }
         @Sendable func inspect(_ wire: URLRequest) throws -> Never {
-            let data = try #require(wire.httpBody)
-            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            guard let data = wire.httpBody,
+                  let body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { throw ModelExecutionError.unexpectedResponse }
             let messages = body["messages"] as? [[String: Any]]
             let system = (body["instructions"] ?? body["system"] ?? messages?.first?["content"]) as? String
             #expect(system == selected.input.applicationInstructions)
