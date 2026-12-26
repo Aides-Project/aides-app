@@ -1,66 +1,204 @@
 import AidesCore
 import SwiftUI
 
+/// The stored grant is immutable. Editing its enabled state must not
+/// accidentally reauthorize an expired binding or reset a spent budget.
+enum AreaRulePolicy {
+    static func configured(_ rule: ComponentJSON) -> Bool {
+        rule["configuredEnabled"]?.boolValue ?? rule.flag("enabled")
+    }
+
+    static func availableBudget(_ rule: ComponentJSON) -> Bool {
+        (rule["spent"]?.intValue ?? 0) < (rule["budget"]?.intValue ?? 0)
+    }
+
+    static func canRun(_ rule: ComponentJSON, area: Bool, issue: Bool) -> Bool {
+        area && !issue && rule.flag("enabled") && configured(rule) && availableBudget(rule) &&
+        rule.text("trigger") != "record" && !["running", "queued", "revoked", "paused"].contains(rule.text("status"))
+    }
+
+    static func canToggle(_ rule: ComponentJSON, area: Bool, issue: Bool) -> Bool {
+        area && rule.text("status") != "revoked" && (configured(rule) || (!issue && availableBudget(rule)))
+    }
+
+    static func schedule(_ rule: ComponentJSON, language: AppLanguage = DesktopLocalization.shared.language) -> String {
+        let mode = rule.text("trigger")
+        var parts = [L10n.lookup(mode.capitalized, language: language)]
+        if mode == "schedule" {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.locale = language == .system ? .autoupdatingCurrent : Locale(identifier: language.rawValue)
+            if let weekday = rule["weekday"]?.intValue, (1...7).contains(weekday) {
+                parts.append(calendar.weekdaySymbols[weekday - 1])
+            } else if rule["weekday"] == nil {
+                parts.append(L10n.lookup("Daily", language: language))
+            }
+        }
+        parts += [rule.text("schedule"), rule.text("timeZone")]
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    static func modes(refresh: Bool, hasDataset: Bool, hasNotices: Bool) -> [String] {
+        if refresh { return ["schedule"] }
+        return ["manual", "schedule"] + (hasDataset ? ["data"] : []) + ["external"] + (hasNotices ? ["record"] : [])
+    }
+
+    static func operations(_ binding: ComponentJSON, connector: ComponentJSON?) -> [ComponentJSON] {
+        let allowed = Set(binding.strings("operations"))
+        return (connector?.items("operations") ?? []).filter {
+            $0.strings("availability").contains("automation") && allowed.contains($0.fieldID) &&
+            ($0.strings("effects") == ["read"] || $0["execution"]?["refresh"] == .bool(true) || HostCapability.isSync($0["execution"]))
+        }
+    }
+
+    @MainActor static func sources(in client: ComponentClient) -> [ComponentJSON] {
+        guard client.areaEnabled, client.area != nil, client.project == nil else { return [] }
+        return client.bindings.filter { binding in
+            guard binding.text("kind") == "connector", binding.flag("enabled"), binding.items("projects").isEmpty,
+                  client.accountIssue(for: binding) == nil,
+                  let package = client.installations.first(where: { $0.fieldID == binding.text("installation") }),
+                  !package.flag("invalid") else { return false }
+            return !operations(binding, connector: package["connectors"]?[binding.text("entry")]).isEmpty
+        }
+    }
+}
+
 struct ComponentRules: View {
     let workspace: Workspace
     let client: ComponentClient
     let revision: Int
     @Binding var confirmation: ComponentConfirmation?
     @Binding var error: String?
-    @ViewState private var adding = false
+    @ViewState private var adding: AreaDataScope?
+    @ViewState private var selected: String?
 
-    var body: some View {
-        Section {
-            ForEach(client.rules, id: \.fieldID) { rule in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(rule.fieldName).desktopUIFont(.headline)
-                    Text([L10n.lookup(rule.text("trigger").capitalized), rule.text("schedule"), rule.text("timeZone"),
-                          L10n.lookup(rule.text("status").capitalized), (rule["spent"]?.printable ?? "0") + "/" + (rule["budget"]?.printable ?? "")].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
-                    let issue = client.bindings.first { $0.fieldID == rule.text("binding") }.flatMap { client.accountIssue(for:$0) }
-                    if let issue { AccountAccessNotice(workspace:workspace,issue:issue,inSheet:true) }
-                    let detail = details(rule)
-                    if !detail.isEmpty {
-                        Text(verbatim: detail).desktopUIFont(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                    if let status = rule["delivery"]?.stringValue {
-                        Text(L10n.lookup(status.capitalized))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary)
-                    }
-                    if let guidance = RecordRuleGuidance.message(rule) {
-                        Text(guidance).desktopUIFont(.caption).foregroundStyle(.secondary)
-                    }
-                    let sync = BackgroundReadDisclosure.status(rule)
-                    if !sync.isEmpty {
-                        Text(verbatim: sync.joined(separator:" · "))
-                            .desktopUIFont(.caption).foregroundStyle(.secondary)
-                    }
-                    if issue == nil, let result = rule["result"] {
-                        DisclosureGroup(L10n.text("Result")) { Text(result.printable).textSelection(.enabled) }
-                    }
-                    HStack {
-                        Button(L10n.text("Run now")) { manage(rule, "runRule", L10n.text("Run now")) }
-                            .disabled(issue != nil || rule.text("trigger") == "record" || !rule.flag("enabled") || (rule["spent"]?.intValue ?? 0) >= (rule["budget"]?.intValue ?? 0))
-                        Toggle(L10n.text("Enabled"), isOn: Binding(
-                            get: { rule["configuredEnabled"]?.boolValue ?? rule.flag("enabled") },
-                            set: { enabled in
-                                manage(rule, "pauseRule", enabled ? L10n.text("Resume") : L10n.text("Pause"))
-                            }
-                        )).toggleStyle(.switch).disabled(!client.areaEnabled || rule.text("status") == "revoked" ||
-                            (issue != nil && !rule.flag("configuredEnabled")))
-                        Spacer()
-                        Button(L10n.text("Remove"), role: .destructive) { manage(rule, "removeRule", L10n.text("Remove")) }
-                    }
-                }
-            }
-            Button(L10n.text("New automation…")) { adding = true }.disabled(!client.areaEnabled)
-        } header: {
-            DesktopSectionHeader(L10n.text("Automations"))
-        }
-        .sheet(isPresented: $adding) {
-            ComponentRuleEditor(workspace: workspace, client: client, revision: revision)
-        }
+    private var scope: AreaDataScope? { AreaDataScope(workspace, client: client, revision: revision) }
+    private var areaName: String { workspace.state.areas.first { $0.id == client.area }?.name ?? "" }
+    private var rules: [ComponentJSON] {
+        client.rules.sorted { $0.fieldName == $1.fieldName ? $0.fieldID < $1.fieldID :
+            $0.fieldName.localizedStandardCompare($1.fieldName) == .orderedAscending }
     }
 
+    var body: some View {
+        let current = selected.flatMap { key in client.rules.first { $0.fieldID == key } }
+        let covered = adding != nil || current != nil
+        ZStack {
+            Form {
+                Section {
+                    if !client.areaEnabled {
+                        Text(L10n.text("Components are paused in this Area.")).foregroundStyle(.secondary)
+                    } else if AreaRulePolicy.sources(in: client).isEmpty {
+                        Text(L10n.text("Enable a connector with an automation action in Components."))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Button(L10n.text("New automation…")) { error = nil; adding = scope }
+                            .accessibilityIdentifier("area-automation-new")
+                    }
+                    if rules.isEmpty { Text(L10n.text("No automations in this Area.")).foregroundStyle(.secondary) }
+                } header: { DesktopSectionHeader(areaName.isEmpty ? L10n.text("Automations") : areaName) }
+                ForEach(rules, id: \.fieldID) { rule in
+                    Button { selected = rule.fieldID; error = nil } label: {
+                        HStack(alignment: .center) {
+                            summary(rule)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                        }.contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("area-automation-" + rule.fieldID)
+                    .focusable(true, interactions: .activate)
+                    .onKeyPress(.return) { selected = rule.fieldID; error = nil; return .handled }
+                }
+            }
+            .formStyle(.grouped)
+            .disabled(covered)
+            .opacity(covered ? 0 : 1)
+            .accessibilityHidden(covered)
+            .managementFocusRestore(coveredBy: covered)
+            if let adding {
+                ComponentRuleEditor(workspace: workspace, client: client, pin: adding) { self.adding = nil }
+            } else if let current {
+                review(current)
+            }
+        }
+        .safeAreaInset(edge: .top) {
+            if let error {
+                Text(verbatim: error).foregroundStyle(DesktopWarning()).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true).padding(12)
+            }
+        }
+        .onChange(of: current?.fieldID) { if current == nil { selected = nil } }
+        .onChange(of: ChatSession(workspace)) { adding = nil; selected = nil }
+    }
+
+    private func summary(_ rule: ComponentJSON) -> some View {
+        let binding = client.bindings.first { $0.fieldID == rule.text("binding") }
+        let status = L10n.lookup(rule.text("status").capitalized)
+        let issue = binding.flatMap { client.accountIssue(for: $0) }
+        let diagnostics = BackgroundReadDisclosure.status(rule)
+        let source = binding.flatMap { row in
+            row["version"] == rule["bindingVersion"] ? ComponentConfiguration.choiceLabel(row, in: client.bindings) : nil
+        } ?? L10n.text("Unavailable")
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: ComponentConfiguration.choiceLabel(rule, in: client.rules)).desktopUIFont(.body, weight: .medium)
+            Text(verbatim: [source, operationLabel(rule)].joined(separator: " · "))
+            Text(verbatim: AreaRulePolicy.schedule(rule) + " · " + status)
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
+            if let issue, selected == nil {
+                Text(verbatim: issue.reason).foregroundStyle(DesktopWarning())
+            }
+            if let guidance = RecordRuleGuidance.message(rule) {
+                Text(guidance).desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
+            if !diagnostics.isEmpty {
+                Text(verbatim: diagnostics.joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    func review(_ rule: ComponentJSON) -> some View {
+        let issue = client.bindings.first { $0.fieldID == rule.text("binding") }.flatMap { client.accountIssue(for: $0) }
+        let budget = (rule["spent"]?.printable ?? "0") + "/" + (rule["budget"]?.printable ?? "–")
+        return VStack(alignment: .leading, spacing: 0) {
+            Button { selected = nil } label: { Label(L10n.text("Automations"), systemImage: "chevron.left") }
+                .padding(14).accessibilityIdentifier("area-automation-back")
+            Form {
+                Section {
+                    summary(rule)
+                    if let issue { AccountAccessNotice(workspace: workspace, issue: issue) }
+                    SettingsDetail(L10n.text("Runs used"), value: budget)
+                    if let status = rule["delivery"]?.stringValue {
+                        Text(L10n.lookup(status.capitalized)).foregroundStyle(.secondary)
+                    }
+                    Text(verbatim: details(rule)).textSelection(.enabled)
+                    if issue == nil, let result = rule["result"] {
+                        DisclosureGroup(L10n.text("Result")) {
+                            Text(verbatim: result.printable).textSelection(.enabled)
+                        }
+                    }
+                }
+                Section {
+                    Toggle(L10n.text("Enabled"), isOn: Binding(
+                        get: { AreaRulePolicy.configured(rule) },
+                        set: { enabled in manage(rule, "pauseRule", enabled ? L10n.text("Resume") : L10n.text("Pause")) }
+                    )).toggleStyle(.switch)
+                        .disabled(!AreaRulePolicy.canToggle(rule, area: client.areaEnabled, issue: issue != nil))
+                        .accessibilityIdentifier("area-automation-toggle")
+                    Text(L10n.text("Pausing clears queued runs. To change the source, action or schedule, authorize a new rule."))
+                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    SettingsActions {
+                        Button(L10n.text("Run now")) { manage(rule, "runRule", L10n.text("Run now")) }
+                            .disabled(!AreaRulePolicy.canRun(rule, area: client.areaEnabled, issue: issue != nil))
+                            .accessibilityIdentifier("area-automation-run")
+                        Button(L10n.text("Remove"), role: .destructive) { manage(rule, "removeRule", L10n.text("Remove")) }
+                            .accessibilityIdentifier("area-automation-remove")
+                    }
+                }
+            }.formStyle(.grouped)
+        }.onExitCommand { selected = nil }
+    }
     private func operationLabel(_ rule: ComponentJSON) -> String {
         let id = rule.text("operation")
         guard let binding = client.bindings.first(where: { $0.fieldID == rule.text("binding") }),
@@ -83,7 +221,9 @@ struct ComponentRules: View {
                 scope.append(dataset.fieldName)
             }
             if let model = workspace.state.models.first(where: { $0.id.uuidString == rule.text("model") }) {
-                scope.append(model.name)
+                scope.append(L10n.text("Model") + " · " + model.name)
+            } else {
+                scope.append(L10n.text("Model") + " · " + (rule["model"] == nil ? L10n.text("None") : L10n.text("Unavailable")))
             }
             scope += binding.strings("resources")
             lines.append(scope.filter { !$0.isEmpty }.joined(separator:" · "))
@@ -92,9 +232,20 @@ struct ComponentRules: View {
     }
 
     private func manage(_ rule: ComponentJSON, _ action: String, _ label: String) {
+        guard let scope, confirmation == nil, !client.busy else { return }
         let detail = details(rule)
-        confirmation = .automation(name: rule.fieldName, detail: detail.isEmpty ? operationLabel(rule) : detail,
+        var lines = [areaName, AreaRulePolicy.schedule(rule), detail.isEmpty ? operationLabel(rule) : detail]
+        if action == "pauseRule" {
+            lines.append(AreaRulePolicy.configured(rule) ? L10n.text("Pausing clears queued runs.") :
+                L10n.text("Resuming authorizes background runs again."))
+        } else if action == "removeRule" {
+            lines.append(L10n.text("This removes the rule and its saved result."))
+        }
+        confirmation = .automation(name: rule.fieldName, detail: lines.joined(separator: "\n"),
                                    button: label, destructive: action == "removeRule") {
+            try scope.check(workspace, client: client)
+            guard client.rules.contains(where: { $0.fieldID == rule.fieldID && $0["version"] == rule["version"] })
+            else { throw ServerError.response(status: 409, message: "Reload before saving.") }
             var payload: ComponentClient.Payload = ["rule": .string(rule.fieldID)]
             payload["ruleVersion"] = rule["version"]
             payload["workspaceID"] = client.catalog?["workspaceID"]
@@ -223,7 +374,7 @@ enum BackgroundReadDisclosure {
     }
 }
 
-private struct ComponentRuleEditor: View {
+struct ComponentRuleEditor: View {
     private var weekdayNames: [String] {
         var calendar = Calendar.current
         calendar.locale = L10n.locale
@@ -232,8 +383,11 @@ private struct ComponentRuleEditor: View {
 
     let workspace: Workspace
     let client: ComponentClient
-    let revision: Int
-    @Environment(\.dismiss) private var dismiss
+    let pin: AreaDataScope
+    let close: () -> Void
+    @ViewState private var renewed: AreaDataScope?
+    @ViewState private var saving = false
+    @ViewState private var discard = false
     @ViewState private var name = ""
     @ViewState private var bindingID = ""
     @ViewState private var operation = ""
@@ -258,19 +412,14 @@ private struct ComponentRuleEditor: View {
         return id
     }
 
-    private var choices: [ComponentJSON] {
-        client.bindings.filter { $0.text("kind") == "connector" && $0.flag("enabled") &&
-            $0.items("projects").isEmpty && client.accountIssue(for:$0) == nil }
-    }
+    private var choices: [ComponentJSON] { AreaRulePolicy.sources(in: client) }
     private var binding: ComponentJSON? { choices.first { $0.fieldID == bindingID } }
     private var connector: ComponentJSON? {
         guard let binding else { return nil }
         return client.installations.first { $0.fieldID == binding.text("installation") }?["connectors"]?[binding.text("entry")]
     }
     private var operations: [ComponentJSON] {
-        (connector?.items("operations") ?? []).filter {
-            $0.strings("availability").contains("automation") && ($0.strings("effects") == ["read"] || $0["execution"]?["refresh"] == .bool(true) || HostCapability.isSync($0["execution"])) && binding?.strings("operations").contains($0.fieldID) == true
-        }
+        binding.map { AreaRulePolicy.operations($0, connector: connector) } ?? []
     }
     private var notices:[ComponentJSON] {
         guard let e = selected?["execution"], e.text("action") == "list" else { return [] }
@@ -280,141 +429,248 @@ private struct ComponentRuleEditor: View {
     }
     private var refresh: Bool { selected?["execution"]?["refresh"] == .bool(true) || HostCapability.isSync(selected?["execution"]) }
     private var modes: [String] {
-        if refresh { return ["schedule"] }
-        return ["manual","schedule","data","external"] + (notices.isEmpty ? [] : ["record"])
+        AreaRulePolicy.modes(refresh: refresh, hasDataset: binding?["dataset"]?.stringValue != nil, hasNotices: !notices.isEmpty)
     }
     private var selected: ComponentJSON? { operations.first { $0.fieldID == operation } }
 
+    private var dirty: Bool { !name.isEmpty || !bindingID.isEmpty || !operation.isEmpty }
+    private var current: AreaDataScope? { AreaDataScope(workspace, client: client, revision: client.revision ?? -1) }
+    private var approvedScope: AreaDataScope { renewed ?? pin }
+    private var stale: Bool { current != approvedScope }
+    private var canSave: Bool {
+        guard !saving, !stale, client.areaEnabled, !client.busy, (1...80).contains(name.trimmed.count),
+              binding != nil, selected != nil, modes.contains(trigger), !refresh || network else { return false }
+        if trigger == "record" {
+            return supportsRemoteNotices != nil && notices.contains { $0.fieldID == notice } && receivingDevice != nil
+        }
+        return model.isEmpty || workspace.state.models.contains {
+            $0.id.uuidString == model && $0.kind.isLocal && workspace.state.canUse($0, interactively: false)
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading) {
-            Text(L10n.text("Automations")).desktopUIFont(.title2)
-            if let error { Text(error).foregroundStyle(DesktopWarning()) }
+        VStack(alignment: .leading, spacing: 0) {
             Form {
-                Section {
-                    TextField("", text: $name).desktopInput(label: L10n.text("Name"))
-                    Picker(L10n.text("Connector"), selection: $bindingID) {
-                        Text(L10n.text("None")).tag("")
-                        ForEach(choices, id: \.fieldID) { option in
-                            let parts = [option.fieldName,client.bindingSource(option,workspace:workspace),
-                                         String(option.fieldID.prefix(8))]
-                            Text(verbatim:parts.filter { !$0.isEmpty }.joined(separator:" · ")).tag(option.fieldID)
-                        }
-                    }.onChange(of: bindingID) { operation = ""; input = .object([:]) }.desktopSelectionControl()
-                    if let templates = connector?.items("automations"), !templates.isEmpty {
-                        Menu(L10n.text("Start from a template")) {
-                            ForEach(templates, id: \.fieldID) { item in
-                                Button(item.fieldName) { use(item) }
-                                    .disabled(!operations.contains { $0.fieldID == item.text("operation") })
-                            }
-                        }.desktopSelectionControl()
-                    }
-                    Picker(L10n.text("Operation"), selection: $operation) {
-                        Text(L10n.text("None")).tag("")
-                        ForEach(operations, id: \.fieldID) { Text($0.permissionLabel).tag($0.fieldID) }
-                    }.onChange(of: operation) {
-                        if template?.text("operation") != operation { input = .object([:]) }
-                        template = nil
+                if let error { Text(verbatim: error).foregroundStyle(DesktopWarning()).textSelection(.enabled) }
+                if stale {
+                    Text(L10n.text("The workspace changed. Check the source and permissions before enabling this rule."))
+                        .foregroundStyle(DesktopWarning())
+                    Button(L10n.text("Review changes")) {
+                        guard let current, current.session == pin.session, current.workspaceID == pin.workspaceID else { return }
+                        renewed = current
                         network = false
-                        if !modes.contains(trigger) { trigger = modes[0] }
-                        notice = notices.first?.fieldID ?? ""
-                    }.desktopSelectionControl()
-                    Picker(L10n.text("Trigger"), selection: $trigger) {
-                        ForEach(modes, id: \.self) { Text(L10n.lookup($0.capitalized)).tag($0) }
-                    }.desktopSelectionControl()
-                    if refresh {
-                        if let execution = selected?["execution"] {
-                            if HostCapability.isSync(execution), let binding {
-                                let account = client.connections.first { $0.fieldID == binding.text("connection") }
-                                let scope = BackgroundReadDisclosure.scope(binding, account:account, input:input)
-                                Text(verbatim: scope.joined(separator:"\n"))
-                                    .desktopUIFont(.caption).textSelection(.enabled)
-                                    .onChange(of:scope) { network = false }
-                            } else {
-                                Text(execution.text("url")).desktopUIFont(.caption)
-                                Text(binding?.text("name") ?? "").desktopUIFont(.caption)
-                                let fields = BackgroundReadDisclosure.fields(execution,configuration:binding?["configuration"],input:input)
-                                Text(fields.joined(separator:"\n")).desktopUIFont(.caption).textSelection(.enabled)
-                            }
-                        }
-                        Toggle(L10n.text("Allow background network reads"),isOn:$network).toggleStyle(.switch)
-                            .onChange(of:input) { network = false }
+                        showPreview = false
+                        error = nil
                     }
-                    if trigger == "record" {
-                        Picker(L10n.text("Record"),selection:$notice) {
-                            ForEach(notices,id: \.fieldID) { Text($0.fieldID).tag($0.fieldID) }
-                        }.desktopSelectionControl()
-                        if supportsRemoteNotices == true {
-                            Picker(L10n.text("Notify on"), selection:Binding(
-                                get:{ receivingDevice }, set:{ if let id = $0 { receiver = id; showPreview = false } }
-                            )) {
-                                if receivingDevice == nil { Text(L10n.text("Choose device")).tag(UUID?.none) }
-                                ForEach(workspace.state.devices) { device in
-                                    Text(verbatim:workspace.deviceLabel(device.id)).tag(Optional(device.id))
-                                }
-                            }.desktopSelectionControl()
-                            Text(L10n.text("Open Aides on the receiving Mac and allow notifications when prompted."))
-                                .desktopUIFont(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Text(L10n.text("Notify only on this device") + " · " + workspace.deviceLabel(workspace.deviceID))
-                            if supportsRemoteNotices == false {
-                                Text(L10n.text("Update the App Server to send notifications to another device."))
-                                    .desktopUIFont(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Toggle(L10n.text("Include record title in notifications"),isOn:$showPreview).toggleStyle(.switch)
-                        if let selected = notices.first(where: { $0.fieldID == notice }),
-                           selected["timeField"] != nil || selected["zoneField"] != nil {
-                            Text(L10n.text("Each record’s time and time zone take priority. The settings below fill in missing values."))
-                                .desktopUIFont(.caption).foregroundStyle(.secondary)
-                        }
-                        DatePicker(TimeZone.current.identifier,selection:$time,displayedComponents:.hourAndMinute)
-                    }
-                    if trigger == "schedule" {
-                        DatePicker(TimeZone.current.identifier, selection: $time, displayedComponents: .hourAndMinute).desktopSelectionControl()
-                        Picker(L10n.text("Repeat"), selection: $weekday) {
-                            Text(L10n.text("Daily")).tag(0)
-                            ForEach(1...7, id: \.self) { i in
-                                Text(weekdayNames[i - 1]).tag(i)
-                            }
-                        }.desktopSelectionControl()
-                    }
-                    Stepper(L10n.text("Run limit \(budget)"), value: $budget, in: 1...100)
-                    if !refresh && trigger != "record" { Picker(L10n.text("Model"), selection: $model) {
-                        Text(L10n.text("None")).tag("")
-                        ForEach(workspace.state.models.filter { $0.kind.isLocal && workspace.state.canUse($0, interactively: false) }) {
-                            Text($0.name).tag($0.id.uuidString)
-                        }
-                    }.desktopSelectionControl() }
                 }
-                if trigger != "record", let schema = selected?["input"] { ComponentConfiguration(schema: schema, value: $input).id(operation) }
-                Text(verbatim:L10n.text("Initiator") + " · " + workspace.deviceLabel(workspace.deviceID))
-                    .desktopUIFont(.caption)
-                Text(verbatim:L10n.text("Run on") + " · " + (workspace.files.board.host.map { workspace.deviceLabel($0) }
-                    ?? L10n.text("Workspace host"))).desktopUIFont(.caption)
-                Text(L10n.text("This permission applies to background runs, independently of your chats."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
-            }.formStyle(.grouped)
-            HStack {
-                Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Spacer()
-                Button(L10n.text("Authorize and enable")) { save() }
-                    .disabled(name.trimmed.isEmpty || selected == nil || client.busy || (refresh && !network) || (trigger == "record" && (notice.isEmpty || receivingDevice == nil)))
+                sourceSection
+                if binding != nil, selected != nil {
+                    triggerSection
+                    if trigger != "record", let schema = selected?["input"] {
+                        ComponentConfiguration(schema: schema, value: $input).id(operation)
+                    }
+                    accessSection
+                }
             }
-        }.padding().frame(width: 480, height: 500)
-        .task {
+            .formStyle(.grouped)
+            .disabled(saving)
+            Divider()
+            SettingsActions(alignment: .trailing) {
+                Button(L10n.text("Cancel"), action: cancel)
+                    .disabled(saving).accessibilityIdentifier("area-automation-cancel")
+                Button(L10n.text("Authorize and enable"), action: save)
+                    .disabled(!canSave).accessibilityIdentifier("area-automation-save")
+            }.padding(12)
+        }
+        .preference(key: SettingsDraftKey.self, value: dirty)
+        .background { Color.clear.preference(key: SettingsBusyKey.self, value: saving || discard) }
+        .onExitCommand {
+            guard (NSApp?.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+            cancel()
+        }
+        .alert(L10n.text("Discard unsaved changes?"), isPresented: $discard) {
+            Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button(L10n.text("Discard changes"), role: .destructive, action: close)
+        }
+        .task(id: approvedScope.epoch) {
             do { supportsRemoteNotices = try await client.request("revision").flag("remoteNotifications") }
             catch is CancellationError { return }
             catch { self.error = L10n.error(error.localizedDescription) }
         }
+        .onChange(of: binding) { old, new in
+            guard old != nil, old != new, !saving else { return }
+            // Never carry approval or private inputs over to a different grant.
+            clearOperation()
+        }
+        .onChange(of: trigger) { _, value in
+            if value == "record" { model = "" }
+            else { receiver = nil; showPreview = false }
+        }
+    }
+
+    private func cancel() {
+        guard !saving, !discard else { return }
+        if dirty { discard = true } else { close() }
+    }
+
+    private func clearOperation() {
+        operation = ""
+        template = nil
+        input = .object([:])
+        network = false
+        showPreview = false
+        receiver = nil
+        model = ""
+        trigger = "manual"
+    }
+
+    private var sourceSection: some View {
+        Section {
+            TextField("", text: $name).desktopInput(label: L10n.text("Name"))
+                .accessibilityIdentifier("area-automation-name")
+            if name.trimmed.count > 80 {
+                Text(L10n.text("Use 1 to 80 characters after trimming spaces.")).foregroundStyle(DesktopWarning())
+            }
+            if choices.isEmpty {
+                Text(L10n.text("Enable a connector with an automation action in Components.")).foregroundStyle(.secondary)
+            } else {
+                Picker(L10n.text("Connector"), selection: $bindingID) {
+                    Text(L10n.text("None")).tag("")
+                    ForEach(choices, id: \.fieldID) { option in
+                        Text(verbatim: ComponentConfiguration.choiceLabel(option, in: choices)).tag(option.fieldID)
+                    }
+                }
+                .desktopSelectionControl()
+                .accessibilityIdentifier("area-automation-source")
+            }
+            if let binding {
+                Text(verbatim: client.bindingSource(binding, workspace: workspace))
+                    .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
+                if let templates = connector?.items("automations"), !templates.isEmpty {
+                    Menu(L10n.text("Start from a template")) {
+                        ForEach(templates, id: \.fieldID) { item in
+                            Button(item.fieldName) { use(item) }
+                                .disabled(!operations.contains { $0.fieldID == item.text("operation") })
+                        }
+                    }.desktopSelectionControl()
+                }
+                Picker(L10n.text("Operation"), selection: $operation) {
+                    Text(L10n.text("None")).tag("")
+                    ForEach(operations, id: \.fieldID) { Text($0.permissionLabel).tag($0.fieldID) }
+                }.onChange(of: operation) {
+                    if template?.text("operation") != operation { input = .object([:]) }
+                    template = nil
+                    network = false
+                    model = ""
+                    receiver = nil
+                    showPreview = false
+                    if !modes.contains(trigger) { trigger = modes[0] }
+                    notice = notices.first?.fieldID ?? ""
+                }.desktopSelectionControl()
+                .accessibilityIdentifier("area-automation-operation")
+            }
+        } header: { DesktopSectionHeader(L10n.text("Source and action")) }
+    }
+
+    private var triggerSection: some View {
+        Section {
+            Picker(L10n.text("Trigger"), selection: $trigger) {
+                ForEach(modes, id: \.self) { Text(L10n.lookup($0.capitalized)).tag($0) }
+            }.desktopSelectionControl().accessibilityIdentifier("area-automation-trigger")
+            if trigger == "record" {
+                Picker(L10n.text("Record"),selection:$notice) {
+                    ForEach(notices,id: \.fieldID) { Text($0.fieldID).tag($0.fieldID) }
+                }.desktopSelectionControl()
+                if supportsRemoteNotices == true {
+                    Picker(L10n.text("Notify on"), selection:Binding(
+                        get:{ receivingDevice }, set:{ if let id = $0 { receiver = id; showPreview = false } }
+                    )) {
+                        if receivingDevice == nil { Text(L10n.text("Choose device")).tag(UUID?.none) }
+                        ForEach(workspace.state.devices) { device in
+                            Text(verbatim:workspace.deviceLabel(device.id)).tag(Optional(device.id))
+                        }
+                    }.desktopSelectionControl()
+                    Text(L10n.text("Open Aides on the receiving Mac and allow notifications when prompted."))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text(L10n.text("Notify only on this device") + " · " + workspace.deviceLabel(workspace.deviceID))
+                    if supportsRemoteNotices == false {
+                        Text(L10n.text("Update the App Server to send notifications to another device."))
+                            .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(L10n.text("Include record title in notifications"),isOn:$showPreview).toggleStyle(.switch)
+                if let selected = notices.first(where: { $0.fieldID == notice }),
+                   selected["timeField"] != nil || selected["zoneField"] != nil {
+                    Text(L10n.text("Each record’s time and time zone take priority. The settings below fill in missing values."))
+                        .desktopUIFont(.caption).foregroundStyle(.secondary)
+                }
+                clock
+            }
+            if trigger == "schedule" {
+                clock
+                Picker(L10n.text("Repeat"), selection: $weekday) {
+                    Text(L10n.text("Daily")).tag(0)
+                    ForEach(1...7, id: \.self) { i in
+                        Text(weekdayNames[i - 1]).tag(i)
+                    }
+                }.desktopSelectionControl()
+            }
+            Stepper(L10n.text("Run limit \(budget)"), value: $budget, in: 1...100)
+            if !refresh && trigger != "record" { Picker(L10n.text("Model"), selection: $model) {
+                Text(L10n.text("None")).tag("")
+                ForEach(workspace.state.models.filter { $0.kind.isLocal && workspace.state.canUse($0, interactively: false) }) {
+                    Text($0.name).tag($0.id.uuidString)
+                }
+            }.desktopSelectionControl() }
+        } header: { DesktopSectionHeader(L10n.text("Trigger and limits")) }
+    }
+
+    private var clock: some View {
+        SettingsField(TimeZone.current.identifier) {
+            DatePicker(TimeZone.current.identifier, selection: $time, displayedComponents: .hourAndMinute)
+                .labelsHidden().desktopSelectionControl()
+        }
+    }
+
+    private var accessSection: some View {
+        Section {
+            if refresh {
+                if let execution = selected?["execution"] {
+                    if HostCapability.isSync(execution), let binding {
+                        let account = client.connections.first { $0.fieldID == binding.text("connection") }
+                        let scope = BackgroundReadDisclosure.scope(binding, account:account, input:input)
+                        Text(verbatim: scope.joined(separator:"\n"))
+                            .desktopUIFont(.caption).textSelection(.enabled)
+                            .onChange(of:scope) { network = false }
+                    } else {
+                        Text(execution.text("url")).desktopUIFont(.caption)
+                        Text(binding?.text("name") ?? "").desktopUIFont(.caption)
+                        let fields = BackgroundReadDisclosure.fields(execution,configuration:binding?["configuration"],input:input)
+                        Text(fields.joined(separator:"\n")).desktopUIFont(.caption).textSelection(.enabled)
+                    }
+                }
+                Toggle(L10n.text("Allow background network reads"),isOn:$network).toggleStyle(.switch)
+                    .onChange(of:input) { network = false }
+            }
+            SettingsDetail(L10n.text("Initiator"), value: workspace.deviceLabel(workspace.deviceID))
+            SettingsDetail(L10n.text("Run on"), value: workspace.files.board.host.map { workspace.deviceLabel($0) }
+                ?? L10n.text("Workspace host"))
+            Text(L10n.text("This permission applies to background runs, independently of your chats."))
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
+        } header: { DesktopSectionHeader(L10n.text("Background access")) }
     }
 
     private func use(_ item: ComponentJSON) {
-        template = item
+        template = item.text("operation") == operation ? nil : item
+        network = false
+        receiver = nil
+        showPreview = false
         operation = item.text("operation")
         name = item.fieldName
         input = item["input"]?.objectValue.map(ComponentJSON.object) ?? .object([:])
         let mode = item.text("trigger")
-        trigger = ["schedule", "data", "external"].contains(mode) ? mode : "manual"
+        trigger = modes.contains(mode) ? mode : modes[0]
         weekday = min(max(0, item["weekday"]?.intValue ?? 0), 7)
         let parts = item.text("schedule").split(separator: ":").compactMap { Int($0) }
         if parts.count == 2, (0...23).contains(parts[0]), (0...59).contains(parts[1]) {
@@ -426,6 +682,9 @@ private struct ComponentRuleEditor: View {
     }
 
     private func save() {
+        guard canSave else { return }
+        let pin = approvedScope
+        let notification = trigger == "record"
         var body: ComponentClient.Payload = ["binding": .string(bindingID), "name": .string(name.trimmed),
             "trigger": .string(trigger), "operation": .string(operation), "input": input, "budget": .number(Double(budget)),
             "timeZone": .string(TimeZone.current.identifier)]
@@ -448,13 +707,21 @@ private struct ComponentRuleEditor: View {
             body["target"] = .string(target.uuidString)
             body["preview"] = .bool(showPreview)
         } else if !model.isEmpty { body["model"] = .string(model) }
+        saving = true
+        error = nil
         Task {
+            defer { saving = false }
             do {
-                if trigger == "record", receivingDevice == workspace.deviceID { await RecordNotifications.shared.authorize() }
-                try await client.change("automate", body, at: revision)
-                if trigger == "record" { NotificationCenter.default.post(name:RecordNotifications.enabled,object:nil) }
-                dismiss()
-            } catch { self.error = L10n.error(error.localizedDescription) }
+                try pin.check(workspace, client: client)
+                if notification, receivingDevice == workspace.deviceID { await RecordNotifications.shared.authorize() }
+                try pin.check(workspace, client: client)
+                try await client.change("automate", body, at: pin.revision)
+                guard pin.session == ChatSession(workspace) else { return }
+                if notification { NotificationCenter.default.post(name: RecordNotifications.enabled, object: nil) }
+                close()
+            } catch {
+                if pin.session == ChatSession(workspace) { self.error = L10n.error(error.localizedDescription) }
+            }
         }
     }
 }

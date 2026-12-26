@@ -1,0 +1,13 @@
+{
+  "Enable a connector with an automation action in Components.": "请前往「组件」，启用支持自动化操作的连接器。",
+  "No automations in this Area.": "此领域还没有自动化规则。",
+  "Runs used": "已用运行次数",
+  "Pausing clears queued runs. To change the source, action or schedule, authorize a new rule.": "暂停将清空排队中的运行。若要更改来源、操作或时间安排，请授权一条新规则。",
+  "Pausing clears queued runs.": "暂停将清空排队中的运行。",
+  "Resuming authorizes background runs again.": "恢复后将重新允许在后台运行。",
+  "This removes the rule and its saved result.": "将移除此规则及其已保存的结果。",
+  "The workspace changed. Check the source and permissions before enabling this rule.": "工作区已更新。启用此规则前，请核对来源和权限。",
+  "Source and action": "来源与操作",
+  "Trigger and limits": "触发条件与次数限制",
+  "Background access": "后台访问"
+}
