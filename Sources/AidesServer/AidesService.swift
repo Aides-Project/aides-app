@@ -268,6 +268,10 @@ struct AidesService: Sendable {
         do { try ChatFileAttachment.validate(attachments) } catch {
             throw Abort(.badRequest, reason: error.localizedDescription)
         }
+        do {
+            try CloudBoundary.validate(text, local: true)
+            try CloudBoundary.checkFiles(attachments)
+        } catch { throw Abort(.badRequest, reason: error.localizedDescription) }
         let labels = attachments.map(\.label)
         let original = Message(text, role: .user, attachments: labels.isEmpty ? nil : labels)
         let replyID = UUID()
@@ -299,6 +303,16 @@ struct AidesService: Sendable {
                 if let revision = input.cloudPreferenceRevision, revision != state.app.settings.preferenceRevision {
                     throw Abort(.conflict, reason: "The reply preference changed. Refresh it before sending.")
                 }
+            }
+            if let consent = input.sensitiveReply {
+                guard let route = input.expectedRoute, input.approveCloud == true, input.selection == nil,
+                      input.cloudPreferenceRevision == nil, consent.current(),
+                      consent.matches(text: text, chatID: id, route: route),
+                      CloudBoundary.classify(text) == .sensitive,
+                      !state.context.requests.values.contains(where: { $0.sensitiveReply?.id == consent.id }) else {
+                    throw Abort(.forbidden, reason: "Review this message and the receiving model again.")
+                }
+            } else if !model.kind.isLocal {
                 do { try CloudBoundary.validate(text) } catch {
                     throw Abort(.badRequest, reason: error.localizedDescription)
                 }
@@ -359,6 +373,7 @@ struct AidesService: Sendable {
                 state.pendingChatAttachments?[reply.id] = PendingChatAttachments(deviceID: deviceID, files: attachments)
             }
             request.projectWork = projectWork
+            request.sensitiveReply = input.sensitiveReply
             let turn = try Policy().resolveTurn(request, text:text, selected:input.targetDevice, cloud:!model.kind.isLocal,
                                                 sender:input.senderDescription, hostInfo:host.deviceDescription, in:state)
             if projectWork != nil && turn.clarify {

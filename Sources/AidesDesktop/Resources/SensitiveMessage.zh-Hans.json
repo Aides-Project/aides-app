@@ -1,0 +1,9 @@
+{
+  "Remove passwords, verification codes and credentials before continuing.": "请先移除密码、验证码和其他凭据。",
+  "Review this message and the receiving model again.": "请重新核对消息内容和接收模型。",
+  "Sensitive material was withheld. Remove the details or select a local model.": "已拦截敏感内容。请移除敏感细节或选择本地模型。",
+  "Clear the selected references or choose a local model before sending sensitive details.": "发送敏感内容前，请清除已选引用或改用本地模型。",
+  "Send sensitive details for one reply?": "允许发送敏感内容，仅用于本次回答？",
+  "The model will receive this message to answer your question once. Cancel to remove details or choose a local model.": "模型将收到下方消息，仅用于回答本次问题。你可以取消发送，移除敏感细节或选择本地模型。",
+  "Send Once": "仅发送这一次"
+}

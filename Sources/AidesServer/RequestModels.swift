@@ -32,6 +32,7 @@ struct NewMessage: Decodable {
     var componentTimeZone: String? = nil
     var componentLocale: String? = nil
     var expectedRoute: ChatModelRoute? = nil
+    var sensitiveReply: SensitiveReplyConsent? = nil
 }
 struct ChatModelSelection: Decodable {
     let modelID: UUID

@@ -1079,6 +1079,8 @@ final class Workspace {
                 sent = true
                 return
             }
+            let consent = try SensitiveMessageReview.confirm(message, chatID: chatID, route: route,
+                                                             selected: turnSelections[source] != nil)
             try await files.prepareMessage()
             let operation = try await prepareOperation(chatID: chatID, draftID: source, modelID: modelID, approveCloud: approveCloud)
             guard route.available(in: state) else { throw ChatModelProblem.changed }
@@ -1089,7 +1091,8 @@ final class Workspace {
                     selection: turnSelections[source],
                     cloudPreferenceRevision: approveCloud && turnSelections[source]?.approvePreference == true
                         ? turnSelections[source]?.preferenceRevision : nil,
-                    attachments: attachments.isEmpty ? nil : attachments, operation: operation, expectedRoute: route, targetDevice:files.targets[source]
+                    attachments: attachments.isEmpty ? nil : attachments, operation: operation, expectedRoute: route, targetDevice:files.targets[source],
+                    sensitiveReply: consent
                 )
             )
             let kept = attachments.filter { $0.keepSnapshot == true }
@@ -1269,6 +1272,7 @@ private struct MessageRequest: Encodable {
     let operation: ProjectIntent?
     let expectedRoute: ChatModelRoute
     let targetDevice: UUID?
+    let sensitiveReply: SensitiveReplyConsent?
     let senderDescription = DeviceDescription.current
     let componentTimeZone = TimeZone.current.identifier
     let componentLocale = Locale.current.identifier(.bcp47)

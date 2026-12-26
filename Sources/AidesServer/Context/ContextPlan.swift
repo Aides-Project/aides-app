@@ -36,6 +36,7 @@ struct ContextRequest: Codable, Sendable {
     var deviceTurn: DeviceTurn?
     var componentTimeZone: String?
     var componentLocale: String?
+    var sensitiveReply: SensitiveReplyConsent?
 
     func accepts(_ current: ResolvedScope) -> Bool {
         if basis == nil { return basisVersion == nil && scope == current }
