@@ -126,9 +126,27 @@ struct PresentationProposal: Sendable {
     let text: String
     let blocks: [Block]
 
-    private init(text: String, blocks: [Block] = []) {
+    // A readable error is never a provider's plain-text answer. Only a real
+    // plain reply is eligible for independent host-side attachment projection.
+    let isPlainAnswer: Bool
+
+    private init(text: String, blocks: [Block] = [], isPlainAnswer: Bool = false) {
         self.text = text
         self.blocks = blocks
+        self.isPlainAnswer = isPlainAnswer
+    }
+
+    private static func resemblesUnframedProposal(_ answer: String) -> Bool {
+        // The transport may report success even when the final token cuts
+        // through the header, the first key, or an escaped JSON fragment.
+        // Neither the brand name nor ordinary product names are reserved.
+        if answer.matches(of: /(?i)AIDES-[a-z-]*/).contains(where: {
+            PresentationOffer.marker.hasPrefix($0.output.uppercased())
+        }) { return true }
+        return answer.range(
+            of: #"(?i)\{\s*(?:\\?"|$)|"(?:blocks|summary|payload|initialState|script)"\s*:"#,
+            options: .regularExpression
+        ) != nil
     }
 
     static func parse(_ answer: String, offer: PresentationOffer?) -> Self {
@@ -142,14 +160,11 @@ struct PresentationProposal: Sendable {
         guard answer.range(of: marker, options: .caseInsensitive) != nil else {
             // Some providers omit the negotiated first line. Never try to
             // repair a missing token by activating a bare object or code fence.
-            guard let offer else { return Self(text: answer) }
-            let looksStructured = answer.range(
-                of: #""(?:blocks|summary|payload|initialState|script)"\s*:"#,
-                options: .regularExpression
-            ) != nil
-            guard !offer.containsNonce(answer), !looksStructured else { return invalid }
+            guard let offer else { return Self(text: answer, isPlainAnswer: true) }
+            guard !offer.containsNonce(answer), !resemblesUnframedProposal(answer) else { return invalid }
             let cleaned = offer.removingSources(answer)
-            return cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? invalid : Self(text: cleaned)
+            guard !cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return invalid }
+            return Self(text: cleaned, isPlainAnswer: true)
         }
         guard let offer, !offer.kinds.isEmpty else { return invalid }
         let response = answer.trimmingCharacters(in: .whitespacesAndNewlines)

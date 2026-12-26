@@ -115,7 +115,7 @@ extension ServerState {
         }
         let presentation = proposal.materialize(resolveBlock)
         var blocks = presentation?.blocks ?? []
-        if proposal.blocks.isEmpty, context.requests[id]?.selection?.canvasSummary == nil,
+        if proposal.isPlainAnswer, context.requests[id]?.selection?.canvasSummary == nil,
            proposal.text.utf8.elementsEqual(result.output.text.utf8) {
             // A plain answer cannot suggest a path, issue a command, select a
             // source or provide a value. A failed proposal is never repaired

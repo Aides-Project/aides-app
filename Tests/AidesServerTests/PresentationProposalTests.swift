@@ -49,6 +49,34 @@ struct PresentationProposalTests {
         #expect(!PresentationProposal.parse(bare, offer: offer).text.contains("alert(1)"))
     }
 
+    @Test func truncatedNegotiatedDataNeverBecomesAPlainAnswer() {
+        let marker = "AIDES-PRESENTATION/"
+        let sample = #"{"summary":"s","blocks":[]}"#
+        var failures = ["AIDES-PRESENTA", #"{"summar"#, "intro\nAIdes-PRe\n", #"{"BLOCK"#,
+                        #"{"summary""#, #"{"\u0073ummar"#, "~~~json\n{  \"b", #"text {"s"#]
+        failures.append("AIDES-PRESENTA followed by Aides-Project")
+        for index in marker.indices.dropFirst("AIDES-".count) {
+            failures.append(String(marker[..<index]).lowercased())
+        }
+        for index in sample.indices.dropFirst() {
+            failures.append(String(sample[..<index]))
+        }
+        for input in failures {
+            let proposal = PresentationProposal.parse(input, offer: offer)
+            #expect(proposal.text != input)
+            #expect(!proposal.isPlainAnswer)
+            #expect(proposal.blocks.isEmpty)
+        }
+        for input in ["AIDES", "Aides-Powered", "Aides is ready.", "Aides-Project", "Answer {x, y}", "你好。"] {
+            let proposal = PresentationProposal.parse(input, offer: offer)
+            #expect(proposal.text == input)
+            #expect(proposal.isPlainAnswer)
+        }
+        for source in ["AIDES-PRESENTA", #"{"summar"#, "~~~json\n{\"summary\":\"code\"}\n~~~"] {
+            #expect(PresentationProposal.parse(source, offer: nil).text == source)
+        }
+    }
+
     @Test func onlyHostCanMaterializeArtifactsAndReferences() throws {
         let reply = envelope(#"""
             {"kind":"markdown","text":"First"},
@@ -60,6 +88,7 @@ struct PresentationProposalTests {
             """#)
         let parsed = PresentationProposal.parse(reply.replacingOccurrences(of: "\n", with: "\r\n"), offer: offer)
         #expect(parsed.text == "Two days of practice.")
+        #expect(!parsed.isPlainAnswer)
         let closed = try #require(parsed.materialize())
         #expect(closed.blocks.map(\.kind) == ["markdown", "fallback", "fallback", "fallback", "fallback", "code"])
         #expect(closed.blocks.last?.payload?["language"] == .string("diff"))
