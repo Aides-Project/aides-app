@@ -255,6 +255,24 @@ private struct ChatCardSummary: View {
             if card.showsEmptyState {
                 Text(verbatim:labels["empty"]?.stringValue.map { labels.componentCopy.resolve($0) } ?? L10n.text("No results"))
                     .foregroundStyle(.secondary)
+            } else if let plot = ChatCardPlot(card, metadata:labels) {
+                if let index = plot.summary {
+                    record(index, fields:columns.filter { card.rows[index][$0.key] != nil }, showLink:false)
+                }
+                if !expanded {
+                    Button {
+                        showAll.toggle()
+                    } label: {
+                        Label(showAll ? L10n.text("Hide sampled plot") : L10n.text("Show sampled plot"),
+                              systemImage:showAll ? "chevron.down" : "chevron.right")
+                    }.buttonStyle(.desktopFlat).accessibilityIdentifier("chat-component-plot-toggle")
+                }
+                if expanded || showAll {
+                    // Zoom and inspect the authorized snapshot in place. Never
+                    // offer the component page's export menu on a leased card.
+                    PresentationPlot(title:L10n.text("Sampled plot"),data:plot.data,preview:true)
+                        .accessibilityIdentifier("chat-component-plot")
+                }
             } else if !card.rows.isEmpty {
                 rows
             }
@@ -306,7 +324,7 @@ private struct ChatCardSummary: View {
         }
     }
 
-    private func record(_ index: Int, fields: [PageColumn]) -> some View {
+    private func record(_ index: Int, fields: [PageColumn], showLink: Bool = true) -> some View {
         let row = card.rows[index]
         return VStack(alignment:.leading,spacing:6) {
             if card.layout == "table" {
@@ -321,7 +339,11 @@ private struct ChatCardSummary: View {
             } else {
                 ForEach(fields,id:\.key) { field in
                     let text = field.display(row[field.key])
-                    if field.key == fields.first?.key {
+                    if ["latex","comparison"].contains(field.key),
+                       ChatCardPlot.declared(by:card,metadata:labels),
+                       let value = row[field.key], let formula = try? DisplayFormula(value) {
+                        FormulaLabel(title:field.label,formula:formula)
+                    } else if field.key == fields.first?.key {
                         Text(verbatim:field.label + " · " + text).fontWeight(.medium)
                     } else {
                         Text(verbatim:field.label + " · " + text)
@@ -338,7 +360,7 @@ private struct ChatCardSummary: View {
             } else if card.action != nil, row["items.status"] == .string("done") {
                 Label(L10n.text("Completed"),systemImage:"checkmark.circle").foregroundStyle(.secondary)
             }
-            if let open, card.page != nil, card.rows.count > 1 || card.action != nil {
+            if showLink, let open, card.page != nil, card.rows.count > 1 || card.action != nil {
                 Button(L10n.text("Open view")) { open(ChatCardOpen(card,index:index)) }
                     .buttonStyle(.borderless).desktopUIFont(.caption)
             }

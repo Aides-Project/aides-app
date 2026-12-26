@@ -22,8 +22,12 @@ struct ChatCardSeries: Identifiable {
     static func resolve(card: ComponentChatCard, metadata: ComponentJSON,
                         columns: [PageColumn], order: [Int]) -> [Self] {
         guard card.layout == "chart", let groups = metadata["arrays"]?.objectValue else { return [] }
+        let coordinates = card.fields.contains("preview.x") && card.fields.contains("preview.y")
         func group(_ field: PageColumn) -> String? {
-            guard let path = groups[field.key]?.stringValue, !path.isEmpty,
+            // Even a partial or malformed coordinate projection must never
+            // turn into a categorical bar chart.
+            guard !coordinates || !ChatCardPlot.fields.contains(field.key),
+                  let path = groups[field.key]?.stringValue, !path.isEmpty,
                   field.key.hasPrefix(path + ".") else { return nil }
             return path
         }

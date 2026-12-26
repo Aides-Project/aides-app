@@ -34,7 +34,7 @@ struct PlotProjection: View {
     }
 }
 
-private struct FormulaLabel: View {
+struct FormulaLabel: View {
     let title: String
     let formula: DisplayFormula
     @Environment(\.desktopTypography) private var typography
