@@ -35,14 +35,14 @@ struct MastoNativeComposer: View {
                 TextField(words("Post text","帖文正文"),text:edit(\.body),axis:.vertical)
                     .lineLimit(3...10).desktopInput(.multiline).accessibilityIdentifier("mastodon-body")
                 TextField(words("Content warning (optional)","内容警告（可选）"),text:edit(\.warning))
-                    .textFieldStyle(.roundedBorder)
+                    .desktopInput()
                 DesktopPicker(words("Audience","受众"), selection: edit(\.visibility),
                               options: ["","private","direct","unlisted","public"].map {
                     DesktopOption($0, words.audience($0))
                 })
                 if !session.draft.visibility.isEmpty { Text(words.audience(session.draft.visibility)) }
                 TextField(words("Language · two-letter code, e.g. en","语言 · 两位小写代码，如 zh"),text:edit(\.language))
-                    .textFieldStyle(.roundedBorder)
+                    .desktopInput()
                 DesktopPicker(words("Writing","创作方式"), selection: edit(\.authorship), options: [
                     .init("", words("Choose…","请选择…")),
                     .init("self", words("Written by me","本人撰写")),

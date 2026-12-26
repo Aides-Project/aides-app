@@ -12,8 +12,8 @@ struct MastoNativeTimeline: View {
             VStack(alignment:.leading,spacing:10) {
                 Divider()
                 Text(words("Filter the loaded page","筛选已加载的一页")).desktopUIFont(.headline)
-                TextField(words("Author","作者"),text:$author).textFieldStyle(.roundedBorder)
-                TextField(words("Visible text","可见正文"),text:$query).textFieldStyle(.roundedBorder)
+                TextField(words("Author","作者"),text:$author).desktopInput()
+                TextField(words("Visible text","可见正文"),text:$query).desktopInput()
                 ViewThatFits(in:.horizontal) {
                     HStack { actions }.fixedSize(horizontal:true,vertical:false)
                     VStack(alignment:.leading) { actions }

@@ -131,16 +131,16 @@ struct ConfluencePanel: View {
             ])
             let target = mode == "save" ? l("Parent page ID","父页面 ID") :
                 mode == "publish" ? l("Remote draft ID","远端草稿 ID") : l("Page ID","页面 ID")
-            TextField(target,text:$book.target).textFieldStyle(.roundedBorder).accessibilityLabel(target)
+            TextField(target,text:$book.target).desktopInput().accessibilityLabel(target)
             if let review = ConfluenceRequest.preview(resource:access.resource,id:book.target,mode:mode) {
                 if mode != "publish" {
                     if mode == "save" {
-                        TextField(l("New title","新标题"),text:$book.draft.title).textFieldStyle(.roundedBorder)
+                        TextField(l("New title","新标题"),text:$book.draft.title).desktopInput()
                     }
                     let label = l("Your new paragraphs","你撰写的新段落")
                     Text(label)
                     TextEditor(text:$book.draft.body).frame(height:116)
-                        .overlay(RoundedRectangle(cornerRadius:6).stroke(.secondary.opacity(0.4)))
+                        .desktopInput(.multiline)
                         .accessibilityLabel(label)
                     Text(verbatim:String(draft.body.utf8.count) + l(" / 8192 bytes · 200 lines maximum"," / 8192 字节 · 最多 200 行"))
                         .desktopUIFont(.callout).foregroundStyle(.secondary)

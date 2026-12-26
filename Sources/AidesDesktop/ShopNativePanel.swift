@@ -34,7 +34,7 @@ struct ShopNativePanel: View {
                 DisclosureGroup(label("Recent orders","近期订单")) {
                     VStack(alignment:.leading) {
                         TextField(label("Days · 1–60 UTC","天数 · 1–60 天，UTC"),text:$days)
-                            .textFieldStyle(.roundedBorder).accessibilityIdentifier("shop-days")
+                            .desktopInput().accessibilityIdentifier("shop-days")
                         if let read = ShopNativeRead.first("orders",shop:access.shop,days:days) {
                             send(read,label("Read orders","读取订单"))
                         } else { Text(label("Enter 1 to 60 whole days.","请输入 1 到 60 的整数天数。")) }
@@ -95,7 +95,7 @@ struct ShopNativePanel: View {
     @ViewBuilder private func threshold(_ location: String) -> some View {
         Text(label("Available units below","可售件数低于"))
         TextField(label("Threshold","阈值"),text:Binding(get:{ limit },set:{ proposedLimit = $0 }))
-            .textFieldStyle(.roundedBorder).accessibilityIdentifier("shop-threshold")
+            .desktopInput().accessibilityIdentifier("shop-threshold")
         if let read = ShopNativeRead.low(shop:access.shop,location:location,threshold:limit) {
             send(read,label("Check low stock here","查询此处低库存"))
         } else {

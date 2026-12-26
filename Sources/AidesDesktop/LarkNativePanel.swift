@@ -137,7 +137,7 @@ struct LarkNativePanel: View {
 
     @ViewBuilder private var document: some View {
         if !selection.input.text("block").isEmpty { Text(verbatim:selection.input.text("block")) }
-        TextField(label("Block ID","文档块 ID"),text:filterBinding).textFieldStyle(.roundedBorder)
+        TextField(label("Block ID","文档块 ID"),text:filterBinding).desktopInput()
         if let focus = selection.filter(filter) {
             send(focus,filter.isEmpty ? label("Read from the start","从头阅读") : label("Locate block","定位文档块"))
         }
@@ -155,7 +155,7 @@ struct LarkNativePanel: View {
             if !selection.input.text("query").isEmpty {
                 Text(verbatim:label("Filter · ","筛选 · ") + selection.input.text("query"))
             }
-            TextField(label("Filter by title or cell","按标题或单元格筛选"),text:filterBinding).textFieldStyle(.roundedBorder)
+            TextField(label("Filter by title or cell","按标题或单元格筛选"),text:filterBinding).desktopInput()
             if let search = selection.filter(filter) {
                 send(search,filter.isEmpty ? label("Clear filter and reload","清除筛选并刷新") : label("Apply filter","应用筛选"))
             }

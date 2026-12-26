@@ -144,7 +144,7 @@ private struct JiraReadPicker: View {
         let selected = requests.first(where: { id($0) == selection })
         VStack(alignment: .leading, spacing: 8) {
             if case .form(_, let issue, _, _) = first { Text(verbatim: issue.label) }
-            Text(title).desktopUIFont(.callout, weight: .medium)
+            Text(title).desktopUIFont(.callout)
             DesktopPicker(title, selection: $selection, options: [
                 DesktopOption("", label("Choose…", "请选择…"))
             ] + requests.map { DesktopOption(id($0), name($0)) }, showsLabel: false)

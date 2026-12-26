@@ -118,7 +118,7 @@ struct BotChannelInput: View {
         let reply = action == .reply
         let title = reply ? session.copy("Your reply", "手写回复") : session.copy("Business event ID", "业务事件 ID")
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).desktopUIFont(.callout, weight: .medium)
+            Text(title).desktopUIFont(.callout)
             TextField("", text: $draft).desktopInput().accessibilityLabel(title)
                 .accessibilityIdentifier("bot-" + action.rawValue + "-input")
             Text(reply ?

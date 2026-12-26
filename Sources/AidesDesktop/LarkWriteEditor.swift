@@ -88,10 +88,10 @@ struct LarkWriteEditor: View {
             Toggle(label("Assign to this signed-in account","指定当前登录账号"),
                    isOn:Binding(get:{ value == "me" },set:{ value = $0 ? "me" : "" }))
         case "2":
-            TextField(label("Number (use a decimal point)","数字（小数点用 .）"),text:$value).textFieldStyle(.roundedBorder)
+            TextField(label("Number (use a decimal point)","数字（小数点用 .）"),text:$value).desktopInput()
         default:
             TextField(paragraph ? label("One paragraph","输入一个段落") : label("New value","新值"),
-                      text:$value,axis:.vertical).lineLimit(1...6).textFieldStyle(.roundedBorder)
+                      text:$value,axis:.vertical).lineLimit(1...6).desktopInput(.multiline)
         }
     }
 

@@ -125,13 +125,13 @@ struct BloggerPanel: View {
             Text(verbatim: [receipt.fieldID,receipt.text("updated"),receipt.text("published"),receipt.text("link")]
                 .filter { !$0.isEmpty }.joined(separator:" · "))
         }
-        TextField(text("Title","标题"),text:$editor.draft.title)
+        TextField(text("Title","标题"),text:$editor.draft.title).desktopInput()
         Text(text("Plain text","纯文本")).desktopUIFont(.callout)
         TextEditor(text:$editor.draft.body)
             .frame(minHeight:100,idealHeight:140,maxHeight:220)
-            .overlay(RoundedRectangle(cornerRadius:5).stroke(.secondary.opacity(0.4)))
+            .desktopInput(.multiline)
             .accessibilityLabel(text("Post body","文章正文"))
-        TextField(text("Labels, separated by commas","标签，用英文逗号分隔"),text:$editor.draft.labels)
+        TextField(text("Labels, separated by commas","标签，用英文逗号分隔"),text:$editor.draft.labels).desktopInput()
         let sizes = "\(editor.draft.title.utf8.count)/150 · \(editor.draft.body.utf8.count)/8192 · \(editor.draft.labels.utf8.count)/200"
         Text(text("Title, text, labels in bytes","标题、正文、标签字节数") + " · " + sizes)
             .desktopUIFont(.callout).foregroundStyle(.secondary)
@@ -153,7 +153,7 @@ struct BloggerPanel: View {
     @ViewBuilder private var timing: some View {
         DisclosureGroup(text("Publishing time for a matching saved draft","已保存且一致的草稿发布时间")) {
             VStack(alignment:.leading,spacing:8) {
-                TextField(text("Time zone, e.g. Asia/Shanghai","时区，例如 Asia/Shanghai"),text:$editor.zone)
+                TextField(text("Time zone, e.g. Asia/Shanghai","时区，例如 Asia/Shanghai"),text:$editor.zone).desktopInput()
                 Toggle(text("Schedule instead of publishing immediately","定时发布"),isOn:$editor.scheduled)
                 if editor.scheduled, let zone = TimeZone(identifier:editor.zone) {
                     DatePicker(text("Publish at","发布于"),selection:$editor.date)

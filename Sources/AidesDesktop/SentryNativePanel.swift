@@ -145,7 +145,7 @@ struct SentryNativeContent: View {
                 Text(version)
                 TextField(version,text:Binding(get:{ query.version },set:{ session.edit(days:query.days,version:$0) }),
                           prompt:Text(verbatim:"app@1.2.3"))
-                    .textFieldStyle(.roundedBorder)
+                    .desktopInput()
                     .accessibilityIdentifier("sentry-first-release")
                     .onSubmit { session.read("issues",first:true) }
                 if !query.validVersion {

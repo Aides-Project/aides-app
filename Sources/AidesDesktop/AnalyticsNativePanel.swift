@@ -188,7 +188,7 @@ struct AnalyticsNativeControls: View {
                 let label = text("Exact query for both periods (optional)","两期完全匹配的关键词（可选）")
                 Text(label).desktopUIFont(.callout).foregroundStyle(.secondary)
                 TextField(label,text:selection("keyword")).accessibilityLabel(label)
-                    .textFieldStyle(.roundedBorder)
+                    .desktopInput()
                 if !session.fields.text("keyword").isEmpty {
                     if session.prepare("details") == nil {
                         Text(text("Use up to 256 UTF-8 bytes without surrounding whitespace or control characters.",

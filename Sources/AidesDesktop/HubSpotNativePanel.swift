@@ -86,7 +86,7 @@ struct HubSpotNativePanel: View {
     }
 
     private func field(_ title: String, text: Binding<String>, key: String) -> some View {
-        TextField(title,text:text).textFieldStyle(.roundedBorder)
+        TextField(title,text:text).desktopInput()
             .accessibilityLabel(title).accessibilityIdentifier("hubspot-" + key)
     }
 

@@ -187,9 +187,9 @@ struct MiroWorkbench: View {
                         words("Center on the board · frame \(frame)","白板中心坐标 · 画框 \(frame)"))
                 HStack {
                     Text("X")
-                    TextField("X",text:$x)
+                    TextField("X",text:$x).desktopInput()
                     Text("Y")
-                    TextField("Y",text:$y)
+                    TextField("Y",text:$y).desktopInput()
                 }
                 if editor == "create" {
                     Button(words("Use center of visible area","使用当前视野中心")) { setCenter(viewport.center) }

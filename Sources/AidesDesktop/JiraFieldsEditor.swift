@@ -29,10 +29,10 @@ struct JiraScreenEditor: View {
             } else {
                 Text(verbatim: screen.choice.label)
                 let summary = label("Summary (required)", "摘要（必填）")
-                Text(summary).desktopUIFont(.callout, weight: .medium)
+                Text(summary).desktopUIFont(.callout)
                 if review == nil {
                     TextField(summary, text: $title, prompt: Text(label("Up to 255 characters", "最多 255 个字符")))
-                        .textFieldStyle(.roundedBorder)
+                        .desktopInput()
                         .accessibilityIdentifier("jira-summary")
                 } else { Text(verbatim: title) }
             }
@@ -108,11 +108,11 @@ private struct JiraFieldInput: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: title).desktopUIFont(.callout, weight: .medium)
+            Text(verbatim: title).desktopUIFont(.callout)
             switch field.kind {
             case .text:
                 TextField(title, text: $value, prompt: Text(label("One line", "单行文本")))
-                    .textFieldStyle(.roundedBorder).accessibilityLabel(title)
+                    .desktopInput().accessibilityLabel(title)
             case .day:
                 dayPicker
             case .option:
