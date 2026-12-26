@@ -8,6 +8,7 @@ struct ModelSettingsView: View {
     @Binding var showsLocalCatalog: Bool
     let localModels: LocalModelLibrary
 
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var selection = SettingsFieldDraft<UUID?>(nil)
     @ViewState private var preference = SettingsFieldDraft("")
     @ViewState private var review = SettingsFieldDraft<UUID?>(nil)
@@ -21,17 +22,14 @@ struct ModelSettingsView: View {
                         .task(id: ModelHost(workspace)) { await localModels.watch(workspace) }
                 }
                 Section {
-                    Picker(L10n.text("Local review model"), selection: $review.value) {
-                        Text(L10n.text("None")).tag(UUID?.none)
-                        unavailableModelOption(for: review.value, among: reviewModels)
-                        ForEach(reviewModels) { model in
-                            Text(model.name).tag(Optional(model.id))
-                        }
-                    }.desktopSelectionControl()
-                    Text(L10n.text("Review chat requests before sending them to a cloud model."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
-                    SettingsConflictNotice(field: $review, label: L10n.text("Local review model"),
-                                           summary: modelName(review.latest))
+                    VStack(alignment: .leading, spacing: 6) {
+                        DesktopPicker(L10n.text("Local review model"), selection: $review.value,
+                                      options: LocalModelChoices.review.options(for: review.value, in: workspace.state.models))
+                        Text(L10n.text("Review chat requests before sending them to a cloud model."))
+                            .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                        SettingsConflictNotice(field: $review, label: L10n.text("Local review model"),
+                                               summary: modelName(review.latest))
+                    }
                 } header: {
                     DesktopSectionHeader(L10n.text("Cloud request review"))
                 }
@@ -39,25 +37,28 @@ struct ModelSettingsView: View {
                 CloudProviderSettings(workspace: workspace, dialog: $cloudDialog)
                 LocalModelsSettings(workspace: workspace, library: localModels) { showsLocalCatalog = true }
                 Section {
-                    Picker(L10n.text("Default local chat model"), selection: $selection.value) {
-                        if selection.latest == nil { Text(L10n.text("Choose a local model")).tag(UUID?.none) }
-                        unavailableModelOption(for: selection.value, among: runnableLocalModels)
-                        ForEach(runnableLocalModels) { model in
-                            Text(model.name).tag(Optional(model.id))
-                        }
-                    }.desktopSelectionControl()
-                    TextField("", text: $preference.value, axis: .vertical)
-                        .lineLimit(3...6).desktopInput(.multiline, label: L10n.text("Global reply preference"))
-                    SettingsConflictNotice(field: $selection, label: L10n.text("Default local chat model"),
-                                           summary: modelName(selection.latest))
-                    SettingsConflictNotice(field: $preference, label: L10n.text("Global reply preference"),
-                                           summary: preference.latest)
+                    VStack(alignment: .leading, spacing: 6) {
+                        DesktopPicker(L10n.text("Default local chat model"), selection: $selection.value,
+                                      options: LocalModelChoices.chat(defaultID: selection.latest)
+                                          .options(for: selection.value, in: workspace.state.models),
+                                      placeholder: L10n.text("Choose a local model"))
+                            .accessibilityIdentifier("chat-settings-default-model")
+                        SettingsConflictNotice(field: $selection, label: L10n.text("Default local chat model"),
+                                               summary: modelName(selection.latest))
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        DesktopEditableField(L10n.text("Global reply preference"), text: $preference.value,
+                                             kind: .multiline, lines: 3...6)
+                            .accessibilityIdentifier("chat-settings-preference")
+                        SettingsConflictNotice(field: $preference, label: L10n.text("Global reply preference"),
+                                               summary: preference.latest)
+                    }
                 } header: {
                     DesktopSectionHeader(L10n.text("Chat settings"))
                 }.disabled(workspace.isPreview)
             }
         }
-        .formStyle(.grouped)
+        .formStyle(.desktopSettings)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !workspace.isPreview {
                 VStack(spacing: 0) {
@@ -68,7 +69,7 @@ struct ModelSettingsView: View {
                         saveButton
                     }.padding(12)
                 }
-                .background(.bar)
+                .background(palette.surface.color)
             }
         }
         .transformPreference(SettingsBusyKey.self) { [saving, updating = localModels.isUpdating] busy in
@@ -98,9 +99,12 @@ struct ModelSettingsView: View {
         guard hasEdits, !saving, !workspace.isWorking, !workspace.isPreview, ChatSession(workspace) != nil else { return false }
         if permissions {
             return !review.conflict && review.latest == live.reviewModelID &&
-                (review.value == nil || reviewModels.contains { $0.id == review.value })
+                (review.value == nil || workspace.state.models.contains { $0.id == review.value && LocalModelChoices.review.accepts($0) })
         }
-        if selection.dirty && !runnableLocalModels.contains(where: { $0.id == selection.value }) { return false }
+        if selection.dirty {
+            let choices = LocalModelChoices.chat(defaultID: selection.latest)
+            guard workspace.state.models.contains(where: { $0.id == selection.value && choices.accepts($0) }) else { return false }
+        }
         return !preference.conflict && !selection.conflict && preference.latest == live.preference
             && selection.latest == live.defaultModelID
     }
@@ -127,23 +131,37 @@ struct ModelSettingsView: View {
         .disabled(!canSave)
         .accessibilityIdentifier(permissions ? "permissions-save" : "chat-settings-save")
     }
+}
 
-    private var runnableLocalModels: [ModelProfile] {
-        workspace.state.models.filter { $0.kind == .mlx && $0.canRun }
-    }
+/// The empty choice remains available while trying a first default. A saved
+/// default cannot be cleared. Review and refinement always support turning off.
+enum LocalModelChoices {
+    case chat(defaultID: UUID?), review, refinement
 
-    private var reviewModels: [ModelProfile] {
-        runnableLocalModels.filter(\.supportsLocalReview)
-    }
-
-    @ViewBuilder
-    private func unavailableModelOption(for id: UUID?, among options: [ModelProfile]) -> some View {
-        if let id, !options.contains(where: { $0.id == id }) {
-            if let model = workspace.state.models.first(where: { $0.id == id }) {
-                Text(L10n.text("\(model.name) · Needs an MLX model")).tag(Optional(id))
-            } else {
-                Text(L10n.text("Needs an MLX model")).tag(Optional(id))
-            }
+    func accepts(_ model: ModelProfile) -> Bool {
+        switch self {
+        case .chat: model.kind == .mlx && model.canRun
+        case .review, .refinement: model.supportsLocalReview
         }
+    }
+
+    func options(for current: UUID?, in models: [ModelProfile]) -> [DesktopOption<UUID?>] {
+        var result: [DesktopOption<UUID?>] = []
+        switch self {
+        case .chat(let saved):
+            if saved == nil { result.append(.init(nil, L10n.text("Choose a local model"), systemImage: "cpu")) }
+        case .review: result.append(.init(nil, L10n.text("None")))
+        case .refinement: result.append(.init(nil, L10n.text("Off")))
+        }
+        let available = models.filter(accepts)
+        if let current, !available.contains(where: { $0.id == current }) {
+            let name = models.first(where: { $0.id == current })?.name
+            let title = name.map { L10n.text("\($0) · Needs an MLX model") } ?? L10n.text("Needs an MLX model")
+            result.append(.init(current, title, systemImage: "exclamationmark.circle", disabled: true))
+        }
+        for model in available {
+            result.append(.init(model.id, model.name, systemImage: "cpu"))
+        }
+        return result
     }
 }

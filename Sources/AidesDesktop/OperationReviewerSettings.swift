@@ -4,6 +4,7 @@ import SwiftUI
 struct OperationReviewerSettings: View {
     let workspace: Workspace
     let library: LocalModelLibrary
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var choice = OperationReviewerModel.qwen9B
     @ViewState private var status: OperationReviewerStatus?
     @ViewState private var busy = false
@@ -19,70 +20,71 @@ struct OperationReviewerSettings: View {
     var body: some View {
         Section {
             Label(ModelHost.label(workspace), systemImage: workspace.isLocalMode ? "desktopcomputer" : "network")
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("operation-reviewer-host")
             if let status {
-                Picker(L10n.text("Review on the server Mac"), selection: $choice) {
-                    ForEach(OperationReviewerModel.allCases, id: \.self) { model in
-                        if let option = status.variants.first(where: { $0.id == model.rawValue }) {
-                            Text(model.name + " · " + modelBytes(option.sizeBytes)).tag(model)
-                        }
+                DesktopPicker(L10n.text("Review on the server Mac"), selection: $choice,
+                              options: reviewerOptions(status))
+                    .disabled(busy)
+                VStack(alignment: .leading, spacing: 6) {
+                    if let active = status.selection {
+                        Text(active.model.name + " · " + label(status.state))
+                            .accessibilityIdentifier("operation-reviewer-state")
+                    } else {
+                        Text(label(.disabled)).foregroundStyle(palette.secondary.color)
                     }
-                }.desktopSelectionControl()
-                .disabled(busy)
-                if let active = status.selection {
-                    Text(active.model.name + " · " + label(status.state))
-                        .accessibilityIdentifier("operation-reviewer-state")
-                } else {
-                    Text(label(.disabled)).foregroundStyle(.secondary)
-                }
-                Toggle(L10n.text("Enable reviewer"), isOn: Binding(get: { status.selection != nil },
-                    set: { configure($0 ? .enable : .disable) }))
-                    .toggleStyle(.switch)
-                    .disabled(busy || library.isUpdating || (status.selection == nil && installation?.status != .downloaded))
-                SettingsActions {
-                    if let variant, installation?.status != .downloaded {
-                        if installation?.status == .downloading {
-                            Text(L10n.text("Download in progress"))
-                            Button(L10n.text("Cancel download")) {
-                                guard let target = scope else { return }
-                                Task { await library.cancel(variant.id, on: workspace, target: target) }
+                    Toggle(L10n.text("Enable reviewer"), isOn: Binding(get: { status.selection != nil },
+                        set: { configure($0 ? .enable : .disable) }))
+                        .toggleStyle(.switch)
+                        .disabled(busy || library.isUpdating || (status.selection == nil && installation?.status != .downloaded))
+                    SettingsActions {
+                        if let variant, installation?.status != .downloaded {
+                            if installation?.status == .downloading {
+                                Text(L10n.text("Download in progress"))
+                                Button(L10n.text("Cancel download")) {
+                                    guard let target = scope else { return }
+                                    Task { await library.cancel(variant.id, on: workspace, target: target) }
+                                }
+                                .accessibilityIdentifier("operation-reviewer-cancel-download")
+                            } else {
+                                Button(L10n.text("Download")) { download = variant }
                             }
-                            .accessibilityIdentifier("operation-reviewer-cancel-download")
-                        } else {
-                            Button(L10n.text("Download")) { download = variant }
-                        }
-                    } else if let active = status.selection {
-                        if active.model != choice {
-                            Button(L10n.text("Use selected reviewer")) { configure(.enable) }
-                        } else if status.state != .ready && status.state != .loading {
-                            Button(L10n.text("Retry loading")) { configure(.enable) }
+                        } else if let active = status.selection {
+                            if active.model != choice {
+                                Button(L10n.text("Use selected reviewer")) { configure(.enable) }
+                            } else if status.state != .ready && status.state != .loading {
+                                Button(L10n.text("Retry loading")) { configure(.enable) }
+                            }
                         }
                     }
+                    .disabled(busy || library.isUpdating || library.isLoading || library.refreshError != nil)
+                    if let error = installation?.error { ModelSettingsError(message: error) }
+                    Text(workspace.isLocalMode
+                        ? L10n.text("Reviews eligible operations on this Mac. Cloud request review stays separate.")
+                        : L10n.text("Reviews eligible operations on the remote Mac. Cloud request review stays separate."))
+                        .desktopUIFont(.caption).foregroundStyle(palette.secondary.color).fixedSize(horizontal: false, vertical: true)
                 }
-                .disabled(busy || library.isUpdating || library.isLoading || library.refreshError != nil)
-                if let error = installation?.error { ModelSettingsError(message: error) }
-                Text(workspace.isLocalMode
-                    ? L10n.text("Reviews eligible operations on this Mac. Cloud request review stays separate.")
-                    : L10n.text("Reviews eligible operations on the remote Mac. Cloud request review stays separate."))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if failure == nil {
                 ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Loading reviewer…"))
             }
             if let error = library.actionError { ModelSettingsError(message: error) }
             if let error = library.refreshError {
-                ModelSettingsError(message: error)
-                Button(L10n.text("Retry")) { Task { await library.refresh(workspace) } }
+                VStack(alignment: .leading, spacing: 6) {
+                    ModelSettingsError(message: error)
+                    Button(L10n.text("Retry")) { Task { await library.refresh(workspace) } }
+                }
             }
             if let failure {
-                ModelSettingsError(message: failure)
-                Button(L10n.text("Retry")) {
-                    guard let scope, !busy else { return }
-                    busy = true
-                    Task { await update(nil, for: scope) }
+                VStack(alignment: .leading, spacing: 6) {
+                    ModelSettingsError(message: failure)
+                    Button(L10n.text("Retry")) {
+                        guard let scope, !busy else { return }
+                        busy = true
+                        Task { await update(nil, for: scope) }
+                    }
+                    .disabled(busy)
                 }
-                .disabled(busy)
             }
         } header: {
             DesktopSectionHeader(L10n.text("Operation reviewer"))
@@ -114,6 +116,13 @@ struct OperationReviewerSettings: View {
             Button(L10n.text("Cancel"), role: .cancel) {}
         } message: { item in
             Text(ModelHost.reviewer(item, on: ModelHost.label(workspace)))
+        }
+    }
+
+    private func reviewerOptions(_ status: OperationReviewerStatus) -> [DesktopOption<OperationReviewerModel>] {
+        OperationReviewerModel.allCases.compactMap { model in
+            guard let option = status.variants.first(where: { $0.id == model.rawValue }) else { return nil }
+            return .init(model, model.name + " · " + modelBytes(option.sizeBytes))
         }
     }
 

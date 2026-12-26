@@ -5,6 +5,7 @@ struct LocalModelsSettings: View {
     let workspace: Workspace
     let library: LocalModelLibrary
     let openCatalog: () -> Void
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var removal: LocalModelInstallation?
 
     private var legacyModels: [ModelProfile] {
@@ -13,26 +14,28 @@ struct LocalModelsSettings: View {
 
     var body: some View {
         Section {
-            Label(ModelHost.label(workspace),
-                  systemImage: workspace.isLocalMode ? "desktopcomputer" : "network")
-                .desktopUIFont(.callout).foregroundStyle(.secondary)
-                .textSelection(.enabled)
-            if library.isLoading {
-                ProgressView().controlSize(.small)
-                    .accessibilityLabel(L10n.text("Loading local models…"))
-            } else if library.installations.isEmpty && library.refreshError == nil {
-                Text(L10n.text("Add a model to download it on the Mac running App Server."))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let error = library.refreshError {
-                SettingsActions {
-                    Button(L10n.text("Retry")) { Task { await library.refresh(workspace) } }
+            VStack(alignment: .leading, spacing: 6) {
+                Label(ModelHost.label(workspace),
+                      systemImage: workspace.isLocalMode ? "desktopcomputer" : "network")
+                    .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                    .textSelection(.enabled)
+                if library.isLoading {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel(L10n.text("Loading local models…"))
+                } else if library.installations.isEmpty && library.refreshError == nil {
+                    Text(L10n.text("Add a model to download it on the Mac running App Server."))
+                        .foregroundStyle(palette.secondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                ModelSettingsError(message: error)
-            }
-            if let error = library.actionError {
-                ModelSettingsError(message: error)
+                if let error = library.refreshError {
+                    SettingsActions {
+                        Button(L10n.text("Retry")) { Task { await library.refresh(workspace) } }
+                    }
+                    ModelSettingsError(message: error)
+                }
+                if let error = library.actionError {
+                    ModelSettingsError(message: error)
+                }
             }
             ForEach(library.installations) { installation in
                 installationRow(installation)
@@ -40,10 +43,10 @@ struct LocalModelsSettings: View {
             ForEach(legacyModels) { model in
                 Label {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(model.name).desktopUIFont(.body, weight: .medium)
+                        Text(model.name).desktopUIFont(.body)
                         Text(L10n.text("Needs an MLX model"))
                             .desktopUIFont(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.secondary.color)
                     }
                 } icon: {
                     Image(systemName: "exclamationmark.circle")
@@ -122,10 +125,10 @@ struct LocalModelsSettings: View {
 
     private func installationDetail(_ item: LocalModelInstallation) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(item.modelName).desktopUIFont(.body, weight: .medium)
+            Text(item.modelName).desktopUIFont(.body)
             Text("\(item.variant.name) · \(item.variant.inputLabel)")
                 .desktopUIFont(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondary.color)
             HStack(spacing: 9) {
                 if item.status == .downloaded {
                     Label(L10n.text("Downloaded"), systemImage: "checkmark.circle")
@@ -143,7 +146,7 @@ struct LocalModelsSettings: View {
                 }
             }
             .desktopUIFont(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.secondary.color)
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -177,6 +180,7 @@ private struct MLXProfileControls: View {
     let workspace: Workspace
     let model: ModelProfile
     let maximumContext: Int
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var context: SettingsFieldDraft<Int?>
     @ViewState private var saving = false
 
@@ -203,16 +207,13 @@ private struct MLXProfileControls: View {
     var body: some View {
         DisclosureGroup(L10n.text("Runtime settings")) {
             VStack(alignment: .leading, spacing: 8) {
-                Picker(L10n.text("Context length (tokens)"), selection: $context.value) {
-                    let defaultLabel = contextLabel(LocalModelVariant.defaultContextLength(maximum: maximumContext))
-                    Text(L10n.text("Default (\(defaultLabel))")).tag(Int?.none)
-                    ForEach(contextOptions, id: \.self) { context in
-                        Text(contextLabel(context)).tag(Optional(context))
-                    }
-                }.desktopSelectionControl()
+                let defaultLabel = contextLabel(LocalModelVariant.defaultContextLength(maximum: maximumContext))
+                DesktopPicker(L10n.text("Context length (tokens)"), selection: $context.value,
+                              options: [DesktopOption<Int?>(nil, L10n.text("Default (\(defaultLabel))"))]
+                                  + contextOptions.map { DesktopOption<Int?>($0, contextLabel($0)) })
                 Text(L10n.text("Maximum context: \(maximumContext.formatted(.number.locale(L10n.locale))) tokens"))
                     .desktopUIFont(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondary.color)
                 SettingsConflictNotice(field: $context, label: L10n.text("Context length (tokens)"),
                     summary: context.latest.map(contextLabel) ?? contextLabel(LocalModelVariant.defaultContextLength(maximum: maximumContext)))
                 Button(L10n.text("Save model settings")) {
