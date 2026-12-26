@@ -228,7 +228,7 @@ extension ComponentInvocation {
                              check:@escaping @Sendable () async throws -> Void) throws -> HostRequest {
         guard case .page(let page) = source, page.kind == .view, let execution = op["execution"],
               execution["adapter"] == .string("host"), execution["capability"] == .string("service"),
-              ["onedrive", "webdav", "googledrive"].contains(execution["profile"]?["id"]?.stringValue),
+              ["onedrive", "webdav", "googledrive", "dropbox"].contains(execution["profile"]?["id"]?.stringValue),
               try resolve(state,name:op.field("id")) == op else { throw ComponentAdapterError.denied }
         return try hostRequest(op,state:state,grant:hostGrant(op,in:state),reviewing:true,additionalCheck:check)
     }

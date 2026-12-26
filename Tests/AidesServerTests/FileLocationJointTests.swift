@@ -202,6 +202,7 @@ struct FileLocationJointTests {
                                                reference:location.reference,action:.browse)
             switch location.provider {
             case .host,.apple: return try await service.fileLocation(request,device:device)
+            case .dropbox: throw ComponentAdapterError.denied // No Dropbox credential in this legacy fixture.
             case .webdav,.onedrive,.googledrive:
                 let transport = location.provider == .webdav ? dav :
                     (location.provider == .onedrive ? one.transport : google.transport)
@@ -221,7 +222,7 @@ struct FileLocationJointTests {
         let all = try await locations(area)
         let single = try await locations(f.second.id)
         let pair = all.filter { $0.provider == .onedrive }
-        try #require(all.count == 6 && Set(all.map(\.provider)) == Set(FileLocationProvider.allCases))
+        try #require(all.count == 6 && Set(all.map(\.provider)) == Set<FileLocationProvider>([.apple,.host,.onedrive,.googledrive,.webdav]))
         try #require(Set(all.map(\.reference)).count == 6 && pair.count == 2)
         #expect(all.allSatisfy { $0.status == .available && $0.actions == [.browse] })
         #expect(pair[0].account != pair[1].account && pair[0].root != pair[1].root)

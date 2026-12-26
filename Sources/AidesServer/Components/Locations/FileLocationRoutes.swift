@@ -57,7 +57,7 @@ extension FileLocationServing {
             } else {
                 target = try await store.snapshot().context.fileLocationTickets.item(call.destination,reference:reference,device:device)
                 var version: String?
-                if action == .mkdir && scope.item == nil && [.onedrive,.googledrive].contains(scope.provider) {
+                if action == .mkdir && scope.item == nil && [.onedrive,.googledrive,.dropbox].contains(scope.provider) {
                     let root = try await invokeLocation(scope,action:.browse,input:scope.browseInput(call),id:UUID(),device:device,delivery:delivery)
                     guard root["status"] == .string("ok"), root["data"]?["resource"] == .string(scope.resource),
                           root["data"]?["folder"] == .string("") else { throw ComponentAdapterError.conflict }
