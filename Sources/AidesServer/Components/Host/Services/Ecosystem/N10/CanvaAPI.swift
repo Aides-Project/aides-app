@@ -11,7 +11,7 @@ struct CanvaAPI: Sendable {
         if let trusted = envelope["structuredContent"], trusted.objectValue != nil { return trusted }
         guard let items = envelope["content"]?.arrayValue, items.count == 1, items[0]["type"] == .string("text"),
               let text = items[0]["text"]?.stringValue, text.utf8.count <= 512 << 10,
-              let object = try? JSONDecoder().decode(CJ.self,from:Data(text.utf8)), object.objectValue != nil
+              let object = try? ComponentJSONDocument.decode(Data(text.utf8),path:"canva"), object.objectValue != nil
         else { throw ComponentAdapterError.invalid }
         return object
     }
