@@ -4,6 +4,8 @@ import Foundation
 import Testing
 @testable import AidesServer
 
+private final class ActivationWidgetBundle: NSObject {}
+
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["AIDES_PILOT_PACKS"] != nil))
 struct ActivationWidgetTests {
     @Test func pairedReadersCanOnlyLoadTheAgendaAfterPlacement() async throws {
@@ -26,14 +28,23 @@ struct ActivationWidgetTests {
         let revision = try #require(ready.components.widgetRevision)
         let page: [String: CJ] = ["area": .id(w.area), "binding": .id(card.id), "version": .int(card.version),
                                   "presentationVersion": .int(4)]
-        func read() -> [String: CJ] {
+        // The agenda is JavaScript. Under XCTest the test bundle, not the
+        // process running it, sits beside the packaged component runner.
+        let runner = Bundle(for: ActivationWidgetBundle.self).bundleURL
+            .deletingLastPathComponent().appending(path: "AidesComponentRunner")
+        try #require(FileManager.default.isExecutableFile(atPath: runner.path))
+        func read(_ device: UUID) async throws -> CJ {
             var fields = page
+            fields["action"] = .string("invoke")
+            fields["revision"] = ready.contextRevision.map(CJ.int)
+            fields["hostCapabilities"] = HostCapability.advertisement
             fields["requestID"] = .id(UUID())
             fields["operation"] = .string("agenda")
             fields["source"] = .string("week")
             fields["readOnly"] = .bool(true)
             fields["input"] = .object([:])
-            return fields
+            return try await w.f.service.invokePage(.object(fields), device: device,
+                                                    delivery: ComponentDelivery(testRunnerURL: runner))
         }
         func edit(_ revision: Int, hidden: Bool) -> [String: CJ] {
             ["area": .id(w.area), "widgetRevision": .int(revision), "items": .array([.object([
@@ -47,17 +58,17 @@ struct ActivationWidgetTests {
             #expect(item["enabled"] == .bool(true))
             #expect(item["widgetLayout"]?["hidden"] == .bool(true))
             await #expect(throws: (any Error).self) { try await w.call("page", page, device: device) }
-            await #expect(throws: (any Error).self) { try await w.call("invoke", read(), device: device) }
+            await #expect(throws: ComponentAdapterError.denied) { try await read(device) }
         }
         try await w.call("widgetLayout", edit(revision, hidden: false), device: w.f.owner)
         await #expect(throws: (any Error).self) { try await w.call("widgetLayout", edit(revision, hidden: true)) }
         let visible = try await w.call("page", page)
         #expect(visible["page"]?["target"] == .string("calendar"))
-        let result = try await w.call("invoke", read())
+        let result = try await read(w.f.peer)
         #expect(result["data"]?["items"] == .array([]))
 
         try await w.call("widgetLayout", edit(revision + 1, hidden: true))
-        await #expect(throws: (any Error).self) { try await w.call("invoke", read(), device: w.f.owner) }
+        await #expect(throws: ComponentAdapterError.denied) { try await read(w.f.owner) }
         let final = await w.f.service.store.snapshot()
         #expect(final.components.widgetRevision == revision + 2)
         #expect(final.components.widgetLayout?[card.id]?["name"] == .string("近期日程"))
