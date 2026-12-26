@@ -41,7 +41,7 @@ struct GroupH02WireTests {
     @Test func credentialPiecesCannotInjectHeaders() throws {
         #expect(try GroupHTTP.trello("publicKey:privateToken").authorization ==
                 "OAuth oauth_consumer_key=\"publicKey\", oauth_token=\"privateToken\"")
-        for invalid in ["a:b:c", "a:", "a:b\r\nX-Other", "a:b\",attack"] {
+        for invalid in [String(repeating: "k", count: 257) + ":test", "a:b:c", "a:", "a:b\r\nX-Other", "a:b\",attack"] {
             #expect(throws: ComponentAdapterError.denied) { try GroupHTTP.trello(invalid) }
         }
     }

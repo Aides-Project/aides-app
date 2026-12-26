@@ -15,7 +15,8 @@ enum GroupHTTP {
 
     static func trello(_ secret: String) throws -> (key: String, token: String, authorization: String) {
         let parts = secret.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 2, parts.allSatisfy({ $0.wholeMatch(of: /[A-Za-z0-9_-]{1,2048}/) != nil })
+        guard parts.count == 2, parts[0].wholeMatch(of: /[A-Za-z0-9_-]{1,256}/) != nil,
+              parts[1].wholeMatch(of: /[A-Za-z0-9_-]{1,2048}/) != nil
         else { throw ComponentAdapterError.denied }
         let key = String(parts[0]), token = String(parts[1])
         return (key, token, "OAuth oauth_consumer_key=\"\(key)\", oauth_token=\"\(token)\"")
