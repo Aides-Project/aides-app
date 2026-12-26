@@ -26,6 +26,15 @@ struct EcoN09RouteTests {
         }
     }
 
+    @Test func scheduledNetworkContextIsOnlyAcceptedForRefresh() {
+        #expect(DropboxDrive.acceptsInvocation(action:"refresh",caller:"automation",conditional:true))
+        #expect(!DropboxDrive.acceptsInvocation(action:"refresh",caller:"view",conditional:true))
+        #expect(!DropboxDrive.acceptsInvocation(action:"create",caller:"view",conditional:true))
+        #expect(!DropboxDrive.acceptsInvocation(action:"read",caller:"automation",conditional:true))
+        #expect(!DropboxDrive.acceptsInvocation(action:"read",caller:"agent",conditional:false))
+        #expect(DropboxDrive.acceptsInvocation(action:"read",caller:"widget",conditional:false))
+    }
+
     @Test func restrictedTransportAuthoritiesAndRange() throws {
         let api = try ServiceEndpoint(official:EcoN09.origin)
         let identity = try ServiceCommand.query(.null).prepare(on:api,path:["2","users","get_current_account"],
