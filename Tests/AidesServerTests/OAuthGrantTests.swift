@@ -5,7 +5,7 @@ import Testing
 @testable import AidesServer
 
 struct OAuthGrantTests {
-    func fixture(_ body: (URL, ServiceTransport) async throws -> Void) async throws {
+    func fixture(mode: String = "oauth", _ body: (URL, ServiceTransport) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -13,7 +13,7 @@ struct OAuthGrantTests {
         let script = URL(filePath:#filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appending(path:"Fixtures/Transport/loopback.py")
         server.executableURL = URL(filePath:"/usr/bin/python3")
-        server.arguments = ["-I",script.path,"oauth"]
+        server.arguments = ["-I",script.path,mode]
         server.currentDirectoryURL = root
         server.standardOutput = pipe
         server.standardError = FileHandle.nullDevice
