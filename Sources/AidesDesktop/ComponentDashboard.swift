@@ -454,6 +454,10 @@ struct ComponentPanel: View {
     @ViewState private var pendingReads = Set<String>()
     @ViewState private var selectionRead: Task<Void, Never>?
     @ViewState private var fileReceipt: ComponentJSON?
+    @ViewState private var nextcloudStage: NextcloudStagedFile?
+    private var nextcloudStorage: ComponentStorageContext? {
+        client.isNextcloudFiles(binding) ? client.storageContext(binding) : nil
+    }
     @Environment(\.scenePhase) private var phase
 
     @ViewState private var highlight: (source:String, record:String)?
@@ -606,6 +610,10 @@ struct ComponentPanel: View {
                         launch { await refresh() }
                     }.disabled(busy || waiting != nil || uncertain)
                 }
+                if let stage = nextcloudStage, stage.storage == storage, stage.epoch == client.epoch {
+                    Label(L10n.text("Temporary copy") + " · " + stage.name,systemImage:"doc")
+                        .desktopUIFont(.callout).privacySensitive()
+                }
                 if form.actionID == "details", page.action("details")?.text("operation") == "get",
                    let row = form.submittedRow, let detail = form.result,
                    let selection = CalendarReminderSelection(detail: detail, row: row) {
@@ -721,6 +729,14 @@ struct ComponentPanel: View {
             templateChoice.invalidate(before.field, form: &form)
             waiting = nil
         }
+        .onChange(of:nextcloudStorage) { before, after in
+            if before != nil && before != after { clearDriveAccess() }
+        }
+        .task(id:nextcloudStage?.id) {
+            guard let stage = nextcloudStage else { return }
+            do { try await Task.sleep(until:stage.deadline,clock:.continuous) } catch { return }
+            if nextcloudStage?.id == stage.id { clearReceipt() }
+        }
         .onChange(of:client.serviceDocuments(binding)) { previous, current in
             if previous != nil && previous != current { clearDriveAccess() }
         }
@@ -739,7 +755,7 @@ struct ComponentPanel: View {
         .onChange(of:workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition) {
             clearReceived(revoke:true)
             fileCopy = nil
-            if !online && (driveListing != nil || client.serviceDocuments(binding) != nil) { clearDriveAccess() }
+            if !online && (driveListing != nil || nextcloudStorage != nil || client.serviceDocuments(binding) != nil) { clearDriveAccess() }
         }
         .onChange(of:draftExpired) {
             if draftExpired { work?.cancel(); discardPage() }
@@ -759,6 +775,7 @@ struct ComponentPanel: View {
             contentPreview = nil
         }
         .onChange(of:workspace.files.board.host) {
+            if nextcloudStorage != nil { clearDriveAccess() }
             clearLocationPicks()
             clearReceived(revoke:true)
             filePreview = nil
@@ -767,6 +784,7 @@ struct ComponentPanel: View {
             if isMetric { clearMetric() }
         }
         .onChange(of:client.epoch) {
+            if nextcloudStorage != nil { clearDriveAccess() }
             clearLocationPicks()
             clearReceived(revoke:true)
             filePreview = nil
@@ -814,6 +832,7 @@ struct ComponentPanel: View {
             }
         }
         .onDisappear {
+            if nextcloudStorage != nil { discardPage() }
             clearReceived(revoke:true)
             filePreview = nil
             fileCopy = nil
@@ -1039,7 +1058,8 @@ struct ComponentPanel: View {
     private func clearReceipt() {
         fileReceipt = nil
         form.result = nil
-        if driveListing != nil {
+        if driveListing != nil || nextcloudStorage != nil {
+            nextcloudStage = nil
             form.clearSubmission()
             filePreview = nil
             fileCopy = nil
@@ -1048,6 +1068,7 @@ struct ComponentPanel: View {
     }
 
     private func clearDriveAccess() {
+        nextcloudStage = nil
         serviceDraft = nil
         comparisonApproval = nil
         serviceLinks = nil
@@ -1130,7 +1151,13 @@ struct ComponentPanel: View {
             }
         }
         if fields != previous, appleWrite?.blockedAction != nil { appleWrite = nil }
+        let stagedResult = form.result
         form.fields = fields
+        if nextcloudStage != nil {
+            if fields.updating("name",previous["name"]).updating("page",previous["page"]) == previous {
+                form.result = stagedResult
+            } else { nextcloudStage = nil }
+        }
         guard mailSources == nil, let page, let fileSources else { return }
         let changed = fileSources.changed(from:previous,to:fields)
         guard !changed.isEmpty else { return }
@@ -1175,6 +1202,7 @@ struct ComponentPanel: View {
     private func refresh() async {
         guard !busy, !(isMetric || isRSS) || canRead else { return }
         if isMetric { clearMetric() }
+        if nextcloudStorage != nil, nextcloudStage != nil { clearReceipt() }
         if client.mailWidget(binding) != nil { data = [:] }
         clearReceived()
         stopReading()
@@ -1250,6 +1278,9 @@ struct ComponentPanel: View {
             // editor before any dependent reads are scheduled.
             let listing = driveListing
             let actions = client.driveActions(binding)
+            if client.isNextcloudFiles(binding), nextcloudStorage == nil {
+                throw ServerError.response(status:403,message:L10n.text("Permission denied."))
+            }
             if actions?.canBrowse == false { throw ServerError.response(status:403,message:L10n.text("Permission denied.")) }
             let generation = drivePaging.generation
             let draft = ComponentServiceDraft(client,binding:binding,page:loaded)
@@ -1357,7 +1388,7 @@ struct ComponentPanel: View {
             if error is CancellationError { return }
             if isRSS { rss = nil; contentPreview = nil }
             if driveListing != nil { data = [:]; offers = [:]; clearReceipt() }
-            if client.serviceDocuments(binding) != nil { clearDriveAccess() }
+            if client.serviceDocuments(binding) != nil || nextcloudStorage != nil { clearDriveAccess() }
             if inbox != nil {
                 data = [:]
                 form.result = nil
@@ -1374,6 +1405,7 @@ struct ComponentPanel: View {
     }
 
     private func discardPage() {
+        nextcloudStage = nil
         serviceDraft = nil
         serviceLinks = nil
         comparisonApproval = nil
@@ -1450,6 +1482,13 @@ struct ComponentPanel: View {
                 values["filelist"] = .object(["directory":.string(directory)])
             }
         }
+        let cloud = nextcloudStorage
+        if client.isNextcloudFiles(binding) {
+            guard online, let files = cloud?.nextcloud, files.accepts(action,readOnly:readOnly),
+                  files.permits(action.fieldID,row:row,listing:values["browse"],fields:form.fields),
+                  readOnly || action == page?.action(action.fieldID)
+            else { throw ComponentPage.Invalid.unsupported }
+        }
         if client.privateBitmap(action,page:binding) != nil {
             guard !readOnly, online, action == page?.action(action.fieldID),
                   client.storageRead(action,page:binding) else { throw ComponentPage.Invalid.unsupported }
@@ -1480,6 +1519,18 @@ struct ComponentPanel: View {
             input = try driveActions.request(action,row:row,data:values,page:page,form:&form)
         } else {
             input = try form.begin(action,row:row,data:values,page:page)
+        }
+        if let cloud {
+            switch action.fieldID {
+            case "download","versions","previewfile":
+                guard input.text("path").utf8.elementsEqual(row.text("path").utf8), input["etag"] == row["etag"]
+                else { throw ComponentPage.Invalid.missingValue }
+            case "preview","save":
+                guard let stage = nextcloudStage, row == .null else { throw ComponentPage.Invalid.missingValue }
+                input = try stage.request(action,input:input,storage:cloud,epoch:client.epoch,fields:form.fields,data:values)
+                if action.fieldID == "save" { nextcloudStage = nil }
+            default: break
+            }
         }
         if let route = InboxAttachmentAction(rawValue:action.text("operation")),
            inbox != nil || client.nativeHostOperation(action,page:binding)?["execution"]?["capability"] == .string("service") {
@@ -1524,6 +1575,13 @@ struct ComponentPanel: View {
             "input": input, "source": .string(action.fieldID),
             "requestID": .string(UUID().uuidString), "readOnly": .bool(readOnly)
         ])
+        if let cloud, let files = cloud.nextcloud {
+            guard online, client.epoch == epoch, nextcloudStorage == cloud else { throw CancellationError() }
+            if readOnly, let value = response["data"] {
+                guard value["preview"] == nil, value["file"] == nil else { throw ServerError.invalidResponse }
+                return response.updating("data",files.projection(value,source:action.fieldID))
+            }
+        }
         if let documents {
             guard online, client.serviceDocuments(binding) == documents else { throw CancellationError() }
             if response["data"]?["preview"] != nil && !client.isDrivePreview(action,page:binding) {
@@ -1571,6 +1629,7 @@ struct ComponentPanel: View {
         let fields = form.fields, epoch = client.epoch
         launch {
             guard client.epoch == epoch, fields == form.fields else { return }
+            if id != "save" && id != "preview" { nextcloudStage = nil }
             if inbox != nil {
                 let route = InboxAttachmentAction(rawValue:id)
                 if route != .preview && route != .save { clearReceived() }
@@ -1622,6 +1681,7 @@ struct ComponentPanel: View {
         let submitted = form.fields
         let epoch = client.epoch
         let originalTemplates = templateSource
+        let cloud = nextcloudStorage
         let documents = client.serviceDocuments(binding)
         message = nil
         do {
@@ -1629,6 +1689,13 @@ struct ComponentPanel: View {
             try Task.checkCancellation()
             busy = false
             if let originalTemplates, originalTemplates != templateSource { return }
+            if let cloud {
+                guard online, cloud == nextcloudStorage, submitted == form.fields, epoch == client.epoch,
+                      let id = form.actionID, cloud.nextcloud?.allowed.contains(id) == true,
+                      response["data"]?["preview"] == nil || id == "preview" || id == "previewfile",
+                      response["data"]?["file"] == nil || id == "preview" || id == "download"
+                else { clearDriveAccess(); return }
+            }
             if let documents {
                 guard online, documents == client.serviceDocuments(binding),
                       let id = form.actionID, let action = page?.action(id),
@@ -1666,18 +1733,41 @@ struct ComponentPanel: View {
                     return
                 }
                 let action = form.actionID.flatMap { page?.action($0) }
+                if let cloud, let action, action.fieldID == "download", let output = response["data"],
+                   output.text("status") == "ok" {
+                    guard let row = form.submittedRow, submitted == form.submittedFields,
+                          cloud.nextcloud?.permits("download",row:row,listing:data["browse"],fields:submitted) == true
+                    else { throw ServerError.invalidResponse }
+                    let stage = try NextcloudStagedFile(output:output,row:row,storage:cloud,epoch:epoch)
+                    nextcloudStage = stage
+                    if submitted.text("name").isEmpty { form.fields = submitted.updating("name",.string(stage.name)) }
+                    form.result = stage.visible.updating("summary",output["summary"])
+                    return
+                }
                 if let action, client.nativeFileAction(action,page:binding) == "preview" || client.isDrivePreview(action,page:binding) {
                     guard submitted == form.fields, form.submittedFields == submitted, var output = response["data"],
                           workspace.isConnected, workspace.connectionError == nil, !workspace.hasPendingTransition
                     else { throw CancellationError() }
                     do {
+                        if cloud != nil {
+                            if action.fieldID == "preview" {
+                                guard nextcloudStage?.matches(output) == true else { throw ServerError.invalidResponse }
+                            } else {
+                                guard let row = form.submittedRow, output["size"] == row["size"],
+                                      output.text("name").utf8.elementsEqual(row.text("name").utf8)
+                                else { throw ServerError.invalidResponse }
+                            }
+                        }
                         filePreview = try client.consumeFilePreview(&output,action:action,page:binding,submittedEpoch:epoch)
                     } catch is CancellationError { throw CancellationError() }
                     catch {
                         message = L10n.text("File preview unavailable. Reload and try again.")
                         return
                     }
-                    if documents == nil, output != .null { form.result = output }
+                    if cloud != nil, let preview = filePreview {
+                        form.result = (nextcloudStage?.visible ?? .object([:]))
+                            .updating("name",.string(preview.name)).updating("size",.number(Double(preview.size)))
+                    } else if documents == nil, output != .null { form.result = output }
                     return
                 }
                 // A late bitmap whose triggering action disappeared must not

@@ -99,3 +99,69 @@ extension ComponentClient {
         }
     }
 }
+
+/// The form sees only the file name and size. A temporary handle is confined
+/// to this view and is substituted only for the two approved H1 actions.
+struct NextcloudStagedFile {
+    let id = UUID()
+    let deadline = ContinuousClock.now + .seconds(600)
+    let epoch: UUID
+    let storage: ComponentStorageContext
+    let row: ComponentJSON
+    private let descriptor: ComponentJSON
+
+    var name: String { descriptor.text("name") }
+    var visible: ComponentJSON {
+        .object(["file":.object(["name":.string(name),"size":descriptor["size"] ?? .null])])
+    }
+
+    init(output: ComponentJSON, row: ComponentJSON, storage: ComponentStorageContext, epoch: UUID) throws {
+        guard storage.nextcloud?.allowed.contains("download") == true,
+              output.text("status") == "ok", output.text("path").utf8.elementsEqual(row.text("path").utf8),
+              output.items("items").count == 1, let checked = output.items("items").first,
+              checked["code"]?.intValue == 200, checked.text("kind") == "file",
+              checked.text("path").utf8.elementsEqual(row.text("path").utf8), checked["etag"] == row["etag"],
+              let file = output["file"], file.text("kind") == "staged",
+              Set(file.objectValue?.keys.map { $0 } ?? []) == ["kind","size","name","mediaType","digest","handle"],
+              file.text("name").utf8.elementsEqual(row.text("name").utf8),
+              file["size"] == row["size"], file["size"] == checked["size"],
+              file.text("digest").wholeMatch(of:/[0-9a-f]{64}/) != nil,
+              file.text("handle").wholeMatch(of:/[0-9a-f]{64}/) != nil
+        else { throw ServerError.invalidResponse }
+        self.epoch = epoch
+        self.storage = storage
+        self.row = row
+        descriptor = file
+    }
+
+    func matches(_ output: ComponentJSON) -> Bool {
+        output["file"] == descriptor && output.text("name").utf8.elementsEqual(name.utf8) &&
+            output["size"] == descriptor["size"]
+    }
+
+    func request(_ action: ComponentJSON, input: ComponentJSON, storage live: ComponentStorageContext,
+                 epoch: UUID, fields: ComponentJSON, data: [String:ComponentJSON]) throws -> ComponentJSON {
+        guard epoch == self.epoch, live == storage, deadline > .now,
+              let files = live.nextcloud, files.accepts(action,readOnly:false),
+              files.permits("download",row:row,listing:data["browse"],fields:fields),
+              action["input"]?["handle"] == .string("$result.file"), input["handle"] == visible["file"]
+        else { throw ComponentPage.Invalid.missingValue }
+        switch action.fieldID {
+        case "save":
+            guard action["input"]?["directory"] == .string("$data.filelist.directory"),
+                  input["directory"] == data["filelist"]?["directory"],
+                  input.text("directory").wholeMatch(of:/[0-9a-f]{64}/) != nil,
+                  action["input"]?["name"] == .string("$state.name"),
+                  input.text("name").utf8.elementsEqual(fields.text("name").utf8)
+            else { throw ComponentPage.Invalid.missingValue }
+            try ComponentFilePin.validate(input.text("name"))
+        case "preview":
+            guard action["input"]?["page"] == .string("$state.page"), input["page"] == fields["page"],
+                  (1...500).contains(input["page"]?.intValue ?? 0),
+                  WebDAVPreviewSupport.permits(name:name,size:row["size"]?.intValue,tag:row.text("etag"))
+            else { throw ComponentPage.Invalid.missingValue }
+        default: throw ComponentPage.Invalid.unsupported
+        }
+        return input.updating("handle",descriptor)
+    }
+}
