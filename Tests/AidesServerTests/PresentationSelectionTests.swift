@@ -95,6 +95,46 @@ struct PresentationSelectionTests {
         #expect(FileAction.intent("Prepare a CSV I can save and save the report to this Mac") == .save)
     }
 
+    @Test func creationGuidanceCoversNewInteractiveNounsWithoutStealingCharts() throws {
+        for question in ["Create an interactive counter with one button that adds one to a starting value of zero.",
+                         "Build an interactive knitting tutor", "制作一个交互式观星指南"] {
+            let selected = plan(question)
+            let offer = try #require(selected.presentationOffer)
+            let instructions = selected.input.applicationInstructions
+            #expect(offer.kinds.contains("canvas"))
+            #expect(instructions.components(separatedBy: offer.header).count == 2)
+            #expect(!instructions.contains(question))
+            let example = try #require(instructions.split(separator: "\n").last)
+            // The example must be one complete, parseable response. A bare
+            // JSON echo is never a valid canvas or a visible protocol blob.
+            let proposal = PresentationProposal.parse(offer.header + "\n" + example, offer: offer)
+            #expect(proposal.blocks.map(\.kind) == ["canvas"])
+            let payload = try #require(proposal.blocks.first?.payload)
+            _ = try CanvasWork.proposal(payload)
+            let bare = PresentationProposal.parse(String(example), offer: offer)
+            #expect(!bare.isPlainAnswer && bare.blocks.isEmpty && !bare.text.contains("initialState"))
+        }
+        for question in ["Create an interactive histogram", "Build an interactive calendar heatmap",
+                         "给我一张交互式直方图", "Show me how to make an interactive counter",
+                         "Create an interactive counter, source code only", "制作交互式倒计时的源码"] {
+            #expect(!PresentationSelection.requestsCanvas(question))
+        }
+    }
+
+    @Test func askForMissingValuesWithoutOfferingAnInventedSeries() {
+        for question in ["给我画三个数的趋势", "Plot the trend of these numbers", "Draw a line chart of 4 values"] {
+            let selected = plan(question)
+            #expect(selected.presentationOffer == nil)
+            #expect(selected.input.applicationInstructions != "System")
+            #expect(!selected.input.applicationInstructions.contains("points"))
+        }
+        for question in ["给我画三个数的趋势，1、2、3", "Plot the trend of these numbers: 20, 30, 25",
+                         "Draw an example line chart of 4 values"] {
+            #expect(plan(question).presentationOffer?.kinds.contains("chart") == true)
+        }
+        #expect(plan("Draw a histogram of the selected CSV", sources: true).presentationOffer == nil)
+    }
+
     @Test func onlyRequestRelevantFormats() {
         #expect(plan("Create an interactive calculator").presentationOffer?.kinds == ["markdown", "canvas"])
         #expect(!plan("Create an interactive calculator").input.applicationInstructions.contains("Three.js"))

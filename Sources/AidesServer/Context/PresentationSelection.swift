@@ -62,16 +62,13 @@ struct PresentationSelection {
                         ? "没有提供要绘制的数值。只用一句话询问按顺序排列的数值和必要的单位。不要编造数据、示例、图表或代码。"
                         : "No values are supplied. Ask the user for the ordered values and units in one sentence. Do not invent data, examples, charts or code.")
                 }
-                if BuiltinVisualizationSkill.geography(in: intent) != nil,
+                if BuiltinVisualizationSkill.geography(in: intent) != nil ||
+                    BuiltinVisualizationSkill.observations(in: intent) != nil,
                    !sources.isEmpty || intent.matches(#"csv|所选文件|所选文档|\bselected (?:file|document)\b"#) {
                     // Passive matches and excerpts may also have R tokens.
-                    // Only offer a source map for a selected full document.
-                    let selected = sources.contains { key in
-                        guard let uses = plan.dependencies.blocks[key], uses.count == 1,
-                              case .document(_, _, .full) = uses.first else { return false }
-                        return true
-                    }
-                    guard selected, plan.coverage.missing == 0 else { return missing }
+                    // Source maps and statistical or time-series projections
+                    // require complete selected documents, never excerpts.
+                    guard fullDocument, plan.coverage.missing == 0 else { return missing }
                 }
                 kinds.insert("chart")
                 rules.append(chart)
