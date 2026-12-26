@@ -33,7 +33,7 @@ struct GroupS02SearchTests {
         #expect(status == "ok" && items.count == 3 && meta["total"] == .number(302))
         #expect(items.first == .object(["objectID": .string("334627")]))
         let department = try search(["departmentId":"9"])
-        #expect(department.query.allSatisfy { $0.name != "q" })
+        #expect(try wire(department) == ["departmentId":"9", "offset":"0", "limit":"100"])
     }
 
     @Test func duplicateRowsKeepProviderOffsetAndCannotCrossScopes() throws {
