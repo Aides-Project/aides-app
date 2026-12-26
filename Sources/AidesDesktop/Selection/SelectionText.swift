@@ -13,6 +13,7 @@ struct SelectionText: View {
     var style: Style
     let foreground: Color?
     let emphasis: String?
+    var formulas: [Int: ChatInlineFormula] = [:]
     @Environment(\.selectionContext) private var context
     @Environment(\.selectionSource) private var source
     @Environment(\.desktopTypography) private var typography
@@ -29,7 +30,9 @@ struct SelectionText: View {
         self.emphasis = emphasis
     }
 
-    init(rich: AttributedString, headingSize: CGFloat? = nil, bold: Bool = false, style: Style = .message) {
+    init(rich: AttributedString, headingSize: CGFloat? = nil, bold: Bool = false, style: Style = .message,
+         formulas: [Int: ChatInlineFormula] = [:]) {
+        self.formulas = formulas
         self.rich = rich
         self.text = String(rich.characters)
         self.headingSize = headingSize
@@ -50,7 +53,7 @@ struct SelectionText: View {
         let baseline = ceil(font.ascender)
         SelectionTextField(text:text,rich:rich,codeSize:typography.codeSize,font:font,spacing:style == .message ? size * 0.30 : 0,
             color:foreground.map { NSColor($0) } ?? .labelColor, emphasis:emphasis, codeColors:style == .code,
-            highlight:NSColor(palette.selection.background),
+            highlight:NSColor(palette.selection.background), formulas:formulas,
             actions:SelectionMenu(context:context,source:source,present:{ request = $0 }))
             .alignmentGuide(.firstTextBaseline) { _ in baseline }
             .sheet(item:$request) { SelectionSheet(request:$0) }
@@ -61,6 +64,18 @@ struct SelectionText: View {
 
 final class SelectionTextView: NSTextView {
     var actions: SelectionMenu?
+    var hasMath = false
+    var selectedMathSource: String? {
+        guard hasMath, selectedRanges.count == 1, let textStorage else { return nil }
+        return ChatMathSelection.expanded(textStorage, selectedRange())
+    }
+
+    override func copy(_ sender: Any?) {
+        guard let source = selectedMathSource else { super.copy(sender); return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(source, forType: .string)
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         if let actions, SelectionMenu.excerpt(self) != nil {
             return actions.menu(nil,in:self)
@@ -79,6 +94,7 @@ private struct SelectionTextField: NSViewRepresentable {
     let emphasis: String?
     let codeColors: Bool
     let highlight: NSColor
+    let formulas: [Int: ChatInlineFormula]
     let actions: SelectionMenu
 
     func makeNSView(context: Context) -> SelectionTextView {
@@ -105,12 +121,16 @@ private struct SelectionTextField: NSViewRepresentable {
         let value = NSMutableAttributedString(string:text,attributes:[
             .font:font,.foregroundColor:color,.paragraphStyle:paragraph
         ])
+        var replacements: [(NSRange, ChatInlineFormula)] = []
         if let rich {
             var offset = 0
             for run in rich.runs {
                 let length = String(rich[run.range].characters).utf16.count
                 let range = NSRange(location:offset,length:length)
                 offset += length
+                if let span = run[ChatMathSpan.self], let formula = formulas[span.number] {
+                    replacements.append((range, formula))
+                }
                 // Only locally highlighted source gets token colors. Markdown
                 // cannot select an arbitrary foreground for rich message text.
                 if codeColors, let tokenColor = run.swiftUI.foregroundColor {
@@ -137,8 +157,12 @@ private struct SelectionTextField: NSViewRepresentable {
                                  .font:NSFont.systemFont(ofSize:font.pointSize,weight:.semibold)],
                                 range:NSRange(match,in:text))
         }
+        for (range, formula) in replacements.reversed() {
+            ChatMathSelection.install(formula.layout, at: range, in: value, color: color, alternative: formula.alternative)
+        }
+        view.hasMath = !replacements.isEmpty
         guard !view.attributedString().isEqual(to:value) else { return }
-        let previous = view.string == text ? view.selectedRange() : NSRange(location:0,length:0)
+        let previous = view.string == value.string ? view.selectedRange() : NSRange(location:0,length:0)
         view.textStorage?.setAttributedString(value)
         view.setSelectedRange(previous)
     }

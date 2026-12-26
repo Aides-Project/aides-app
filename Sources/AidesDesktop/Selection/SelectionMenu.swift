@@ -115,6 +115,9 @@ struct SelectionMenu {
 
     static func excerpt(_ view: NSTextView) -> SelectionExcerpt? {
         guard view.isSelectable, !view.hasMarkedText(), view.selectedRanges.count == 1 else { return nil }
+        if let source = (view as? SelectionTextView)?.selectedMathSource {
+            return SelectionExcerpt(source, range: NSRange(location: 0, length: source.utf16.count))
+        }
         return SelectionExcerpt(view.string,range:view.selectedRange())
     }
 
