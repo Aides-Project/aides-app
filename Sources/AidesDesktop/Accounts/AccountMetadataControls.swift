@@ -109,6 +109,7 @@ struct AccountMetadataControls: View {
                   edit.id == account.id else { return }
             synced = AccountMetadataDraft(account, workspace: edit.scope.workspace, revision: revision)
         }
+        .managementFocusRestore(coveredBy: edit != nil)
         .sheet(item: $edit) { initial in
             AccountMetadataEditor(client: client, initial: initial, currentWorkspace: {
                 workspace.isConnected ? workspace.currentWorkspaceID : nil
@@ -150,7 +151,7 @@ struct AccountMetadataEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.text("Edit account details")).desktopUIFont(.body, weight: .semibold)
+            DesktopSectionHeader(L10n.text("Edit account details"))
             Form {
                 TextField(L10n.text("Display name"), text: $fields.name.value)
                     .desktopInput(.name, label: L10n.text("Display name"))
@@ -166,12 +167,15 @@ struct AccountMetadataEditor: View {
                     }
                 }.desktopSelectionControl().accessibilityIdentifier("account-purpose")
                 if let day = draft.expectedExpiry.flatMap(AccountExpiryDay.init) {
-                    DatePicker(L10n.text("Estimated expiry"), selection: Binding(
-                        get: { day.pickerDate }, set: { fields.expiry.value = AccountExpiryDay.day($0, in: .gmt) }),
-                        displayedComponents: [.date])
-                        .environment(\.timeZone, .gmt)
-                        .environment(\.calendar, Calendar(identifier: .gregorian))
-                        .desktopSelectionControl().accessibilityIdentifier("account-expiry")
+                    SettingsField(L10n.text("Estimated expiry")) {
+                        DatePicker(L10n.text("Estimated expiry"), selection: Binding(
+                            get: { day.pickerDate }, set: { fields.expiry.value = AccountExpiryDay.day($0, in: .gmt) }),
+                            displayedComponents: [.date])
+                            .labelsHidden()
+                            .environment(\.timeZone, .gmt)
+                            .environment(\.calendar, Calendar(identifier: .gregorian))
+                            .desktopSelectionControl().accessibilityIdentifier("account-expiry")
+                    }
                     Button(L10n.text("Clear estimated date")) { fields.expiry.value = nil }
                     Toggle(L10n.text("Remind me 7 days in advance"), isOn: $fields.reminder.value)
                         .toggleStyle(.switch).accessibilityIdentifier("account-reminder")
@@ -194,16 +198,21 @@ struct AccountMetadataEditor: View {
                 Text(L10n.text("The change could not be confirmed. Reload and check the current status."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
-            HStack {
+            SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel")) { if dirty { discard = true } else { close() } }
                     .keyboardShortcut(.cancelAction).disabled(saving)
-                Spacer()
+                    .accessibilityIdentifier("account-metadata-cancel")
                 Button(L10n.text("Save")) { save() }
                     .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("account-metadata-save")
                     .disabled(!dirty || !draft.valid || fields.conflict || !current || client.busy || saving)
             }
         }
-        .padding(20).frame(minWidth: 370, idealWidth: 480, minHeight: 410, idealHeight: 540)
+        .padding(14)
+        .accountPanel(width: 480, height: 540)
+        .managementFocusRestore(coveredBy: discard)
+        .preference(key: SettingsDraftKey.self, value: dirty)
+        .preference(key: SettingsBusyKey.self, value: saving || discard)
         .onChange(of: synced, initial: true) {
             if let synced {
                 fields.receive(synced)
@@ -229,6 +238,7 @@ struct AccountMetadataEditor: View {
         Task {
             do {
                 try await submitted.save(client)
+                guard currentWorkspace() == submitted.scope.workspace else { return }
                 dismiss()
                 completion()
                 NotificationCenter.default.post(name: RecordNotifications.enabled, object: nil)

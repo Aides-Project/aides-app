@@ -65,9 +65,9 @@ import Testing
         try await DesktopLocalization.$shared.withValue(local) {
             for dark in [false, true] {
                 local.language = dark ? .simplifiedChinese : .english
-                let typography = DesktopTypography(ui: dark ? 18 : 14)
+                let typography = DesktopTypography(ui: dark ? 20 : 13)
                 @MainActor func capture(_ name: String, _ view: some View) async throws {
-                    let size = NSSize(width: dark ? 394 : 598, height: 650)
+                    let size = NSSize(width: dark ? 320 : 550, height: dark ? 300 : 522)
                     let root = view.frame(width: size.width, height: size.height)
                         .background(Color(nsColor: .windowBackgroundColor))
                         .environment(\.desktopTypography, typography)
@@ -93,6 +93,10 @@ import Testing
                 await client.refresh()
                 try await capture("accounts", AccountsPane(workspace: workspace, workspaceID: workspaceID, client: client,
                                                            location: nil, navigate: { _ in }))
+                let accountView = ComponentClient(area: nil, transport: transport)
+                await accountView.refresh()
+                try await capture("account-connections", AccountsPane(workspace: workspace, workspaceID: workspaceID,
+                    client: accountView, location: .init(workspace: workspaceID, destination: .account(account)), navigate: { _ in }))
                 let detail = ComponentClient(area: nil, transport: transport)
                 await detail.refresh()
                 try await capture("detail", AccountsPane(workspace: workspace, workspaceID: workspaceID, client: detail,

@@ -63,10 +63,11 @@ struct AccountReviewSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).desktopUIFont(.title3, weight: .semibold).accessibilityAddTraits(.isHeader)
-            Text(verbatim: request.account.managementLabel).desktopUIFont(.body)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    Text(verbatim: request.account.managementLabel).desktopUIFont(.body)
+                        .fixedSize(horizontal: false, vertical: true)
                     if case .installation = request.target, review == nil, !failed {
                         Text(L10n.text("Select connections to disconnect. Other installations and accounts stay connected."))
                         ForEach(request.choices) { row in
@@ -76,6 +77,7 @@ struct AccountReviewSheet: View {
                                 Text(verbatim: row.reviewLabel).fixedSize(horizontal: false, vertical: true)
                             }
                             .toggleStyle(.checkbox)
+                            .accessibilityIdentifier("account-disconnect-select-" + row.id.uuidString)
                             .disabled(working)
                         }
                     }
@@ -95,11 +97,11 @@ struct AccountReviewSheet: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             Divider()
-            HStack {
+            SettingsActions(alignment: .trailing) {
                 if working { ProgressView().controlSize(.small) }
-                Spacer()
                 Button(failed ? L10n.text("Close") : L10n.text("Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction).disabled(working)
+                    .accessibilityIdentifier("account-retirement-cancel")
                 if !failed, let review {
                     Button(request.remove ? L10n.text("Remove permanently") : L10n.text("Disconnect"), role: .destructive) {
                         confirm(review)
@@ -113,8 +115,8 @@ struct AccountReviewSheet: View {
                 }
             }
         }
-        .padding(20)
-        .frame(minWidth: 370, idealWidth: 480, maxWidth: 540, minHeight: 320, idealHeight: 520, maxHeight: 620)
+        .padding(14)
+        .accountPanel(width: 540, height: 580)
         .buttonStyle(.desktopFlat)
         .interactiveDismissDisabled(working)
         .task {
@@ -129,7 +131,7 @@ struct AccountReviewSheet: View {
         defer { working = false }
         do {
             let result = try await client.impact(for: scope, remove: request.remove)
-            guard result.impact.connections == (scope.connections?.count ?? request.choices.count) else {
+            guard !Task.isCancelled, client.revision == scope.revision, result.impact.connections == (scope.connections?.count ?? request.choices.count) else {
                 throw ServerError.invalidResponse
             }
             review = result

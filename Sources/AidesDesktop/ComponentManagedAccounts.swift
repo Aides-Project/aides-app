@@ -24,6 +24,12 @@ struct ComponentManagedAccounts: View {
         }
     }
 
+    static func scoped(_ rows: [ComponentJSON], to installation: String?) -> [ComponentJSON] {
+        guard let installation else { return rows }
+        guard UUID(uuidString: installation) != nil else { return [] }
+        return rows.filter { $0.text("installation") == installation }
+    }
+
     @Environment(\.accountNavigation) private var navigation
     @ViewState private var access = Access.loading
     @ViewState private var directoryVersion: Int?
@@ -46,11 +52,16 @@ struct ComponentManagedAccounts: View {
                         Text(L10n.text("Update the App Server to test connections and replace credentials from any paired device."))
                             .desktopUIFont(.callout).foregroundStyle(.secondary)
                     }
-                    if case .workspace(let workspaceID) = access, directoryVersion == 1 {
+                    if case .workspace(let workspaceID) = access, directoryVersion == 1, installationID == nil {
                         Button(L10n.text("Manage accounts…")) { navigation?.open(workspaceID, nil) }
                             .disabled(navigation == nil)
                     }
-                    ForEach(client.connections.filter { installationID == nil || $0.text("installation") == installationID }, id: \.fieldID) { account in
+                    let rows = Self.scoped(client.connections, to: installationID)
+                    if rows.isEmpty {
+                        Text(L10n.text("No accounts are connected to this installation."))
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(rows, id: \.fieldID) { account in
                         ManagedAccountRow(workspace: workspace, client: client, account: account, revision: revision,
                                           access: access, directoryVersion: directoryVersion) { requestDisconnect(account) }
                     }
@@ -153,10 +164,7 @@ struct ManagedAccountRow: View {
                 } else if access != .legacy {
                     ProgressView().controlSize(.small)
                 }
-                ViewThatFits(in: .horizontal) {
-                    HStack { controls }
-                    VStack(alignment: .leading) { controls }
-                }
+                SettingsActions { controls }
             }
         } label: {
             let status = client.accountStatus(account.fieldID)
@@ -179,6 +187,8 @@ struct ManagedAccountRow: View {
             catch { if !Task.isCancelled { testResult = .failed } }
         }
         .onChange(of: expanded) { if !expanded { testing = false } }
+        .managementFocusRestore(coveredBy: editing)
+        .preference(key: SettingsBusyKey.self, value: editing || testing)
         .sheet(isPresented: $editing) {
             if let review { ReplaceComponentHTTPToken(workspace: workspace, client: client, review: review) }
         }
@@ -194,7 +204,9 @@ struct ManagedAccountRow: View {
         }
         if let installation, !installation.flag("invalid"), !installation.flag("incompatible") {
             if let review, review.legacyHTTP, review.allowsReplacement {
-                Button(L10n.text("Replace credential…")) { editing = true }.disabled(testing)
+                Button(L10n.text("Replace credential…")) { editing = true }
+                    .disabled(testing || client.busy || client.revision != review.revision)
+                    .accessibilityIdentifier("account-replace-token-" + account.fieldID)
             } else if directoryVersion == nil, account.allowsCredentialReplacement,
                       review?.allowsReplacement == true || (access == .legacy && workspace.componentAccountChannel == .local) {
                 ReplaceComponentAccount(workspace: workspace, client: client, revision: revision,

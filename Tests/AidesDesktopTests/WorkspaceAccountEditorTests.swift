@@ -104,3 +104,18 @@ extension WorkspaceAccountEditorTests {
         }
     }
 }
+
+extension WorkspaceAccountEditorTests {
+    @Test func componentCenterFiltersByInstallationInsteadOfTitle() {
+        let first = UUID().uuidString, second = UUID().uuidString
+        let row = ComponentJSON.object(["id": .string(UUID().uuidString), "name": .string("Demo"),
+                                        "installation": .string(first)])
+        let sibling = row.updating("id", .string(UUID().uuidString)).updating("installation", .string(second))
+        let list = [row, sibling, row.updating("installation", nil)]
+        #expect(ComponentManagedAccounts.scoped(list, to: first) == [row])
+        #expect(ComponentManagedAccounts.scoped(list, to: second) == [sibling])
+        #expect(ComponentManagedAccounts.scoped(list, to: "").isEmpty)
+        #expect(ComponentManagedAccounts.scoped(list, to: UUID().uuidString).isEmpty)
+        #expect(ComponentManagedAccounts.scoped(list, to: nil) == list)
+    }
+}
