@@ -104,7 +104,7 @@ struct EcoQ01Tests {
             {"key":"/books/OL994M","type":{"key":"/type/edition"},"works":[{"key":"/works/OL993W"}],"title":"Companion",
              "edition_name":"Second","languages":[{"key":"/languages/chi"}]}]}
             """#
-            return .init(status:200,headers:[:],body:Data(page.utf8))
+            return .init(status:200,headers:["content-type":"application/json"],body:Data(page.utf8))
         }
         let result = try await service.lookup(.object(["mode":.string("editions"),"query":.string("OL993W")]))
         let rows = try #require(result["items"]?.arrayValue)
@@ -119,7 +119,7 @@ struct EcoQ01Tests {
             guard case .get = command else { throw ComponentAdapterError.denied }
             #expect(path == ["highlights"])
             #expect(query.contains(.init(name:"book_id",value:"9301")))
-            let body = #"{"results":[{"id":41,"book_id":9301,"updated":"2025-01-02T00:00:00Z","text":"My synthetic example","location_type":"page","location":8,"tags":[],"html":"DO-NOT-COPY"}],"next":null}"#
+            let body = #"{"results":[{"id":41,"book_id":9301,"updated":"2025-01-02T00:00:00Z","text":"My synthetic example","location_type":"page","location":8,"note":null,"tags":[],"html":"DO-NOT-COPY"}],"next":null}"#
             return .init(status:200,headers:[:],body:Data(body.utf8))
         }
         let selected = try await highlights.list(.object(["book":.string("9301")]),books:false)
