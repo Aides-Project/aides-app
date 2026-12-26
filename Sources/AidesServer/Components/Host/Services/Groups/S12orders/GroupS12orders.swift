@@ -36,10 +36,30 @@ struct ShopOrderAPI: Sendable {
     let check: @Sendable () async throws -> Void
     let send: @Sendable (ServiceCommand, [String]) async throws -> ServiceResponse
 
+    /// Query the installation without requesting any protected rows. Repeat
+    /// the proof in the page response to discard a raced change of grants.
+    private static let access = ServiceCommand.graphql("""
+        query OrderAccess {
+          shop { myshopifyDomain }
+          currentAppInstallation { accessScopes { handle } }
+        }
+        """, variables: .object([:]))
+
+    private func checkedFetch(_ command: ServiceCommand) async throws -> CJ {
+        try await check()
+        let data = try await budget.fetch(shop: scope.shop) {
+            try await send(command, GroupHTTP.shopPath)
+        }
+        try await check()
+        try scope.requireInstallation(data)
+        return data
+    }
+
     private func command(after: String?) -> ServiceCommand {
         .graphql("""
             query RecentOrders($first:Int!, $filter:String!, $after:String) {
               shop { myshopifyDomain }
+              currentAppInstallation { accessScopes { handle } }
               orders(first:$first, query:$filter, after:$after, sortKey:CREATED_AT, reverse:true) {
                 nodes {
                   id number createdAt updatedAt displayFinancialStatus displayFulfillmentStatus
@@ -66,14 +86,13 @@ struct ShopOrderAPI: Sendable {
         let base = try ServiceEndpoint(bound: "https://" + scope.shop, privateNetwork: false)
         var pages = try ServicePagination(initial: base.url(segments: GroupHTTP.shopPath),
                                           maxPages: ShopOrderScope.maximumPages + 1)
+        let started = ContinuousClock.now
         do {
             for page in 1...scope.page {
-                try await check()
-                let request = command(after: after)
-                let data = try await budget.fetch(shop: scope.shop) {
-                    try await send(request, GroupHTTP.shopPath)
-                }
-                try await check()
+                guard ContinuousClock.now - started < .seconds(45) else { throw ServiceTransportError.timeout }
+                _ = try await checkedFetch(Self.access)
+                guard ContinuousClock.now - started < .seconds(45) else { throw ServiceTransportError.timeout }
+                let data = try await checkedFetch(command(after: after))
                 let parsed = try ShopOrderPage(data, scope: scope, before: before)
                 guard ids.isDisjoint(with: parsed.ids), page == 1 || !parsed.items.isEmpty
                 else { throw ComponentAdapterError.conflict }
