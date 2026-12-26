@@ -235,9 +235,12 @@ struct ComponentActivationSection: View {
         ForEach(rows, id: \.activationKey) { row in
             rowSummary(row)
         }
-        DisclosureGroup(ccText("Adjust permissions", "调整权限"), isExpanded: $expanded) {
+        DisclosureGroup(isExpanded: $expanded) {
             ForEach(rows, id: \.activationKey) { row in permissions(row) }
-        }.accessibilityIdentifier("activation-permissions")
+        } label: {
+            Text(ccText("Adjust permissions", "调整权限"))
+                .accessibilityIdentifier("activation-permissions")
+        }
         if needsSave {
             Text(ccText("This saves only the available features. Actions still require the original approvals. No automation or cloud sharing is started.",
                         "仅保存可用功能。执行操作仍需原有审批，不会启动自动化或开启云端共享。"))
