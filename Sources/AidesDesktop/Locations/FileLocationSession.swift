@@ -341,7 +341,7 @@ final class FileLocationSession {
             }
         }
         if call.action == .versions {
-            guard let records = data["items"]?.arrayValue, records.count <= 50 else { throw ServerError.invalidResponse }
+            guard let records = data["items"]?.arrayValue, let location, records.count <= location.provider.versionLimit else { throw ServerError.invalidResponse }
             for row in records {
                 let version = row.text("version")
                 guard row.text("type") == "version", LocationDirectory.validName(version) else { throw ServerError.invalidResponse }

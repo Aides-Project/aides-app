@@ -177,13 +177,14 @@ enum FileLocationProjection {
             return .init(status:status,preview:preview)
         }
         if action == .versions {
-            let rows = try (output["items"]?.list ?? []).prefix(50).map { row -> FileLocationItem in
+            let revisions = output["items"]?.list ?? []
+            let rows = try revisions.prefix(provider.versionLimit).map { row -> FileLocationItem in
                 let version = try row.field("version")
                 guard row["type"] == .string("version"), ResolvedLocationItem.leaf(version) else { throw ComponentAdapterError.invalid }
                 return FileLocationItem(id:version,name:version,kind:"version",version:version,
                                         size:row["size"]?.intValue,actions:[])
             }
-            return .init(status:status,items:rows)
+            return .init(status:revisions.count > rows.count ? .partial : status,items:rows)
         }
         if action == .details, let item, let ticket {
             let row = output["items"]?.list.first ?? output

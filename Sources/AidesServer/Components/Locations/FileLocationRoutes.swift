@@ -37,13 +37,14 @@ extension FileLocationServing {
             let state = await store.snapshot()
             let locations = try state.fileLocations(workspace:call.workspace,area:call.area,project:call.project,
                                                     device:device,desktops:desktops)
+                .filter { call.supports($0.provider) }
             return .init(status:locations.isEmpty ? .empty : .available,locations:locations.map(\.location))
         }
         guard let reference = call.reference, let action = call.action, reference.workspace == call.workspace,
               reference.area == call.area, reference.project == call.project, action != .read, action != .create
         else { throw ComponentAdapterError.denied }
         let scope = try await resolveFileLocation(reference,item:call.item,device:device)
-        guard scope.location.actions.contains(action) else { throw ComponentAdapterError.denied }
+        guard call.supports(scope.provider), scope.location.actions.contains(action) else { throw ComponentAdapterError.denied }
         let reply: FileLocationReply
         if action == .select {
             guard call.destination == reference.page.uuidString else { throw ComponentAdapterError.denied }
