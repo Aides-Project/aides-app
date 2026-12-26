@@ -47,6 +47,12 @@ struct CardOperations: Sendable {
         guard rows.count <= 256, Set(rows.map(\.leaf)).count == rows.count else {
             throw ComponentAdapterError.limit
         }
+        // A provider that ignores the REPORT filter must not supply a page
+        // of unrelated contacts to either a model or a duplicate review.
+        let options: String.CompareOptions = [.caseInsensitive,.diacriticInsensitive,.widthInsensitive]
+        guard rows.allSatisfy({ row in
+            row.name.range(of:query,options:options) != nil || row.organization.range(of:query,options:options) != nil
+        }) else { throw ComponentAdapterError.invalid }
         return rows.sorted { $0.leaf < $1.leaf }
     }
 

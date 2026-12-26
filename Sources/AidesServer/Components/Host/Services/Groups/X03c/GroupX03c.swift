@@ -55,9 +55,11 @@ enum GroupX03c: ServiceAdapter {
         }
         if op == "status" {
             var snapshot = try await session.cachedSync(operation:"refresh",input:request.input,queryVersion:syncVersion)
-            if snapshot == nil, request.input["resource"] != nil {
-                // A rule may use the unique binding selector implicitly.
-                snapshot = try await session.cachedSync(operation:"refresh",input:.object([:]),queryVersion:syncVersion)
+            if snapshot == nil {
+                // A rule may name the single selector explicitly or implicitly.
+                let equivalent: CJ = request.input["resource"] == nil
+                    ? .object(["resource":.string(selector)]) : .object([:])
+                snapshot = try await session.cachedSync(operation:"refresh",input:equivalent,queryVersion:syncVersion)
             }
             guard let snapshot else { return .object(["items":.array([])]) }
             let time = Date(timeIntervalSince1970:TimeInterval(snapshot.lastRefresh)).ISO8601Format()
@@ -97,7 +99,24 @@ struct CardBook: Sendable {
     }
 
     func put(_ name:String, data:Data, etag:String?) async throws -> ServiceResponse {
-        try await dav.put(path:path + [name],data:data,etag:etag)
+        let target = path + [name]
+        try dav.scope.checkWritable(target)
+        if let etag {
+            // A child may be read-only even in a writable collection.
+            guard let row = try await dav.find(path:target,depth:0,collection:false).first else {
+                throw ComponentAdapterError.conflict
+            }
+            try Self.checkObject(row,etag:etag)
+        }
+        return try await dav.put(path:target,data:data,etag:etag)
+    }
+
+    static func checkObject(_ row:DAVRow,etag:String) throws {
+        try row.requireReadable()
+        guard row.properties["resourcetype"] == "", row.canRead, row.canUpdate else {
+            throw ComponentAdapterError.denied
+        }
+        guard row.etag == etag else { throw ComponentAdapterError.conflict }
     }
 }
 
