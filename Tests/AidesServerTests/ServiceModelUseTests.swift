@@ -85,3 +85,29 @@ import Testing
         #expect(body.contains("local-fixture") == local)
     }
 }
+
+extension ServiceModelUseTests {
+    @Test func interruptedViewCannotUseAnOrdinaryReceipt() throws {
+        let marker = CJ.object(["serviceView": .bool(true), "status": .string("ok")])
+        #expect(AppleReview.isPrivate(marker))
+        let data: CJ = .object(["excerpt": .string("private-fixture")])
+        let digest = CJ.string(LocalImport.digest(try JSONEncoder.sortedComponent(data)))
+        let stale = PageDecisionResult(data: data, device: UUID(), expires: .distantFuture, privateDigest: digest)
+        #expect(try !stale.matches(marker))
+        let privateFields: [String:CJ] = [
+            "payload": data, "summary": data, "review": data, "evidence": data, "resultDigest": digest,
+            "status": .string("ok"), "mail": .bool(true)
+        ]
+        let row = MailTurn.durableReceipt(privateFields)
+        #expect(row == .object(["status": .string("ok"), "mail": .bool(true)]))
+    }
+
+    @Test func managedReadsAlwaysPauseForReview() {
+        let execution: CJ = .object(["adapter": .string("host"), "capability": .string("service"),
+                                     "profile": .object(["id": .string("oauth.v2.fixture")])])
+        let operation: CJ = .object(["execution": execution, "effects": .array([.string("read")])])
+        #expect(ContentUse.privateTurn(execution))
+        #expect(ComponentInvocation.needsApproval(operation, payload: .object(["requestDigest": .string("pin")])))
+        #expect(!ComponentInvocation.needsApproval(operation, payload: .object(["readOnly": .bool(true)])))
+    }
+}

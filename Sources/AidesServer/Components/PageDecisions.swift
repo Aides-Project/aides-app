@@ -9,9 +9,11 @@ struct PageDecisionResult: Sendable {
     let device: UUID
     let expires: Date
     var privateDigest: CJ?
+    var serviceView: ServiceDisplayUse?
 
     func matches(_ receipt: CJ) throws -> Bool {
-        if receipt["driveView"] == .bool(true) || receipt["gmailView"] == .bool(true) {
+        guard (receipt["serviceView"] == .bool(true)) == (serviceView != nil) else { return false }
+        if serviceView != nil || receipt["driveView"] == .bool(true) || receipt["gmailView"] == .bool(true) {
             return privateDigest == .string(LocalImport.digest(try JSONEncoder.sortedComponent(data)))
         }
         return receipt["resultDigest"] == .string(try TaskBasis.fingerprint(data))
@@ -19,7 +21,8 @@ struct PageDecisionResult: Sendable {
 
     static func scheduleExpiry(_ id: UUID, in store: StateStore<ServerState>) {
         Task { [weak store] in
-            try? await Task.sleep(for:.seconds(300))
+            guard let expiry = await store?.snapshot().context.pageResults[id]?.expires else { return }
+            do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) } catch { return }
             guard let store, let item = await store.snapshot().context.pageResults[id], item.expires <= .now else { return }
             try? await store.update { state in
                 if let current = state.context.pageResults[id], current.expires <= .now {
@@ -102,17 +105,20 @@ extension ServerState {
                         "executionDevice":row["executionDevice"] ?? .null])
     }
 
-    mutating func keepPageResult(_ result: CJ, id: UUID) {
+    mutating func keepPageResult(_ result: CJ, id: UUID, serviceView: ServiceDisplayUse? = nil) {
         guard let row = components.receipts[id], row["status"] == .string("ok"),
               row["page"] != nil, let origin = row["device"]?.uuid, let actor = row["approver"]?.uuid,
               actor != origin, let bytes = try? JSONEncoder.sortedComponent(result), bytes.count <= 1 << 20,
               (try? requirePairedDevice(origin)) != nil, (try? requirePairedDevice(actor)) != nil else { return }
         context.pageResults = context.pageResults.filter { $0.value.expires > .now }
         guard context.pageResults.count < 16 else { return }
-        let ephemeral = row["driveView"] == .bool(true) || row["gmailView"] == .bool(true)
+        guard (row["serviceView"] == .bool(true)) == (serviceView != nil) else { return }
+        if let serviceView, !serviceView.valid(in: self) { return }
+        let ephemeral = serviceView != nil || row["driveView"] == .bool(true) || row["gmailView"] == .bool(true)
         let digest = ephemeral ? CJ.string(LocalImport.digest(bytes)) : nil
-        context.pageResults[id] = PageDecisionResult(data:result,device:origin,expires:.now.addingTimeInterval(300),
-                                                     privateDigest:digest)
+        let expiry = min(Date.now.addingTimeInterval(300), serviceView?.grant.expiresAt ?? .distantFuture)
+        context.pageResults[id] = PageDecisionResult(data: result, device: origin, expires: expiry,
+                                                     privateDigest: digest, serviceView: serviceView)
     }
 }
 
@@ -130,7 +136,7 @@ extension AidesService {
             guard latest == receipt, let actor = latest["approver"]?.uuid else { throw Abort(.conflict) }
             try state.requirePairedDevice(actor)
             guard let result = state.context.pageResults.removeValue(forKey:key),
-                  result.device == device, result.expires > .now,
+                  result.device == device, result.expires > .now, result.serviceView?.valid(in: state) != false,
                   try result.matches(latest)
             else { return .object(["status":status]) }
             return .object(["status":status,"data":result.data])
