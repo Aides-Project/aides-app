@@ -44,6 +44,7 @@ home = dav + 'addressbooks/users/id1/'
 book = home + 'contacts/'
 target = book + 'one.vcf'
 card = (b'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:fixture\r\nFN:Alex\r\nN:;;;;\r\nORG:Lab\r\n'
+        b'EMAIL;TYPE=home:first@example.test\r\nEMAIL;TYPE=work:second@example.test\r\n'
         b'TEL;TYPE=home:+12025550100\r\nTEL;TYPE=work:+12025550101\r\n'
         b'PHOTO;ENCODING=b;TYPE=JPEG:AAAA\r\n BBBB\r\nX-LOCAL:untouched\r\nEND:VCARD\r\n')
 tag = '"v1"'
@@ -92,6 +93,10 @@ class Contacts(http.server.BaseHTTPRequestHandler):
             if self.path == '/cloud/ocs/v1.php/cloud/user':
                 return self.reply(200, dict(ocs=dict(meta=dict(status='ok', statuscode=100), data=dict(id='id1'))))
             assert self.path == target
+            with pathlib.Path("contact-reads").open("a") as reads:
+                reads.write("GET\n")
+            if pathlib.Path("contact-changed").exists():
+                return self.reply(200, card, '"changed"')
             return self.reply(200, card, tag)
         if self.command == 'DELETE':
             assert self.path == '/cloud/ocs/v2.php/core/apppassword'
