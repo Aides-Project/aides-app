@@ -258,7 +258,7 @@ private struct ProjectCheckForm: View {
                     if binding.canReport {
                         Toggle(L10n.text("Create and verify a Markdown report"), isOn: $write).toggleStyle(.switch)
                         if write {
-                            DesktopEditableField(L10n.text("Filename"), text: $report)
+                            TextField("", text: $report).desktopInput(label: L10n.text("Filename"))
                                 .accessibilityIdentifier("project-check-report-name")
                             Text(L10n.text("Use 1–77 letters (A–Z, a–z), digits, underscores or hyphens, starting with a letter or digit. End with .md. Existing files stay unchanged."))
                                 .desktopUIFont(.caption).foregroundStyle(.secondary)
