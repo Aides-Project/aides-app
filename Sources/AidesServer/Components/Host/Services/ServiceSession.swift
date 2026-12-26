@@ -111,6 +111,27 @@ struct ServiceSession: Sendable {
                 throw ComponentAdapterError.denied
             }
             endpoint = try ServiceEndpoint(official: "https://content.dropboxapi.com")
+        case .bloggerPublish:
+            guard route.profile == "blogger", route.action == "update", request.caller == "view",
+                  route.origin == "https://www.googleapis.com", case .official(route.origin) = route.endpoint,
+                  route.scopes == ["read", "write"], try principal().method == "oauth", !trailingSlash else {
+                throw ComponentAdapterError.denied
+            }
+            try GroupHTTP.bloggerPublish(operation: route.operation, input: request.input, selector: request.selector,
+                                         path: path, query: query)
+        case .post where route.profile == "blogger", .patch where route.profile == "blogger":
+            guard request.caller == "view", route.scopes == ["read", "write"],
+                  try principal().method == "oauth", !trailingSlash,
+                  path.count >= 5, request.selector == path[3], request.input["resource"] == .string(path[3])
+            else { throw ComponentAdapterError.denied }
+            if case .post = command {
+                guard route.operation == "create", query == [.init(name: "isDraft", value: "true")] else {
+                    throw ComponentAdapterError.denied
+                }
+            } else {
+                guard route.operation == "edit", path.count == 6, request.input["id"] == .string(path[5]),
+                      query == [.init(name: "publish", value: "false")] else { throw ComponentAdapterError.denied }
+            }
         case .wordpressUpload:
             guard case .bound = route.endpoint, route.operation == "upload",
                   route.scopes.contains("media.upload"), request.caller == "view",
