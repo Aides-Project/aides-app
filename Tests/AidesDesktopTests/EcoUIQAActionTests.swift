@@ -15,6 +15,11 @@ extension EcoUIQATests {
         func read(_ name: String) throws -> ComponentJSON {
             try ComponentJSONDocument.decode(Data(contentsOf: root.appending(path: name)), path: name)
         }
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
         let fixture = try ComponentPreview.Fixture(arguments: ["--component-preview",
             root.appending(path: "research/views/crossref.json").path, "--component-language", "en"])
         let state = ComponentJSON.object(["doi": .string("10.1234/example")])
@@ -64,18 +69,24 @@ extension EcoUIQATests {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                               styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        window.ignoresMouseEvents = true
         window.alphaValue = 0
         window.contentView = host
         window.orderBack(nil)
         defer { window.close() }
-        for _ in 0..<6 {
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        var identifiers = Set<String>()
+        for _ in 0..<8 {
             try await Task.sleep(for: .milliseconds(70))
             host.layoutSubtreeIfNeeded()
+            _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
             _ = host.accessibilityHitTest(window.convertPoint(toScreen: NSPoint(x: 24, y: 24)))
             var nodes = [host as AnyObject]
             var seen = Set<ObjectIdentifier>()
             while let node = nodes.popLast(), seen.count < 500 {
                 guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+                if let id = node.accessibilityIdentifier?() { identifiers.insert(id) }
                 if node.accessibilityIdentifier?() == identifier && node.isAccessibilityEnabled?() != false,
                    node.accessibilityPerformPress?() == true {
                     try await Task.sleep(for: .milliseconds(40))
@@ -84,7 +95,7 @@ extension EcoUIQATests {
                 nodes += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
             }
         }
-        Issue.record("AX action not available: \(identifier)")
+        Issue.record("AX action not available: \(identifier), saw \(identifiers.sorted())")
     }
 }
 #endif
