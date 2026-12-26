@@ -68,10 +68,14 @@ import Testing
                 let typography = DesktopTypography(ui: dark ? 20 : 13)
                 @MainActor func capture(_ name: String, _ view: some View) async throws {
                     let size = NSSize(width: dark ? 320 : 550, height: dark ? 300 : 522)
+                    let theme: DesktopTheme = dark ? .study : .blueprint
+                    let palette = theme.palette(dark: dark)
                     let root = view.frame(width: size.width, height: size.height)
-                        .background(Color(nsColor: .windowBackgroundColor))
+                        .background(palette.surface.color)
+                        .foregroundStyle(palette.text.color, palette.secondary.color)
+                        .defaultAppStorage(preferences)
                         .environment(\.desktopTypography, typography)
-                        .environment(\.desktopAccent, DesktopAccent(dark ? .orange : .blue))
+                        .environment(\.desktopAccent, DesktopAccent(theme: theme))
                         .environment(\.colorScheme, dark ? .dark : .light)
                         .font(typography.uiFont(.body))
                     let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
@@ -111,6 +115,19 @@ import Testing
                 let draft = AccountMetadataDraft(school, workspace: workspaceID, revision: 7)
                 let editor = AccountMetadataEditor(client: client, initial: draft, currentWorkspace: { workspaceID }, completion: {})
                 try await capture("metadata", editor)
+                let accountForm = Form {
+                    CloudflareAccountForm(replacing: nil, recovery: false, offered: [], availability: nil,
+                        draft: .constant(.init(name: "Example", declaration: "cloudflare")),
+                        secret: .constant("synthetic-test-value"))
+                }.formStyle(.desktopSettings)
+                try await capture("credential", accountForm)
+                let smtp = Form {
+                    ComponentMailForm(profile: .smtp, replacing: nil,
+                        draft: .constant(.init(name: "Demo", subject: "example@example.org",
+                                               mailServer: .init(host: "smtp.example.org", port: "465"))),
+                        secret: .constant(""), offered: [])
+                }.formStyle(.desktopSettings)
+                try await capture("outgoing", smtp)
                 let request = AccountRetirementRequest(directory: directory, account: school, target: .all, remove: true)
                 try await capture("remove", AccountReviewSheet(request: request, client: client, completion: { _ in }))
                 let source = ComponentJSON.object(["id": .string(UUID().uuidString), "device": .string(host.uuidString),
@@ -120,7 +137,7 @@ import Testing
                 let system = Form {
                     AccountsIndex(workspace: workspace, snapshot: values, items: [item],
                                   filter: .constant(.all), select: { _ in })
-                }.formStyle(.grouped).buttonStyle(.desktopFlat)
+                }.formStyle(.desktopSettings).buttonStyle(.desktopFlat)
                 try await capture("system", system)
                 let receipt = AccountActionReceipt(id: UUID(), local: .disconnected, cleanupPending: true,
                     results: [.init(connection: connection, provider: .unconfirmed), .init(connection: UUID(), provider: .manual)])
@@ -128,7 +145,7 @@ import Testing
                     Section {
                         AccountReceiptView(receipt: receipt, retry: {})
                     } header: { DesktopSectionHeader(L10n.text("Disconnects and removals")) }
-                }.formStyle(.grouped).buttonStyle(.desktopFlat)
+                }.formStyle(.desktopSettings).buttonStyle(.desktopFlat)
                 try await capture("receipt", report)
             }
         }
