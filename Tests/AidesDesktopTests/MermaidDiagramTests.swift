@@ -98,3 +98,31 @@ struct MermaidDiagramTests {
         }
     }
 }
+
+import AppKit
+import SwiftUI
+
+extension MermaidDiagramTests {
+    @Test @MainActor func exportAllThreeDiagramsAsBoundedImages() throws {
+        for (name, source) in [("architecture", Self.architecture), ("sequence", Self.sequence), ("flow", Self.flow)] {
+            let diagram = try MermaidDiagram.parse(source)
+            let layout = MermaidLayout(diagram)
+            #expect(layout.nodes.count == diagram.nodes.count)
+            #expect(layout.links.count >= diagram.edges.count)
+            #expect(!layout.groups.isEmpty)
+            for (i, node) in layout.nodes.enumerated() {
+                #expect(layout.nodes.dropFirst(i + 1).allSatisfy { !$0.rect.intersects(node.rect) })
+            }
+            for scheme in [ColorScheme.light, .dark] {
+                let data = try #require(MermaidGraphic.png(layout, scheme: scheme))
+                let image = try #require(NSBitmapImageRep(data: data))
+                #expect((32...4096).contains(image.pixelsWide))
+                #expect((32...4096).contains(image.pixelsHigh))
+                if let path = ProcessInfo.processInfo.environment["AIDES_MERMAID_PREVIEWS"] {
+                    try data.write(to: URL(fileURLWithPath: path).appending(path: "\(name)-\(scheme).png"),
+                                   options: .withoutOverwriting)
+                }
+            }
+        }
+    }
+}
