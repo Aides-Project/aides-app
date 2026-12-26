@@ -8,6 +8,10 @@ struct ComponentWorkspace: Codable, Sendable {
     var areaEpochs: [UUID:UUID]?
     var widgetRevision: Int?
     var widgetLayout: [UUID:CJ]?
+    // Old stores have no record of a deliberate refusal. A missing field
+    // must not become a positive grant when the workspace is reopened.
+    var activationChoices: [ActivationChoice]?
+    var activationReceipts: [UUID:CJ]?
     var settings = [UUID:CJ]()
     var datasets = [UUID:ComponentDataset]()
     var connections = [UUID:CJ]()
@@ -21,6 +25,7 @@ struct ComponentWorkspace: Codable, Sendable {
     var shares: [UUID:CJ]?
     var directories = [UUID:String]()
     var hasData: Bool {
+        activationChoices?.isEmpty == false || activationReceipts?.isEmpty == false ||
         areaMembers?.isEmpty == false || pausedAreas?.isEmpty == false || !settings.isEmpty || !datasets.isEmpty ||
         !connections.isEmpty || !rules.isEmpty || !receipts.isEmpty || shares?.isEmpty == false ||
         mail?.drafts.isEmpty == false || mail?.remote.isEmpty == false || mail?.submissions.isEmpty == false
@@ -65,6 +70,8 @@ extension ServerState {
         }
         let ids = Set((bindings ?? []).filter { $0.component == key }.map(\.id))
         detach(ids)
+        components.activationChoices?.removeAll { $0.installation.uuidString == key }
+        components.activationReceipts = components.activationReceipts?.filter { $0.value["installation"]?.text != key }
         bindings?.removeAll { ids.contains($0.id) }
         installed?[key] = nil
         components.connections = components.connections.filter { $0.value["installation"]?.text != key }
@@ -78,6 +85,7 @@ extension ServerState {
         purgeDetachedContent(ids)
         cancelComponentReviews(ids)
         for binding in bindings ?? [] where ids.contains(binding.id) {
+            markActivationRemoved(binding)
             let docs = (documents ?? []).filter { $0.binding == binding.id }
             // Prototype quarantine already saved the document set. Preserve
             // it when retiring the last reference. A legacy client-supplied
