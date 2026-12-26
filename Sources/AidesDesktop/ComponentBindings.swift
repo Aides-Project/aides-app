@@ -176,13 +176,25 @@ struct BindingDraft: Identifiable {
     }
 }
 
-private struct ComponentBindingEditor: View {
+/// Source selection keeps the native editor and all of its service checks.
+/// A setup review goes back to the host before the user can commit it.
+struct ComponentSourceReview {
+    let requested: Set<String>
+    let preview: @MainActor (ComponentJSON, ComponentFileChoices, URL?) async throws -> ComponentConfirmation
+    let cancel: @MainActor () -> Void
+}
+
+struct ComponentBindingEditor: View {
     let workspace: Workspace
     let client: ComponentClient
     let revision: Int
     let item: ComponentJSON
     let entry: ComponentJSON
     @ViewState var draft: BindingDraft
+    var activation: ComponentSourceReview? = nil
+    @ViewState private var sourceReview: ComponentConfirmation?
+    @ViewState private var reviewingSource = false
+    @ViewState private var switchedOff = Set<String>()
     @ViewState private var original: ComponentJSON?
     @ViewState private var confirmDiscard = false
 
@@ -240,6 +252,12 @@ private struct ComponentBindingEditor: View {
     }
     private var invalidSystemAccess: Bool {
         systemAccess && !draft.canSaveSystem(profiles: workspace.systemMonitorProfiles)
+    }
+    private var requiresDirectory: Bool {
+        connector?.items("operations").contains {
+            ["files", "cli", "mcp"].contains($0["execution"]?.text("adapter") ?? "") ||
+                ($0["execution"]?["adapter"] == .string("host") && $0["execution"]?["capability"] == .string("command"))
+        } == true
     }
     private var offersFilePicker: Bool {
         connector?.items("operations").contains { op in
@@ -439,49 +457,7 @@ private struct ComponentBindingEditor: View {
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
             Form {
-                Section {
-                    TextField("", text: string("name")).desktopInput(label: L10n.text("Name"))
-                    Toggle(L10n.text("Enabled"), isOn: flag("enabled")).toggleStyle(.switch)
-                    Toggle(L10n.text("Limit access time"), isOn: Binding(get: { draft.value["expires"] != nil }, set: {
-                        put("expires", $0 ? .number(Date.now.addingTimeInterval(3600).timeIntervalSince1970.rounded()) : nil)
-                    })).toggleStyle(.switch)
-                    if let timestamp = draft.value["expires"]?.intValue {
-                        DatePicker(L10n.text("Expires"), selection: Binding(
-                            get: { Date(timeIntervalSince1970: Double(timestamp)) },
-                            set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
-                    }
-                    if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
-                    if vercelRequest != nil || VercelBinding.previewOnly(item,kind:kind) {
-                        Text(VercelAccess.purpose).desktopUIFont(.callout).foregroundStyle(.secondary)
-                            .fixedSize(horizontal:false,vertical:true)
-                        if let vercelIssue {
-                            Text(vercelIssue).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                        } else if vercelRequest != nil && vercelGrant == nil {
-                            ProgressView(L10n.text("Checking account options…")).controlSize(.small)
-                        }
-                    } else if !gitOnly && !logs && !driveAgent && !gmail && !gmailSkill && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess && standard == nil)) {
-                        Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
-                            .disabled(!allowsCloud && !draft.value.flag("eligible"))
-                    }
-                    if kind == "widget" && client.widgetRevision == nil {
-                        Picker(L10n.text("Size"), selection: string("size", fallback: "medium")) {
-                            ForEach(["small","medium","large"], id: \.self) { Text(L10n.lookup($0.capitalized)).tag($0) }
-                        }.desktopSelectionControl()
-                        let order = draft.value["order"]?.intValue ?? 0
-                        Stepper(L10n.text("Position \(order)"), value: Binding(get: { order }, set: {
-                            put("order", .number(Double($0)))
-                        }), in: 0...100)
-                    }
-                    if kind != "connector" && (requiresConnector || !dependencies.isEmpty) {
-                        link("connector", L10n.text("Connector"), dependencies)
-                        if missing {
-                            if kind == "widget", MailWidget(entry:entry,package:item) != nil {
-                                Text(L10n.text("Choose an account with access to this count and an active refresh schedule."))
-                                    .foregroundStyle(DesktopWarning())
-                            } else { Text(L10n.text("Missing dependency")).foregroundStyle(DesktopWarning()) }
-                        }
-                    }
-                }
+                if activation == nil { bindingDetails }
                 if kind == "connector", let connector {
                     if WeatherSetup.usesOpenMeteo(connector) { OpenMeteoTerms() }
                     access(connector)
@@ -490,11 +466,11 @@ private struct ComponentBindingEditor: View {
                     AppleSourcePicker(workspace: workspace, client: client, revision: revision,
                                       installation: item, connector: connector, profile: profile, draft: $draft)
                 }
-                if let schema = (kind == "connector" ? connector?["configuration"] : item["pages"]?[entry.fieldID]?["configuration"]) {
+                if activation == nil, let schema = (kind == "connector" ? connector?["configuration"] : item["pages"]?[entry.fieldID]?["configuration"]) {
                     ComponentConfiguration(schema: schema, value: Binding(get: { draft.value["configuration"] ?? .object([:]) },
                         set: { put("configuration", $0) }), references: references, copy: item.componentCopy)
                 }
-                if (kind == "connector" && !metricOnly) || kind == "skill" {
+                if activation == nil && ((kind == "connector" && !metricOnly) || kind == "skill") {
                     Section {
                         Text(L10n.text("No selection allows the whole Area.")).desktopUIFont(.caption)
                         ForEach(workspace.state.projects.filter { $0.areaID == client.area }) { project in
@@ -510,11 +486,35 @@ private struct ComponentBindingEditor: View {
                     if hasEdits { confirmDiscard = true } else { dismiss() }
                 }.keyboardShortcut(.cancelAction).disabled(client.busy || verifyingDrive)
                 Spacer()
-                Button(L10n.text("Save")) { save() }.buttonStyle(.desktopFlatProminent)
+                Button(activation == nil ? L10n.text("Save") : ccText("Review access", "复核访问权限")) { save() }
+                    .buttonStyle(.desktopFlatProminent)
                     .disabled(client.busy || verifyingDrive || draft.value.text("name").trimmed.isEmpty || fileChoices.metric?.isValid == false || invalidSystemAccess || blockedSelection)
             }
         }.padding(18).frame(width: 540, height: 500)
+        .disabled(reviewingSource)
         .onAppear { if original == nil { original = draft.value } }
+        .onChange(of: permitted) { _, allowed in
+            guard let activation, let allowed else { return }
+            let wanted = activation.requested.union(draft.value.strings("operations")).subtracting(switchedOff)
+            put("operations", .array(allowed.intersection(wanted).sorted().map(ComponentJSON.string)))
+        }
+        .onChange(of: directorySelected) { _, selected in
+            guard let activation, selected, gitAccess else { return }
+            put("operations", .array(activation.requested.subtracting(switchedOff).sorted().map(ComponentJSON.string)))
+        }
+        .alert(sourceReview?.title ?? "", isPresented: Binding(get: { sourceReview != nil },
+            set: { if !$0 { sourceReview = nil } }), presenting: sourceReview) { review in
+            Button(review.button) {
+                guard !reviewingSource else { return }
+                reviewingSource = true
+                Task {
+                    defer { reviewingSource = false; activation?.cancel() }
+                    do { try await review.perform(); dismiss() }
+                    catch { self.error = L10n.error(error.localizedDescription) }
+                }
+            }
+            Button(L10n.text("Cancel"), role: .cancel) { activation?.cancel() }.keyboardShortcut(.defaultAction)
+        } message: { Text(verbatim: $0.summary) }
         .task(id:vercelRequest) {
             vercelGrant = nil
             vercelIssue = nil
@@ -535,19 +535,66 @@ private struct ComponentBindingEditor: View {
             if let old, old != current { client.cancelAppleSelection(old.id, workspace: old.workspace) }
         }
         .onDisappear {
+            activation?.cancel()
             for value in scopedResources { workspace.discardResource(value) }
             if let old = draft.appleTicket { client.cancelAppleSelection(old.id, workspace: old.workspace) }
         }
-        .interactiveDismissDisabled(client.busy || verifyingDrive || hasEdits)
+        .interactiveDismissDisabled(client.busy || verifyingDrive || reviewingSource || hasEdits)
         .alert(L10n.text("Discard unsaved changes?"), isPresented: $confirmDiscard) {
             Button(L10n.text("Keep editing"), role: .cancel) {}
             Button(L10n.text("Discard changes"), role: .destructive) { dismiss() }
         }
     }
 
+    @ViewBuilder private var bindingDetails: some View {
+        Section {
+            TextField("", text: string("name")).desktopInput(label: L10n.text("Name"))
+            Toggle(L10n.text("Enabled"), isOn: flag("enabled")).toggleStyle(.switch)
+            Toggle(L10n.text("Limit access time"), isOn: Binding(get: { draft.value["expires"] != nil }, set: {
+                put("expires", $0 ? .number(Date.now.addingTimeInterval(3600).timeIntervalSince1970.rounded()) : nil)
+            })).toggleStyle(.switch)
+            if let timestamp = draft.value["expires"]?.intValue {
+                DatePicker(L10n.text("Expires"), selection: Binding(
+                    get: { Date(timeIntervalSince1970: Double(timestamp)) },
+                    set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
+            }
+            if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
+            if vercelRequest != nil || VercelBinding.previewOnly(item,kind:kind) {
+                Text(VercelAccess.purpose).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+                if let vercelIssue {
+                    Text(vercelIssue).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                } else if vercelRequest != nil && vercelGrant == nil {
+                    ProgressView(L10n.text("Checking account options…")).controlSize(.small)
+                }
+            } else if !gitOnly && !logs && !driveAgent && !gmail && !gmailSkill && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess && standard == nil)) {
+                Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
+                    .disabled(!allowsCloud && !draft.value.flag("eligible"))
+            }
+            if kind == "widget" && client.widgetRevision == nil {
+                Picker(L10n.text("Size"), selection: string("size", fallback: "medium")) {
+                    ForEach(["small","medium","large"], id: \.self) { Text(L10n.lookup($0.capitalized)).tag($0) }
+                }.desktopSelectionControl()
+                let order = draft.value["order"]?.intValue ?? 0
+                Stepper(L10n.text("Position \(order)"), value: Binding(get: { order }, set: {
+                    put("order", .number(Double($0)))
+                }), in: 0...100)
+            }
+            if kind != "connector" && (requiresConnector || !dependencies.isEmpty) {
+                link("connector", L10n.text("Connector"), dependencies)
+                if missing {
+                    if kind == "widget", MailWidget(entry:entry,package:item) != nil {
+                        Text(L10n.text("Choose an account with access to this count and an active refresh schedule."))
+                            .foregroundStyle(DesktopWarning())
+                    } else { Text(L10n.text("Missing dependency")).foregroundStyle(DesktopWarning()) }
+                }
+            }
+        }
+    }
+
     @ViewBuilder private func access(_ connector: ComponentJSON) -> some View {
         Section {
-            if !workspace.isLocalMode && !systemAccess && (appleProfile == nil || offersFilePicker) {
+            if !workspace.isLocalMode && (offersFilePicker || requiresDirectory) {
                 ResourceDevices(workspace:workspace, requester:workspace.deviceID)
             }
             if !connector.items("connections").isEmpty {
@@ -608,7 +655,7 @@ private struct ComponentBindingEditor: View {
                         .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 }
             }
-            if !connector.items("datasets").isEmpty || connector.items("resources").contains(where: { $0.text("type") == "documents" }) {
+            if activation == nil && (!connector.items("datasets").isEmpty || connector.items("resources").contains(where: { $0.text("type") == "documents" })) {
                 let slots = connector.items("datasets") + connector.items("resources").filter { $0.text("type") == "documents" }
                 if client.catalog?["copies"] == nil {
                     link("dataset", L10n.text("Dataset"), client.datasets)
@@ -652,10 +699,7 @@ private struct ComponentBindingEditor: View {
                     set: { put("resources", .array($0.components(separatedBy: "\n").map(ComponentJSON.string))) }
                 ), axis: .vertical).lineLimit(2...6).desktopInput(.multiline, label: L10n.text("Resource identifiers, one per line"))
             }
-            if !gitAccess && connector.items("operations").contains(where: {
-                ["files","cli","mcp"].contains($0["execution"]?.text("adapter") ?? "") ||
-                    ($0["execution"]?["adapter"] == .string("host") && $0["execution"]?["capability"] == .string("command"))
-            }) {
+            if !gitAccess && requiresDirectory {
                 if workspace.isLocalMode {
                     Button(directory?.lastPathComponent ?? L10n.text("Choose folder…")) {
                         let panel = NSOpenPanel()
@@ -825,13 +869,20 @@ private struct ComponentBindingEditor: View {
     private func includes(_ key: String, _ id: String) -> Binding<Bool> {
         Binding(get: { draft.value.strings(key).contains(id) }, set: { value in
             var set = Set(draft.value.strings(key))
+            if activation != nil && key == "operations" {
+                if value { switchedOff.remove(id) } else { switchedOff.insert(id) }
+            }
             if value { set.insert(id) } else { set.remove(id) }
             put(key, .array(set.sorted().map(ComponentJSON.string)))
         })
     }
 
     private func save() {
+        guard !reviewingSource, !client.busy else { return }
+        reviewingSource = activation != nil
+        error = nil
         Task {
+            defer { reviewingSource = false }
             do {
                 guard !invalidSystemAccess else {
                     throw ServerError.response(status: 403, message: L10n.text("Device unavailable. Check access and reconnect."))
@@ -858,6 +909,12 @@ private struct ComponentBindingEditor: View {
                 }
                 if let standard, binding["connection"] != nil {
                     binding = binding.updating("resources",.array([.string(standard.entry)]))
+                }
+                if let activation {
+                    if let remoteDirectory { binding = binding.updating("directoryToken", .string(remoteDirectory.id.uuidString)) }
+                    if appleProfile != nil { binding = draft.appleSubmission(binding, connector: connector) }
+                    sourceReview = try await activation.preview(binding, fileChoices, directory)
+                    return
                 }
                 var staged = [URL]()
                 defer { for file in staged { try? FileManager.default.removeItem(at: file) } }
