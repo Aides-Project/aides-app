@@ -155,8 +155,18 @@ actor ComponentPreviewBuffer {
 struct ComponentFilePreviewSheet: View {
     let item:ComponentFilePreview
     let host:String
-    let active:Bool
+    private let isCurrent: @MainActor () -> Bool
+    private var active: Bool { isCurrent() }
     let server:ServerClient?
+
+    init(item: ComponentFilePreview, host: String,
+         active: @autoclosure @escaping @MainActor () -> Bool, server: ServerClient?) {
+        self.item = item
+        self.host = host
+        isCurrent = active
+        self.server = server
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.desktopPalette) private var palette
     @ViewState private var receiving = false
@@ -167,24 +177,21 @@ struct ComponentFilePreviewSheet: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             if active {
-                Text(verbatim:item.name).desktopUIFont(.title3,weight:.semibold).lineLimit(2)
-                Text(verbatim:[host,item.source,Int64(item.size).formatted(.byteCount(style:.file).locale(L10n.locale))]
-                    .joined(separator:" · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
-                Divider()
+                ReadingHeader(title:item.name, symbol:"doc", identifier:"component-file-preview",
+                              cancelling:receiving) { dismiss() }
+                let metadata = [host,item.source,Int64(item.size).formatted(.byteCount(style:.file).locale(L10n.locale))]
+                    .joined(separator:" · ")
+                Text(verbatim:metadata).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .lineLimit(2).truncationMode(.middle).help(metadata)
                 content.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
             }
-            HStack {
-                Spacer()
-                Button(receiving ? L10n.text("Cancel") : L10n.text("Close")) {
-                    dismiss()
-                }.keyboardShortcut(.cancelAction)
-            }
         }
-        .padding(20).frame(minWidth:320,idealWidth:520,minHeight:240,idealHeight:430)
+        .padding(16).privacySensitive()
         .desktopUIFont(.body)
         .accessibilityIdentifier("component-file-preview")
         .onChange(of:active,initial:true) { if !active { received = nil; dismiss() } }
-        .task {
+        .onDisappear { received = nil; receiving = false }
+        .task(id:item.id) {
             do { try await Task.sleep(for:.seconds(120)); dismiss() } catch {}
         }
     }
@@ -218,7 +225,7 @@ struct ComponentFilePreviewSheet: View {
             VStack(alignment:.leading) {
                 Text(L10n.text("Compared with \(original)")).desktopUIFont(.callout).lineLimit(2)
                 if changes.isEmpty { Text(L10n.text("No changes")) }
-                ScrollView {
+                ScrollView([.horizontal,.vertical]) {
                     LazyVStack(alignment:.leading,spacing:6) {
                         ForEach(changes.indices,id:\.self) { index in
                             let change = changes[index]
@@ -260,12 +267,18 @@ struct ComponentFilePreviewSheet: View {
         do {
             guard let server, active else { throw ServerError.invalidResponse }
             try await server.streamComponentFile(metadata,limit:ComponentFilePreview.transferLimit,
-                consume:{ try await buffer.consume($0) },
+                consume:{ bytes in
+                    guard await isCurrent() else { throw CancellationError() }
+                    try await buffer.consume(bytes)
+                },
                 progress:{ done,total in
-                    await MainActor.run { progress = Double(done) / Double(max(1,total)) }
+                    await MainActor.run {
+                        if active { progress = Double(done) / Double(max(1,total)) }
+                    }
                 })
             let text = try await buffer.finish(expected:item.size)
             try Task.checkCancellation()
+            guard active else { return }
             received = text
         } catch { if !Task.isCancelled { failed = true } }
     }

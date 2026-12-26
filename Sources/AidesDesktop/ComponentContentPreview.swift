@@ -87,11 +87,20 @@ struct ComponentContentSheet: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             if isActive() {
-                if let target = review.pending { confirmation(target) }
-                else { reader }
+                ZStack(alignment:.topLeading) {
+                    // Preserve the loaded reading position while reviewing a link.
+                    reader
+                        .opacity(review.pending == nil ? 1 : 0)
+                        .disabled(review.pending != nil)
+                        .accessibilityHidden(review.pending != nil)
+                        .allowsHitTesting(review.pending == nil)
+                    if let target = review.pending {
+                        VStack(alignment:.leading,spacing:12) { confirmation(target) }
+                    }
+                }
             }
         }
-        .padding(20).frame(minWidth:320,idealWidth:520,minHeight:320,idealHeight:470)
+        .padding(16).privacySensitive()
         .desktopUIFont(.body)
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityIdentifier("component-content-preview")
@@ -100,57 +109,61 @@ struct ComponentContentSheet: View {
     }
 
     @ViewBuilder private var reader: some View {
-        Label(L10n.text("External content"),systemImage:"shield").desktopUIFont(.title3,weight:.semibold)
-        Text(verbatim:label).desktopUIFont(.callout).foregroundStyle(.secondary).lineLimit(2)
-        Divider()
-        ScrollView {
-            LazyVStack(alignment:.leading,spacing:10) {
-                Text(verbatim:item.source).desktopUIFont(.headline).textSelection(.enabled)
-                if item.blocks.isEmpty { Text(L10n.text("No readable content.")).foregroundStyle(.secondary) }
-                ForEach(item.blocks.indices,id:\.self) { index in
-                    switch item.blocks[index] {
-                    case .text(let text):
-                        SelectionText(text,style:.content)
-                    case .item(let text):
-                        HStack(alignment:.firstTextBaseline) {
-                            Text(verbatim:"•")
+        VStack(alignment:.leading,spacing:12) {
+            ReadingHeader(title:L10n.text("External content"),symbol:"shield",
+                          identifier:"component-content-preview") { dismiss() }
+            ScrollView {
+                LazyVStack(alignment:.leading,spacing:10) {
+                    Text(verbatim:label).desktopUIFont(.callout).foregroundStyle(.secondary)
+                    Text(verbatim:item.source).desktopUIFont(.headline).textSelection(.enabled)
+                    if item.blocks.isEmpty { Text(L10n.text("No readable content.")).foregroundStyle(.secondary) }
+                    ForEach(item.blocks.indices,id:\.self) { index in
+                        switch item.blocks[index] {
+                        case .text(let text):
                             SelectionText(text,style:.content)
-                        }.desktopContentFont()
-                    case .link(let target):
-                        Button { failed = false; review.select(target) } label: {
+                        case .item(let text):
                             HStack(alignment:.firstTextBaseline) {
-                                Image(systemName:"arrow.up.right.square")
-                                Text(verbatim:target.domain).multilineTextAlignment(.leading)
-                            }
-                        }.buttonStyle(.link).help(target.url.absoluteString)
-                            .accessibilityIdentifier("component-content-review-\(index)")
-                    case .image(let image):
-                        Image(decorative:image,scale:1).resizable().scaledToFit()
-                            .frame(maxWidth:CGFloat(image.width),maxHeight:CGFloat(image.height))
-                            .accessibilityLabel(L10n.text("Inline image"))
+                                Text(verbatim:"•")
+                                SelectionText(text,style:.content)
+                            }.desktopContentFont()
+                        case .link(let target):
+                            Button {
+                                guard isActive(), review.pending == nil else { return }
+                                failed = false
+                                review.select(target)
+                            } label: {
+                                HStack(alignment:.firstTextBaseline) {
+                                    Image(systemName:"arrow.up.right.square")
+                                    Text(verbatim:target.domain).multilineTextAlignment(.leading)
+                                }
+                            }.buttonStyle(.link).help(target.url.absoluteString)
+                                .accessibilityIdentifier("component-content-review-\(index)")
+                        case .image(let image):
+                            Image(decorative:image,scale:1).resizable().scaledToFit()
+                                .frame(maxWidth:CGFloat(image.width),maxHeight:CGFloat(image.height))
+                                .accessibilityLabel(L10n.text("Inline image"))
+                        }
                     }
-                }
-            }.frame(maxWidth:.infinity,alignment:.leading)
-        }
-        if item.blocked { Text(L10n.text("Some content was blocked for your privacy.")).desktopUIFont(.callout).foregroundStyle(.secondary) }
-        if failed { Text(L10n.text("Could not open the link.")).foregroundStyle(DesktopWarning()) }
-        HStack {
-            Spacer()
-            Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+                    if item.blocked {
+                        Text(L10n.text("Some content was blocked for your privacy."))
+                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading)
+            }
+            if failed { Text(L10n.text("Could not open the link.")).foregroundStyle(DesktopWarning()) }
         }
     }
 
     @ViewBuilder func confirmation(_ target: ComponentDestination) -> some View {
-        Text(L10n.text("Open this link in your browser?")).desktopUIFont(.title3,weight:.semibold)
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
+                Text(L10n.text("Open this link in your browser?")).desktopUIFont(.body,weight:.semibold)
+                Text(L10n.text("The site may track your visit.")).foregroundStyle(.secondary)
                 Text(verbatim:target.domain).desktopUIFont(.headline)
                 Text(verbatim:target.url.absoluteString).desktopContentFont().textSelection(.enabled)
             }.frame(maxWidth:.infinity,alignment:.leading)
         }
-        Text(L10n.text("The site may track your visit.")).foregroundStyle(.secondary)
-        HStack {
-            Spacer()
+        SettingsActions {
             Button(L10n.text("Cancel")) { review.cancel() }.keyboardShortcut(.cancelAction)
             Button(L10n.text("Open in Browser")) {
                 failed = !review.confirm(target,active:isActive()) { NSWorkspace.shared.open($0) }

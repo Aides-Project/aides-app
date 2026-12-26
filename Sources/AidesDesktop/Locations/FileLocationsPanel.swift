@@ -169,6 +169,15 @@ struct LocationsContent: View {
     }
 }
 
+extension FileLocationSession {
+    /// Also check at the instant of a click, before the expiry task next runs.
+    var canReadPreview: Bool {
+        guard current, let deadline, deadline > .now, let location, let selected else { return false }
+        return location.status == .available && locations.contains(location) &&
+            directory?.items.contains(selected) == true
+    }
+}
+
 private struct LocationSheets: ViewModifier {
     let workspace: Workspace
     @Bindable var model: FileLocationSession
@@ -180,19 +189,22 @@ private struct LocationSheets: ViewModifier {
             })) { review in
                 if model.current && model.pending?.id == review.id {
                     ComponentApprovalSheet(source:review.caption,summary:review.detail.text("summary"),
-                        detail:review.detail["review"],devices:DecisionDevices(review.detail).labels(in:workspace,reviewing:true)) {
+                        detail:review.detail["review"],devices:DecisionDevices(review.detail).labels(in:workspace,reviewing:true),
+                        cancelEffect:.leavePending) {
                             model.decide(review,allow:$0)
                         }
                 }
             }
             .sheet(item:$model.preview) { value in
                 ComponentFilePreviewSheet(item:value,host:model.location?.owner(workspace) ?? "",
-                                          active:model.current && model.preview?.id == value.id,server:nil)
+                                          active:model.canReadPreview && model.preview?.id == value.id,server:nil)
+                    .managementSheetSize()
             }
             .sheet(item:$model.content) { value in
                 ComponentContentSheet(item:value,label:model.location?.owner(workspace) ?? "") {
-                    model.current && model.content?.id == value.id
+                    model.canReadPreview && model.content?.id == value.id
                 }
+                .managementSheetSize()
             }
     }
 }
