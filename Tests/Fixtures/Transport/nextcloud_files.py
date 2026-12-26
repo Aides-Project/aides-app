@@ -64,6 +64,7 @@ class Nextcloud(http.server.BaseHTTPRequestHandler):
             assert not self.headers.get('Authorization')
             if self.path == '/cloud/index.php/login/v2':
                 assert not data and self.headers['User-Agent'] == 'Aides'
+                polls = 0
                 return self.reply(200, dict(login=base+'/login/v2/flow/'+browser,
                                              poll=dict(endpoint=base+'/login/v2/poll', token=token)))
             assert self.path == '/cloud/login/v2/poll'
@@ -75,6 +76,8 @@ class Nextcloud(http.server.BaseHTTPRequestHandler):
             assert polls == 2
             return self.reply(200, dict(loginName='alias@example.test', appPassword='synthetic-credential',
                                         server=base+'/'))
+        if self.command == 'DELETE' and self.headers.get('Authorization') != auth:
+            return self.reply(403)
         assert self.headers['Authorization'] == auth
         if self.command == 'PROPFIND':
             assert self.path == '/cloud/remote.php/dav/files/id1/' and self.headers['Depth'] == '1'
