@@ -103,6 +103,9 @@ struct WorkspaceEntryCoverageTests {
         for item in code.matches(of: /\[("[^"\]]+"(?:\s*,\s*"[^"\]]+")*)\]\.contains\(action\)/) {
             for value in item.1.matches(of: /"([^"]+)"/) { names.insert(String(value.1)) }
         }
+        for item in code.matches(of: /\["action"\]\s*==\s*\.string\("([^"]+)"\)/) {
+            names.insert(String(item.1))
+        }
         return names
     }
 

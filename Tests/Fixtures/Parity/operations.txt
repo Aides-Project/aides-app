@@ -104,3 +104,4 @@ EQ09|LOCAL Entry|command|initialize-local invite-local|Owner setup|first workspa
 EQ04|LOCAL Desktop|ui|ComponentActivationSource|Activation picker|target selection|member|OS|grant target|scope ticket|peer uses resource choice|ActivationSourceTests
 EQ05|LOCAL Desktop|ui|ChatProjectEditProposal|Proposal picker|selected project files|member|OS|grant target|one-use selection|peer uses resource choice|ProjectEditParityTests
 EQ11|LOCAL Desktop|ui|ServerClient WorkspaceConnection|Server connection|transport and retention|member|explicit|host|client session|use authorized HTTPS for a remote workspace|WorkspaceSessionTests
+EQ10|POST handoffs/:id/start|route|-|Target conversation|delivered request in owner area|member|destination policy|destination|message and receipt|deny stale or foreign request|AreaHandoffDeliveryTests
