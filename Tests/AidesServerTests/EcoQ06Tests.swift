@@ -44,6 +44,23 @@ struct EcoQ06Tests {
         return .string(bytes.base64EncodedString())
     }
 
+    /// Minimal bounded OpenXML containers for byte-preservation checks, not
+    /// a test of Office rendering, conversion or edits.
+    private func officeCopy(_ name: String) throws -> Data {
+        let office = try WorkspaceOffice(profile:name)
+        let parts = """
+        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Override PartName="/\(office.mainPart)" ContentType="\(office.mime).main+xml"/>
+        </Types>
+        """
+        let bytes = try OfficeArchive.store([
+            ("[Content_Types].xml",Data(parts.utf8)),("_rels/.rels",Data("<Relationships/>".utf8)),
+            (office.mainPart,Data("<root>原稿 📝</root>".utf8))
+        ])
+        try office.validate(.init(status:200, headers:["content-type":office.mime], body:bytes))
+        return bytes
+    }
+
     private func records(_ package: String) throws -> CJ {
         let common: Fields = ["version":.int(1),"title":.string("同名 · Sync")]
         let key: String
@@ -120,6 +137,11 @@ struct EcoQ06Tests {
         let gateway = OperationGateway(registry:registry)
         let area = try #require(f.project.areaID)
         let workspace = try #require(await store.snapshot().workspaceID)
+        var register = DeviceCall(.register, workspace:workspace)
+        register.profile = DeviceProfile(f.owner, alias:"Mac", enabled:true)
+        register.localProof = try f.service.host.createDesktopProof(workspace:workspace, device:f.owner)
+        let registrationResult = try await f.service.deviceCall(register, device:f.owner)
+        try #require(registrationResult.board.host == f.owner)
         @discardableResult
         func manage(_ action: String, _ fields: Fields, peer: Bool = true) async throws -> CJ {
             var request = fields
@@ -151,7 +173,7 @@ struct EcoQ06Tests {
         source["operations"] = .array([.string(op)])
         var original: CJ?
         var originalFile: URL?
-        let bytes = Data("Synthetic local original, Q06".utf8)
+        let bytes = try file == nil ? Data() : officeCopy(scenario.source)
         if let definition {
             let seed = try records(scenario.package)
             try await manage("restore",["area":.id(area),"data":.object(["name":.string("Sync"),
@@ -164,7 +186,7 @@ struct EcoQ06Tests {
             let url = f.folder.appending(path:"Sync." + file)
             try bytes.write(to:url,options:.withoutOverwriting)
             originalFile = url
-            let grant = try ComponentFileGrant(pin:ComponentFilePin.choose(f.folder,directory:true),actions:["list"],
+            let grant = try ComponentFileGrant(pin:ComponentFilePin.choose(f.folder.resolvingSymlinksInPath(),directory:true),actions:["list"],
                 resource:"source",installation:key,area:area,entry:local.id,binding:nil)
             let token = UUID()
             try LocalImport.makeDirectory(registry.data)
@@ -271,7 +293,25 @@ struct EcoQ06Tests {
             "scopes":.array(route.scopes.sorted().map(CJ.string))]
         if route.methods.contains("oauth") {
             // An unsigned developer archive cannot enroll a private OAuth client.
-            await #expect(throws:(any Error).self) { try await manage("connect",registration) }
+            await #expect(throws:ComponentAdapterError.denied) { try await manage("connect",registration) }
+            // Model a restored stale grant only in an in-memory snapshot.
+            // Never supply a credential, mark a catalog entry trusted or send a request.
+            var snapshot = await store.snapshot()
+            let staleID = UUID()
+            var stale = ComponentBinding(area:area,component:key,kind:.connector,entry:scenario.source)
+            stale.enabled = true
+            stale.generation = UUID()
+            snapshot.components.connections[staleID] = .object(["id":.id(staleID),"installation":.id(id),
+                "method":.string("oauth"),"entry":.string(scenario.source),"origin":.string(origin)])
+            snapshot.components.settings[stale.id] = .object(["connection":.id(staleID),
+                "operations":.array([.string(scenario.operation)])])
+            snapshot.bindings?.append(stale)
+            snapshot.retireAccount(staleID)
+            let retired = try #require(snapshot.bindings?.first { $0.id == stale.id })
+            #expect(!retired.enabled && retired.generation != stale.generation)
+            #expect(snapshot.components.connections[staleID] == nil)
+            _ = try snapshot.activeBinding(active.id)
+            try unchanged(snapshot)
         } else {
             let user = UUID().uuidString.lowercased()
             if scenario.source == "immich" {
@@ -287,9 +327,19 @@ struct EcoQ06Tests {
             let connected = await store.snapshot()
             let binding = try #require(connected.bindings?.first { $0.entry == scenario.source })
             _ = try connected.activeBinding(binding.id)
-            try unchanged(connected)
+            let onlinePage = scope.merging(["entry":.string(scenario.page),"kind":.string("view"),
+                "connector":.id(binding.id)]) { _,v in v }
+            try await manage("bind",["binding":.object(onlinePage)])
+            let cloudState = await store.snapshot()
+            let target = try #require(cloudState.bindings?.first { $0.entry == scenario.page && $0.kind == .view })
+            let remoteFields: Fields = ["area":.id(area),"binding":.id(target.id),
+                "version":.int(target.version),"presentationVersion":.int(4)]
+            let onlineView = try await manage("page",remoteFields)
+            #expect(onlineView["page"] == upgraded.definition(target))
+            try unchanged(cloudState)
             let result = try await manage("disconnect",["workspaceID":.id(workspace),"connection":.id(account)],peer:false)
             #expect(result["local"] == .string("disconnected"))
+            await #expect(throws:(any Error).self) { try await manage("page",remoteFields) }
             let revoked = await store.snapshot()
             #expect(throws:(any Error).self) { try revoked.activeBinding(binding.id) }
             await #expect(throws:(any Error).self) { try await manage("bind",["binding":.object(online)]) }
