@@ -45,7 +45,7 @@ struct ShopOrderPage {
                   let created = row["createdAt"]?.stringValue, let updated = row["updatedAt"]?.stringValue,
                   let money = row["currentTotalPriceSet"]?["shopMoney"],
                   let amount = money["amount"]?.stringValue,
-                  amount.wholeMatch(of: /-?(?:0|[1-9][0-9]{0,23})(?:\.[0-9]{1,12})?/) != nil,
+                  amount.wholeMatch(of: /-?(?:0|[1-9][0-9]{0,23})(?:\.[0-9]{1,8})?/) != nil,
                   let currency = money["currencyCode"]?.stringValue, currency.wholeMatch(of: /[A-Z]{3}/) != nil,
                   let payment = row["displayFinancialStatus"],
                   let fulfillment = row["displayFulfillmentStatus"]?.stringValue,

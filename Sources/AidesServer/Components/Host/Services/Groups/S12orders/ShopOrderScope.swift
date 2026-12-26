@@ -14,10 +14,12 @@ struct ShopOrderScope: Sendable {
     let from: Date
     let to: Date
 
-    static func review(_ approvals: [ReviewedRelay], shop: String, now: Date = .now) throws {
+    static func review(_ approvals: [ReviewedRelay], shop: String, scopes: Set<String> = ["orders"], now: Date = .now) throws {
         let rows = approvals.filter { $0.product == .shopify }
         guard rows.count == 1, let row = rows.first, row.current(at: now),
-              row.endpoint == "https://" + shop, row.scopeMap["orders"] == "read_orders"
+              row.endpoint == "https://" + shop, row.scopeMap["orders"] == "read_orders",
+              scopes.isSubset(of: row.scopeMap.keys),
+              row.scopeMap.allSatisfy({ ShopRead.grants[$0.key] == $0.value })
         else { throw ComponentAdapterError.denied }
         // ReviewedRelay.current rejects read_orders without protectedOrdersReviewed
         // and rejects read_all_orders even when the protected-data review passed.
