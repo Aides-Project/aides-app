@@ -73,8 +73,8 @@ struct ComponentContextRead: Sendable {
                   let effects = op["effects"]?.strings, !effects.isEmpty,
                   (op["connection"] == nil || account != nil),
                   OperationEligibility.permits(op, child ? "script" : "agent"),
-                  ServiceModelUse.eligible(op, binding: binding, state: state, basis: basis, settings: settings),
-                  ContentUse.permits(op, account: account, basis: basis, explicit: explicit) else { return false }
+                  ContentUse.permits(op, account: account, basis: basis, explicit: explicit),
+                  ServiceModelUse.eligible(op, binding: binding, state: state, basis: basis, settings: settings) else { return false }
             if let account, let key = settings["connection"]?.uuid {
                 do { try state.checkConnection(account,id:key,operation:op,definition:definition) }
                 catch { return false }

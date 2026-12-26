@@ -74,6 +74,7 @@ struct ServicePurposeIntegrationTests {
             state.revise()
             return (binding, try #require(state.bindings?.last))
         }
+        let attempted = Mutex(0)
         let sent = Mutex<[CJ]>([])
         let input: CJ = .object(["resource": .string("selected"), "query": .string("private-tool-query")])
         let result: CJ = .object(["excerpt": .string("bounded-reader-fragment")])
@@ -86,6 +87,7 @@ struct ServicePurposeIntegrationTests {
             }
         }
         let delivery = ComponentDelivery(testHostHandler: { request in
+            attempted.withLock { $0 += 1 }
             if scenario == "revokeBeforeService" { try await revoke() }
             try await request.check()
             sent.withLock { $0.append(request.input) }
@@ -153,6 +155,7 @@ struct ServicePurposeIntegrationTests {
             base: base, recovering: true, componentStore: store, componentHost: host, delivery: delivery)
         if scenario == "revokeBeforeService" {
             do { try await turn.continueActions(latest: latest); Issue.record("Expected revocation") } catch {}
+            #expect(attempted.withLock { $0 } == 1)
             #expect(sent.withLock { $0.isEmpty })
             return
         }

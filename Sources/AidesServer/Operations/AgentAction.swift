@@ -140,9 +140,13 @@ extension ComponentInvocation {
         }
         if DataPurposePolicy.managed(execution), let basis = request.basis {
             let local = basis.target.provider.isLocal
-            let destination = local ? "Local" : basis.target.provider.rawValue
-            target += "\nOne-turn service result → " + destination + " · " + basis.target.identifier
-            if let reviewer = basis.reviewer, !local { target += " · Local review " + reviewer.identifier }
+            let chinese = request.componentLocale?.lowercased().hasPrefix("zh") == true
+            let destination = local ? (chinese ? "本地" : "Local") : basis.target.provider.rawValue
+            target += (chinese ? "\n本轮服务结果将发送至 " : "\nOne-turn service result → ")
+                + destination + " · " + basis.target.identifier
+            if let reviewer = basis.reviewer, !local {
+                target += (chinese ? " · 本地审核 " : " · Local review ") + reviewer.identifier
+            }
         }
         if DriveUse.matches(execution), let basis = request.basis {
             target += "\nOne-turn Google Drive access → Local · " + basis.target.identifier
