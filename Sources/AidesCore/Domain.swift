@@ -88,6 +88,7 @@ public struct Message: Codable, Identifiable, Equatable, Sendable {
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         notificationKind = try c.decodeIfPresent(NotificationKind.self, forKey: .notificationKind)
         attachments = try c.decodeIfPresent([ChatAttachmentLabel].self, forKey: .attachments)
+        guard decoder.userInfo[.legacyChatProjection] as? Bool != true else { return }
         privateReply = try c.decodeIfPresent(PrivateReply.self, forKey: .privateReply)
         // The optional projection must never break an older chat, workspace
         // restore, or sync page. The durable body remains authoritative.

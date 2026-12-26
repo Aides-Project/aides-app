@@ -92,6 +92,20 @@ struct MessagePresentationTests {
         #expect(Message("manual", role: .user, presentation: sample).presentation == nil)
     }
 
+    @Test func unnegotiatedHostOnlyProvidesDurableBody() throws {
+        let message = Message("placeholder", role: .assistant, presentation: sample)
+        let temporary = message.displaying("temporary", until: .now.addingTimeInterval(90))
+        let decoder = AppJSON.decoder()
+        decoder.userInfo[.legacyChatProjection] = true
+        let bytes = try AppJSON.encoder().encode([message, temporary])
+        let received = try decoder.decode([Message].self, from: bytes)
+        #expect(received.map(\.text) == ["placeholder", "placeholder"])
+        #expect(received.allSatisfy { $0.presentation == nil && $0.privateReplyExpiry == nil })
+        let saved = String(decoding: try AppJSON.encoder().encode(received), as: UTF8.self)
+        #expect(!saved.contains("temporary"))
+        #expect(!saved.contains("practice.csv"))
+    }
+
     @Test func countIdentityAndAlternativeLimits() throws {
         #expect(MessagePresentation(blocks: []).validated == nil)
         #expect(MessagePresentation(blocks: [intro, intro]).validated == nil)
