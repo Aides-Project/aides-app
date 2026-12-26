@@ -61,6 +61,9 @@ struct AreaDashboard: View {
                                 RSSGroups(client:client,current:selected) { show(.component($0)) }.id(client.epoch)
                             }
                             if workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition {
+                                AnalyticsComparison(client: client, selected: selected,
+                                                    configure: { configure(selected.text("installation")) })
+                                    .id(client.epoch)
                                 AgendaPicker(client: client, selected: selected,
                                              configure: { configure(selected.text("installation")) },
                                              open: { show(.component($0)) })

@@ -337,6 +337,8 @@ extension OperationGateway {
         case "googleDrivePickerStart","googleDrivePickerFinish","googleDrivePickerCancel",
              "ecosystemPickerStart","ecosystemPickerFinish","ecosystemPickerCancel":
             return try await GoogleDrivePickerFlows.shared.manage(p,gateway:self,device:device,service:service)
+        case "nextcloudBegin","nextcloudPoll","nextcloudCancel","nextcloudChoices":
+            return try await NextcloudLoginWire.shared.manage(p,gateway:self,device:device,service:service)
         case "oauthProfiles","oauthBegin","oauthPoll","oauthCancel":
             return try await OAuthCoordinator.current.manage(p,gateway:self,device:device,service:service)
         case "googleDriveAgentPickerStart","googleDriveAgentPickerFinish","googleDriveAgentPickerCancel":
@@ -404,6 +406,7 @@ extension OperationGateway {
                 assets[path] = .string(try ComponentRead.entry(package,path:path,registry:registry).base64EncodedString())
             }
             return .object(["page":definition,"assets":.object(assets)])
+        case "websiteComparison": return try await websiteComparison(p,device:device,service:service)
         case "invoke","approve": return try await service.invokePage(p,device:device)
         case "notices","noticeReceipt","openNotice","noticePermission":
             let now = Int(Date().timeIntervalSince1970)
