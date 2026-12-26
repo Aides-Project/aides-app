@@ -11,7 +11,7 @@ extension ServerState {
         var rule = try automation(raw)
         try rule.checkEdit(payload)
         guard rule.notification == nil else { throw Abort(.forbidden) }
-        try rule.validate(self)
+        let auth = try rule.validate(self, now: now)
         let key: String
         switch try payload.field("action") {
         case "runRule":
@@ -30,6 +30,7 @@ extension ServerState {
         guard try rule.enqueue(key: key, now: Int(now.timeIntervalSince1970), requestedBy: device) else {
             return .object(["status": .string("duplicate")])
         }
+        if rule.purposeGrant == nil { rule.purposeGrant = auth.grant }
         components.rules[id] = try .encoding(rule)
         revise()
         return .object(["status": .string("queued")])
@@ -91,7 +92,7 @@ extension ServerState {
         var rule = try automation(raw)
         guard rule.current == event else { return }
         do {
-            try rule.validate(self)
+            try rule.validate(self, now: now)
             rule.status = result == nil ? .failed : .completed
             if rule.network == true {
                 guard !denied else { throw Abort(.forbidden) }
