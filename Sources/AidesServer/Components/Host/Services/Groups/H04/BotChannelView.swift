@@ -56,7 +56,7 @@ extension BotLedger {
             let peer = try BotPeer(sender: input.field("sender"), chat: input.field("chat"), guild: guild.isEmpty ? nil : guild)
             let id = try confirm(input.identifier("proposal"), scope: scope, peer: peer, consent: notify, now: now)
             return .object(["binding": .id(id), "status": .string("bound")])
-        case "inbox": return inbox(scope)
+        case "inbox": return inbox(scope, now: now)
         case "mute", "unbind":
             let id = try input.identifier("binding")
             guard bindings[id]?.scope == scope else { throw denied }
@@ -88,9 +88,15 @@ extension BotLedger {
                   let target = linked[row.binding] else { return false }
             return BotOutbox.eligible(target)
         } : 0
+        let stream = streamStatus(scope, hasBinding: !linked.isEmpty, now: now)
+        return .object(["pending": .int(pending), "status": .string(stream.status), "gap": .bool(stream.gap),
+                        "unknown": .int(unknown), "updated": .int(stream.updated)])
+    }
+
+    private func streamStatus(_ scope: BotScope, hasBinding: Bool, now: Date) -> (status: String, gap: Bool, updated: Int) {
         // One bot can serve several Areas. An unrelated Area must not
         // learn whether another Area is connected, or when it last synced.
-        let active = !linked.isEmpty || challenges.contains { $0.scope == scope && $0.expires > now }
+        let active = hasBinding || challenges.contains { $0.scope == scope && $0.expires > now }
             || proposals.values.contains { $0.scope == scope && $0.expires > now }
         var status = active ? "connecting" : "offline"
         var gap = false
@@ -105,26 +111,23 @@ extension BotLedger {
             gap = stream.checkpoint.gap || (status == "offline" && now.timeIntervalSince(stream.updated) >= Self.retention)
             updated = Int(stream.updated.timeIntervalSince1970)
         }
-        return .object(["pending": .int(pending), "status": .string(status), "gap": .bool(gap),
-                        "unknown": .int(unknown), "updated": .int(updated)])
+        return (status, gap, updated)
     }
 
-    private func inbox(_ scope: BotScope) -> CJ {
-        let stream = streams[scope.key]
-        var status = stream?.status ?? (scopes.contains(scope) ? "connecting" : "offline")
-        if status == "ready" && !canSend(scope) { status = "offline" }
-        let pending: [CJ] = proposals.values.filter { $0.scope == scope }.map { item in
+    private func inbox(_ scope: BotScope, now: Date) -> CJ {
+        let pending: [CJ] = proposals.values.filter { $0.scope == scope && $0.expires > now }.map { item in
             .object(["id": .id(item.id), "sender": .string(item.peer.sender), "chat": .string(item.peer.chat),
                      "guild": .string(item.peer.guild ?? ""), "consent": .bool(item.consent),
                      "expires": .int(Int(item.expires.timeIntervalSince1970))])
         }
-        let linked = bindings.filter { $0.value.scope == scope }
+        let linked = bindings.filter { $0.key == $0.value.id && $0.value.scope == scope }
+        let stream = streamStatus(scope, hasBinding: !linked.isEmpty, now: now)
         let targets: [CJ] = linked.values.sorted { $0.since > $1.since }.map { item in
             .object(["id": .id(item.id), "sender": .string(item.peer.sender), "chat": .string(item.peer.chat),
                      "guild": .string(item.peer.guild ?? ""), "consent": .bool(item.consent),
                      "muted": .bool(item.muted), "since": .int(Int(item.since.timeIntervalSince1970))])
         }
-        let items = messages.values.filter { linked[$0.binding] != nil }.sorted {
+        let items = messages.values.filter { $0.expires > now && linked[$0.binding] != nil }.sorted {
             if $0.received == $1.received { return $0.id.uuidString < $1.id.uuidString }
             return $0.received > $1.received
         }
@@ -143,8 +146,8 @@ extension BotLedger {
             budget -= bytes
         }
         return .object(["platform": .string(scope.platform), "bot": .string(scope.bot), "area": .id(scope.area),
-                        "status": .string(status), "gap": .bool(stream?.checkpoint.gap ?? false),
-                        "updated": .int(Int(stream?.updated.timeIntervalSince1970 ?? 0)), "proposals": .array(pending),
+                        "status": .string(stream.status), "gap": .bool(stream.gap),
+                        "updated": .int(stream.updated), "proposals": .array(pending),
                         "bindings": .array(targets), "messages": .array(rows)])
     }
 }
