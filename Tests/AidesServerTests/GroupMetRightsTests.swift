@@ -111,9 +111,13 @@ struct GroupMetRightsTests {
     }
 
     @Test func unversionedRecordsProvideOnlyMetadata() {
-        for record in [object(omitting: ["metadataDate"]), object(["metadataDate": .string("unknown")])] {
+        for record in [object(omitting: ["metadataDate"]), object(["metadataDate": .string("unknown")]),
+                       object(["metadataDate": .string("2026-02-28T04:58:01.027Z trailing")])] {
+            #expect(MetRights.revision(record) == nil)
             #expect(MetRights.preview(record, objectID: id) == nil)
-            #expect(!MetRights.evaluate(record, objectID: id).openImage)
+            let result = MetRights.evaluate(record, objectID: id)
+            #expect(!result.openImage)
+            #expect(result.citation.contains("metadata only"))
         }
     }
 }

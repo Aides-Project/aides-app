@@ -24,13 +24,19 @@ enum MetRights {
         }
     }
 
-    static func preview(_ raw: CJ, objectID: String) -> Preview? {
-        guard let page = objectPage(raw, objectID: objectID),
-              let url = imageURL(raw), let revision = raw["metadataDate"]?.stringValue,
-              revision.utf8.count <= 64,
+    /// Use the same complete timestamp for detail, favorite and preview.
+    static func revision(_ raw: CJ) -> String? {
+        guard let revision = raw["metadataDate"]?.stringValue, revision.utf8.count <= 64,
+              revision.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z/) != nil,
               (try? Date(revision, strategy: .iso8601)) != nil ||
               (try? Date(revision, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))) != nil
         else { return nil }
+        return revision
+    }
+
+    static func preview(_ raw: CJ, objectID: String) -> Preview? {
+        guard let page = objectPage(raw, objectID: objectID),
+              let url = imageURL(raw), let revision = revision(raw) else { return nil }
         return Preview(objectID: objectID, url: url, revision: revision,
                        citation: citation(raw, objectID: objectID, page: page, open: true))
     }
