@@ -158,7 +158,7 @@ struct ChatSettingsSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Text(L10n.text("Record the outcome and any work still outstanding."))
-                        .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        .desktopUIFont(.callout)
                     if edit.hasPendingTask(in: workspace.state) {
                         Text(L10n.text("Finish or cancel the chat’s work before archiving.")).foregroundStyle(DesktopWarning())
                     }
