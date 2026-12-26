@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import AidesDesktop
 
@@ -99,9 +100,6 @@ struct MermaidDiagramTests {
     }
 }
 
-import AppKit
-import SwiftUI
-
 extension MermaidDiagramTests {
     @Test @MainActor func exportAllThreeDiagramsAsBoundedImages() throws {
         for (name, source) in [("architecture", Self.architecture), ("sequence", Self.sequence), ("flow", Self.flow)] {
@@ -124,5 +122,26 @@ extension MermaidDiagramTests {
                 }
             }
         }
+    }
+}
+
+extension MermaidDiagramTests {
+    @Test func viewportPanZoomAndResetDoNotAffectDrawing() throws {
+        let layout = MermaidLayout(try MermaidDiagram.parse(Self.flow))
+        let viewport = CGSize(width: 230, height: 190)
+        var camera = MermaidCamera()
+        let fit = camera.pose(layout.size, viewport: viewport, font: 21)
+        #expect(fit.scale * layout.size.width <= viewport.width)
+        #expect(fit.scale * layout.size.height <= viewport.height)
+        camera.zoom(3)
+        let zoomed = camera.pose(layout.size, viewport: viewport, font: 21)
+        #expect(zoomed.scale > fit.scale)
+        camera.pan(CGSize(width: -2_000, height: 2_000))
+        let panned = camera.pose(layout.size, viewport: viewport, font: 21)
+        #expect(panned.translation.height == 0)
+        #expect(panned.translation.width < zoomed.translation.width)
+        #expect(panned.translation.width + panned.scale * layout.size.width >= viewport.width - 1)
+        camera = MermaidCamera()
+        #expect(camera.pose(layout.size, viewport: viewport, font: 21).translation == fit.translation)
     }
 }

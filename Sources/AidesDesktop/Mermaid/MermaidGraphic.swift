@@ -4,6 +4,8 @@ import SwiftUI
 struct MermaidGraphic: View {
     let layout: MermaidLayout
     var scale: CGFloat = 1
+    var viewport: CGSize?
+    var translation: CGSize = .zero
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -12,6 +14,7 @@ struct MermaidGraphic: View {
 
     var body: some View {
         Canvas { context, _ in
+            context.translateBy(x: translation.width, y: translation.height)
             context.scaleBy(x: scale, y: scale)
             context.translateBy(x: layout.origin.x, y: layout.origin.y)
             for group in layout.groups {
@@ -74,7 +77,7 @@ struct MermaidGraphic: View {
                 title(node.title, at: point, in: &context)
             }
         }
-        .frame(width: layout.size.width * scale, height: layout.size.height * scale)
+        .frame(width: viewport?.width ?? layout.size.width * scale, height: viewport?.height ?? layout.size.height * scale)
         .background(paper)
     }
 
