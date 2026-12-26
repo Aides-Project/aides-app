@@ -64,6 +64,7 @@ struct ComponentGitPicker: View {
     @Binding var draft: BindingDraft
     @Binding var directory: URL?
     @Binding var remote: ReadyResource?
+    @ViewState private var picking: Task<Void, Never>?
 
     var body: some View {
         if workspace.isLocalMode {
@@ -72,13 +73,24 @@ struct ComponentGitPicker: View {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = true
                 panel.canChooseFiles = false
-                panel.resolvesAliases = false
-                panel.begin { result in
-                    guard result == .OK, let choice = panel.url else { return }
+                guard picking == nil, let session = ChatSession(workspace) else { return }
+                let host = workspace.files.board.host
+                let original = draft.value
+                panel.message = SourcePanel.bindingFolder + "\n" +
+                    L10n.text("Give this repository a short alias. Chat requires a local model. Staging and committing each require approval.")
+                picking = Task {
+                    defer { picking = nil }
+                    guard await SourcePanel.choose(panel), let choice = panel.url,
+                          ChatSession(workspace) == session, workspace.isLocalMode,
+                          workspace.files.board.host == host, draft.value == original else { return }
                     directory = choice
                     draft.changeRepository(revoke: false)
                 }
-            }.accessibilityIdentifier("git-choose-folder")
+            }
+            .disabled(picking != nil)
+            .preference(key: SettingsBusyKey.self, value: picking != nil)
+            .onDisappear { picking?.cancel(); picking = nil }
+            .accessibilityIdentifier("git-choose-folder")
         } else {
             ResourceChoiceButton(workspace:workspace,title:L10n.text("Choose folder…")) {
                 ResourceScope(target:$0,binding:draft.value)

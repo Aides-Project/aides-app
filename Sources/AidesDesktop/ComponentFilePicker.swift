@@ -74,6 +74,7 @@ struct ComponentFilePicker: View {
     var attachmentOperations: Set<String>? = nil
     var storageRoles: Set<String>? = nil
     var logs = false
+    @ViewState private var picking: Task<Void, Never>?
 
     private var sourceAllowed: Bool {
         storageRoles?.contains("source") ?? (attachmentOperations?.contains("attach") != false)
@@ -85,8 +86,17 @@ struct ComponentFilePicker: View {
     var body: some View {
         if sourceAllowed || outputAllowed ||
             current["source"] != nil || current["output"] != nil {
-            Text(L10n.text("Files on the workspace host")).desktopUIFont(.headline)
-            if metricOnly { metricPicker } else { filePicker }
+            VStack(alignment: .leading, spacing: 10) {
+                DesktopSectionHeader(L10n.text("Files on the workspace host"))
+                if local {
+                    Label(workspace.deviceLabel(workspace.files.board.host), systemImage: "desktopcomputer")
+                        .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                if metricOnly { metricPicker } else { filePicker }
+            }
+            .disabled(picking != nil)
+            .preference(key: SettingsBusyKey.self, value: picking != nil)
+            .onDisappear { picking?.cancel(); picking = nil }
         }
     }
 
@@ -141,7 +151,7 @@ struct ComponentFilePicker: View {
 
     @ViewBuilder private var filePicker: some View {
         if sourceAllowed && local {
-            HStack {
+            SettingsActions {
                 Button(L10n.text("Choose file")) { choose("source", folder: false) }
                 Button(L10n.text("Choose folder…")) { choose("source", folder: true) }
             }
@@ -169,7 +179,7 @@ struct ComponentFilePicker: View {
             }
         }
         if sourceAllowed && !local {
-            HStack {
+            SettingsActions {
                 remoteButton(L10n.text("Choose file"),role:"source",folder:false,
                              actions:logs ? ComponentLogAccess.actions(folder:false) : choices.actions)
                 remoteButton(L10n.text("Choose folder…"),role:"source",folder:true,
@@ -204,16 +214,28 @@ struct ComponentFilePicker: View {
     }
 
     private func choose(_ role: String, folder: Bool) {
+        guard local, let session = ChatSession(workspace), picking == nil else { return }
+        let host = workspace.files.board.host
         let panel = NSOpenPanel()
-        panel.resolvesAliases = false
+        if metricOnly {
+            panel.message = L10n.text("Share one numeric cell with this widget. If the file changes, choose it again and save the widget again.")
+        } else if logs {
+            panel.message = L10n.text("Log access is read-only. A folder also allows listing its files. Select a single file for the widget.")
+        } else if role == "output" {
+            panel.message = L10n.text("Choose output folder for new files…")
+        } else {
+            panel.message = L10n.text("Choose a source on this Mac. Review file access before saving the connection.")
+        }
         panel.canChooseFiles = !folder
         panel.canChooseDirectories = folder
         if metricOnly, let type = UTType(filenameExtension:"xlsx") {
             panel.allowedContentTypes = [type]
             panel.allowsOtherFileTypes = false
         }
-        panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
+        picking = Task {
+            defer { picking = nil }
+            guard await SourcePanel.choose(panel), let url = panel.url, local,
+                  session == ChatSession(workspace), workspace.files.board.host == host else { return }
             do {
                 choices.pins[role] = try ComponentFilePin.choose(url, directory: folder)
                 choices.removed.remove(role)

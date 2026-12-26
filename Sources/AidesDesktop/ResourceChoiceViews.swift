@@ -109,8 +109,12 @@ struct ResourceChoiceButton: View {
             request = Request(id: session, scope: scope(host))
         }
         .disabled(workspace.files.board.host == nil || ChatSession(workspace) == nil)
+        .preference(key: SettingsBusyKey.self, value: request != nil)
         .sheet(item: $request) { item in
             ResourceChoiceSheet(workspace: workspace, session: item.id, scope: item.scope, selected: selected)
+                .onChange(of: scope(item.scope.target), initial: true) {
+                    if scope(item.scope.target) != item.scope { request = nil }
+                }
         }
     }
 }
@@ -130,7 +134,7 @@ private struct ResourceChoiceSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(scope.folder ? L10n.text("Choose folder…") : L10n.text("Choose file")).desktopUIFont(.title2)
+            DesktopSectionHeader(scope.folder ? L10n.text("Choose folder…") : L10n.text("Choose file"))
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     ResourceDevices(workspace: workspace, requester: session.device)
@@ -158,17 +162,24 @@ private struct ResourceChoiceSheet: View {
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
             }
-            Button(L10n.text("Cancel"),role:.cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
-        }.padding(20).frame(width:460,height:440)
+            Divider()
+            Button(L10n.text("Cancel"),role:.cancel) { closed = true; dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
+        }
+        .desktopUIFont(.body).privacySensitive().padding(18)
+        .managementSheetSize(SourcePanel.size(height: 460))
+        .onChange(of: current, initial: true) {
+            if !current { closed = true; dismiss() }
+        }
         .interactiveDismissDisabled(busy)
         .task(id: retry) {
+            guard current else { return }
             failure = nil
             if pending == nil {
                 busy = true
                 defer { busy = false }
                 do {
                     let reply = try await send(scope.request("available"))
-                    guard reply["items"]?.arrayValue != nil else { throw ServerError.invalidResponse }
+                    guard current, !Task.isCancelled, reply["items"]?.arrayValue != nil else { throw ServerError.invalidResponse }
                     available = reply.items("items").compactMap { ResourceOption($0,folder:scope.folder,metric:scope.fields["sheet"] != nil) }
                 } catch ServerError.response(400, _) where scope.purpose == "projectEdit" {
                     failure = L10n.text("Update Aides on the workspace host to choose resources from this device.")
@@ -183,12 +194,25 @@ private struct ResourceChoiceSheet: View {
                     let reply = try await send(.object(["op":.string("status"), "id":.string(pending.uuidString)]))
                     if try receive(reply, expected:pending) { return }
                 }
-            } catch { if !Task.isCancelled { failure = ResourceNotice.message(error) } }
+            } catch {
+                guard !Task.isCancelled, self.pending == pending else { return }
+                if case ServerError.response(409, _) = error {
+                    // A stale ticket can never become valid again. Retry must
+                    // rediscover the scope, not poll the dead request forever.
+                    self.pending = nil
+                    available = []
+                }
+                failure = ResourceNotice.message(error)
+            }
         }
         .onDisappear {
             closed = true
             if let pending { workspace.cancelResource(id: pending, target: scope.target, session: session) }
         }
+    }
+
+    private var current: Bool {
+        session == ChatSession(workspace) && workspace.files.board.host == scope.target
     }
 
     private struct Poll: Equatable { let id: UUID?; let retry: UUID }
@@ -198,7 +222,7 @@ private struct ResourceChoiceSheet: View {
     }
 
     private func begin(reuse: UUID?) {
-        guard !busy, pending == nil else { return }
+        guard current, !closed, !busy, pending == nil else { return }
         busy = true
         Task {
             defer { busy = false }
@@ -217,7 +241,7 @@ private struct ResourceChoiceSheet: View {
     private func receive(_ reply: ComponentJSON, expected: UUID?) throws -> Bool {
         guard let requester = session.device else { throw CancellationError() }
         let id = try scope.check(reply,requester:requester,expected:expected)
-        guard !closed else {
+        guard current, !closed, !Task.isCancelled else {
             workspace.cancelResource(id:id,target:scope.target,session:session)
             return true
         }
@@ -253,6 +277,7 @@ extension Workspace {
 struct HostResourceRequests: View {
     let workspace: Workspace
     @ViewState private var prompts = [ResourcePrompt]()
+    @ViewState private var operation: Task<Void, Never>?
     @ViewState private var busy: UUID?
     @ViewState private var failure: String?
     @ViewState private var refresh = UUID()
@@ -289,11 +314,16 @@ struct HostResourceRequests: View {
             } header: {
                 DesktopSectionHeader(L10n.text("Resource requests"))
             }
+            .preference(key: SettingsBusyKey.self, value: busy != nil)
+            .onDisappear { invalidate() }
+            .onChange(of: session) { invalidate() }
             .task(id: Refresh(session:session,token:refresh)) {
                 while !Task.isCancelled {
                     do {
                         let reply = try await workspace.resourceChoice(.object(["op":.string("list")]),session:session,target:host)
+                        try Task.checkCancellation()
                         prompts = reply.items("items").compactMap { ResourcePrompt($0,host:host) }
+                        if let busy, !prompts.contains(where: { $0.id == busy }) { operation?.cancel() }
                     } catch {
                         guard !Task.isCancelled else { return }
                         prompts = []
@@ -308,41 +338,75 @@ struct HostResourceRequests: View {
 
     private struct Refresh: Equatable { let session: ChatSession; let token: UUID }
 
+    private func invalidate() {
+        operation?.cancel()
+        operation = nil
+        busy = nil
+        prompts = []
+        failure = nil
+    }
+
+    private func check(_ prompt: ResourcePrompt, session: ChatSession) async throws {
+        try Task.checkCancellation()
+        guard self.session == session, busy == prompt.id else { throw CancellationError() }
+        let list = try await workspace.resourceChoice(.object(["op":.string("list")]), session:session, target:prompt.target)
+        try Task.checkCancellation()
+        guard prompt.isPending(in: list) else { throw ServerError.response(status: 409, message: "") }
+    }
+
     private func handle(_ prompt: ResourcePrompt, session: ChatSession, select: Bool) {
-        guard busy == nil else { return }
+        guard busy == nil, self.session == session, session.device == prompt.target else { return }
+        let parent = NSApp.keyWindow
         busy = prompt.id
         failure = nil
-        Task {
-            defer { busy = nil; refresh = UUID() }
+        operation = Task {
+            defer {
+                if self.session == session, busy == prompt.id {
+                    busy = nil
+                    operation = nil
+                    refresh = UUID()
+                }
+            }
             do {
-                var body = ComponentJSON.object(["op":.string(select ? "select" : "reject"),"id":.string(prompt.id.uuidString)])
+                try await check(prompt, session: session)
+                var body = ComponentJSON.object(["op":.string("reject"),"id":.string(prompt.id.uuidString)])
                 var staged: URL?
                 defer { if let staged { try? FileManager.default.removeItem(at:staged) } }
                 if select {
+                    guard let parent, parent === NSApp.keyWindow else { return }
                     let panel = NSOpenPanel()
-                    if prompt.row.text("purpose") == "projectEdit" {
-                        panel.message = L10n.text("Select for preview only. Writing requires a separate decision.")
-                    }
+                    let requester = workspace.deviceLabel(prompt.requester)
+                    let preview = prompt.row.text("purpose") == "projectEdit"
+                    let purpose = preview ? L10n.text("Select for preview only. Writing requires a separate decision.")
+                        : L10n.text("Select the requested item on this Mac. The requesting device will review and save the selection.")
+                    panel.message = L10n.text("Requested by") + " · " + requester + "\n" + purpose
                     panel.canChooseFiles = !prompt.folder
                     panel.canChooseDirectories = prompt.folder
-                    panel.canCreateDirectories = false
-                    panel.resolvesAliases = false
-                    if prompt.metric, let type = UTType(filenameExtension:"xlsx") {
-                        panel.allowedContentTypes = [type]
-                        panel.allowsOtherFileTypes = false
-                    }
-                    guard await panel.begin() == .OK, let url = panel.url else { return }
-                    guard self.session == session else { throw CancellationError() }
+                    if prompt.metric, let type = UTType(filenameExtension:"xlsx") { panel.allowedContentTypes = [type] }
+                    guard await SourcePanel.choose(panel), let url = panel.url else { return }
+                    try await check(prompt, session: session)
                     let root = try await workspace.componentHandoff().appending(path:"Context")
-                    guard self.session == session else { throw CancellationError() }
+                    try Task.checkCancellation()
+                    guard self.session == session, busy == prompt.id else { throw CancellationError() }
                     let token = UUID()
                     staged = try prompt.stage(url,ticket:token,root:root)
-                    body = body.updating("ticket",.string(token.uuidString))
+                    body = body.updating("op",.string("select")).updating("ticket",.string(token.uuidString))
                 }
                 _ = try await workspace.resourceChoice(body,session:session,target:prompt.target)
-                prompts.removeAll { $0.id == prompt.id }
-            } catch { failure = ResourceNotice.message(error) }
+                if !Task.isCancelled { prompts.removeAll { $0.id == prompt.id } }
+            } catch {
+                if !Task.isCancelled, self.session == session { failure = ResourceNotice.message(error) }
+            }
         }
+    }
+}
+
+extension ResourcePrompt {
+    /// A new snapshot must contain the same pending request, not merely a
+    /// matching display label or the most recent request from the same Mac.
+    func isPending(in list: ComponentJSON) -> Bool {
+        let matches = list.items("items").filter { $0.fieldID == row.fieldID }
+        return matches.count == 1 && matches.first == row
     }
 }
 
