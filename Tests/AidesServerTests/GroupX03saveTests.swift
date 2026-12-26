@@ -47,8 +47,10 @@ struct GroupX03saveTests {
         let view = """
         {"title":"Files","layout":[{"type":"text","text":"Files"}],
          "dataSources":[{"id":"filelist","operation":"filelist"}],
-         "actions":[{"id":"download","operation":"download"},{"id":"preview","operation":"preview"},
-                    {"id":"save","operation":"save"}]}
+         "actions":[{"id":"download","operation":"download","input":{"path":"notes.txt"}},
+                    {"id":"preview","operation":"preview","input":{"handle":"$result.file"}},
+                    {"id":"save","operation":"save","input":{"handle":"$result.file",
+                     "directory":"$data.filelist.directory","name":"Copy.txt"}}]}
         """
         // Replay the same calls against the packaged connector when available.
         let external = try ProcessInfo.processInfo.environment["AIDES_TEST_NEXTCLOUD_ARCHIVE"].map {
@@ -122,6 +124,32 @@ struct GroupX03saveTests {
             #expect(!FileManager.default.fileExists(atPath: path.path))
             fields["action"] = .string("approve")
             fields["approval"] = .id(key)
+            if name == "save", approve {
+                // A second paired client reviews this exact invocation. Only
+                // the initiating device may pick up the private result once.
+                fields["inspect"] = .bool(true)
+                let inspection = CJ.object(fields)
+                await #expect(throws: (any Error).self) {
+                    try await f.service.invokePage(inspection, device: UUID())
+                }
+                let review = try await f.service.invokePage(inspection, device: f.owner.id)
+                fields["inspect"] = nil
+                fields["reviewDigest"] = review["reviewDigest"]
+                fields["allow"] = .bool(true)
+                let status = try await f.service.invokePage(.object(fields), device: f.owner.id)
+                try #require(status == .object(["status": .string("ok")]))
+                fields["allow"] = nil
+                fields["reviewDigest"] = nil
+                fields["pickup"] = .bool(true)
+                let pickup = CJ.object(fields)
+                await #expect(throws: (any Error).self) {
+                    try await f.service.invokePage(pickup, device: f.owner.id)
+                }
+                let reply = try await f.service.invokePage(pickup, device: caller)
+                let duplicate = try await f.service.invokePage(pickup, device: caller)
+                #expect(duplicate == status)
+                return reply
+            }
             fields["allow"] = .bool(approve)
             return try await f.service.invokePage(.object(fields), device: caller, delivery: delivery)
         }
