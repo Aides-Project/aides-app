@@ -103,7 +103,8 @@ enum EcoE01b: ServiceAdapter {
         case "events","busy":
             guard let masters = (input["masters"] ?? .bool(false)).boolValue,
                   !masters || session.request.caller == "view" else { throw ComponentAdapterError.denied }
-            return try await api.events(OutlookInterval(input,allowWeek:true),offset:offset,masters:masters,busy:op == "busy")
+            let result = try await api.events(OutlookInterval(input,allowWeek:true),offset:offset,masters:masters,busy:op == "busy")
+            return try CalendarWidgetInterval.project(result, caller: session.request.caller, operation: session.request.operation)
         case "detail","open":
             let writable = try await api.calendar()["canEdit"] == .bool(true) && api.write
             let id = try OutlookEvent.key(input.field("id"))
