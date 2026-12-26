@@ -9,11 +9,11 @@ struct DesktopEditableField: View {
     private let kind: DesktopInputKind
     private let secure: Bool
     private let lines: ClosedRange<Int>
-    private let onBegin: (() -> Void)?
+    private let onBegin, onRevert: (() -> Void)?
 
     init(_ title: String, text: Binding<String>, placeholder: String = "",
          kind: DesktopInputKind = .regular, secure: Bool = false, lines: ClosedRange<Int> = 3...8,
-         onBegin: (() -> Void)? = nil) {
+         onBegin: (() -> Void)? = nil, onRevert: (() -> Void)? = nil) {
         self.title = title
         _text = text
         self.placeholder = placeholder
@@ -21,12 +21,13 @@ struct DesktopEditableField: View {
         self.secure = secure
         self.lines = lines
         self.onBegin = onBegin
+        self.onRevert = onRevert
     }
 
     var body: some View {
         DesktopEditableValue(
             title, value: text, secure: secure, multiline: kind == .multiline, onBegin: onBegin,
-            onRevert: { [original = text] in
+            onRevert: onRevert ?? { [original = text] in
                 if text != original { text = original }
             }
         ) {
