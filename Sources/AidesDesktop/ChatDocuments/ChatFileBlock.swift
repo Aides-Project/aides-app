@@ -11,6 +11,7 @@ struct ChatFileBlock: View {
     @ViewState private var failed = false
     @ViewState private var attempt = 0
     @ViewState private var reader = false
+    @ViewState private var bookmark = DocumentBookmark()
 
     private struct Loaded {
         let document: ChatDocument
@@ -45,8 +46,10 @@ struct ChatFileBlock: View {
                     }
                     if preview || context.isExpanded {
                         Divider()
-                        ChatDocumentPreview(document: loaded.document)
-                            .frame(height: context.isExpanded ? 450 : 225)
+                        Group {
+                            if reader { Color.clear.accessibilityHidden(true) }
+                            else { ChatDocumentPreview(document: loaded.document, bookmark: bookmark) }
+                        }.frame(height: context.isExpanded ? 450 : 225)
                     }
                 } else if failed {
                     context.fallback
@@ -70,12 +73,16 @@ struct ChatFileBlock: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat-file-card")
             .task(id: attempt) { await load() }
+            .preference(key: ChatOpenBlockKey.self, value: reader)
+            .managementFocusRestore(coveredBy: reader)
             .sheet(isPresented: $reader) {
                 if let loaded, context.isCurrent {
-                    ChatFileReader(context: context, document: loaded.document, digest: loaded.sha256)
+                    ChatFileReader(context: context, document: loaded.document, digest: loaded.sha256,
+                                   bookmark: bookmark)
+                        .managementSheetSize()
                 }
             }
-            .onDisappear { loaded = nil; preview = false; reader = false }
+            .onDisappear { loaded = nil; preview = false; reader = false; bookmark = DocumentBookmark() }
         } else { context.fallback }
     }
 
@@ -145,20 +152,16 @@ private struct ChatFileReader: View {
     let context: ChatBlockContext
     let document: ChatDocument
     let digest: String
+    let bookmark: DocumentBookmark
     @Environment(\.dismiss) private var dismiss
     @ViewState private var permitted = false
     @ViewState private var failed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(verbatim: document.name).desktopUIFont(.headline).lineLimit(2).truncationMode(.middle)
-                Spacer()
-                Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            Divider()
+            ReadingHeader(title: document.name, symbol: "doc.text", identifier: "chat-file-reader") { dismiss() }
             if permitted && context.isCurrent {
-                ChatDocumentPreview(document: document)
+                ChatDocumentPreview(document: document, bookmark: bookmark)
             } else if failed {
                 Text(fileLabel("This file is no longer available. Check access and reconnect.",
                                "此文件已不可用，请检查权限并重新连接。"))
@@ -168,11 +171,11 @@ private struct ChatFileReader: View {
         }
         .padding(16)
         .desktopUIFont(.body)
-        .frame(minWidth: 340, idealWidth: 820, minHeight: 280, idealHeight: 600)
+        .onChange(of: context.isCurrent) { if !context.isCurrent { permitted = false; dismiss() } }
         .task {
             do {
                 let fresh = try await context.artifact(for: .display)
-                guard context.isCurrent, fresh.sha256 == digest else { throw CancellationError() }
+                guard !Task.isCancelled, context.isCurrent, fresh.sha256 == digest else { throw CancellationError() }
                 permitted = true
             } catch { if !Task.isCancelled { failed = true } }
         }
@@ -199,7 +202,11 @@ struct ChatLocalDocumentButton: View {
     }
 
     private func choose(typography: DesktopTypography) async {
+        guard let parent = NSApp.keyWindow, parent.isVisible, parent.attachedSheet == nil else { return }
         let picker = NSOpenPanel()
+        picker.allowsOtherFileTypes = false
+        picker.canCreateDirectories = false
+        picker.canChooseFiles = true
         picker.canChooseDirectories = false
         picker.resolvesAliases = false
         picker.allowsMultipleSelection = false
@@ -208,37 +215,35 @@ struct ChatLocalDocumentButton: View {
         }
         picker.message = fileLabel("Only on this Mac. Nothing is attached, sent to the workspace or shared with a model.",
                                    "仅在本机查看。不会作为附件发送，不会传给工作区或模型。")
-        guard await picker.begin() == .OK, let url = picker.url else { return }
+        guard await picker.beginSheetModal(for: parent) == .OK, parent.isVisible, picker.urls.count == 1,
+              let url = picker.url else { return }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             let document = try await ChatDocument.local(url)
-            guard let parent = NSApp.mainWindow else { return }
-            let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 820, height: 600),
+            guard !Task.isCancelled, parent.isVisible, parent.attachedSheet == nil else { return }
+            let limit = ManagementLayout.preferred(parent)
+            let panel = NSPanel(contentRect: NSRect(origin: .zero, size: limit),
                                 styleMask: [.titled, .resizable], backing: .buffered, defer: true)
             panel.isReleasedWhenClosed = false
             panel.isRestorable = false
-            panel.minSize = NSSize(width: 360, height: 280)
+            panel.minSize = NSSize(width: min(300, limit.width), height: min(260, limit.height))
             panel.title = fileLabel("Local preview", "本机预览")
             let body = VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text(verbatim: document.name).desktopUIFont(.headline)
-                        .lineLimit(2).truncationMode(.middle)
-                    Spacer()
-                    Button(L10n.text("Close")) { [weak parent, weak panel] in
-                        if let panel { parent?.endSheet(panel) }
+                ReadingHeader(title: document.name, symbol: "doc.text", identifier: "chat-document")
+                    { [weak parent, weak panel] in
+                        if let panel, let parent, panel.sheetParent === parent { parent.endSheet(panel) }
                     }
-                    .keyboardShortcut(.cancelAction)
-                }
                 let size = Int64(document.size).formatted(.byteCount(style: .file).locale(L10n.locale))
                 Text(verbatim: [document.type, size, fileLabel("Only on this Mac", "仅本机")].joined(separator: " · "))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
-                Divider()
                 ChatDocumentPreview(document: document)
             }
             .padding(16)
             .desktopUIFont(.body)
+            .desktopColors()
             .environment(\.desktopTypography, typography)
+            .environment(\.locale, L10n.locale)
             .accessibilityIdentifier("chat-document-reader")
             let host = NSHostingView(rootView: body)
             host.sizingOptions = []
@@ -246,11 +251,12 @@ struct ChatLocalDocumentButton: View {
             await parent.beginSheet(panel)
             panel.contentView = nil
         } catch {
+            guard !Task.isCancelled, parent.isVisible, parent.attachedSheet == nil else { return }
             let alert = NSAlert()
             alert.messageText = fileLabel("Cannot preview this file.", "无法预览此文件。")
             alert.informativeText = fileLabel("Choose a regular PDF or Office file up to 8 MiB, or a UTF-8 text file up to 2 MiB.",
                                               "请选择 8 MiB 以内的普通 PDF 或 Office 文件，或 2 MiB 以内的 UTF-8 文本文件。")
-            alert.runModal()
+            await alert.beginSheetModal(for: parent)
         }
     }
 }

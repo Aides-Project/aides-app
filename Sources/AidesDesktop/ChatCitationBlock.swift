@@ -18,6 +18,11 @@ struct ChatCitation: Equatable {
         return source
     }
 
+    static func matches(_ source: ContextCitation, expected: ContextCitation?) -> Bool {
+        guard let expected else { return source.kind == .reference }
+        return expected.id == source.id && expected.location == source.location && expected.kind == source.kind
+    }
+
     /// Keep the human-readable locator without exposing passage handles,
     /// operation digests, skill paths, filter strings or record IDs.
     static func caption(_ source: ContextCitation, chinese: Bool) -> String {
@@ -91,12 +96,18 @@ struct ChatSourceButton<Label: View>: View {
         } label: { label() }
         .desktopLink()
         .help(L10n.text("Source details"))
+        .disabled(scope.session == nil)
+        .preference(key: ChatOpenBlockKey.self, value: opened != nil)
+        .managementFocusRestore(coveredBy: opened != nil)
         .sheet(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } })) {
             if let opened {
                 ChatSourcePanel(workspace: workspace, scope: opened, key: key, expected: source)
+                    .managementSheetSize()
             }
         }
         .onChange(of: scope) { opened = nil }
+        .onChange(of: key) { opened = nil }
+        .onChange(of: source?.location) { opened = nil }
         .onDisappear { opened = nil }
     }
 }
@@ -114,16 +125,13 @@ private struct ChatSourcePanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text(L10n.text("Source details")).desktopUIFont(.title2, weight: .semibold)
-                Spacer()
-                Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            Divider()
-            if current, let (source, evidence) = result {
+            ReadingHeader(title: L10n.text("Source details"), symbol: "quote.bubble",
+                          identifier: "chat-source-panel") { dismiss() }
+            if current, let (source, evidence) = result, (evidence.feed?.expires ?? .distantFuture) > .now {
                 ScrollView {
                     details(source, evidence)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: 720, alignment: .leading)
+                        .frame(maxWidth: .infinity)
                 }
             } else if failed || !current {
                 Text(L10n.text("This source is no longer available.")).foregroundStyle(.secondary)
@@ -132,8 +140,7 @@ private struct ChatSourcePanel: View {
             }
         }
         .desktopUIFont(.body)
-        .padding(20)
-        .frame(minWidth: 310, idealWidth: 510, minHeight: 170, idealHeight: 370)
+        .padding(16)
         .privacySensitive()
         .accessibilityIdentifier("chat-source-panel")
         .task { await load() }
@@ -187,11 +194,12 @@ private struct ChatSourcePanel: View {
             let trace: ContextTrace = try await client.get(["context", "trace", id])
             guard current, !Task.isCancelled,
                   let source = ChatCitation.resolve(key, in: trace, referenceOnly: expected == nil),
-                  expected.map({ $0.location == source.location && $0.kind == source.kind }) ?? true
+                  ChatCitation.matches(source, expected: expected)
             else { expire(); return }
             let evidence: ChatSourceEvidence = try await client.get(["context", "source", id, source.id],
                 query: [URLQueryItem(name: "display", value: "citation")])
             guard current, !Task.isCancelled else { return }
+            guard (evidence.feed?.expires ?? .distantFuture) > .now else { expire(); return }
             result = (source, evidence)
             if let feed = evidence.feed {
                 while feed.expires > .now {

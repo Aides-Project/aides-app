@@ -1,14 +1,36 @@
 import AidesCore
 import SwiftUI
 
+/// Transient state confined to a single chat block revision. Never contains
+/// a filename, data, URL or grant. A new page starts at its own origin.
+@MainActor
+final class DocumentBookmark {
+    var page = 0 { didSet { if page != oldValue { offset = .zero } } }
+    var sheet: String? { didSet { if sheet != oldValue { offset = .zero } } }
+    var zoom: CGFloat = 1
+    var offset: CGPoint = .zero
+}
+
 /// Read-only projections. No automatic links, selection menu, execution,
 /// web view or system document opener (including for linked Office objects).
 struct ChatDocumentPreview: View {
     let document: ChatDocument
 
-    @ViewState private var index = 0
-    @ViewState private var zoom: CGFloat = 1
+    let bookmark: DocumentBookmark
+    @ViewState private var index: Int
+    @ViewState private var zoom: CGFloat
     @ViewState private var sheet: String?
+    @ViewState private var scroll: ScrollPosition
+
+    init(document: ChatDocument, bookmark: DocumentBookmark = DocumentBookmark()) {
+        self.document = document
+        self.bookmark = bookmark
+        _index = ViewState(initialValue: bookmark.page)
+        _zoom = ViewState(initialValue: bookmark.zoom)
+        _sheet = ViewState(initialValue: bookmark.sheet)
+        _scroll = ViewState(initialValue: ScrollPosition(point: bookmark.offset))
+    }
+
     @ViewState private var result: ChatDocumentWorker.Result?
     @ViewState private var failed = false
 
@@ -43,6 +65,9 @@ struct ChatDocumentPreview: View {
         .desktopUIFont(.body)
         .privacySensitive()
         .textSelection(.disabled)
+        .onChange(of: zoom) { bookmark.zoom = zoom }
+        .onChange(of: index) { bookmark.page = index; scroll.scrollTo(point: .zero) }
+        .onChange(of: sheet) { bookmark.sheet = sheet; scroll.scrollTo(point: .zero) }
         .onDisappear { result = nil }
     }
 
@@ -67,6 +92,8 @@ struct ChatDocumentPreview: View {
                                    height: CGFloat(bitmap.height) * ratio * zoom)
                             .frame(minWidth: geo.size.width, minHeight: geo.size.height)
                     }
+                    .scrollPosition($scroll)
+                    .onScrollGeometryChange(for: CGPoint.self, of: { $0.contentOffset }, action: remember)
                     .id(index)
                 }
             }
@@ -89,6 +116,7 @@ struct ChatDocumentPreview: View {
                 )) {
                     ForEach(names, id: \.self) { Text(verbatim: $0).tag($0) }
                 }
+                .desktopSelectionControl()
                 Text(fileLabel("A1–H20 · Uncalculated formulas show …", "A1–H20 · 未计算公式显示为 …"))
                     .desktopUIFont(.caption)
                 table(Self.sheetRows(fields))
@@ -133,10 +161,18 @@ struct ChatDocumentPreview: View {
                 }
             }
         }
+        .scrollPosition($scroll)
+        .onScrollGeometryChange(for: CGPoint.self, of: { $0.contentOffset }, action: remember)
+    }
+
+    private func remember(_ previous: CGPoint, _ next: CGPoint) {
+        if scroll.isPositionedByUser && bookmark.page == index && bookmark.sheet == sheet {
+            bookmark.offset = next
+        }
     }
 
     private func plain(_ text: String, code: Bool) -> some View {
-        ScrollView {
+        ScrollView(code ? [.vertical, .horizontal] : .vertical) {
             Group {
                 if text.isEmpty { Text(fileLabel("No readable text.", "无可读文字。")) }
                 else if code { Text(verbatim: text).desktopCodeFont() }
@@ -144,6 +180,8 @@ struct ChatDocumentPreview: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .scrollPosition($scroll)
+        .onScrollGeometryChange(for: CGPoint.self, of: { $0.contentOffset }, action: remember)
         .id(index)
     }
 
