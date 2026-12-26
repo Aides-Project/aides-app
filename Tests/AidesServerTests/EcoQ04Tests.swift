@@ -160,3 +160,139 @@ struct EcoQ04Tests {
         #expect(try Data(contentsOf:file) == bytes)
     }
 }
+
+/// Different accounts, same visible title, two independent remote stores.
+/// Both drop the first acknowledgement AFTER applying the edit.
+private actor Q04Lists {
+    static let channel = "UC0000000000000000000001"
+    static let subject = "q04-trakt-viewer-001"
+    static let film = #"{"ids":{"trakt":78},"title":"Festival","year":2021,"runtime":95}"#
+    var videoWrites = 0
+    var filmWrites = 0
+
+    nonisolated func video(_ operation: String, _ input: CJ, owner: String = channel) async throws -> CJ {
+        let api = YouTubeLibrary(owner:owner,input:input) { method,path,fields,headers in
+            #expect(headers.isEmpty)
+            return try await self.youtube(method,path,fields)
+        }
+        return try await api.perform(operation)
+    }
+
+    private func youtube(_ method: ServiceCommand, _ path: String, _ fields: [String:String]) throws -> ServiceResponse {
+        let rows: String
+        switch (method,path) {
+        case (.get,"channels"):
+            #expect(fields == ["mine":"true","part":"id"])
+            rows = #"{"id":"\#(Self.channel)"}"#
+        case (.get,"playlists"):
+            #expect(fields["id"] == "PLprivate")
+            rows = #"{"id":"PLprivate","etag":"r3","snippet":{"title":"Festival","channelId":"\#(Self.channel)","publishedAt":"2026-12-01T17:00:00Z"},"status":{"privacyStatus":"private"}}"#
+        case (.get,"videos"):
+            #expect(fields["id"] == "film0000078")
+            rows = #"{"id":"film0000078","etag":"f1","snippet":{"title":"Festival","channelTitle":"Studio"},"status":{"privacyStatus":"public","uploadStatus":"processed"}}"#
+        case (.get,"playlistItems"):
+            #expect(fields["playlistId"] == "PLprivate")
+            rows = videoWrites == 0 ? "" :
+                #"{"id":"entry78","etag":"i1","snippet":{"title":"Festival","channelId":"\#(Self.channel)","playlistId":"PLprivate","position":0,"publishedAt":"2026-12-01T17:01:00Z","resourceId":{"kind":"youtube#video","videoId":"film0000078"}}}"#
+        case (.post(let payload),"playlistItems"):
+            #expect(payload == .object(["snippet":.object(["playlistId":.string("PLprivate"),
+                "resourceId":.object(["kind":.string("youtube#video"),"videoId":.string("film0000078")])])]))
+            videoWrites += 1
+            throw ServiceTransportError.timeout
+        default: throw ComponentAdapterError.denied
+        }
+        return .init(status:200,headers:[:],body:Data(#"{"items":[\#(rows)]}"#.utf8))
+    }
+
+    nonisolated func movies(as account: String = subject) -> TraktAPI {
+        TraktAPI(subject:account,generation:UUID(),now:.now) { try await self.trakt($0,$1,$2) }
+    }
+
+    private func trakt(_ path: [String], _ query: [URLQueryItem], _ body: ServiceCommand?) throws -> ServiceResponse {
+        let resource = path.joined(separator:"/")
+        if let body {
+            guard resource == "sync/watchlist", case .post(let payload) = body else { throw ComponentAdapterError.denied }
+            #expect(payload == .object(["movies":.array([.object(["ids":.object(["trakt":.int(78)])])])]))
+            filmWrites += 1
+            throw ServiceTransportError.connection
+        }
+        let json: String
+        switch resource {
+        case "users/settings":
+            json = #"{"user":{"ids":{"trakt":3,"uuid":"\#(Self.subject)"}}}"#
+        case "movies/78": json = Self.film
+        case "sync/watchlist/movies":
+            json = filmWrites == 0 ? "[]" : #"[{"type":"movie","movie":\#(Self.film)}]"#
+        case "sync/ratings/movies","sync/history/movies/78","sync/progress/up_next": json = "[]"
+        default: throw ComponentAdapterError.denied
+        }
+        var headers = ["content-type":"application/json"]
+        if let limit = query.first(where:{ $0.name == "limit" })?.value {
+            headers["x-pagination-page"] = "1"
+            headers["x-pagination-limit"] = limit
+            headers["x-pagination-item-count"] = json == "[]" ? "0" : "1"
+            headers["x-pagination-page-count"] = "1"
+        }
+        return .init(status:200,headers:headers,body:Data(json.utf8))
+    }
+}
+
+extension EcoQ04Tests {
+    @Test func separateListIdentitiesReconcileWithoutReplaying() async throws {
+        let store = Q04Lists()
+        let select = CJ.object(["playlist":.string("PLprivate"),"video":.string("film0000078")])
+        let preview = try await store.video("preview",select)
+        #expect(preview["visibility"] == .string("private") && preview["duplicates"] == .string("0"))
+        let video = try #require(preview["items"]?.list.first)
+        let movies = store.movies()
+        let details = try await movies.read("detail",.object(["query":.string("movie:78")]),caller:"view")
+        let film = try #require(details["items"]?.list.first)
+        #expect(film["title"] == video["title"] && film["listed"] == .bool(false))
+        await #expect(throws:ComponentAdapterError.denied) {
+            try await store.video("add",video,owner:"UC0000000000000000000002")
+        }
+        await #expect(throws:ComponentAdapterError.denied) {
+            try await store.movies(as:"q04-trakt-viewer-002").write("add",film)
+        }
+        await #expect(throws:ComponentAdapterError.conflict) { try await store.movies().write("add",film) }
+        #expect(await store.videoWrites == 0)
+        #expect(await store.filmWrites == 0)
+        await #expect(throws:ServiceTransportError.timeout) { try await store.video("add",video) }
+        await #expect(throws:ServiceTransportError.connection) { try await movies.write("add",film) }
+        let onVideo = try await store.video("items",.object(["query":.string("PLprivate")]))
+        #expect(onVideo["source"] == .string("YouTube"))
+        let entry = try #require(onVideo["items"]?.list.first)
+        #expect(entry["item"] == .string("entry78"))
+        #expect(entry["url"] == .string("https://www.youtube.com/watch?v=film0000078"))
+        let newMovies = store.movies()
+        let onMovies = try await newMovies.read("watchlist",.object([:]),caller:"view")
+        #expect(onMovies["items"]?.list.first?["key"] == .string("movie:78"))
+        let widget = try await newMovies.read("upnext",.object([:]),caller:"widget")
+        #expect(widget["items"] == .array([]))
+        await #expect(throws:ComponentAdapterError.conflict) { try await store.video("add",video) }
+        await #expect(throws:ComponentAdapterError.conflict) { try await newMovies.write("add",film) }
+        #expect(await store.videoWrites == 1)
+        #expect(await store.filmWrites == 1)
+    }
+
+    @Test func displayAndMutationGrantsStayIndependent() throws {
+        #expect(EcoN10.reviewedMCP.isEmpty)
+        for route in EcoN10.routes + EcoN11.routes + EcoN12.routes + EcoN13.routes {
+            if route.action != "read" {
+                #expect(!route.callers.contains("widget"))
+                #expect(!route.callers.contains("agent") || (route.profile == "wordpress" && route.operation == "create"))
+            }
+            if route.profile == "youtube" || route.profile == "trakt" {
+                #expect(route.uses == (route.operation == "shortlist" ? [.display,.localModel] : [.display]))
+                if route.profile == "youtube" {
+                    #expect(route.scopes == (route.action == "read" ? ["read"] : ["read","write"]))
+                } else { #expect(route.scopes == ["public"]) }
+            }
+        }
+        let upload = try #require(EcoN11.routes.first { $0.operation == "upload" })
+        let publish = try #require(EcoN11.routes.first { $0.operation == "publish" })
+        #expect(upload.scopes == ["posts.read","media.upload"])
+        #expect(publish.scopes == ["posts.read","posts.publish"])
+        #expect(upload.uses == [.display] && publish.uses == [.display])
+    }
+}
