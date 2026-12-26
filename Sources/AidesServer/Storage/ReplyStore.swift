@@ -123,30 +123,78 @@ extension ServerState {
         return true
     }
 
+    // The host already owns this one fixed question. Only a standalone
+    // request without evidence, operations or prior lookups can omit dispatch.
+    func canClarifyChartLocally(_ policy: DispatchPolicy) -> Bool {
+        let plan = policy.plan
+        let id = policy.claim.run.id
+        return plan.chartClarification != nil && plan.purpose == .reply && plan.presentationOffer == nil &&
+            !plan.trace.restricted && plan.trace.sources.isEmpty && plan.trace.omissions.isEmpty &&
+            plan.input.history.isEmpty && plan.input.attachments.isEmpty && plan.input.excerpts.isEmpty &&
+            plan.input.blocks.allSatisfy { $0.citation == DeviceTurn.citation && $0.kind == .progress } &&
+            !plan.dependencies.mail && !plan.dependencies.deviceOperation && plan.dependencies.uses.isEmpty &&
+            context.requests[id]?.selection == nil && context.requests[id]?.projectWork == nil &&
+            context.mail[id] == nil && pendingChatAttachments?[id] == nil &&
+            !context.calls.values.contains { $0.attemptID == policy.claim.owner.attemptID } &&
+            !components.receipts.values.contains { $0["task"]?.uuid == id }
+    }
+
+    mutating func completeChartClarification(_ policy: DispatchPolicy, elapsed: Int) throws {
+        try policy.validate(self, verifyFiles: false)
+        guard canClarifyChartLocally(policy), let question = policy.plan.chartClarification else {
+            throw ObsoleteAttempt()
+        }
+        var trace = policy.plan.trace
+        trace.calls = 0
+        trace.estimatedBytes = 0
+        trace.firstTextMilliseconds = elapsed
+        context.finalCoverage = (policy.claim.run.id, 0, 0)
+        try commitReply(policy.claim, model: policy.model, trace: trace, completion: .clarification(question))
+    }
+
     mutating func completeReply(_ claim: ClaimedReply, model: ModelProfile, result: CallResult,
                                 trace: ContextTrace, prepared: PreparedReply? = nil) throws {
+        try commitReply(claim, model: model, trace: trace, completion: .model(result, prepared))
+    }
+
+    private enum ReplyCompletion {
+        case model(CallResult, PreparedReply?)
+        case clarification(String)
+    }
+
+    private mutating func commitReply(_ claim: ClaimedReply, model: ModelProfile, trace: ContextTrace,
+                                      completion: ReplyCompletion) throws {
         try Task.checkCancellation()
         try claim.validate(in: self, model: model)
         let index = try claim.index(in: self)
         let id = claim.run.id
-        guard prepared?.matches(claim, result) != false,
-              let chat = app.chats.firstIndex(where: { $0.id == claim.chatID }),
+        guard let chat = app.chats.firstIndex(where: { $0.id == claim.chatID }),
               let message = app.chats[chat].messages.firstIndex(where: { $0.id == claim.origin }),
-              !app.chats[chat].messages.contains(where: { $0.id == id }),
-              context.calls[result.id]?.purpose == .reply, context.calls[result.id]?.modelID == model.id,
-              receive(result, for: claim.owner) else { throw ObsoleteAttempt() }
+              !app.chats[chat].messages.contains(where: { $0.id == id }) else { throw ObsoleteAttempt() }
         // A late model answer must not become an ordinary durable reply
         // after the private review or the source grant expired.
         if components.receipts.values.contains(where: { $0["task"]?.uuid == id && $0["mail"] == .bool(true) }) {
             guard context.mail[id]?.active(id,in:self) == true else { throw ObsoleteAttempt() }
         }
-        var text = prepared?.validatedText(claim: claim, trace: trace, state: self) ??
-            PresentationProposal.parse(result.output.text, offer: nil).text
-        let cards = prepareChatCards(task: id, trace: trace)
-        let presentation = adoptPresentation(prepared, claim: claim, trace: trace, text: text, cards: cards)
+        var saved = trace
+        var text: String
+        let presentation: MessagePresentation?
+        switch completion {
+        case .model(let result, let prepared):
+            guard prepared?.matches(claim, result) != false,
+                  context.calls[result.id]?.purpose == .reply, context.calls[result.id]?.modelID == model.id,
+                  receive(result, for: claim.owner) else { throw ObsoleteAttempt() }
+            text = prepared?.validatedText(claim: claim, trace: trace, state: self) ??
+                PresentationProposal.parse(result.output.text, offer: nil).text
+            let cards = prepareChatCards(task: id, trace: trace)
+            presentation = adoptPresentation(prepared, claim: claim, trace: trace, text: text, cards: cards)
+            saved.inputTokens += result.output.inputTokens ?? 0
+        case .clarification(let question):
+            text = question
+            presentation = nil
+        }
         transitionRun(at: index, to: .completed)
         runs[index].updatedAt = .now
-        var saved = trace
         if context.mail[id] != nil {
             context.mail[id]?.reply = text
             // Source locations include content digests. Omission text and
@@ -166,7 +214,6 @@ extension ServerState {
         }
         app.chats[chat].messages.insert(Message(text, role: .assistant, id: id, presentation: presentation),
                                         at: message + 1)
-        saved.inputTokens += result.output.inputTokens ?? 0
         saved.completedAtRevision = app.revision + 1
         saved.restricted = saved.restricted || pendingChatAttachments?[id] != nil
         context.traces[id] = saved

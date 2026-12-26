@@ -206,7 +206,13 @@ struct PresentationSelectionTests {
 }
 
 extension PresentationSelectionTests {
-    enum Route: CaseIterable, Sendable { case local, cloud, plainReply, ordinary, missingValues }
+    enum Route: CaseIterable, Sendable {
+        case local, cloud, plainReply, ordinary, localOrdinary, missingValues, localMissingValues
+
+        var localModel: Bool { self == .local || self == .localOrdinary || self == .localMissingValues }
+        var ordinaryQuestion: Bool { self == .ordinary || self == .localOrdinary }
+        var clarification: Bool { self == .missingValues || self == .localMissingValues }
+    }
 
     /// Real admission, policies, dispatch, parsing and reply transaction.
     /// MLX inference and the HTTPS exchange are synthetic; no accounts or weights.
@@ -222,7 +228,7 @@ extension PresentationSelectionTests {
         let chat = Chat(title: "Synthetic", role: .task, areaID: area.id)
         let model: ModelProfile
         let library: LocalModelLibrary
-        if route == .local {
+        if route.localModel {
             library = try await ReviewTestLibrary(root: root, store: service.store).library
             model = try #require(await service.store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
         } else {
@@ -236,12 +242,12 @@ extension PresentationSelectionTests {
         try await service.store.update { state in
             state.app.areas = [area]
             state.app.chats = [chat]
-            if route != .local {
+            if !route.localModel {
                 try state.editMemory(.init(0, .save(.init(scope: .area(area.id), type: .instruction,
                                                          value: "LOCAL-ONLY"))), device: device)
             }
         }
-        let question = route == .ordinary ? "Hello!" : route == .missingValues
+        let question = route.ordinaryQuestion ? "Hello!" : route.clarification
             ? "给我画三个数的趋势" : "展示一个 LaTeX 公式，求解 x + 1 = 3"
         let message = NewMessage(text: question, modelID: model.id, approveCloud: !model.kind.isLocal,
                                  cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
@@ -252,14 +258,11 @@ extension PresentationSelectionTests {
         @Sendable func answer(_ instructions: String) throws -> String {
             calls.withLock { $0 += 1 }
             let header = instructions.split(separator: "\n").first { $0.hasPrefix("AIDES-PRESENTATION/1 ") }
-            if route == .ordinary {
+            if route.ordinaryQuestion {
                 #expect(header == nil)
                 return "Hello!"
             }
-            if route == .missingValues {
-                #expect(header == nil)
-                return "1. 5\n2. 3\n3. 2"
-            }
+            #expect(!route.clarification)
             let token = try #require(header)
             let expected = PresentationOffer(kinds: ["markdown", "math"], chinese: true)
             #expect(instructions.contains(expected.instruction.replacingOccurrences(of: expected.header, with: String(token))))
@@ -267,7 +270,7 @@ extension PresentationSelectionTests {
             return String(token) + "\n" + #"{"summary":"x = 2","blocks":[{"kind":"markdown","text":"Solution"},{"kind":"math","text":"x = 2"}]}"#
         }
         let client = ModelClient(exchange: { request in
-            #expect(route != .local)
+            #expect(!route.localModel)
             let data = try #require(request.httpBody)
             let encoded = String(decoding: data, as: UTF8.self)
             #expect(!encoded.contains("LOCAL-ONLY"))
@@ -283,9 +286,13 @@ extension PresentationSelectionTests {
             ], "usage": ["input_tokens": 101, "output_tokens": 4]]
             return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: response))
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, onText in
-            #expect(route == .local && request.provider == .mlx)
+            #expect(route.localModel && request.provider == .mlx)
             #expect(request.apiKey == nil && request.context.localOnly)
-            #expect(MLXRuntime.templateOptions(for: request)?["enable_thinking"] as? Bool == false)
+            if route.ordinaryQuestion {
+                #expect(MLXRuntime.templateOptions(for: request) == nil)
+            } else {
+                #expect(MLXRuntime.templateOptions(for: request)?["enable_thinking"] as? Bool == false)
+            }
             #expect(!request.requiresCompleteOutput && !request.greedyLocalDecoding)
             #expect(request.maxOutputTokens == 2048)
             #expect(request.context.currentMessage.text == question)
@@ -300,18 +307,26 @@ extension PresentationSelectionTests {
         let status = await runner.run()
         let result = await service.store.snapshot()
         try #require(status == .completed, "\(result.runs.first?.error ?? "missing reply")")
-        #expect(calls.withLock { $0 } == 1)
-        #expect(result.context.traces[claim.run.id]?.calls == 1)
-        #expect(result.app.metrics.requests == 1)
+        let expectedCalls = route.clarification ? 0 : 1
+        #expect(calls.withLock { $0 } == expectedCalls)
+        #expect(result.context.traces[claim.run.id]?.calls == expectedCalls)
+        #expect(result.app.metrics.requests == expectedCalls)
+        if route.clarification {
+            #expect(result.context.calls.isEmpty)
+            #expect(result.app.metrics.inputTokens == 0 && result.app.metrics.outputTokens == 0)
+            #expect(result.app.metrics.networkBytes == 0)
+            #expect(result.context.traces[claim.run.id]?.estimatedBytes == 0)
+            #expect(result.context.traces[claim.run.id]?.completedAtRevision != nil)
+        }
         let messages = try #require(result.app.chats.first?.messages)
         let reply = try #require(messages.last)
         #expect(messages.count == 2 && reply.id == claim.run.id)
         #expect(!reply.text.contains("AIDES-PRESENTATION"))
         switch route {
-        case .missingValues:
+        case .missingValues, .localMissingValues:
             #expect(reply.text == "请按顺序提供要绘制的数值，如有单位也请注明。")
             #expect(reply.presentation == nil)
-        case .ordinary: #expect(reply.text == "Hello!" && reply.presentation == nil)
+        case .ordinary, .localOrdinary: #expect(reply.text == "Hello!" && reply.presentation == nil)
         case .plainReply: #expect(reply.text == "**x = 2**" && reply.presentation == nil)
         case .local, .cloud:
             #expect(reply.text == "x = 2")

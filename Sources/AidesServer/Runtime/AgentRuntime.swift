@@ -70,7 +70,19 @@ actor AgentRuntime {
         var plan = initial
         // A private operation can leave a turn even if no excerpt survived
         // fitting. Do not infer preview access from the fitted excerpts alone.
-        let privateTurn = await gateway.store.snapshot().context.mail[claim.run.id] != nil
+        let snapshot = await gateway.store.snapshot()
+        if initial.chartClarification != nil {
+            let policy = DispatchPolicy(claim: claim, model: model, plan: initial, registry: registry)
+            if snapshot.canClarifyChartLocally(policy) {
+                try policy.validate(snapshot)
+                let elapsed = elapsedMilliseconds
+                try await gateway.store.update { state in
+                    try state.completeChartClarification(policy, elapsed: elapsed)
+                }
+                return
+            }
+        }
+        let privateTurn = snapshot.context.mail[claim.run.id] != nil
         while true {
             try Task.checkCancellation()
             let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
