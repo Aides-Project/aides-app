@@ -79,6 +79,27 @@ struct ComponentMapTests {
         }
     }
 
+    @Test func clearingTheSearchDraftKeepsTheRouteAndDoesNotRequestMaps() async throws {
+        let fixture = Fixture()
+        let session = try await fixture.open()
+        defer { session.close() }
+        let start = try #require(MapPoint.manual("10", "11"))
+        let end = try #require(MapPoint.manual("12", "13"))
+        session.draft.endpoint = .from
+        session.draft.choose(start)
+        session.draft.endpoint = .to
+        session.draft.choose(end)
+        session.draft.apply(.route([start, end], meters: 200, seconds: 120))
+        let before = session.draft
+        session.draft.query = "公园"
+        #expect(session.draft.input("search") != nil)
+        session.draft.query = ""
+        try await fixture.idle(session)
+        #expect(session.draft.input("search") == nil)
+        #expect(session.draft == before)
+        #expect(fixture.requests.isEmpty)
+    }
+
     @Test func deniedLocationKeepsManualPathAndNoAutomaticCalls() async throws {
         let fixture = Fixture()
         let session = try await fixture.open()
