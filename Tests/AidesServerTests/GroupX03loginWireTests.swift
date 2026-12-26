@@ -39,13 +39,13 @@ struct GroupX03loginWireTests {
                 "privateNetwork":.bool(false), "confirmed":.bool(true), "scopes":.array(route.scopes.sorted().map(CJ.string))]
     }
 
-    private func isolated(_ body: (AccountFixture) async throws -> Void) async throws {
+    private func isolated(peer: String = "nextcloud_files", _ body: (AccountFixture) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         try FileManager.default.createDirectory(at:root, withIntermediateDirectories:false)
         defer { try? FileManager.default.removeItem(at:root) }
         let process = Process(), pipe = Pipe()
         let script = URL(filePath:#filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appending(path:"Fixtures/Transport/nextcloud_files.py")
+            .appending(path:"Fixtures/Transport/\(peer).py")
         process.executableURL = URL(filePath:"/usr/bin/python3")
         process.arguments = ["-I",script.path]
         process.currentDirectoryURL = root
@@ -146,6 +146,88 @@ struct GroupX03loginWireTests {
                 await #expect(throws:(any Error).self) { try await f.manage("nextcloudPoll",request,as:device) }
             }
             #expect(await f.service.store.snapshot().components.connections.isEmpty)
+        }
+    }
+
+    private func authorize(_ fields: [String:CJ], in f: AccountFixture, as device: UUID) async throws -> UUID {
+        let start = try await f.manage("nextcloudBegin",fields,as:device)
+        let poll: [String:CJ] = ["workspaceID":try #require(fields["workspaceID"]), "flow":try #require(start["flow"])]
+        let result = try await f.manage("nextcloudPoll",poll,as:device)
+        return try result.identifier("connection")
+    }
+
+    private func choices(_ account: HostAccount, in f: AccountFixture) async throws -> [CJ] {
+        let fields: [String:CJ] = ["workspaceID":.id(account.workspace), "entry":.string(account.entry),
+                                   "installation":.id(account.installation), "connection":.id(account.id)]
+        let reply = try await f.manage("nextcloudChoices",fields,as:f.remote.id)
+        return try #require(reply["items"]?.arrayValue)
+    }
+
+    @Test func separatePasswordsAndPickerPermissionsSurviveARejectedRemoteWithdrawal() async throws {
+        try await isolated(peer:"nextcloud_grants") { f in
+            let files = try await install("nextcloud",in:f)
+            let calendar = try await install("caldav",in:f)
+            let contacts = try await install("carddav",in:f)
+            let fileID = try await authorize(files,in:f,as:f.remote.id)
+            let first = await f.service.store.snapshot()
+            let group = try #require(first.accounts.links[fileID]?.account)
+            let linkedCalendar = calendar.merging(["identity":.id(group)]) { _,v in v }
+            let linkedContacts = contacts.merging(["identity":.id(group)]) { _,v in v }
+            let calID = try await authorize(linkedCalendar,in:f,as:f.owner.id)
+            let cardID = try await authorize(linkedContacts,in:f,as:f.remote.id)
+            let ready = await f.service.store.snapshot()
+            #expect(ready.accounts.links[calID]?.account == group)
+            #expect(ready.accounts.links[cardID]?.account == group)
+            let file = try HostAccount.decode(#require(ready.components.connections[fileID]))
+            let cal = try HostAccount.decode(#require(ready.components.connections[calID]))
+            let book = try HostAccount.decode(#require(ready.components.connections[cardID]))
+            #expect(file.scopes == ["dav.list"] && cal.scopes == ["cal.read"] && book.scopes == ["card.read"])
+            let calendarList = try await choices(cal,in:f)
+            #expect(calendarList.map { $0["id"] } == [.string("personal")])
+            let books = try await choices(book,in:f)
+            let editable = books.filter { $0["writable"] == .bool(true) }
+            #expect(books.count == 4 && editable.map { $0["id"] } == [.string("private")])
+            let mismatched: [String:CJ] = ["workspaceID":.id(file.workspace), "entry":.string(cal.entry),
+                "installation":.id(cal.installation), "connection":.id(file.id)]
+            await #expect(throws:(any Error).self) { try await f.manage("nextcloudChoices",mismatched) }
+            // Fourth login attempts to reuse the files password for contacts.
+            await #expect(throws:(any Error).self) { try await authorize(linkedContacts,in:f,as:f.owner.id) }
+            #expect(await f.service.store.snapshot().components.connections.count == 3)
+
+            let scope: [String:CJ] = ["workspaceID":.id(cal.workspace), "account":.id(group),"connections":.array([.id(calID)])]
+            let preview = try await f.manage("accountImpact",scope.merging(["remove":.bool(false)]) { _,v in v })
+            #expect(preview["nextcloud"]?.list.map { $0["connection"] } == [.id(calID)])
+            let review = scope.merging(["preview":try #require(preview["preview"])]) { _,v in v }
+            let receipt = try await f.manage("accountDisconnect",review)
+            let outcome: CJ = .object(["connection":.id(calID),"provider":.string("unconfirmed"),"nextcloud":.bool(true)])
+            #expect(receipt["local"] == .string("disconnected") && receipt["results"] == .array([outcome]))
+            let withdrawals = f.service.host.directory.deletingLastPathComponent().appending(path:"withdrawals")
+            #expect(try String(contentsOf:withdrawals,encoding:.utf8) == "calendar")
+            #expect(throws:ComponentAdapterError.self) { try f.vault.read(cal) }
+            await #expect(throws:(any Error).self) { try await choices(cal,in:f) }
+            #expect(try await choices(file,in:f).first?["id"] == .string("/Projects"))
+            #expect(try await choices(book,in:f) == books)
+            let repair = calendar.merging(["reauthorizeConnection":.id(calID)]) { _,v in v }
+            let wrongSite = repair.merging(["endpoint":.string(site + "/other")]) { _,v in v }
+            await #expect(throws:(any Error).self) { try await authorize(wrongSite,in:f,as:f.remote.id) }
+            // Fifth login belongs to another UID and cannot restore this link.
+            await #expect(throws:(any Error).self) { try await authorize(repair,in:f,as:f.remote.id) }
+            #expect(await f.service.store.snapshot().accountState(calID) == .disconnected)
+            let replacement = try await authorize(repair,in:f,as:f.remote.id)
+            #expect(replacement == calID)
+            let final = await f.service.store.snapshot()
+            let renewed = try HostAccount.decode(#require(final.components.connections[replacement]))
+            #expect(renewed.generation != cal.generation && renewed.scopes == cal.scopes)
+            #expect(try await choices(renewed,in:f) == calendarList)
+            #expect(final.accounts.links[replacement]?.account == group)
+            #expect(final.components.connections[fileID] == ready.components.connections[fileID])
+            #expect(final.components.connections[cardID] == ready.components.connections[cardID])
+
+            let restarted = try await AidesService(host:f.service.host)
+            let gateway = OperationGateway(registry:ComponentRegistry(workspace:f.service.host.directory))
+            let history = try await gateway.manage(.object(["action":.string("accountReceipts"),
+                "workspaceID":.id(cal.workspace)]),device:f.remote.id,service:restarted)
+            #expect(history["receipts"]?.list.first == receipt)
         }
     }
 }
