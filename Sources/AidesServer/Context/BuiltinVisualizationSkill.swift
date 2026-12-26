@@ -76,11 +76,11 @@ enum BuiltinVisualizationSkill {
             #"可视化|图表|作图|绘图|(?:给我|做成|画个|画一张|换成)图(?!片|像|标|案|纸|解|书)|\b(?:charts?|visuali[sz](?:e|ation)|plot|graph)\b"#
         )
         private static let request = pattern(
-            #"展示|显示|给我|看看|画|作图|做成图|绘制|可视化|图表|改成|换成|改为|标出|对比|\b(?:show|draw|display|compare|graph|plot|charts?|visuali[sz](?:e|ation)|map (?:these|this|my|our|the)|switch to|change to)\b"#
+            #"展示|显示|给我|看看|画|作图|做成图|绘制|可视化|图表|改成|换成|改为|标出|对比|\b(?:show|draw|display|compare|graph|plot|charts?|visuali[sz](?:e|ation)|map (?:these|this|my|our|the|selected|csv)|switch to|change to)\b"#
         )
         private static let topics: [(Family, NSRegularExpression)] = [
             (.function, pattern(#"函数|曲线|正弦|余弦|[xy]\s*=|\b(?:function|sin|cos|tan|sine|cosine|curve)\b"#)),
-            (.geography, pattern(#"地图|地点|经纬度|路线|轨迹|\b(?:map|locations?|coordinates|route)\b"#)),
+            (.geography, pattern(#"地图|地点|经纬度|路线|轨迹|\b(?:map|locations?|coordinates|routes?)\b"#)),
             (.schedule, pattern(#"时间线|时间轴|项目排期|打卡记录|\b(?:timeline|schedule|habit tracker)\b"#)),
             (.distribution, pattern(#"分布|异常点|相关性|\b(?:distribution|outliers|correlation)\b"#)),
             (.composition, pattern(#"占比|构成|比例|\b(?:proportions?|composition|breakdown)\b"#)),

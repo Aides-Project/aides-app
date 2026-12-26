@@ -145,7 +145,15 @@ struct VerifiedReplyTable: Sendable {
         func matches(_ aliases: Set<String>) -> [Int] {
             columns.indices.filter { aliases.contains(columns[$0].lowercased()) }
         }
-        let names = matches(["label", "name", "place", "stop", "标签", "名称", "地点", "站点"])
+        func coordinate(_ text: String, limit: Double) -> Double? {
+            guard let n = Self.number(text), abs(n) <= limit else { return nil }
+            // A nonzero mantissa can underflow to 0.0 in Double conversion.
+            if n == 0, text.prefix(while: { $0 != "e" && $0 != "E" }).contains(where: { ("1"..."9").contains($0) }) {
+                return nil
+            }
+            return n
+        }
+        let names = matches(["label", "name", "place", "stop", "location", "标签", "名称", "地点", "地点名称", "站点"])
         let latitudes = matches(["latitude", "lat", "纬度"])
         let longitudes = matches(["longitude", "lon", "lng", "经度"])
         let groups = matches(["series", "route", "系列", "路线"])
@@ -160,8 +168,8 @@ struct VerifiedReplyTable: Sendable {
         for row in rows {
             let label = row[name]
             guard !label.trimmingCharacters(in: .whitespaces).isEmpty, label.utf8.count <= 256,
-                  let latitude = Self.number(row[lat]), (-90...90).contains(latitude),
-                  let longitude = Self.number(row[lon]), (-180...180).contains(longitude) else { return nil }
+                  let latitude = coordinate(row[lat], limit: 90),
+                  let longitude = coordinate(row[lon], limit: 180) else { return nil }
             var point: [String: CJ] = ["label": .string(label), "latitude": .number(latitude),
                                      "longitude": .number(longitude)]
             if let column = groups.first {

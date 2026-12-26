@@ -43,7 +43,7 @@ struct VerifiedGeographyTests {
     }
 
     @Test func invalidOrAmbiguousCoordinatesNeverProduceAPartialRoute() {
-        for bad in ["91,0", "-90.01,5", "0,180.01", "0,-181", "NaN,1", "0,Inf", "1e309,0", ",0", "1,", "3°,5"] {
+        for bad in ["91,0", "-90.01,5", "0,180.01", "0,-181", "NaN,1", "0,Inf", "1e309,0", "1e-999,0", ",0", "1,", "3°,5"] {
             let table = VerifiedReplyTable(csv: "label,latitude,longitude\nA,10,20\nB," + bad + "\nC,20,30")
             #expect(table?.chart(map) == nil)
             #expect(table?.chart(route) == nil)

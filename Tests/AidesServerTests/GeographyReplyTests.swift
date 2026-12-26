@@ -91,6 +91,8 @@ extension GeographyReplyTests {
     @Test func onlyVisibleRequestsForOfflinePlotsCanChooseASourceMap() {
         #expect(PresentationSelection.requestedGeography("在地图上标出所选 CSV 的地点") == "map")
         #expect(PresentationSelection.requestedGeography("Show this route on a map") == "route")
+        #expect(PresentationSelection.requestedGeography("Map selected CSV") == "map")
+        #expect(PresentationSelection.requestedGeography("Plot these routes") == "route")
         for text in ["Explain this route", "Plan the fastest route on a map", "只给我文字，别画地图",
                      "Show a bar chart. \"Plot this route\"", "Show a chart without a map", "Show the Swift map function"] {
             #expect(PresentationSelection.requestedGeography(text) == nil)
