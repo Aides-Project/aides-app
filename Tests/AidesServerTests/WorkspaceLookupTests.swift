@@ -82,9 +82,8 @@ struct WorkspaceLookupTests {
     }
 
     private func handles(in text: String) -> [String] {
-        text.components(separatedBy: .whitespacesAndNewlines).filter {
-            $0.count == 13 && $0.first == "w" && $0.dropFirst().allSatisfy(\.isHexDigit)
-        }
+        // The actual provider text carries escaped newlines inside JSON.
+        text.matches(of: /w[0-9a-f]{12}/).map { String($0.output) }
     }
 
     private func read(_ handle: String) -> String {
