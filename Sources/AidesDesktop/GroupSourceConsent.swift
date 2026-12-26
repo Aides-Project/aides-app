@@ -40,8 +40,35 @@ enum GroupSourceConsent {
         }
     }
 
+    static func initialScope(_ entry: String, offered: [String]) -> String? {
+        let initial: String
+        switch entry {
+        case "mastodon": initial = "profile"
+        case "trello", "miro", "blogger", "jira": initial = "read"
+        default: return nil
+        }
+        return offered.contains(initial) ? initial : nil
+    }
+
     static func label(_ scope: String, entry: String) -> String? {
         switch (entry, scope) {
+        case ("mastodon","profile"): ccText("Verify your account on this instance", "验证你在此实例上的账户")
+        case ("mastodon","timeline"): ccText("Read posts and your home timeline", "读取帖子和主页时间线")
+        case ("mastodon","bookmarks"): ccText("Read your bookmarks", "读取书签")
+        case ("mastodon","save"): ccText("Add or remove bookmarks", "添加或移除书签")
+        case ("mastodon","publish"): ccText("Publish reviewed posts", "发布已确认的帖子")
+        case ("sentry","event.read"): ccText("Read issues and events", "读取问题和事件")
+        case ("hubspot","read"): ccText("Read records available to this HubSpot user", "读取当前 HubSpot 用户可访问的记录")
+        case ("confluence","tree"): ccText("Read the page hierarchy", "读取页面层级")
+        case ("confluence","space"): ccText("Read space details", "读取空间信息")
+        case ("confluence","search"): ccText("Search pages in the selected tree", "在所选页面树内搜索")
+        case ("jira","users"): ccText("Read project members", "读取项目成员")
+        case ("feishu","folder.read"), ("lark","folder.read"): ccText("Read files in the selected folder", "读取所选文件夹中的文件")
+        case ("feishu","docs.read"), ("lark","docs.read"): ccText("Read documents", "读取文档")
+        case ("feishu","docs.write"), ("lark","docs.write"): ccText("Edit documents", "编辑文档")
+        case ("feishu","base.read"), ("lark","base.read"): ccText("Read Base records", "读取多维表格记录")
+        case ("feishu","base.create"), ("lark","base.create"): ccText("Create Base records", "新增多维表格记录")
+        case ("feishu","base.update"), ("lark","base.update"): ccText("Edit Base records", "修改多维表格记录")
         case ("googlehealth", "sleep"), ("polar", "sleep"): ccText("Read sleep records", "读取睡眠记录")
         case ("googlehealth", "activity"): ccText("Read activity and exercise", "读取活动和运动记录")
         case ("googlehealth", "weight"): ccText("Read health metrics for weight trends", "读取用于体重趋势的健康指标")
