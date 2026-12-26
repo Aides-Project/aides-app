@@ -133,7 +133,10 @@ struct PaperlessAPI: Sendable {
             return result(["items":.array([.object(["tag":.int(tag),"count":.int(total)])])])
         }
         var fields: [String:CJ] = ["items":.array(items),"count":.int(total)]
-        if page * size < total { fields["next"] = .int(page + 1) }
+        if page * size < total {
+            guard page < 10000 else { throw ComponentAdapterError.limit }
+            fields["next"] = .int(page + 1)
+        }
         return result(fields)
     }
 

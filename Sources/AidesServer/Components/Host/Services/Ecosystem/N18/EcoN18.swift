@@ -27,14 +27,16 @@ enum EcoN18: ServiceAdapter {
               r.operation["id"] == .string(route.operation), r.action == route.action, route.callers.contains(r.caller),
               route.scopes.isSubset(of:account.scopes), r.profile == "paperless", r.binding.entry == "paperless",
               account.entry == r.binding.entry, r.operation["connection"] == .string("paperless"),
-              let generation = r.binding.generation, let value = r.selector,
+              let generation = r.binding.generation, let value = r.selector, let lease = r.accountLease,
+              r.caller != "agent" || r.localModel == true,
+              r.caller != "view" || r.mailBasis == nil,
               r.settings["resources"] == .array([.string(value)]),
               r.input["resource"] == .string(value) || r.input["resource"] == nil && ["count","search"].contains(route.operation),
               try session.endpoint().url() == ServiceEndpoint.selfHosted(account).url()
         else { throw ComponentAdapterError.denied }
         let scope = try TaskBasis.fingerprint([account.id.uuidString,account.subject,account.generation.uuidString,
             account.workspace.uuidString,account.installation.uuidString,r.binding.area.uuidString,
-            r.binding.id.uuidString,generation.uuidString,String(r.binding.version),value])
+            r.binding.id.uuidString,generation.uuidString,String(r.binding.version),lease.uuidString,value])
         return try PaperlessAPI(tag:PaperlessAPI.decimal(value),scope:scope,input:r.input,endpoint:session.endpoint()) { command,path,query,headers,limit in
             try await session.send(command,path:path,query:query,headers:headers,limit:limit,trailingSlash:true)
         }

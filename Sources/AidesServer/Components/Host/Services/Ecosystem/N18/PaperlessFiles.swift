@@ -69,14 +69,14 @@ extension EcoN18 {
               r.localModel == nil, r.mailBasis == nil, r.conditional == nil,
               let enabled = r.settings["operations"]?.strings, enabled.contains("read"), enabled.contains("list"),
               let grant = try HostFileSelection.grants(r.settings)["source"], grant.resource == r.selector,
-              grant.actions.contains("read"), grant.pin.name != nil || grant.actions.contains("list") else { throw ComponentAdapterError.denied }
+              grant.actions.isSubset(of:["read","list"]), grant.actions.contains("read"), grant.pin.name != nil || grant.actions.contains("list") else { throw ComponentAdapterError.denied }
         let local = HostRequest(input:.object([:]),operation:r.operation,execution:r.execution,settings:r.settings,
             action:"read",capability:"file",caller:r.caller,profile:nil,binding:r.binding,device:r.device,
             id:r.id,target:r.target,directory:nil,host:r.host,store:r.store,selector:r.selector,
             localModel:nil,conditional:nil,check:{ try await session.check() },credential:{ throw ComponentAdapterError.denied })
         let scope = try await HostFiles.scope(local)
         let source = try await HostFileVault.shared.resolve(r.input.field("handle"),scope:scope,action:"read")
-        guard case .external(let pin) = source.source, pin.root == grant.pin.root,
+        guard case .external(let pin) = source.source, pin.root == grant.pin.root, pin.identity == grant.pin.identity,
               grant.pin.name == nil || grant.pin == pin,
               (1...PaperlessAPI.byteLimit).contains(source.size),
               try r.input.field("name").utf8.elementsEqual(source.name.utf8),

@@ -159,3 +159,54 @@ struct EcoN18Tests {
         }
     }
 }
+
+extension EcoN18Tests {
+    @Test func networkFailureNeverResendsAndCancellationStopsBeforeExchange() async throws {
+        actor Recorder {
+            var writes = 0
+            func sent() { writes += 1 }
+            func count() -> Int { writes }
+        }
+        let recorder = Recorder()
+        let api = Self.api { command,_,_,_,_ in
+            if case .get = command { return try Self.response(.object(["id":.int(9)])) }
+            await recorder.sent()
+            throw ServiceTransportError.connection
+        }
+        await #expect(throws:ServiceTransportError.connection) {
+            try await api.submit(name:"file.pdf",mime:"application/pdf",bytes:Data("%PDF-1.7".utf8))
+        }
+        #expect(await recorder.count() == 1)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await api.submit(name:"file.pdf",mime:"application/pdf",bytes:Data("%PDF-1.7".utf8))
+        }
+        await #expect(throws:CancellationError.self) { try await cancelled.value }
+        #expect(await recorder.count() == 1)
+    }
+
+    @Test func malformedDuplicateAndUnnegotiatedRepliesFailClosed() async throws {
+        for text in [#"{"id":14,"id":15}"#, #"{"id":14.0}"#, #"{"id":14},"other":1"#] {
+            let api = Self.api { _,_,_,_,_ in
+                .init(status:200,headers:["x-api-version":"9","x-version":"2.20"],body:Data(text.utf8))
+            }
+            await #expect(throws:ComponentAdapterError.invalid) { try await api.json(["api","documents","14"]) }
+        }
+        for version in ["","8","11"] {
+            let api = Self.api { _,_,_,_,_ in
+                .init(status:200,headers:["x-api-version":version,"x-version":"2.20"],body:Data("{}".utf8))
+            }
+            await #expect(throws:ComponentAdapterError.unavailable) { try await api.json(["api","tags","9"]) }
+        }
+    }
+
+    @Test func serverLinkIsBoundToSelectedTenantAndNeverExposedToAgent() throws {
+        var api = Self.api { _,_,_,_,_ in throw ComponentAdapterError.invalid }
+        api.endpoint = try ServiceEndpoint(bound:"https://papers.example.test:9443/household/",privateNetwork:false)
+        let row = try api.document(Self.doc())
+        #expect(row["original"] == .string("https://papers.example.test:9443/household/documents/14/details"))
+        let short = try api.document(Self.doc(),agent:true)
+        #expect(short["original"] == .string("/documents/14/details"))
+        #expect(short["version"] == nil)
+    }
+}
