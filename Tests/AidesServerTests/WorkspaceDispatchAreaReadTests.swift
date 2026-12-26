@@ -40,7 +40,7 @@ struct WorkspaceDispatchAreaReadTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["desktop", "peer", "home", "sameArea", "noLookup", "revoke", "changedModel", "retry"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["desktop", "peer", "home", "sameArea", "sameAreaNoLookup", "noLookup", "revoke", "changedModel", "retry"])
     func crossAreaLookupAtTheTransportBoundary(_ mode: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -65,7 +65,9 @@ struct WorkspaceDispatchAreaReadTests {
         let model = try #require(enabled.chatModels.first)
         let finance = Area(name: "Finance", icon: .book, sortOrder: 0)
         let travel = Area(name: "Travel", icon: .book, sortOrder: 1)
-        let chat = Chat(title: "Audit", role: .task, areaID: mode == "home" ? nil : mode == "sameArea" ? finance.id : travel.id)
+        let sameArea = mode == "sameArea" || mode == "sameAreaNoLookup"
+        let noLookup = mode == "noLookup" || mode == "sameAreaNoLookup"
+        let chat = Chat(title: "Audit", role: .task, areaID: mode == "home" ? nil : sameArea ? finance.id : travel.id)
         func note(_ title: String, _ text: String, eligible: Bool = true) -> ContextNote {
             var row = ContextNote(scope: .area(finance.id), topic: title, value: text)
             row.eligible = eligible
@@ -80,7 +82,9 @@ struct WorkspaceDispatchAreaReadTests {
         let revision = try await service.store.update { state in
             state.app.areas = [finance, travel]
             state.app.chats = [chat]
-            for item in [used, old, sensitive, unused, extra] {
+            // With only same-Area notes, the availability of a lookup must not
+            // depend on adding unrelated material to a second Area.
+            for item in [used, old, sensitive, unused] + (sameArea ? [] : [extra]) {
                 try state.editMemory(.init(state.contextRevision ?? 0, .save(item)), device: peer)
             }
             // Simulate a malformed row from an old store. Current memory edits reject it at admission.
@@ -102,7 +106,7 @@ struct WorkspaceDispatchAreaReadTests {
         consent.modelID = model.id
         consent.connectionID = connection
         consent.credentialRevision = enabled.cloudConnection(for: model)?.credentialRevision
-        consent.lookup = mode != "noLookup"
+        consent.lookup = !noLookup
         let message = NewMessage(text: "Find my airfare reimbursement in Finance", modelID: model.id,
             approveCloud: true, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, selection: consent)
@@ -160,7 +164,7 @@ struct WorkspaceDispatchAreaReadTests {
         #expect(final.components.shares?.isEmpty != false)
         #expect(final.context.notes[old.id]?.eligible == false)
         let lookupBodies = bodies.filter { $0.contains("search_workspace(query)") }
-        #expect(lookupBodies.count == (mode == "noLookup" ? 0 : 2))
+        #expect(lookupBodies.count == (noLookup ? 0 : 2))
         let leakedBeforeRead = bodies.prefix(2).contains { $0.contains("Lena") }
         #expect(!leakedBeforeRead)
         if mode == "revoke" || mode == "changedModel" {
@@ -170,7 +174,7 @@ struct WorkspaceDispatchAreaReadTests {
             return
         }
         try #require(outcome == .completed)
-        if mode == "noLookup" {
+        if noLookup {
             #expect(bodies.count == 1 && bodies.first?.contains("search_workspace") == false)
             return
         }
