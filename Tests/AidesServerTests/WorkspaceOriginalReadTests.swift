@@ -32,6 +32,13 @@ struct WorkspaceOriginalReadTests {
         let file = fixture.folder.appending(path: "a.txt")
         let before = try ComponentFilePin.choose(file, directory: false)
         #expect(try DocumentWorkspaceAdapter.matchesHostFile(hit.source, pin: before))
+        let folder = try ComponentFilePin.choose(fixture.folder, directory: true)
+        let listed = try folder.withParent { try folder.child("a.txt", at: $0) }
+        #expect(try DocumentWorkspaceAdapter.hostFileVersion(listed) == DocumentWorkspaceAdapter.hostFileVersion(before))
+        let elsewhere = fixture.output.appending(path: "a.txt")
+        try Data("abd".utf8).write(to: elsewhere)
+        let other = try ComponentFilePin.choose(elsewhere, directory: false)
+        #expect(try !DocumentWorkspaceAdapter.matchesHostFile(hit.source, pin: other))
         try Data("abd".utf8).write(to: file, options: .atomic)
         let after = try ComponentFilePin.choose(file, directory: false)
         #expect(try !DocumentWorkspaceAdapter.matchesHostFile(hit.source, pin: after))

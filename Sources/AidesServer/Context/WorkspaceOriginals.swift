@@ -189,7 +189,7 @@ struct WorkspaceOriginals: FileLocationServing {
             let version: String
             if root.provider == .host {
                 let pin = try await hostPin(item, root: root, grant: grant)
-                version = try TaskBasis.fingerprint(pin)
+                version = try DocumentWorkspaceAdapter.hostFileVersion(pin)
             } else {
                 // Apple file IDs are fresh tickets. Its revision commits to
                 // device file identity and version, independent of the ticket.

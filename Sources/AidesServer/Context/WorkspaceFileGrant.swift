@@ -110,12 +110,22 @@ struct WorkspaceFileGrant {
 }
 
 extension DocumentWorkspaceAdapter {
+    /// A picker can encode the same directory URL with or without a final
+    /// slash. Commit to its filesystem path and descriptor identity, not URL
+    /// presentation. Keep the exact leaf and its full inode/time stamp.
+    static func hostFileVersion(_ pin: ComponentFilePin) throws -> String {
+        guard pin.root.isFileURL, let name = pin.name, let version = pin.version else {
+            throw ComponentAdapterError.denied
+        }
+        return try TaskBasis.fingerprint(["host-file-v1", pin.root.path, pin.identity, name, version, String(pin.size)])
+    }
+
     /// Used after the owner task enumerates its own host handles. Never accept
     /// a model-provided path, stale handle, equal filename or digest alone.
     static func matchesHostFile(_ source: WorkspaceSource, pin: ComponentFilePin) throws -> Bool {
         guard source.kind == .file, source.localOnly, source.position.hasPrefix("host:"),
               let binding = source.binding, let name = pin.name, pin.version != nil else { return false }
-        return try source.position.hasSuffix(":" + TaskBasis.fingerprint(pin)) &&
+        return try source.position.hasSuffix(":" + hostFileVersion(pin)) &&
             OperationGateway.operationID(TaskBasis.fingerprint([binding.uuidString, "host", name])) == source.id
     }
 }
