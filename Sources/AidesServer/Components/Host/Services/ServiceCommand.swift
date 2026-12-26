@@ -28,6 +28,9 @@ enum ServiceCommand: Sendable {
     func prepare(on endpoint: ServiceEndpoint, path: [String], action: String,
                  headers: [String: String], profile: String = "") throws -> ServicePlan {
         let denied = ComponentAdapterError.denied
+        if ReportRead.profiles.contains(profile) {
+            return try ReportRead.prepare(self, profile: profile, endpoint: endpoint, path: path, action: action, headers: headers)
+        }
         if let catalog = PublicCatalog.hosts[endpoint.authority] {
             guard profile == catalog, endpoint.scheme == "https", !endpoint.privateNetwork,
                   action == "read", headers.isEmpty else { throw denied }
