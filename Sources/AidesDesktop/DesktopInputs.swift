@@ -59,7 +59,9 @@ private struct InputClickBoundary: NSViewRepresentable {
             guard let view, let window = view.window, event.window === window,
                   window.firstResponder is NSTextView,
                   window.contentLayoutRect.contains(event.locationInWindow),
-                  !view.visibleRect.contains(view.convert(event.locationInWindow, from: nil))
+                  // SwiftUI hosts may leave subviews unclipped. In that case visibleRect
+                  // reaches the entire form row or window, well beyond this input.
+                  !view.bounds.intersection(view.visibleRect).contains(view.convert(event.locationInWindow, from: nil))
             else { return event }
             window.makeFirstResponder(nil)
             return event

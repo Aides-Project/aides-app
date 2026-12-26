@@ -5,10 +5,17 @@ import SwiftUI
 import Testing
 @testable import AidesDesktop
 
+@Suite(.serialized)
 @MainActor
 struct AreaInputFocusTests {
     @MainActor @Observable fileprivate final class Draft {
         var name = ""
+        var code = ""
+        var details = ""
+        var iconWrites = 0
+        var tintWrites = 0
+        var icon: AreaIcon = .folder { didSet { iconWrites += 1 } }
+        var tint: AreaTint = .monochrome { didSet { tintWrites += 1 } }
         var submitting = false
         var submissions = 0
     }
@@ -18,7 +25,7 @@ struct AreaInputFocusTests {
 
         var body: some View {
             Form {
-                AreaDetailsFields(name: $draft.name, icon: .constant(.folder), tint: .constant(.monochrome),
+                AreaDetailsFields(name: $draft.name, icon: $draft.icon, tint: $draft.tint,
                                   submitting: draft.submitting, submitName: { draft.submissions += 1 })
             }
             .formStyle(.grouped)
@@ -102,6 +109,181 @@ struct AreaInputFocusTests {
             try await settle()
             #expect(name.isEnabled && name.currentEditor() == nil)
             #expect(!window.isVisible)
+        }
+    }
+
+    // A nonactivating panel ordered behind other windows gets native hit testing.
+    // Ignore physical events and send synthetic events only through this test app.
+    private final class Panel: NSPanel {
+        var menuPresses = 0
+
+        override func sendEvent(_ event: NSEvent) {
+            // Stop at the native menu boundary so a popup cannot appear over the
+            // user's desktop. Count only events delivered after the local monitor.
+            if event.type == .leftMouseDown || event.type == .leftMouseUp,
+               contentView?.hitTest(event.locationInWindow) is NSPopUpButton {
+                if event.type == .leftMouseDown { menuPresses += 1 }
+                return
+            }
+            super.sendEvent(event)
+        }
+
+        func settle() async throws {
+            contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            contentView?.layoutSubtreeIfNeeded()
+        }
+
+        func click(_ point: NSPoint) async throws {
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                NSApplication.shared.sendEvent(event)
+            }
+            try await settle()
+        }
+
+        func click(_ target: NSView) async throws {
+            let rect = target.convert(target.bounds, to: nil)
+            try await click(NSPoint(x: rect.midX, y: rect.midY))
+        }
+    }
+
+    private func views<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+        let matches = (view as? T).map { [$0] } ?? []
+        return matches + view.subviews.flatMap { views(type, in: $0) }
+    }
+
+    private func withPanel<Content: View>(_ content: Content, test: (Panel, NSView) async throws -> Void) async throws {
+        _ = NSApplication.shared
+        let suite = "aides.tests.focus-panel." + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let localization = DesktopLocalization(preferences: preferences)
+        localization.language = .simplifiedChinese
+        try await DesktopLocalization.$shared.withValue(localization) {
+            let host = NSHostingView(rootView: content.defaultAppStorage(preferences))
+            let panel = Panel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            defer { panel.close() }
+            panel.alphaValue = 0
+            panel.ignoresMouseEvents = true
+            panel.contentView = host
+            panel.orderBack(nil)
+            try await panel.settle()
+            try await test(panel, host)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
+    func singleClicksTransferCompositionAndReachControls() async throws {
+        let draft = Draft()
+        try await withPanel(Fixture(draft: draft)) { panel, host in
+            let fields = inputs(in: host).sorted {
+                $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+            }
+            try #require(fields.count == 2)
+            let name = fields[0], search = fields[1]
+            try await panel.click(name)
+            let editor = try #require(name.currentEditor() as? NSTextView)
+            editor.setMarkedText("gongzuo", selectedRange: NSRange(location: 7, length: 0),
+                                 replacementRange: editor.selectedRange())
+            try await panel.settle()
+            #expect(editor.hasMarkedText() && draft.submissions == 0)
+            editor.insertText("工作", replacementRange: editor.markedRange())
+            try await panel.click(search)
+            let filter = try #require(search.currentEditor() as? NSTextView)
+            #expect(name.currentEditor() == nil && draft.name == "工作")
+            filter.insertText("日历", replacementRange: filter.selectedRange())
+            try await panel.settle()
+            try await panel.click(name)
+            let returned = try #require(name.currentEditor() as? NSTextView)
+            #expect(search.currentEditor() == nil && search.stringValue == "日历")
+            #expect(returned.selectedRange() == NSRange(location: 2, length: 0))
+            returned.insertText("组", replacementRange: returned.selectedRange())
+            try await panel.click(search)
+            let frame = search.convert(search.bounds, to: nil)
+            try await panel.click(NSPoint(x: frame.maxX + 10, y: frame.midY))
+            #expect(search.stringValue.isEmpty && search.currentEditor() != nil)
+
+            let grid = try #require(views(NSScrollView.self, in: host).first { $0.bounds.height == 154 })
+            let rect = grid.convert(grid.bounds, to: nil)
+            // Second icon and second swatch relative to the live icon grid.
+            try await panel.click(NSPoint(x: rect.minX + 60, y: rect.maxY - 20))
+            #expect(draft.icon == .briefcase && draft.iconWrites == 1)
+            #expect(search.currentEditor() == nil)
+            try await panel.click(name)
+            try await panel.click(NSPoint(x: rect.minX + 45, y: rect.minY - 25))
+            #expect(draft.tint == .red && draft.tintWrites == 1)
+            #expect(name.currentEditor() == nil)
+            try await panel.click(name)
+            let menu = try #require(views(NSPopUpButton.self, in: host).first)
+            try await panel.click(menu)
+            #expect(panel.menuPresses == 1 && name.currentEditor() == nil)
+            #expect(draft.submissions == 0 && draft.name == "工作组")
+        }
+    }
+
+    private struct SettingsFixture: View {
+        @Bindable var draft: Draft
+
+        var body: some View {
+            VStack(spacing: 16) {
+                TextField("Account", text: $draft.name).desktopInput(label: "Account")
+                SecureField("Code", text: $draft.code).desktopInput()
+                TextEditor(text: $draft.details).frame(height: 72).desktopInput(.multiline)
+                Button {
+                    draft.submissions += 1
+                    draft.submitting = true
+                } label: {
+                    Text("Save").frame(width: 120, height: 32).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(24)
+            .frame(width: 420)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
+    func configurationDraftsAndOtherWindowsStayIndependent() async throws {
+        let draft = Draft()
+        try await withPanel(SettingsFixture(draft: draft)) { panel, host in
+            let fields = inputs(in: host)
+            let account = try #require(fields.first { !($0 is NSSecureTextField) })
+            let code = try #require(fields.first { $0 is NSSecureTextField })
+            let multi = try #require(views(NSTextView.self, in: host).first { !$0.isFieldEditor })
+            let blank = NSPoint(x: 8, y: 8)
+            try await panel.click(account)
+            let editor = try #require(account.currentEditor() as? NSTextView)
+            editor.insertText("演示", replacementRange: editor.selectedRange())
+            editor.setSelectedRange(NSRange(location: 1, length: 1))
+            try await withPanel(Fixture(draft: Draft())) { other, _ in
+                try await other.click(blank)
+                #expect(account.currentEditor() === editor)
+                #expect(editor.selectedRange() == NSRange(location: 1, length: 1))
+            }
+            try await panel.click(blank)
+            #expect(account.currentEditor() == nil && draft.name == "演示")
+            try await panel.click(code)
+            let secure = try #require(code.currentEditor() as? NSTextView)
+            secure.insertText("123", replacementRange: secure.selectedRange())
+            try await panel.click(blank)
+            #expect(code.currentEditor() == nil && draft.code == "123")
+            try #require(panel.makeFirstResponder(multi))
+            try await panel.settle()
+            try #require(panel.firstResponder === multi)
+            multi.insertText("行一\n行二", replacementRange: multi.selectedRange())
+            try await panel.click(blank)
+            #expect(panel.firstResponder !== multi && draft.details == "行一\n行二")
+            try await panel.click(account)
+            try await panel.click(NSPoint(x: host.bounds.midX, y: 40))
+            #expect(draft.submissions == 1 && draft.submitting && account.currentEditor() == nil)
+            draft.submitting = false
+            try await panel.settle()
+            #expect(account.currentEditor() == nil && draft.name == "演示")
         }
     }
 }
