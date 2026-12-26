@@ -118,3 +118,15 @@ struct EcoE01aServiceTests {
         await #expect(throws:ComponentAdapterError.self) { try await api.run() }
     }
 }
+
+extension EcoE01aServiceTests {
+    @Test func nativeOriginalIsBoundToTheEventAndCalendar() throws {
+        let prefix = "https://calendar.google.com/calendar/event?eid="
+        let raw = CJ.object(["id":.string("event"),"status":.string("confirmed"),
+            "htmlLink":.string(prefix + "ZXZlbnQgdGVhbUBleGFtcGxlLnRlc3Q")])
+        #expect(try GoogleCalendarService.link(raw,id:"event",resource:"team@example.test")["id"] == .string("event"))
+        #expect(throws:ComponentAdapterError.denied) {
+            try GoogleCalendarService.link(raw,id:"event",resource:"other@example.test")
+        }
+    }
+}

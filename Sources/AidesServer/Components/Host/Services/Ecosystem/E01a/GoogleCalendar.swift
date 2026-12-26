@@ -30,6 +30,7 @@ enum EcoE01a: ServiceAdapter {
             } else {
                 add("calendars","read",["calendars"],["offset"])
                 add("busy","read",["busy"],span)
+                add("open","read",["read"],["id"])
                 add("cancel","delete",["read","write"],current)
                 add("refresh","refresh",["read"],[])
                 add("cached","read",["read"],["offset"])
@@ -104,12 +105,28 @@ struct GoogleCalendarService: Sendable {
         switch operation {
         case "calendars": return try await list(nil)
         case "events": return try await list(GoogleInterval(input:input,allowDefault:!agent,query:true))
+        case "open" where !agent:
+            let id = try GoogleCalendarEvent.identifier(input["id"]?.stringValue)
+            let raw = try Self.decode(await send(.get,path+[id],[],[:]))
+            return try Self.link(raw,id:id,resource:resource)
         case "detail": return try await get(GoogleCalendarEvent.identifier(input["id"]?.stringValue)).row
         case "busy" where !agent, "suggest" where agent:
             return try await availability(GoogleInterval(input:input,allowDefault:!agent,query:true))
         case "create","move","reply","cancel": return try await change()
         default: throw ComponentAdapterError.denied
         }
+    }
+
+    static func link(_ raw:CJ, id:String, resource:String) throws -> CJ {
+        let eid = Data((id + " " + resource).utf8).base64EncodedString()
+            .replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_")
+            .replacingOccurrences(of:"=",with:"")
+        guard raw["id"] == .string(id), raw["status"] != .string("cancelled"),
+              let link = raw["htmlLink"]?.stringValue,
+              ["https://www.google.com/calendar/event?eid=" + eid,
+               "https://calendar.google.com/calendar/event?eid=" + eid].contains(link)
+        else { throw ComponentAdapterError.denied }
+        return .object(["id":.string(id),"link":.string(link)])
     }
 
     func get(_ id:String) async throws -> GoogleCalendarEvent {
