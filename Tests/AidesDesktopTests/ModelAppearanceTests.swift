@@ -151,8 +151,50 @@ struct ModelAppearanceTests {
                 #expect(trigger(in: host)?.accessibilityValue() as? String == model.name)
                 #expect(workspace.state.settings.defaultModelID == nil)
                 try capture(host, "draft")
+                if language == .english {
+                    panel.orderBack(nil)
+                    try await settle()
+                    let anchor = try #require(trigger(in: host))
+                    try await checkPreference(panel, below: anchor, workspace: workspace)
+                    try capture(host, "preference")
+                }
             }
         }
+    }
+
+    // The pencil is in the next row, after a shared 22 pt separator.
+    private func checkPreference(_ panel: Panel, below picker: NSView, workspace: Workspace) async throws {
+        let box = picker.convert(picker.bounds, to: nil)
+        let point = NSPoint(x: panel.contentLayoutRect.maxX - DesktopSurface.pageInset - 14,
+                            y: box.minY - 22 - 14)
+        @MainActor func settle() async throws {
+            try await Task.sleep(for: .milliseconds(120))
+            panel.contentView?.layoutSubtreeIfNeeded()
+        }
+        @MainActor func edit() async throws -> NSTextView {
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let click = try #require(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: 1))
+                NSApplication.shared.sendEvent(click)
+            }
+            try await settle()
+            return try #require(panel.firstResponder as? NSTextView)
+        }
+        let editor = try await edit()
+        editor.insertText("Local draft", replacementRange: editor.selectedRange())
+        try await settle()
+        workspace.state.settings.preference = "New peer value"
+        try await settle()
+        #expect(editor.string == "Local draft")
+        let cancel = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        NSApplication.shared.sendEvent(cancel)
+        try await settle()
+        #expect(!(panel.firstResponder is NSTextView))
+        let reopened = try await edit()
+        #expect(reopened.string == "New peer value")
     }
 }
 #endif

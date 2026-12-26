@@ -47,9 +47,16 @@ struct ModelSettingsView: View {
                                                summary: modelName(selection.latest))
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        DesktopEditableField(L10n.text("Global reply preference"), text: $preference.value,
-                                             kind: .multiline, lines: 3...6)
-                            .accessibilityIdentifier("chat-settings-preference")
+                        DesktopEditableField(
+                            L10n.text("Global reply preference"), text: $preference.value, kind: .multiline, lines: 3...6,
+                            onRevert: { [original = preference] in
+                                // A peer may have saved a new preference during this edit.
+                                var restored = original
+                                restored.receive(preference.latest)
+                                preference = restored
+                            }
+                        )
+                        .accessibilityIdentifier("chat-settings-preference")
                         SettingsConflictNotice(field: $preference, label: L10n.text("Global reply preference"),
                                                summary: preference.latest)
                     }
@@ -62,7 +69,7 @@ struct ModelSettingsView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !workspace.isPreview {
                 VStack(spacing: 0) {
-                    Divider()
+                    Divider().overlay(palette.edge.color)
                     HStack(spacing: 8) {
                         Spacer(minLength: 0)
                         if saving { ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Save settings")) }
