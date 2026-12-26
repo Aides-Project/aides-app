@@ -146,7 +146,8 @@ struct ComponentInvocation: Sendable {
             guard !child, source.name == "view", payload["readOnly"] != .bool(true) else { throw invalid }
         }
         if execution["adapter"] == .string("host"), execution["capability"] == .string("service"),
-           execution["profile"]?["id"] == .string("webdav"), ["download","previewfile"].contains(name) {
+           ["webdav", "nextcloud"].contains(execution["profile"]?["id"]?.text ?? ""),
+           ["download","previewfile"].contains(name) {
             guard !child, source.name == "view", payload["readOnly"] != .bool(true) else { throw invalid }
         }
         _ = try gateway.policy.page(device,in:state)
@@ -620,7 +621,9 @@ struct ComponentInvocation: Sendable {
             }
         } else { serviceView = nil }
         let privateView = serviceView != nil || gmailView || draftView ||
-            (source.name == "view" && binding.entry == DriveUse.view)
+            (source.name == "view" && binding.entry == DriveUse.view) ||
+            (source.name == "view" && binding.entry == "nextcloud" &&
+             op["execution"]?["adapter"] == .string("host") && op["execution"]?["capability"] == .string("file"))
         if !sensitive && approval != nil { throw Abort(.conflict) }
         if sensitive {
             let fileDetails = approval == nil && initial.components.receipts[id] == nil
