@@ -12,6 +12,30 @@ struct EcoDropUILocationTests {
                          allowed:[.browse,.read,.preview,.details,.versions,.create,.move,.rename])
     }
 
+    @Test func oldClientsStillDecodeExistingProviders() throws {
+        let call = FileLocationRequest(workspace:UUID(),area:UUID())
+        var object = try #require(JSONSerialization.jsonObject(with:JSONEncoder().encode(call)) as? [String:Any])
+        for marker: Int? in [nil, 1, HostCapability.ecosystemVersion, 999] {
+            object["ecosystemVersion"] = marker
+            let bytes = try JSONSerialization.data(withJSONObject:object)
+            let request = try JSONDecoder().decode(FileLocationRequest.self,from:bytes)
+            #expect(request.supports(.dropbox) == (marker == HostCapability.ecosystemVersion))
+            #expect(request.supports(.onedrive))
+            #expect(request.supports(.host))
+        }
+    }
+
+    @Test func revisionHistoryPreservesFullPageAndMarksOverflow() throws {
+        let item = try file()
+        for count in [50, 100, 101] {
+            let rows: [CJ] = (0..<count).map { .object(["version":.string("v" + String($0)), "type":.string("version")]) }
+            let result = try FileLocationProjection.detail(.object(["items":.array(rows)]),provider:.dropbox,
+                                                           item:item,action:.versions,ticket:"ticket")
+            #expect(result.items.count == min(count,100))
+            #expect(result.status == (count > 100 ? FileLocationStatus.partial : .available))
+        }
+    }
+
     @Test func listingBindsPathAndOpaqueRevision() throws {
         let item = try file()
         #expect(item.actions == [.read,.preview,.details,.versions,.move,.rename])
