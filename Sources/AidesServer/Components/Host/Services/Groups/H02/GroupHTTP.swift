@@ -113,3 +113,38 @@ extension GroupHTTP {
         secret.wholeMatch(of: /rk_test_[A-Za-z0-9_-]{1,512}/) != nil
     }
 }
+
+extension GroupHTTP {
+    /// Connections are global to the authorized account. Accounting reads
+    /// must pin the selected organisation on every page, including rechecks.
+    static func xeroRead(operation: String, input: CJ, selector: String?, path: [String],
+                         query: [URLQueryItem], headers: [String: String]) throws {
+        let denied = ComponentAdapterError.denied
+        let json = ["accept": "application/json"]
+        if path == ["connections"] {
+            guard query.isEmpty, headers == json else { throw denied }
+            return
+        }
+        func valid(_ id: String) -> Bool {
+            UUID(uuidString: id)?.uuidString.lowercased() == id && id != "00000000-0000-0000-0000-000000000000"
+        }
+        guard let tenant = selector, valid(tenant), input["resource"] == .string(tenant),
+              headers == ["accept": "application/json", "xero-tenant-id": tenant],
+              path.prefix(2) == ["api.xro", "2.0"] else { throw denied }
+        let tail = path.dropFirst(2)
+        let parameters: Set<String>
+        switch operation {
+        case "invoice":
+            guard let id = input["id"]?.stringValue, valid(id), tail == ["Invoices", id] else { throw denied }
+            parameters = []
+        case "invoices", "payables", "week":
+            guard tail == ["Invoices"] else { throw denied }
+            parameters = ["where", "Statuses", "order", "summaryOnly", "pageSize", "page"]
+        case "profit":
+            guard tail == ["Reports", "ProfitAndLoss"] else { throw denied }
+            parameters = ["fromDate", "toDate", "standardLayout", "paymentsOnly"]
+        default: throw denied
+        }
+        guard query.count == parameters.count, Set(query.map(\.name)) == parameters else { throw denied }
+    }
+}

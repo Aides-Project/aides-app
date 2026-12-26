@@ -139,6 +139,12 @@ struct ServiceSession: Sendable {
         var url = try endpoint.url(segments: path, query: query, trailingSlash: trailingSlash)
         let plan = try command.prepare(on: endpoint, path: path, action: route.action, headers: headers,
                                        profile: route.profile)
+        if route.profile == "xero" {
+            guard try endpoint.url().absoluteString == "https://api.xero.com", !endpoint.privateNetwork,
+                  !trailingSlash, try principal().method == "oauth" else { throw ComponentAdapterError.denied }
+            try GroupHTTP.xeroRead(operation: route.operation, input: request.input, selector: request.selector,
+                                   path: path, query: query, headers: plan.headers)
+        }
         if route.profile == "googlehealth" {
             guard route.action == "read", request.caller == "view", !trailingSlash, headers.isEmpty else {
                 throw ComponentAdapterError.denied
@@ -283,7 +289,7 @@ extension ServiceSession {
     /// same-path check, require the service to validate the new query scope.
     func next(_ link: String, pages: inout ServicePagination, headers: [String: String] = [:],
               validate: ([URLQueryItem]) -> Bool) async throws -> ServiceResponse {
-        guard route.profile != "googlehealth", !ReportRead.profiles.contains(route.profile) else { throw ComponentAdapterError.denied }
+        guard !["googlehealth", "xero"].contains(route.profile), !ReportRead.profiles.contains(route.profile) else { throw ComponentAdapterError.denied }
         let endpoint = try endpoint()
         let url = try pages.next(link, on: endpoint)
         guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
