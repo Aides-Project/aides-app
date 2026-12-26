@@ -4,7 +4,9 @@ import AidesCore
 /// model argument, returned record or provider response.
 struct DataPurposeConsent {
     let user: Set<DataPurpose>
-    private let resources: [String:Set<DataPurpose>]?
+    // Opaque provider identifiers can distinguish canonically equivalent
+    // Unicode sequences. Swift String equality cannot be used as authority.
+    private let resources: [[UInt8]:Set<DataPurpose>]?
 
     init(_ settings: CJ) throws {
         user = try settings["dataPurposes"].map(Self.parse) ?? [.display]
@@ -15,7 +17,7 @@ struct DataPurposeConsent {
         guard let map = rules.objectValue, map.count <= 1024, map.keys.allSatisfy({
             !$0.isEmpty && $0.utf8.count <= 512 && !$0.contains(where: { $0.isNewline || $0 == "\0" })
         }) else { throw ComponentAdapterError.denied }
-        resources = try map.mapValues(Self.parse)
+        resources = try Dictionary(uniqueKeysWithValues: map.map { (Array($0.key.utf8), try Self.parse($0.value)) })
     }
 
     private static func parse(_ value: CJ) throws -> Set<DataPurpose> {
@@ -32,7 +34,7 @@ struct DataPurposeConsent {
     func ceiling(for roots: [String]) -> Set<DataPurpose> {
         guard let resources else { return user }
         guard !roots.isEmpty else { return [] }
-        return roots.reduce(user) { $0.intersection(resources[$1] ?? []) }
+        return roots.reduce(user) { $0.intersection(resources[Array($1.utf8)] ?? []) }
     }
 
     static func save(_ input: CJ, previous: CJ?, into fields: inout [String:CJ]) throws {
@@ -41,8 +43,11 @@ struct DataPurposeConsent {
         // A client unaware of this setting must not silently undo an opt-out.
         let changed = previous != nil && previous?["connection"] != input["connection"]
         fields["dataPurposes"] = input["dataPurposes"] ?? previous?["dataPurposes"]
-        let selected = Set(fields["resources"]?.arrayValue?.compactMap(\.stringValue) ?? [])
-        let previousRoots = Set(previous?["resources"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+        func roots(_ raw: CJ?) -> Set<[UInt8]> {
+            Set((raw?.arrayValue ?? []).compactMap { $0.stringValue.map { Array($0.utf8) } })
+        }
+        let selected = roots(fields["resources"])
+        let previousRoots = roots(previous?["resources"])
         let operations = Set(fields["operations"]?.arrayValue?.compactMap(\.stringValue) ?? [])
         let priorOperations = Set(previous?["operations"]?.arrayValue?.compactMap(\.stringValue) ?? [])
         let expanded = previous != nil &&
@@ -57,12 +62,12 @@ struct DataPurposeConsent {
             fields["resourcePurposes"] = nil
         } else if let explicit = input["resourcePurposes"] {
             guard let keys = explicit.objectValue?.keys,
-                  Set(keys).isSubset(of: selected)
+                  keys.allSatisfy({ selected.contains(Array($0.utf8)) })
             else { throw ComponentAdapterError.denied }
             fields["resourcePurposes"] = explicit
         } else if let old = previous?["resourcePurposes"] {
             guard let map = old.objectValue else { throw ComponentAdapterError.denied }
-            fields["resourcePurposes"] = .object(changed ? [:] : map.filter { selected.contains($0.key) })
+            fields["resourcePurposes"] = .object(changed ? [:] : map.filter { selected.contains(Array($0.key.utf8)) })
         }
         _ = try Self(.object(fields))
     }

@@ -46,6 +46,18 @@ struct DataPurposeConsentTests {
         #expect(try DataPurposeConsent(.object(fields)).ceiling(for: ["two"]) == [.display])
     }
 
+    @Test func opaqueRootsDoNotNormalizeAcrossPermissions() throws {
+        let exact = "caf\u{e9}", other = "cafe\u{301}"
+        let map = CJ.object([exact: .array([.string("display")])])
+        let consent = try DataPurposeConsent(.object(["resourcePurposes": map]))
+        #expect(consent.ceiling(for: [exact]) == [.display])
+        #expect(consent.ceiling(for: [other]).isEmpty)
+        #expect(throws: ComponentAdapterError.denied) {
+            var fields = ["resources": CJ.array([.string(other)])]
+            try DataPurposeConsent.save(.object(["resourcePurposes": map]), previous: nil, into: &fields)
+        }
+    }
+
     @Test func malformedAuthorizationsAreRejected() {
         let bad: [CJ] = [.null, .string("display"), .array([.string("all")]),
                          .array([.bool(true)]), .array([.string("index"), .string("index")])]
