@@ -75,8 +75,11 @@ struct AidesService: Sendable {
         if let selection = snapshot.operationReviewer {
             await localModels.reviewer.apply(selection, at: snapshot.app.revision, library: localModels)
         }
-        if snapshot.components.rules.values.contains(where: { $0["status"]?.text == "running" }) {
-            try await store.update { try $0.recoverAutomations() }
+        if snapshot.components.rules.values.contains(where: { $0["status"]?.text == "running" || $0["purposeGrant"] != nil }) {
+            try await store.update { state in
+                if state.pruneAutomationData() { state.revise() }
+                try state.recoverAutomations()
+            }
         }
         if snapshot.runs.contains(where: { $0.status == .running }) || !snapshot.interruptedMailApprovals.isEmpty ||
             !snapshot.interruptedGmailReviews.isEmpty || !snapshot.interruptedFileHandoffs.isEmpty {

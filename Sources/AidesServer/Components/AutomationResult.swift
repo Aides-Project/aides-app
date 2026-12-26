@@ -58,7 +58,14 @@ extension AutomationRule {
                           $0.action == "refresh" && $0.callers.contains("automation") }
                   }),
                   let saved = try state.components.checkpoint(id), saved.lock == lock,
-                  saved.mode == .snapshot, saved.committed != nil else { throw denied }
+                  saved.committed != nil else { throw denied }
+            if saved.mode == .delta {
+                // Only an explicitly displayable, approved provider may share
+                // a delta projection. Pre-existing private delta rules stay private.
+                let auth = try validate(state)
+                guard let live = auth.grant,
+                      purposeGrant?.permits(.display, current: live.sources) == true else { throw denied }
+            }
             pins += [String(time), saved.queryVersion, saved.selector ?? ""]
         default: throw denied
         }
@@ -70,7 +77,10 @@ extension AutomationRule {
     func visibleResult(in state: ServerState, to reader: UUID?) -> CJ? {
         guard let reader, let result, (try? Policy().page(reader, in: state).workspace) == workspace,
               state.componentsEnabled(area), state.connectionEnabled(for: binding),
-              (try? validate(state)) != nil else { return nil }
+              let auth = try? validate(state) else { return nil }
+        if let live = auth.grant {
+            guard purposeGrant?.permits(.display, current: live.sources) == true else { return nil }
+        }
         guard let workspaceResultPin else { return reader == device ? result : nil }
         return (try? resultPin(in: state)) == workspaceResultPin ? result : nil
     }
