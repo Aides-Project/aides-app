@@ -114,6 +114,7 @@ extension ZoteroAPI {
                     outcomes[item.index] = try outcome(saved,"created",position:position)
                 } catch {
                     try Task.checkCancellation()
+                    guard pending.count > 1 else { throw ComponentAdapterError.unknown }
                     // Preserve successful siblings even if another readback is
                     // unavailable. Its key is evidence for manual reconciliation.
                     outcomes[item.index] = .object(["position":.int(position),"outcome":.string("unknown"),

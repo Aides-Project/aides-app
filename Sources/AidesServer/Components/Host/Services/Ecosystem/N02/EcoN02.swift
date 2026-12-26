@@ -4,7 +4,7 @@ import Foundation
 enum EcoN02: ServiceAdapter {
     static let origin = "https://api.zotero.org"
     static let routes: [ServiceRoute] = {
-        let search: Set<String> = ["query","tag","doi","collection","start"]
+        let search: Set<String> = ["search","tag","doi","collection","start"]
         func route(_ operation: String, _ keys: Set<String>, _ action: String = "read",
                    scope: String? = nil, callers: Set<String> = ["view","agent"],
                    uses: Set<DataPurpose> = [.display,.localModel]) -> ServiceRoute {
@@ -31,6 +31,9 @@ enum EcoN02: ServiceAdapter {
 
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let request = session.request, operation = session.route.operation
+        let anonymous = operation.hasPrefix("public")
+        guard request.binding.entry == (anonymous ? "publiclibrary" : "zotero"),
+              !anonymous || request.settings["connection"] == nil else { throw ComponentAdapterError.denied }
         let writing = ["create","update"].contains(session.route.action)
         let library = try ZoteroLibrary(request.selector,input:request.input,writing:writing || operation == "refresh")
         guard let fields = request.input.objectValue, fields.values.allSatisfy({ $0.stringValue != nil }) else {
@@ -50,7 +53,7 @@ enum EcoN02: ServiceAdapter {
         }
         if operation == "cached" { return try await api.cached(session) }
         do {
-            if !operation.hasPrefix("public") {
+            if !anonymous {
                 let account = try session.principal()
                 try await api.verify(subject:account.subject,operation:operation,writing:writing)
             }

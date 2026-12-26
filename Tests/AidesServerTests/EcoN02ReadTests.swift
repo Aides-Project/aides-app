@@ -61,3 +61,37 @@ struct EcoN02ReadTests {
         }
     }
 }
+
+extension EcoN02ReadTests {
+    @Test func blankSearchLoadsRecentAndWidgetDoesNotReturnMetadata() async throws {
+        let service = try Self.api([:]) { _,path,query,_ in
+            #expect(path == ["users","17","items","top"])
+            #expect(query.contains(.init(name:"sort",value:"dateAdded")))
+            #expect(query.contains(.init(name:"limit",value:"5")))
+            #expect(!query.contains { $0.name == "q" })
+            return try Self.response(.array([Self.row()]))
+        }
+        let response = try await service.search(widget:true)
+        let row = try #require(response["items"]?.list.first?.objectValue)
+        #expect(Set(row.keys) == ["id","title","added","link"])
+        let fields = try #require(EcoN02.routes.first { $0.operation == "search" }?.inputs)
+        #expect(fields.contains("search"))
+        #expect(!fields.contains("query"))
+    }
+
+    @Test func attachmentProjectionNeverIncludesPathsOrNotes() async throws {
+        let service = try Self.api(["id":.string("ABCD2345")]) { _,path,query,_ in
+            if path.last != "children" { return try Self.response(.array([Self.row()])) }
+            #expect(query.contains(.init(name:"itemType",value:"attachment")))
+            let data = CJ.object(["key":.string("CDEF2345"),"version":.int(5),"itemType":.string("attachment"),
+                "parentItem":.string("ABCD2345"),"dateModified":.string("2026-01-04T15:30:00Z"),
+                "title":.string("Document"),"filename":.string("PRIVATE"),"note":.string("PRIVATE"),
+                "contentType":.string("application/pdf")])
+            return try Self.response(.array([.object(["library":.object(["type":.string("user"),"id":.int(17)]),
+                "key":.string("CDEF2345"),"version":.int(5),"data":data])]),version:5)
+        }
+        let payload = try await service.children(notes:false)
+        #expect(payload["items"]?.list.first?["detail"] == .string("application/pdf"))
+        #expect(try JSONEncoder().encode(payload).range(of:Data("PRIVATE".utf8)) == nil)
+    }
+}
