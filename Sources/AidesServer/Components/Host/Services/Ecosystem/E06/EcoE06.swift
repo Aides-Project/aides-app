@@ -26,12 +26,17 @@ enum EcoE06: ServiceAdapter {
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let request = session.request, route = session.route, account = try session.principal()
         let agent = route.profile == "googleslidesagent", op = route.operation
-        guard request.operation["connection"] == .string(route.profile), request.binding.entry == route.profile,
+        guard request.operation["id"] == .string(op), request.profile == route.profile,
+              request.caller == (agent ? "agent" : "view"), request.conditional == nil,
+              request.localModel == (agent ? true : nil), request.action == route.action,
+              account.method == "oauth", !account.expired, account.endpoint == nil,
+              account.origin == route.origin, !account.privateNetwork,
+              let fields = request.input.objectValue, Set(fields.keys) == route.inputs,
+              request.operation["connection"] == .string(route.profile), request.binding.entry == route.profile,
               account.entry == route.profile, account.declaration == route.profile, account.scopes == ["file"],
               request.binding.component == account.installation.uuidString,
               request.settings["connection"]?.uuid == account.id, request.mailBasis == nil,
               request.purposeGrant?.allowed.isSuperset(of:route.uses) == true,
-              agent ? request.localModel == true : request.localModel == nil,
               let generation = request.binding.generation, let lease = request.accountLease
         else { throw ComponentAdapterError.denied }
         let id = request.selector ?? ""
@@ -41,13 +46,16 @@ enum EcoE06: ServiceAdapter {
         if op == "export" { return try await session.workspaceExport(id:id) }
         let scope = try TaskBasis.fingerprint([route.profile,account.workspace.uuidString,account.installation.uuidString,
             account.id.uuidString,account.subject,account.generation.uuidString,lease.uuidString,
-            request.binding.area.uuidString,request.binding.id.uuidString,generation.uuidString,String(request.binding.version)])
+            request.device.uuidString,request.binding.area.uuidString,request.binding.id.uuidString,
+            generation.uuidString,String(request.binding.version)])
         let channel: SlidesAPI.Channel
         var fileVersion: String?
         if agent {
             channel = .agent { try await session.workspaceMCP(tool:$0,arguments:$1) }
         } else {
-            if op != "create" {
+            if op == "create" {
+                try await WorkspaceOffice.approved(request)
+            } else {
                 fileVersion = try await session.workspaceFile(id:id,editing:op == "preview" || op == "commit")
             }
             channel = .human({ command,path,query in
