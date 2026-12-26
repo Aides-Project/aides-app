@@ -49,5 +49,67 @@ struct GroupH01XeroTests {
             #expect(throws:ComponentAdapterError.denied) { try callback.consume(target) }
         }
     }
+    @Test func accountWideWithdrawalRequiresConsentAndCannotAffectUnselectedConnections() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let fixture = try await AccountFixture(root)
+        let first = try await fixture.connect()
+        let second = try await fixture.connect()
+        var state = await fixture.service.store.snapshot()
+        let identity = try #require(state.accounts.links[first.id]?.account)
+        // Only change an in-memory copy. No Xero credentials are created.
+        func row(_ id: UUID, subject: String) throws -> CJ {
+            var fields = try #require(state.components.connections[id]?.objectValue)
+            fields["entry"] = .string("xero")
+            fields["declaration"] = .string("xero")
+            fields["method"] = .string("oauth")
+            fields["origin"] = .string(XeroAppLink.origin)
+            fields["subject"] = .string(subject)
+            fields["permissions"] = .array([.string("invoices.read")])
+            return .object(fields)
+        }
+        let subject = String(repeating:"b",count:32)
+        state.components.connections[first.id] = try row(first.id,subject:subject)
+        state.components.connections[second.id] = try row(second.id,subject:subject)
+        var request: [String:CJ] = ["action":.string("accountImpact"),"remove":.bool(false),
+            "account":.id(identity),"workspaceID":.id(first.workspace),"revision":.int(state.contextRevision ?? 0),
+            "connections":.array([.id(first.id)])]
+        let device = fixture.remote.id
+        let preview = try RetirementScope(.object(request),device:device)
+        let blocked = try AccountRetirement(preview,in:state)
+        #expect(blocked.impact["xeroCanRevokeAll"] == .bool(false))
+        #expect(blocked.impact["xero"]?.list.count == 1)
+        #expect(blocked.impact["xero"]?.list.first?["subject"] == nil)
+        request["xeroRevokeAll"] = .bool(true)
+        #expect(throws:ComponentAdapterError.self) { try RetirementScope(.object(request),device:device) }
+        request["remove"] = nil
+        request["action"] = .string("accountDisconnect")
+        let id = UUID()
+        request["preview"] = .id(id)
+        let remote = try RetirementScope(.object(request),device:device)
+        #expect(remote.previewScope == preview)
+        #expect(throws:ComponentAdapterError.denied) { try AccountRetirement(remote,in:state) }
+        request["xeroRevokeAll"] = nil
+        let local = try RetirementScope(.object(request),device:device)
+        #expect(local == preview)
+        let remoteDigest = try TaskBasis.fingerprint(remote)
+        #expect(try TaskBasis.fingerprint(local) != remoteDigest)
+        state.components.connections[second.id] = try row(second.id,subject:String(repeating:"a",count:32))
+        let plan = try AccountRetirement(remote,in:state)
+        #expect(plan.stamp != blocked.stamp)
+        #expect(plan.impact["xeroCanRevokeAll"] == .bool(true))
+        #expect(try AccountRetirement(local,in:state).stamp == plan.stamp)
+        var localState = state
+        let (localGrants,_) = try localState.commitRetirement(plan,scope:local,id:id,vault:fixture.vault)
+        #expect(localGrants.isEmpty)
+        let receipt = try #require(try localState.retirementReceipts().first)
+        #expect(receipt.results.first?.provider == "notRequested")
+        #expect(receipt.results.first?.xero == true)
+        #expect(receipt.scopeDigest != remoteDigest)
+        let (remoteGrants,_) = try state.commitRetirement(plan,scope:remote,id:id,vault:fixture.vault)
+        #expect(remoteGrants.map { $0.account.id } == [first.id])
+        #expect(state.components.connections[second.id] != nil)
+        #expect(try state.retirementReceipts().first?.results.first?.provider == "unconfirmed")
+    }
 }
 #endif
