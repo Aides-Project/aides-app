@@ -185,8 +185,8 @@ struct AccountDetails: View {
                                         account: account, connection: connection, completion: reload, presentEditor: presentEditor)
             }
             DisclosureGroup(L10n.text("Technical details")) {
-                SettingsDetail(L10n.text("Installation ID"), connection.installation.uuidString)
-                SettingsDetail(L10n.text("Connection ID"), connection.id.uuidString)
+                SettingsDetail(L10n.text("Installation ID"), value: connection.installation.uuidString)
+                SettingsDetail(L10n.text("Connection ID"), value: connection.id.uuidString)
             }
             SettingsActions { connectionActions(connection) }
         }
