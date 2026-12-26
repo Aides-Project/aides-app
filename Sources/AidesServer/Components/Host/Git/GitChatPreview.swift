@@ -21,6 +21,7 @@ extension GitChatPin {
     func savePreview(_ excerpt: String, request: ContextRequest, binding: ComponentBinding, key: String,
                      location: SourceLocation, store: StateStore<ServerState>) async throws {
         let task = request.taskID
+        let attempt = request.attemptID
         let expires = Date.now.addingTimeInterval(300)
         try await store.update { state in
             _ = try Policy().scope(for: request, in: state)
@@ -37,7 +38,12 @@ extension GitChatPin {
             try? await store.update { state in
                 guard state.context.gitPreviews[task]?[key]?.expires == expires else { return }
                 state.context.gitPreviews[task]?[key] = nil
-                state.context.pendingChatCards[task]?.removeAll { $0.gitPin != nil && ($0.expires ?? .distantPast) <= .now }
+                // A pending card is created just after its preview and
+                // might otherwise outlive this cleanup by a few milliseconds.
+                state.context.pendingChatCards[task]?.removeAll {
+                    $0.gitPin != nil && $0.source == location && $0.attempt == attempt
+                }
+                if state.context.gitPreviews[task]?.isEmpty == true { state.context.gitPreviews[task] = nil }
             }
         }
     }
