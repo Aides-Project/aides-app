@@ -17,6 +17,7 @@ struct WorkspaceComponents: View {
     @ViewState private var installedID: String?
     @ViewState private var refresh = 0
     @ViewState private var host: ComponentUpdateHost?
+    @ViewState private var acceptsPreload: Bool
     @ViewState private var loadedGeneration: Int?
     private let remember: ((CenterPage) -> Void)?
     private let draft: ((String) -> Void)?
@@ -36,6 +37,7 @@ struct WorkspaceComponents: View {
         self.remember = remember
         self.draft = draft
         _model = ViewState(initialValue: center)
+        _acceptsPreload = ViewState(initialValue: center.catalog != nil)
         _host = ViewState(initialValue: ComponentUpdateHost.current(workspace))
         preferred = CenterLayout.preferred(NSApp?.keyWindow?.sheetParent ?? NSApp?.keyWindow)
     }
@@ -125,7 +127,16 @@ struct WorkspaceComponents: View {
 
     private func refreshContent() async {
         let generation = refresh
-        if loadedGeneration == nil && model.catalog != nil { loadedGeneration = generation; return }
+        // Only a catalog supplied before presentation may skip the initial read.
+        // A live read publishes its catalog before notices and media finish, so
+        // cancellation can leave a visible catalog without a completed generation.
+        if acceptsPreload {
+            acceptsPreload = false
+            if generation == 0 && model.catalog != nil {
+                loadedGeneration = generation
+                return
+            }
+        }
         model.artworkScale = displayScale > 1 ? 2 : 1
         await model.load(ifChanged: loadedGeneration == generation, onCatalog: revealInstallation)
         guard !Task.isCancelled else { return }
