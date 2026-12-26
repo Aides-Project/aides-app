@@ -50,6 +50,7 @@ struct ChatProjectEditButton: View {
     let chat: Chat
     let message: Message
     @ViewState private var opened: EditScope?
+    @ViewState private var presenter = WorkspacePresentation()
 
     var body: some View {
         if message.privateReplyExpiry == nil, chat.archivedAt == nil, message.role == .assistant,
@@ -66,9 +67,10 @@ struct ChatProjectEditButton: View {
             .disabled(workspace.isPreview || !workspace.isConnected || workspace.isConnectionBusy ||
                       !workspace.state.tasks.contains { $0.id == message.id && $0.chatID == chat.id &&
                           $0.isChatReply && $0.status == .completed && $0.inputMessageID != nil })
+            .background { WorkspaceWindowAnchor(owner: presenter).allowsHitTesting(false).accessibilityHidden(true) }
             .sheet(item: $opened) { scope in
                 ChatProjectEditSheet(workspace: workspace, scope: scope)
-                    .managementSheetSize()
+                    .managementSheetSize(ManagementLayout.preferred(presenter.window))
             }
         }
     }

@@ -232,6 +232,7 @@ struct ComponentApprovalSheet: View {
     let summary: String
     let detail: ComponentJSON?
     var devices: [String] = []
+    var presenter: WorkspacePresentation? = nil
     var cancelEffect: ReviewCancelEffect = .deny
     let decide: (Bool?) -> Void
     @ViewState private var submission = ReviewSubmission()
@@ -288,7 +289,7 @@ struct ComponentApprovalSheet: View {
         }
         .desktopUIFont(.body)
         .padding(.horizontal, 16)
-        .reviewSheetSize()
+        .reviewSheetSize(presenter: presenter)
         .privacySensitive()
         .environment(\.openURL, OpenURLAction { _ in .discarded })
     }
@@ -321,6 +322,7 @@ struct ComponentApprovalSheet: View {
 }
 
 struct ComponentReceipts: View {
+    @ViewState private var presenter = WorkspacePresentation()
     let workspace: Workspace
     let inbox: ComponentReceiptInbox?
     let feed: AreaRunFeed
@@ -414,9 +416,10 @@ struct ComponentReceipts: View {
             }
         }
         .desktopUIFont(.body)
+        .background { WorkspaceWindowAnchor(owner: presenter).allowsHitTesting(false).accessibilityHidden(true) }
         .sheet(item: Binding(get: { inbox?.reviewing }, set: { if $0 == nil { inbox?.dismiss() } })) { review in
             ComponentApprovalSheet(source: review.item.source, summary: review.summary, detail: review.detail,
-                devices: review.item.devices.labels(in: workspace, reviewing: true), cancelEffect: .leavePending) { choice in
+                devices: review.item.devices.labels(in: workspace, reviewing: true), presenter: presenter, cancelEffect: .leavePending) { choice in
                 guard let choice else { inbox?.dismiss(); return }
                 Task { await inbox?.decide(review.item, allow: choice, review: review) }
             }

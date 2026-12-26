@@ -10,8 +10,9 @@ enum ReviewPanel {
 }
 
 extension View {
-    @MainActor func reviewSheetSize(width: CGFloat = 640, height: CGFloat = 570) -> some View {
-        managementSheetSize(ReviewPanel.size(available: ManagementLayout.preferred(NSApp?.keyWindow),
+    @MainActor func reviewSheetSize(width: CGFloat = 640, height: CGFloat = 570,
+                                    presenter: WorkspacePresentation? = nil) -> some View {
+        managementSheetSize(ReviewPanel.size(available: ManagementLayout.preferred(presenter?.window ?? NSApp?.keyWindow),
                                             preferred: CGSize(width: width, height: height)))
     }
 }

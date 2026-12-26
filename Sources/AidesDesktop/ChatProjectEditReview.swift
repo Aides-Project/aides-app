@@ -8,6 +8,7 @@ struct ChatProjectEditReview: View {
     let decide: (ProjectEditDecision) -> Void
     let reverse: () -> Void
     var context: ProjectEditContext? = nil
+    @ViewState private var presenter = WorkspacePresentation()
     @ViewState private var selection = ProjectEditSelection()
     @ViewState private var confirming: ProjectEditDecision?
     @ViewState private var expanded: ProjectEditItem?
@@ -76,18 +77,19 @@ struct ChatProjectEditReview: View {
             }.value
             if !Task.isCancelled { diffs = computed }
         }
+        .background { WorkspaceWindowAnchor(owner: presenter).allowsHitTesting(false).accessibilityHidden(true) }
         .sheet(item: $expanded) { item in
             if let diff = diffs[item.id] {
                 ProjectEditDifference(item: item, diff: diff)
                     .background(Color(nsColor: .windowBackgroundColor))
-                    .managementSheetSize()
+                    .managementSheetSize(ManagementLayout.preferred(presenter.window))
             }
         }
         .sheet(isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })) {
             if let confirming {
                 confirmation(confirming)
                     .background(Color(nsColor: .windowBackgroundColor))
-                    .reviewSheetSize(width: 600, height: 500)
+                    .reviewSheetSize(width: 600, height: 500, presenter: presenter)
             }
         }
     }

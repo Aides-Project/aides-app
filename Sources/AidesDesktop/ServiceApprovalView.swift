@@ -43,6 +43,7 @@ struct ServiceApprovalView: View {
     let review: ServiceApprovalReview
     var pending: UUID?
     var devices: [String] = []
+    @ViewState private var presenter = WorkspacePresentation()
     @ViewState private var loading = false
     @ViewState private var opened: UUID?
 
@@ -88,9 +89,10 @@ struct ServiceApprovalView: View {
         }
         .onChange(of: review.prompt?.id) { _, id in if opened != id { opened = nil } }
         .onChange(of: opened.map(review.canOpen)) { _, live in if live == false { opened = nil } }
+        .background { WorkspaceWindowAnchor(owner: presenter).allowsHitTesting(false).accessibilityHidden(true) }
         .sheet(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } })) {
             if let prompt = review.prompt, prompt.id == opened, review.canOpen(prompt.id) {
-                ServiceApprovalSheet(prompt: prompt, devices: devices) { choice in
+                ServiceApprovalSheet(prompt: prompt, devices: devices, presenter: presenter) { choice in
                     let id = prompt.id
                     Task { await review.respond(to: id, choice: choice) }
                 }
@@ -103,6 +105,7 @@ struct ServiceApprovalView: View {
 struct ServiceApprovalSheet: View {
     let prompt: ServiceApprovalPrompt
     var devices: [String] = []
+    var presenter: WorkspacePresentation? = nil
     let respond: (String?) -> Void
     @ViewState private var submission = ReviewSubmission()
 
@@ -182,7 +185,7 @@ struct ServiceApprovalSheet: View {
         }
         .desktopUIFont(.body)
         .disabled(submission.submitted)
-        .reviewSheetSize(width: 640, height: 610)
+        .reviewSheetSize(width: 640, height: 610, presenter: presenter)
         .privacySensitive()
         .environment(\.openURL, OpenURLAction { _ in .discarded })
     }

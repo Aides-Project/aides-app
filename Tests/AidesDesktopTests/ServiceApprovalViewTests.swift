@@ -97,7 +97,7 @@ struct ServiceApprovalViewTests {
             }
             return .init(prompt: issued)
         }
-        let root = ServiceApprovalView(review: review).frame(width: 320, height: 60)
+        let root = ServiceApprovalView(review: review).frame(width: 320, height: 300, alignment: .bottomLeading)
         let view = NSHostingView(rootView: root)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: view.fittingSize),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
