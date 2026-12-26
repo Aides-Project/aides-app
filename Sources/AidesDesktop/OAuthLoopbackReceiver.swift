@@ -63,6 +63,11 @@ final class OAuthLoopbackReceiver: Sendable {
                 }
             }
         let requested = kind == .airtable ? AirtableOAuth.callbackPort : 0
+        if kind == .airtable {
+            // A just-closed browser callback may still be in TIME_WAIT.
+            // Reuse that address, never share an active listener with SO_REUSEPORT.
+            _ = server.serverChannelOption(.socketOption(.so_reuseaddr),value:1)
+        }
         let unavailable: Failure = kind == .airtable ? .airtablePortUnavailable : .unavailable
         let listener: Channel
         do {
