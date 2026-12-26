@@ -156,12 +156,24 @@ extension ServiceTransport {
 
     static func fields(_ endpoint: ServiceEndpoint, url: URL, method: String, headers: [String: String],
                                size: Int?) throws -> HTTPHeaders {
-        let methods = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE", "PROPFIND", "MKCOL", "COPY", "MOVE"]
+        var methods = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE", "PROPFIND", "MKCOL", "COPY", "MOVE"]
+        let path = url.path(percentEncoded: true)
+        if method == "REPORT", endpoint.scheme == "https", url.query() == nil,
+           path.contains("/remote.php/dav/"), headers["content-type"] == "application/xml; charset=utf-8",
+           ["0", "1"].contains(headers["depth"]), size != nil {
+            methods.append("REPORT")
+        }
         var allowed: Set<String> = [
             "authorization", "accept", "content-type", "if-none-match", "if-match", "if-modified-since", "if-range",
             "range", "content-range", "prefer", "consistencylevel", "notion-version", "depth", "destination",
             "overwrite", "mcp-protocol-version", "mcp-session-id", "idempotency-key"
         ]
+        if endpoint.scheme == "https", url.query() == nil,
+           (method == "GET" && path.hasSuffix("/ocs/v1.php/cloud/user")) ||
+            (method == "DELETE" && path.hasSuffix("/ocs/v2.php/core/apppassword")),
+           headers["OCS-APIRequest"] == "true", headers["Authorization"]?.hasPrefix("Basic ") == true {
+            allowed.insert("ocs-apirequest")
+        }
         if let profile = PublicCatalog.hosts[endpoint.authority] {
             guard endpoint.scheme == "https", !endpoint.privateNetwork else { throw ServiceTransportError.request }
             if profile == "anilist" {
@@ -210,6 +222,10 @@ extension ServiceTransport {
         var fields: HTTPHeaders = ["Host": endpoint.authority, "Accept-Encoding": "identity", "Connection": "close"]
         // The two Trakt OAuth POSTs share the reviewed client headers, but
         // never the API's bearer grant or pagination.
+        if method == "POST", endpoint.scheme == "https", path.hasSuffix("/index.php/login/v2"),
+           url.query() == nil, headers["Authorization"] == nil {
+            fields.add(name: "User-Agent", value: "Aides")
+        }
         if ["api.trakt.tv", "auth.trakt.tv"].contains(endpoint.authority) {
             guard !endpoint.privateNetwork, endpoint.scheme == "https",
                   TraktHTTP.permits(authority: endpoint.authority, url: url, method: method,

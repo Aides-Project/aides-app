@@ -61,6 +61,16 @@ enum ServiceCredentials {
         guard !(parts.queryItems ?? []).contains(where: { reserved.contains($0.name.lowercased()) }) else { throw denied }
         let roots: [String]
         switch source.id {
+        case "nextcloud", "caldav", "carddav":
+            guard parts.query == nil else { throw denied }
+            let scope = try DAVScope(profile: source.id, uid: account.subject)
+            try checkDAV(scope, endpoint: endpoint, target: url, method: method)
+            if let destination = headers["destination"] {
+                guard source.id == "nextcloud", ["MOVE", "COPY"].contains(method) else { throw denied }
+                try checkDAV(scope, endpoint: endpoint, target: endpoint.validate(destination), method: method)
+            }
+            headers["Authorization"] = try NextcloudCredential.decode(secret, subject: account.subject).authorization
+            return
         case "paperless": roots = ["/api/"]
         case "immich":
             if method == "DELETE" {
@@ -108,6 +118,35 @@ enum ServiceCredentials {
             url = try endpoint.validate(absolute)
         case "homehistory", "raindrop", "tmdb": headers["Authorization"] = "Bearer " + secret
         default: throw denied
+        }
+    }
+}
+
+extension ServiceCredentials {
+    /// Check both the request and COPY/MOVE destination under the verified
+    /// OCS user's exact namespace. A shared host never shares a service root.
+    static func checkDAV(_ scope: DAVScope, endpoint: ServiceEndpoint, target: URL, method: String) throws {
+        let url = try endpoint.validate(target.absoluteString)
+        guard url.query() == nil else { throw ComponentAdapterError.denied }
+        let root = try endpoint.url().path(percentEncoded: false).split(separator: "/")
+        let path = url.path(percentEncoded: false).split(separator: "/").dropFirst(root.count).map(String.init)
+        if method == "PROPFIND" {
+            if path.elementsEqual(scope.home, by: { $0.utf8.elementsEqual($1.utf8) }) { return }
+            let principal = DAVRead.root + ["principals", "users", scope.uid]
+            if scope.profile != "nextcloud", path == DAVRead.root ||
+                path.elementsEqual(principal, by: { $0.utf8.elementsEqual($1.utf8) }) { return }
+            return try scope.check(path, versions: scope.profile == "nextcloud")
+        }
+        switch method {
+        case "REPORT": try scope.check(path, collection: true)
+        case "GET", "HEAD": try scope.check(path, object: true)
+        case "PUT": try scope.checkWritable(path)
+        case "OPTIONS" where scope.profile == "nextcloud": try scope.check(path)
+        case "DELETE" where scope.profile == "caldav": try scope.check(path, object: true)
+        case "MKCOL", "MOVE", "COPY":
+            guard scope.profile == "nextcloud", path.count > scope.home.count else { throw ComponentAdapterError.denied }
+            try scope.check(path)
+        default: throw ComponentAdapterError.denied
         }
     }
 }

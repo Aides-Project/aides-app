@@ -18,6 +18,7 @@ enum ServiceCommand: Sendable {
     case dropboxDownload(CJ), dropboxUpload(CJ, data: Data)
     case post(CJ), patch(CJ), put(Data), delete, mkcol
     case aniListSearch(keyword: String, page: Int, perPage: Int), aniListMedia(id: Int)
+    case nextcloudDAV(DAVRead)
     case googleBooksVolume
     case oneNoteCreate(title: String, text: String), oneNotePatch(target: String, text: String)
     case wordpressUpload(name: String, mime: String, data: Data, alt: String)
@@ -110,6 +111,8 @@ enum ServiceCommand: Sendable {
             return try JSONEncoder().encode(value)
         }
         switch self {
+        case .nextcloudDAV(let read):
+            return try read.plan(on: endpoint, path: path, action: action, headers: headers, profile: profile)
         case .aniListSearch, .aniListMedia: throw denied
         case .get: return try plan("GET")
         case .head: return try plan("HEAD")
