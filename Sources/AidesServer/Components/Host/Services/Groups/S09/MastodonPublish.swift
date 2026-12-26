@@ -34,28 +34,40 @@ extension MastodonAPI {
             throw ComponentAdapterError.unknown
         }
 
-        var readback = "notAuthorized"
-        if access.canRead {
-            let response: ServiceResponse?
-            do { response = try await send(.get, Self.statuses + [id], [], [:]) }
-            catch let failure as ServiceTransportError where [.timeout, .connection].contains(failure) { response = nil }
-            catch let rate as MastodonRate {
-                await MastodonCooldown.shared.delay(access.identity, seconds: rate.seconds)
-                response = nil
-            }
-            if let response, response.status == 200 {
-                let checked = try Self.decode(response)
-                guard ["id", "url", "visibility", "language", "spoiler_text", "content"].allSatisfy({
-                    checked[$0] == row[$0]
-                }), checked["account"]?["id"] == .string(access.owner),
-                draft.validRecipients(checked, host: access.site.endpoint.host) else { throw ComponentAdapterError.unknown }
-                readback = "verified"
-            } else {
-                if let response, [401, 403].contains(response.status) { throw ComponentAdapterError.denied }
-                readback = "unavailable"
-            }
-        }
+        let readback = try await verifyPublished(id: id, row: row, draft: draft)
         return access.output([.object(["id": .string(id), "title": .string(preview.author),
             "link": .string(link), "visibility": .string(draft.visibility), "readback": .string(readback)])])
+    }
+
+    private func verifyPublished(id: String, row: CJ, draft: MastodonDraft) async throws -> String {
+        guard access.canRead else { return "notAuthorized" }
+        let path = Self.statuses + [id]
+        guard let checked = try await readPublished(path) else { return "unavailable" }
+        guard ["id", "url", "visibility", "language", "spoiler_text", "content", "sensitive"].allSatisfy({
+            checked[$0] == row[$0]
+        }), checked["account"]?["id"] == .string(access.owner),
+        draft.validRecipients(checked, host: access.site.endpoint.host) else { throw ComponentAdapterError.unknown }
+
+        // Two identical HTML renderings do not establish that the approved
+        // text was stored. Only read this author's own source, never parse
+        // rendered links, hashtags or mentions back into a possible draft.
+        guard let source = try await readPublished(path + ["source"]) else { return "unavailable" }
+        guard source["id"] == .string(id), source["text"] == .string(draft.body),
+              source["spoiler_text"] == .string(draft.warning) else { throw ComponentAdapterError.unknown }
+        return "verified"
+    }
+
+    private func readPublished(_ path: [String]) async throws -> CJ? {
+        do {
+            let response = try await send(.get, path, [], [:])
+            if [401, 403].contains(response.status) { throw ComponentAdapterError.denied }
+            guard response.status == 200 else { return nil }
+            return try Self.decode(response)
+        } catch let failure as ServiceTransportError where [.timeout, .connection].contains(failure) {
+            return nil
+        } catch let rate as MastodonRate {
+            await MastodonCooldown.shared.delay(access.identity, seconds: rate.seconds)
+            return nil
+        }
     }
 }

@@ -46,7 +46,8 @@ struct GroupS09PublishTests {
     @Test func confirmationAndReceipt() async throws {
         for timeline in [false, true] {
             let site = Self.instance()
-            let server = R(try [R.author, site, R.author, site, R.row(), R.row()].map { try R.response($0) })
+            let source = CJ.object(["id": .string("856"), "text": .string("News & views"), "spoiler_text": .string("")])
+            let server = R(try [R.author, site, R.author, site, R.row(), R.row(), source].map { try R.response($0) })
             let preview = try await GroupS09.run(server.client("preview", Self.base, timeline: timeline)) {
                 throw ComponentAdapterError.denied
             }
@@ -61,7 +62,10 @@ struct GroupS09PublishTests {
             let row = try #require(result["items"]?.list.first)
             #expect(row["readback"] == .string(timeline ? "verified" : "notAuthorized"))
             #expect(row["body"] == nil)
-            #expect(await server.targets.count == (timeline ? 6 : 5))
+            #expect(await server.targets.count == (timeline ? 7 : 5))
+            if timeline {
+                #expect(await server.targets.last == R.root + "/api/v1/statuses/856/source")
+            }
             let plans = await server.plans
             #expect(plans.filter(\.mutating).count == 1)
             #expect(plans[4].headers["idempotency-key"] == inputs["review"]?.text)
@@ -76,6 +80,35 @@ struct GroupS09PublishTests {
             #expect(receipt["mastodonSubmission"] == summary["review"])
             #expect(receipt.count == 6)
         }
+    }
+
+    @Test func identicalRemotePostsMustMatchApprovedSource() async throws {
+        let site = Self.instance()
+        let wrong = R.row(["content": .string("<p>Not the approved text</p>")])
+        let source: [String: CJ] = ["id": .string("856"), "text": .string("News & views"), "spoiler_text": .string("")]
+        for (key, value) in [("text", "Not the approved text"), ("id", "857"), ("spoiler_text", "Unexpected")] {
+            let mismatch = CJ.object(source.merging([key: .string(value)]) { _, new in new })
+            let server = R(try [R.author, site, R.author, site, wrong, wrong, mismatch].map { try R.response($0) })
+            let preview = try await GroupS09.run(server.client("preview", Self.base)) {}
+            var inputs = Self.base
+            inputs["review"] = preview["items"]?.list.first?["review"]
+            inputs["mentions"] = .string("none")
+            let api = try server.client("post", inputs)
+            await #expect(throws: ComponentAdapterError.unknown) { try await GroupS09.run(api) {} }
+            #expect(await server.plans.filter(\.mutating).count == 1)
+        }
+    }
+
+    @Test func missingSourceDoesNotConfirmOrResend() async throws {
+        let site = Self.instance()
+        let server = R(try [R.author, site, R.author, site, R.row(), R.row()].map { try R.response($0) })
+        let preview = try await GroupS09.run(server.client("preview", Self.base)) {}
+        var inputs = Self.base
+        inputs["review"] = preview["items"]?.list.first?["review"]
+        inputs["mentions"] = .string("none")
+        let receipt = try await GroupS09.run(server.client("post", inputs)) {}
+        #expect(receipt["items"]?.list.first?["readback"] == .string("unavailable"))
+        #expect(await server.plans.filter(\.mutating).count == 1)
     }
 
     @Test func changesDowngradeDenialAndLoss() async throws {
