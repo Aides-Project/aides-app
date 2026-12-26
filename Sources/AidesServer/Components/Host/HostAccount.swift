@@ -94,10 +94,8 @@ struct HostAccount: Codable, Equatable, Sendable {
         // Also applies on rotation. The verified browser callback is the
         // only registration path, even when no provider is currently installed.
         if ComponentOAuthService.required(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint) {
-            guard oauth, endpoint == nil, !privateNetwork,
-                  declaration != "vercel" || VercelService.installed != nil,
-                  ComponentOAuthService.matches(entry:entry,declaration:declaration,origin:origin) ||
-                    Self.sharedOAuthOrigin(entry:entry,declaration:declaration,origin:origin)
+            guard oauth, declaration != "vercel" || VercelService.installed != nil,
+                  ComponentOAuthService.matches(entry:entry,declaration:declaration,origin:origin)
             else { throw ComponentAdapterError.denied }
         }
         guard oauth ? method == "oauth" : ["token","appPassword"].contains(method),
@@ -135,12 +133,22 @@ struct HostAccount: Codable, Equatable, Sendable {
         let reserved = ComponentOAuthService.required(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint)
         // Old non-OAuth rows remain inspectable for removal. They cannot
         // register, rotate or authorize an OAuth-only ServiceRoute.
-        if reserved, endpoint != nil || privateNetwork { throw ComponentAdapterError.denied }
+        if reserved {
+            guard method == "oauth",
+                  ComponentOAuthService.matches(entry:entry,declaration:declaration,origin:origin)
+            else { throw ComponentAdapterError.denied }
+            // Only a reviewed Assist instance can have an endpoint. Its
+            // resource, private-network consent and installer must still
+            // match current host pins, including after an account restore.
+            if ComponentOAuthService.mcpOrigins[entry] != nil {
+                guard let mcp = OAuthCoordinator.current.profile(origin:origin,declaration:entry)?.mcp,
+                      mcp.matches(self), mcp.trusts(package,installation:installation)
+                else { throw ComponentAdapterError.denied }
+            } else if endpoint != nil || privateNetwork { throw ComponentAdapterError.denied }
+        }
         let shared = Self.sharedOAuthOrigin(entry:entry,declaration:declaration,origin:origin)
-        if reserved, method == "oauth", !shared {
-            guard let service = ComponentOAuthService(rawValue:entry),
-                  declaration == entry, service.origin == origin,
-                  service.trusts(package,installation:installation),
+        if let service = ComponentOAuthService(rawValue:entry) {
+            guard service.trusts(package,installation:installation),
                   body["connections"]?.list.filter({ $0["id"] == .string(declaration) }).map({ $0["origin"] }) == [.string(origin)],
                   body["operations"]?.list.contains(where:{
                       $0["execution"]?["adapter"] == .string("host") && $0["connection"] == .string(declaration)
