@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""Exercise persistent paired desktop windows against an isolated debug server.
+
+AIDES_PILOT_PACKS=/path/to/repositories /usr/bin/python3 -I scripts/test-center-pairs.py DEBUG_PRODUCTS
+"""
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, ExitStack
+import hashlib
+import http.client
+import http.server
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+fixture = runpy.run_path(str(Path(__file__).with_name("test-paired-oauth.py")))
+archive_hash = "e104065c3275747caf589a3bbe8562e07176897a819cd248cdba3efd949eb4ee"
+
+
+def uid():
+    return str(uuid.uuid4()).upper()
+
+
+class Desktop(fixture["Peer"]):
+    def send(self, action, **args):
+        # Worker channels use unbuffered sockets. A package can be larger
+        # than the socket's send buffer, and write() may return short.
+        body = memoryview(json.dumps(dict(action=action, **args)).encode() + b"\n")
+        while body:
+            sent = self.channel.write(body)
+            assert sent
+            body = body[sent:]
+        return json.loads(self.channel.readline())
+
+
+class Link(http.server.BaseHTTPRequestHandler):
+    """Forward the sync stream and business requests. The official index is offline."""
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def forward(self):
+        assert self.path.startswith("/api/v1/")
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        op = json.loads(body) if self.path == "/api/v1/components/manage" else {}
+        if self.server.offline or op.get("action") in ("index", "center") or (
+                op.get("action") == "updates" and not op.get("cachedOnly")):
+            self.send_error(503)
+            return
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.upstream, timeout=40)
+        try:
+            headers = {key: self.headers[key] for key in ("Accept", "Content-Type", "Authorization") if key in self.headers}
+            conn.request(self.command, self.path, body, headers)
+            response = conn.getresponse()
+            data = response.read()
+            if self.server.offline:
+                self.send_error(503)
+                return
+            if response.status == 200:
+                if self.path.startswith("/api/v1/sync/changes?"):
+                    self.server.changes += 1
+                if op.get("action") == "invoke" and op.get("operation") == "list" and op.get("source") == "rows":
+                    self.server.page_revision = json.loads(data)["data"]["revision"]
+            self.send_response(response.status)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+        except (OSError, http.client.HTTPException):
+            self.close_connection = True
+        finally:
+            conn.close()
+
+    do_POST = do_GET = do_DELETE = forward
+
+
+@contextmanager
+def desktop(root, server, name):
+    folder = root / name
+    folder.mkdir()
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Link) as link:
+        link.upstream, link.offline, link.changes, link.page_revision = server.port, False, 0, None
+        link.socket = fixture["make_tls"](folder).wrap_socket(link.socket, server_side=True)
+        thread = threading.Thread(target=link.serve_forever, daemon=True)
+        thread.start()
+        try:
+            env = dict(AIDES_PEER_PORT=str(link.server_port), AIDES_PEER_CA=str(folder / "ca.der"), AIDES_PAIR_WINDOWS="1")
+            with fixture["worker"](root, folder, "AidesDesktopTests.PairedOAuthPeer/testPeer", "AIDES_PEER_PIPE", env) as worker:
+                peer = Desktop(*worker)
+                peer.name, peer.link = name, link
+                peer.pair(server.invite(), "Same Mac")
+                yield peer
+        finally:
+            link.shutdown()
+            thread.join()
+
+
+def call(peer, action, **body):
+    return peer.ask("manage", operation=action, body=body)
+
+
+def denied(peer, action, **body):
+    result = peer.send("manage", operation=action, body=body)
+    assert result.get("http") in (400, 403, 409), (action, result.get("http"))
+    return result["http"]
+
+
+def edit(peer, action, **body):
+    return call(peer, action, revision=peer.revision(), **body)
+
+
+def wait_windows(peers, start, stage, **expected):
+    def wait(peer):
+        while True:
+            values = peer.ask("windows")
+            delay = time.monotonic() - start
+            if all(values.get(key) == value for key, value in expected.items()):
+                return f"{peer.name}={round(delay * 1000)}"
+            if delay > 16:
+                raise RuntimeError(f"{stage} {peer.name} expected {expected} got {values}")
+            time.sleep(.02)
+    with ThreadPoolExecutor(len(peers)) as pool:
+        times = list(pool.map(wait, peers))
+    print(stage, "revision/layout", expected.get("revision", "-"), expected.get("layout", "-"),
+          "window ms", *times, flush=True)
+
+
+def observe(peers, start, stage, area, **expected):
+    # Only the writer asks for a reference revision. The receivers must
+    # update from their own subscriptions, even after a failed index read.
+    catalog = call(peers[0], "catalog", area=area)
+    wait_windows(peers, start, stage, windows=2, connected=True, interrupted=False,
+                 center=catalog["revision"], revision=catalog["revision"], layout=catalog["widgetRevision"],
+                 installed=len(catalog["installations"]), bindings=len(catalog["bindings"]),
+                 datasets=len(catalog["datasets"]), enabled=catalog["areaEnabled"], **expected)
+    return catalog
+
+
+def binding(catalog, kind):
+    row, = [row for row in catalog["bindings"] if row["kind"] == kind]
+    return row
+
+
+def page(row):
+    return dict(area=row["area"], binding=row["id"], version=row["version"], presentationVersion=4)
+
+
+def events(peer, view):
+    # No "source" here. Proxy counters track *only* the window's data source.
+    return call(peer, "invoke", **page(view), requestID=uid(), readOnly=True, operation="list", input={})["data"]
+
+
+def calendar(peers, view):
+    writer, editor, reviewer = peers
+    record = dict(date="2030-04-01", title="Synthetic", id="test", time="09:15", timeZone="UTC")
+    for peer in peers:
+        peer.ask("windows", openPage=True)
+    wait_windows(peers, time.monotonic(), "open", pageOpen=True)
+    initial = events(writer, view)
+    assert initial["total"] == 0
+    for role, other, label in [(writer, editor, "create"), (editor, writer, "edit")]:
+        before = events(other, view)
+        if label == "edit":
+            record.update(time="09:45", version=before["items"][0]["version"])
+        proposal = call(role, "invoke", **page(view), requestID=uid(), readOnly=False, operation="commit",
+                        input=dict(records=[record], revision=before["revision"]))
+        assert events(other, view) == before
+        lookup = dict(page(view), approval=proposal["approval"])
+        review = call(reviewer, "approve", **lookup, inspect=True)
+        assert review["originDevice"] == role.id
+        assert denied(reviewer, "approve", **lookup, allow=True) == 409
+        start = time.monotonic()
+        result = call(reviewer, "approve", **lookup, reviewDigest=review["reviewDigest"], allow=True)
+        assert result == {"status": "ok"}
+        assert denied(reviewer, "approve", **lookup, reviewDigest=review["reviewDigest"], allow=True) == 409
+        fresh = events(other, view)
+        row, = fresh["items"]
+        assert fresh["revision"] == before["revision"] + 1 and row["time"] == record["time"]
+        assert row["version"] == record.get("version", 0) + 1 and row["id"] == record["id"]
+        assert all(events(p, view) == fresh for p in peers)
+        deadline = start + 10
+        while any(p.link.page_revision != fresh["revision"] for p in peers) and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert all(p.link.page_revision == fresh["revision"] for p in peers), (
+            "Window source did not reload", [p.link.page_revision for p in peers], fresh["revision"])
+        print(label, role.name, "approved by C once, three native page reads at revision", fresh["revision"],
+              "within ms", round(1000 * (time.monotonic() - start)), flush=True)
+    # Calendar 1.3.0 lacks a delete operation. A forged one cannot remove the event.
+    statuses = [denied(p, "invoke", **page(view), requestID=uid(), readOnly=False,
+                       operation="delete", input={"id": record["id"]}) for p in peers]
+    assert len(set(statuses)) == 1 and events(writer, view) == fresh
+    print("undeclared deletion denied", *statuses, flush=True)
+
+
+def round_trip(peers, archive, area, other, legacy):
+    writer, editor, observer = peers
+    print("legacy" if legacy else "fresh", "installer", writer.name, "editor", editor.name, flush=True)
+    start = time.monotonic()
+    receipt = edit(writer, "install", zip=base64.b64encode(archive).decode())
+    member = dict(workspaceID=writer.workspace, area=area, installation=receipt["installation"],
+                  generation=receipt["generation"])
+    catalog = observe(peers, start, "install", area, pages=0, widgets=0, members=0, joined=0, indexUnavailable=True)
+    assert len(catalog["installations"]) == 1 and not catalog["bindings"] and not catalog["datasets"]
+    if legacy:
+        start = time.monotonic()
+        edit(writer, "join", **member)
+        scope = dict(area=area, installation=receipt["installation"])
+        edit(writer, "bind", binding=dict(scope, kind="connector", entry="calendar",
+             operations=["list", "commit", "agenda"], timeZone="UTC"))
+        source = binding(call(writer, "catalog", area=area), "connector")
+        edit(writer, "bind", binding=dict(scope, kind="widget", entry="agenda", connector=source["id"]))
+        catalog = observe(peers, start, "incomplete", area, pages=0, widgets=1, repair=1, members=1)
+        assert not catalog["datasets"]
+        old = binding(catalog, "widget")
+    review = dict(member, version="1.3.0", activationVersion=1, revision=catalog["revision"],
+                  intent={"repair": True} if legacy else {})
+    preview = call(writer, "activationPreview", **review)
+    commit = dict(review, digest=preview["digest"], requestID=uid())
+    assert denied(editor, "activate", **commit) == 409
+    assert writer.revision() == review["revision"]
+    start = time.monotonic()
+    result = call(writer, "activate", **commit)
+    assert call(writer, "activationReceipt", **commit) == result
+    assert denied(editor, "activationReceipt", **commit) == 409
+    catalog = observe(peers, start, "repair" if legacy else "activate", area,
+                      pages=1, widgets=int(legacy), repair=0, members=1, joined=1)
+    assert len(catalog["datasets"]) == 1 and catalog["revision"] == review["revision"] + 1
+    dataset = catalog["datasets"][0]["id"]
+    card = binding(catalog, "widget")
+    connector = binding(catalog, "connector")
+    if legacy:
+        assert card["id"] == old["id"] and source["id"] == connector["id"]
+        assert "schedule" not in connector["operations"] and not card.get("widgetLayout")
+    else:
+        assert set(connector["operations"]) == {"list", "agenda", "commit", "schedule"}
+        assert card["widgetLayout"]["hidden"]
+    for hidden, actor in ((not legacy, writer), (legacy, editor), (not legacy, writer)):
+        start = time.monotonic()
+        layout = dict(area=area, revision=catalog["revision"], widgetRevision=catalog["widgetRevision"],
+                      items=[dict(id=card["id"], version=card["version"], hidden=hidden, size="medium", name="")])
+        call(actor, "widgetLayout", **layout)
+        assert denied(observer, "widgetLayout", **layout) == 409
+        catalog = observe([actor, *(p for p in peers if p != actor)], start, f"hidden={hidden}", area,
+                          widgets=int(not hidden), pages=1)
+        assert catalog["revision"] == layout["revision"] and catalog["widgetRevision"] == layout["widgetRevision"] + 1
+        assert binding(catalog, "connector") == connector
+    observer.ask("windows", area=other)
+    wait_windows([observer], time.monotonic(), "other area", pages=0, widgets=0, members=0)
+    observer.ask("windows", area=area)
+    wait_windows([observer], time.monotonic(), "restore area", pages=1, members=1)
+    view = binding(catalog, "view")
+    calendar(peers, view)
+    toggle = dict(workspaceID=writer.workspace, area=area)
+    previous = writer.revision()
+    start = time.monotonic()
+    observer.link.offline = True
+    call(editor, "areaEnabled", **toggle, enabled=False, revision=previous)
+    assert denied(writer, "areaEnabled", **toggle, enabled=True, revision=previous) == 409
+    observe([editor, writer], start, "pause", area, widgets=0, pages=0, pageOpen=False)
+    wait_windows([observer], start, "C offline", interrupted=True)
+    for peer in (writer, editor):
+        assert denied(peer, "page", **page(view)) == 403
+    start = time.monotonic()
+    edit(writer, "areaEnabled", **toggle, enabled=True)
+    observe([writer, editor], start, "resume", area, pages=1, widgets=int(legacy))
+    observer.link.offline = False
+    catalog = observe(peers, start, "C recovered", area, pages=1, widgets=int(legacy))
+    assert events(observer, binding(catalog, "view"))["total"] == 1
+    assert denied(writer, "page", **page(view)) == 403
+    start = time.monotonic()
+    edit(editor, "leave", **member)
+    observe([editor, writer, observer], start, "leave", area, pages=0, widgets=0, members=0, joined=0)
+    start = time.monotonic()
+    edit(writer, "uninstall", installation=receipt["installation"])
+    catalog = observe(peers, start, "uninstall", area, pages=0, widgets=0, members=0)
+    assert not catalog["installations"]
+    saved = call(observer, "export", dataset=dataset)["data"]["records"]["events"]
+    assert len(saved) == 1 and saved[0]["time"] == "09:45"
+    edit(editor, "deleteDataset", dataset=dataset, area=area)
+    assert not call(observer, "catalog", area=area)["datasets"]
+
+
+def run(products, root):
+    archive = (Path(os.environ["AIDES_PILOT_PACKS"]) / "comp-calendar/dist/calendar-1.3.0.zip").read_bytes()
+    assert hashlib.sha256(archive).hexdigest() == archive_hash
+    bundle = products / "AidesDesktopTests.xctest"
+    if not bundle.exists():
+        bundle = products / "AidesPackageTests.xctest"
+    assert bundle.exists()
+    (root / "AidesPackageTests.xctest").symlink_to(bundle)
+    server = fixture["Server"](products / "AidesServer", root)
+    server.environment["AIDES_TEST_COMPONENT_ROOT"] = str(server.data)
+    with ExitStack() as stack:
+        stack.callback(server.stop)
+        server.start()
+        local = stack.enter_context(ExitStack())
+        a = local.enter_context(desktop(root, server, "A"))
+        b, c = (stack.enter_context(desktop(root, server, n)) for n in "BC")
+        peers = [a, b, c]
+        assert len({p.id for p in peers}) == len({p.pid for p in peers}) == 3
+        assert len({p.workspace for p in peers}) == 1
+        area, other = uid(), uid()
+        for key, name in [(area, "Work"), (other, "Other")]:
+            a.ask("area", body=dict(id=key, name=name, icon="book"))
+        for peer in peers:
+            assert peer.ask("openWindows", area=area, local=peer == a)
+        observe(peers, time.monotonic(), "initial", area, pages=0, widgets=0, members=0)
+        assert [p.ask("windows")["local"] for p in peers] == [True, False, False]
+        def board(p, action="poll", **fields):
+            return p.ask("device", body=dict(workspace=p.workspace, action=action, **fields))["board"]
+        profile = dict(id=b.id, alias="Same Mac", version=1, enabled=False, lastSeen="2026-01-01T00:00:00Z")
+        board(b, "register", accessVersion=1, profile=profile)
+        for host in (False, True):
+            if host:
+                proof = subprocess.check_output([str(server.binary), "desktop-proof", a.workspace, a.id],
+                                                env=server.environment, text=True, timeout=10, stderr=subprocess.PIPE)
+                board(a, "register", profile=dict(profile, id=a.id), accessVersion=1, localProof=proof.strip())
+            for first, second in [(b, a), (a, b)]:
+                for legacy in (False, True):
+                    assert all(board(peer).get("host") == (a.id if host else None) for peer in peers)
+                    print("resource host", "verified A" if host else "absent", flush=True)
+                    round_trip([first, second, c], archive, area, other, legacy)
+            print("restart with open windows", flush=True)
+            server.stop()
+            server.start()
+            start = time.monotonic()
+            edit(b, "areaEnabled", area=area, workspaceID=b.workspace, enabled=False)
+            observe(peers, start, "restart+pause", area, pages=0)
+            edit(a, "areaEnabled", area=area, workspaceID=a.workspace, enabled=True)
+        assert all(p.link.changes > 0 for p in peers)
+        print("successful sync pages", *(p.link.changes for p in peers), flush=True)
+        local.close()
+        start = time.monotonic()
+        edit(b, "areaEnabled", area=area, workspaceID=b.workspace, enabled=False)
+        observe([b, c], start, "A closed; B wrote", area, pages=0)
+        start = time.monotonic()
+        b.ask("revoke", id=c.id)
+        wait_windows([c], start, "C revoked", connected=False, installed=0)
+        assert c.send("sync") == c.send("manage", operation="catalog", body={}) == {"http": 401}
+        edit(b, "areaEnabled", area=area, workspaceID=b.workspace, enabled=True)
+        assert call(b, "catalog", area=area)["areaEnabled"]
+        print("PASS A exited, S live, B still writes; revoked C fails bootstrap and catalog", flush=True)
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 2:
+        raise SystemExit("usage: /usr/bin/python3 -I scripts/test-center-pairs.py DEBUG_PRODUCTS")
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="aides-paired-center-", dir="/private/tmp") as folder:
+        run(Path(sys.argv[1]).resolve(), Path(folder))
