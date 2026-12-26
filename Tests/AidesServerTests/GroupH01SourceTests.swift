@@ -4,6 +4,23 @@ import Testing
 @testable import AidesServer
 
 struct GroupH01SourceTests {
+    @Test func rejectProductionKeysAndUnqualifiedManualSubjects() {
+        func permits(_ entry: String, _ value: String, _ subject: String) -> Bool {
+            ManualConnectionPolicy.validSecret(value,declaration:entry,subject:subject)
+        }
+        #expect(permits("stripe","rk_test_synthetic","acct_Test"))
+        for key in ["sk_test_synthetic","sk_live_synthetic","rk_live_synthetic","rk_test_","rk_test_x:invalid"] {
+            #expect(!permits("stripe",key,"acct_Test"))
+        }
+        #expect(!permits("stripe","rk_test_synthetic","Example Company"))
+        let member = String(repeating:"a",count:24)
+        #expect(permits("trello","public:synthetic",member))
+        #expect(!permits("trello","public:synthetic","username"))
+        #expect(!permits("trello","public:synthetic:other",member))
+        #expect(permits("sentry","synthetic","123"))
+        #expect(!permits("sentry","synthetic","organization"))
+    }
+
     @Test func separateDavProductsRequireBrowserLogin() throws {
         for (id, component) in [("nextcloud","webdav"),("caldav","calendar"),("carddav","contacts")] {
             let source = try #require(ComponentServiceSource.source(id))

@@ -39,6 +39,9 @@ package struct ComponentServiceSource: Equatable, Sendable {
         .init("caldav", "calendar", method: "appPassword"),
         .init("carddav", "contacts", method: "appPassword"),
         .init("shopify", "shopify", method: "oauth"),
+        .init("trello", "project-management", "api.trello.com"),
+        .init("stripe", "stripe", "api.stripe.com"),
+        .init("sentry", "sentry", "sentry.io"),
         .init("discord", "bot-channels", "discord.com"),
         .init("telegram", "bot-channels", "api.telegram.org")
     ]
@@ -76,7 +79,9 @@ package struct ComponentServiceSource: Equatable, Sendable {
         }
         if isBot { return subject.wholeMatch(of:/[1-9][0-9]{0,19}/) != nil && UInt64(subject) != nil }
         switch id {
-        case "zotero", "toggl":
+        case "stripe": return subject.wholeMatch(of:/acct_[A-Za-z0-9]{1,128}/) != nil
+        case "trello": return subject.wholeMatch(of:/[a-f0-9]{24}/) != nil
+        case "zotero", "toggl", "sentry":
             return subject.wholeMatch(of: /[1-9][0-9]{0,18}/) != nil && Int(subject) != nil
         case "wordpress":
             return subject.wholeMatch(of: /[a-zA-Z0-9_@. -]{1,60}/) != nil &&
@@ -93,6 +98,14 @@ package struct ComponentServiceSource: Equatable, Sendable {
         guard !requiresNextcloudLogin, validSubject(subject), !value.isEmpty, value != subject else { return false }
         switch method {
         case "token":
+            if id == "stripe" {
+                // Only restricted sandbox keys. An account label or a test
+                // resource selection cannot downgrade a live credential.
+                return value.wholeMatch(of:/rk_test_[A-Za-z0-9_-]{1,512}/) != nil
+            }
+            if id == "trello" {
+                return value.wholeMatch(of:/[A-Za-z0-9_-]{1,256}:[A-Za-z0-9_-]{1,2048}/) != nil
+            }
             if id == "telegram" {
                 guard value.hasPrefix(subject + ":"), value.utf8.count <= 1024,
                       value.dropFirst(subject.count + 1).wholeMatch(of:/[A-Za-z0-9_-]+/) != nil else { return false }
