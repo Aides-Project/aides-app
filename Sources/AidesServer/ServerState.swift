@@ -193,6 +193,7 @@ struct ServerState: Codable, Sendable {
 
     mutating func revise() {
         pruneChatCards()
+        if !components.rules.isEmpty { pruneAutomationData() }
         if !context.mail.isEmpty { pruneMail() }
         if !context.modelApprovals.isEmpty { pruneModelReviews() }
         if !context.appleReviews.isEmpty { pruneAppleReviews() }
