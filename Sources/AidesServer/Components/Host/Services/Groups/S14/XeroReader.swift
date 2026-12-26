@@ -102,7 +102,8 @@ struct XeroReader: Sendable {
             headers: ["accept": "application/json", "xero-tenant-id": tenant]))
         guard let root = try? ComponentJSONDocument.decode(data, path: "xero", unsignedNumberKeys:
                 ["page", "pageSize", "pageCount", "itemCount"]),
-              root["Status"] == .string("OK"), root["error"] == nil, root["Elements"] == nil
+              root["Status"] == nil || root["Status"] == .string("OK"),
+              root["error"] == nil, root["Elements"] == nil, root["ErrorNumber"] == nil
         else { throw ComponentAdapterError.invalid }
         return .init(json: root, data: data)
     }
