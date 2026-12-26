@@ -1,0 +1,70 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+/// Shared with the component Schema and CLI in conformance/chat*.json.
+struct ChatSummaryContractTests {
+    private func vectors(_ file: String) throws -> [CJ] {
+        let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Fixtures/ComponentContract/\(file).json")
+        return try JSONDecoder().decode([CJ].self, from: Data(contentsOf: path))
+    }
+
+    @Test func pageShapesMatchSharedSchema() throws {
+        let cases = try vectors("chat")
+        #expect(cases.count >= 52)
+        for row in cases {
+            let name = try row.field("id")
+            let page = try #require(row["page"])
+            let expected = try #require(row["valid"]?.boolValue)
+            let valid = (try? NativePresentation.validate(page)) != nil
+            #expect(valid == expected, "\(name)")
+        }
+    }
+
+    @Test func packageAndPreviewMatchSharedCLI() throws {
+        let cases = try vectors("chat-summary")
+        #expect(cases.count >= 18)
+        for row in cases {
+            let name = try row.field("name")
+            let package = try #require(row["files"]?.objectValue)
+            let files = try package.mapValues { try JSONEncoder().encode($0) }
+            let minimum = try #require(package["component.json"]?["minAidesVersion"]?.stringValue)
+            let supported = try PackageContract.supports(minimum)
+            let expected = try #require(row["valid"]?.boolValue) && supported
+            let preview = (try? ComponentMessages.preflight(files)) != nil
+            let validated = try? PackageContract(files: files).validate()
+            #expect(preview == expected, "preview: \(name)")
+            #expect((validated != nil) == expected, "package: \(name)")
+            if let (manifest, definitions) = validated {
+                let requirements = InstalledComponent.hostRequirements(manifest, definitions: definitions)
+                let hasChat = definitions.values.contains { $0["chat"] != nil }
+                #expect((requirements["chatSummary"] == .int(1)) == hasChat, "\(name)")
+                #expect(HostCapability.accepts(requirements, advertised: HostCapability.advertisement))
+                #expect(HostCapability.accepts(requirements, advertised: HostCapability.capabilities(for: "0.8.2")) == !hasChat)
+            }
+        }
+    }
+
+    @Test func minimumAndPresentationCannotBeDowngraded() throws {
+        let rows = try vectors("chat-summary")
+        let package = try #require(rows.first { $0["name"] == .string("entry-only") }?["files"]?.objectValue)
+        let original = try #require(package["component.json"]?.objectValue)
+        let originalPage = try #require(package["views/panel.json"]?.objectValue)
+        for version in ["0.8.2", "0.8.3-beta.1", "0.8.3", "0.8.3+test", "9999.0.0"] {
+            for dialect in [1, 2, 3, 4] {
+                var fields = original, page = originalPage
+                fields["minAidesVersion"] = .string(version)
+                page["presentationVersion"] = dialect == 1 ? nil : .int(dialect)
+                var files = try package.mapValues { try JSONEncoder().encode($0) }
+                files["component.json"] = try JSONEncoder().encode(CJ.object(fields))
+                files["views/panel.json"] = try JSONEncoder().encode(CJ.object(page))
+                let compatible = try PackageContract.supports(version)
+                let valid = dialect >= 3 && compatible && ["0.8.3", "0.8.3+test"].contains(version)
+                #expect(((try? ComponentMessages.preflight(files)) != nil) == valid, "\(version) v\(dialect)")
+                #expect(((try? PackageContract(files: files).validate()) != nil) == valid, "\(version) v\(dialect)")
+            }
+        }
+    }
+}

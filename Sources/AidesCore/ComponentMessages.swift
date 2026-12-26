@@ -73,7 +73,7 @@ package struct ComponentMessages: Sendable {
         for item in (manifest["views"]?.arrayValue ?? []) + (manifest["widgets"]?.arrayValue ?? []) {
             guard let path = item["entry"]?.stringValue, let bytes = files[path] else { throw invalid("entry") }
             let page = try ComponentJSONDocument.decode(bytes,path:path)
-            if NativePresentation.localized(page) {
+            if NativePresentation.localized(page) || page["chat"] != nil {
                 guard page["defaultLocale"] == nil else { throw invalid(path) }
                 try NativePresentation.validate(page)
                 pages.append(page)
@@ -97,6 +97,12 @@ package struct ComponentMessages: Sendable {
             for item in manifest["connectors"]?.arrayValue ?? [] {
                 guard let path = item["entry"]?.stringValue, let bytes = files[path] else { continue }
                 definitions[path] = try ComponentJSONDocument.decode(bytes,path:path)
+            }
+        }
+        for caller in ["view","widget"] {
+            for item in manifest[caller + "s"]?.arrayValue ?? [] {
+                guard let path = item["entry"]?.stringValue, let page = definitions[path], page["chat"] != nil else { continue }
+                try ChatSummaryDeclaration.validate(page, entry: item, caller: caller, manifest: manifest, definitions: definitions)
             }
         }
         try result.validate(pages:pages, manifest:manifest, definitions:definitions)

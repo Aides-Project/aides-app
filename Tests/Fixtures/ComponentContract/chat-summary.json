@@ -1,0 +1,110 @@
+[
+  { "name": "storage-list-inferred-row", "valid": true, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"summary","connector":"local","operation":"list","layout":"list","fields":["items.title"]}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "legacy-unchanged", "valid": true, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.0","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "older-host", "valid": false, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3-beta.2","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"summary","connector":"local","operation":"list","layout":"list","fields":["items.title"]}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "entry-only", "valid": true, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"entry"}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "view-only-operation", "valid": false, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"summary","connector":"local","operation":"list","layout":"list","fields":["items.title"]}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "detached-temporary", "valid": true, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json"}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"temporary","connector":"local","operation":"list","layout":"list","fields":["items.title"]}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "detached-persistent", "valid": false, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json"}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"summary","connector":"local","operation":"list","layout":"list","fields":["items.title"]}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "absent-operation", "valid": false, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"summary","connector":"local","operation":"unknown","layout":"list","fields":["items.title"]}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "undeclared-leaf", "valid": false, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"summary","connector":"local","operation":"list","layout":"list","fields":["items.secret"]}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "whole-object", "valid": false, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"summary","connector":"local","operation":"list","layout":"list","fields":["items"]}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "closed-output", "valid": false, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object","additionalProperties":false},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"summary","connector":"local","operation":"list","layout":"list","fields":["items.title"]}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "sensitive-format", "valid": false, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string","format":"credential"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"summary","connector":"local","operation":"list","layout":"list","fields":["items.title"]}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "missing-action", "valid": false, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"summary","connector":"local","operation":"list","layout":"list","fields":["items.title"],"action":"save"}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "manual-view-action", "valid": true, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"button","action":"show","title":"@l10n:title"}],"chat":[{"mode":"summary","connector":"local","operation":"list","layout":"list","fields":["items.title"],"action":"show"}],"actions":[{"id":"show","operation":"list","input":{}}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "widget-action", "valid": false, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"widgets":[{"id":"panel","name":"Panel","entry":"widgets/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent","widget"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "locales/en.json": {"title":"Rows"},
+    "widgets/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"button","action":"show","title":"@l10n:title"}],"chat":[{"mode":"summary","connector":"local","operation":"list","layout":"list","fields":["items.title"],"action":"show"}],"actions":[{"id":"show","operation":"list","input":{}}]}
+  }},
+  { "name": "widget-entry-no-target", "valid": false, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"widgets":[{"id":"panel","name":"Panel","entry":"widgets/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "locales/en.json": {"title":"Rows"},
+    "widgets/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"entry"}]}
+  }},
+  { "name": "explicit-nested-leaf", "valid": true, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"group":{"type":"object","properties":{"count":{"type":"integer"}}}}}}}},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"summary","connector":"local","operation":"list","layout":"list","fields":["items.group.count"]}]},
+    "locales/en.json": {"title":"Rows"}
+  }},
+  { "name": "no-permissive-fallback-on-explicit-items", "valid": false, "files": {
+    "component.json": {"schemaVersion":1,"id":"demo","name":"Demo","version":"1.1.0","minAidesVersion":"0.8.3","connectors":[{"id":"local","name":"Local","entry":"connector/local.json"}],"views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:local"]}]},
+    "connector/local.json": {"datasets":[{"id":"local","name":"Local","version":1,"collections":[{"id":"rows","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}}},"unique":["id"]}]}],"operations":[{"id":"list","name":"Read","effects":["read"],"availability":["view","agent"],"input":{"type":"object"},"output":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object"}}}},"execution":{"adapter":"storage","action":"list","slot":"local","collection":"rows"}}]},
+    "views/panel.json": {"presentationVersion":4,"title":"@l10n:title","layout":[{"type":"text","text":"@l10n:title"}],"chat":[{"mode":"summary","connector":"local","operation":"list","layout":"list","fields":["items.title"]}]},
+    "locales/en.json": {"title":"Rows"}
+  }}
+]

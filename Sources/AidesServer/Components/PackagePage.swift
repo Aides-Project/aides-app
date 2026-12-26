@@ -38,6 +38,8 @@ extension PackageContract {
         }
         try visit(layout,depth:0)
         try PageContract(page:body, path:path).validate(entry, caller:caller, definitions:definitions, manifest:manifest)
+        try ChatSummaryDeclaration.validate(body, entry:entry, caller:caller, manifest:manifest,
+                                            definitions:definitions, permits:OperationEligibility.permits)
     }
 }
 

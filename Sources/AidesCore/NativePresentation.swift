@@ -15,7 +15,7 @@ package enum NativePresentation {
         (page["presentationVersion"]?.intValue ?? 1) >= localizedVersion
     }
     package static let minimumHost = "0.6.0"
-    package static let pageFields = "title layout dataSources state actions navigation configuration emptyState errorState accessibility size refresh target presentationVersion translations"
+    package static let pageFields = "title layout dataSources state actions navigation configuration emptyState errorState accessibility size refresh target presentationVersion translations chat"
     package static let nodeFields = "type id title text source fields children action options asset target visibleWhen accessibility"
     package static let extraFields = " columns createAction itemsKey documents highlight"
     private static let controls: Set<String> = ["stack","row","group","text","icon","image","markdown","list","table","stat","form","input","toggle","picker","chart","calendar","code","diff","button","navigation"]
@@ -39,6 +39,7 @@ package enum NativePresentation {
             guard modern, !localized, let pairs = entries.objectValue, pairs.count <= 256,
                   pairs.allSatisfy({ text($0.key) && text($0.value.stringValue) }) else { throw invalid }
         }
+        _ = try ChatSummaryDeclaration.parse(page)
         let actions = Set((page["actions"]?.arrayValue ?? []).compactMap { $0["id"]?.stringValue })
         let allowed = Set((nodeFields + (modern ? extraFields : "") + (localized ? " arguments optionLabels" : "") + (interactive ? " required initialField scale integer reference range" : "")).split(separator: " ").map(String.init))
         var count = 0
