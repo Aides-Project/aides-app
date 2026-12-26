@@ -17,7 +17,8 @@ struct ChatCanvasConsentTests {
         #expect(option(nil).canvasChoice == nil)
         let original = try JSONEncoder().encode(selection)
         #expect(!String(decoding: original, as: UTF8.self).contains("canvasSummary"))
-        selection.canvasSummary = try #require(item.canvasChoice)
+        let consent = try #require(item.canvasChoice)
+        selection.canvasSummary = consent
         #expect(selection.canvasSummary?.allowExport == false)
         selection.canvasSummary?.allowExport = true
         #expect(selection.acceptsCanvas(in: [item]))

@@ -82,7 +82,11 @@ struct CanvasInputGrant: Sendable {
 
     var guidance: String {
         """
-        A canvas block MUST set source to \(key). Use input.rows, an array of [category string, total number]         pairs provided only at runtime. input.columns is ["category","total"]. Compute filters and results from         input.rows on every event. No literals for source values. Do not invent values, names or findings.         Do not embed the data, source token or input in your payload or prose.
+        A canvas block MUST set source to \(key). Use input.rows, an array of [category string, total number]
+        pairs provided only at runtime. input.columns is ["category","total"]. Compute filters and results from
+        input.rows on every event. Set state.rows to the current filtered subset, keeping each [category,total] pair unchanged.
+        No literals for source values. Do not invent values, names or findings.
+        Do not embed the data, source token or input in your payload or prose.
         """
     }
 
