@@ -6,7 +6,7 @@ struct BloggerBlog: Sendable {
     init(_ blog: CJ) throws {
         id = blog["id"]?.text ?? ""
         name = blog["name"]?.text ?? ""
-        guard BloggerIntent.validID(id), name.utf8.count <= 1024, BloggerDraft.safe(name),
+        guard BloggerIntent.validID(id), blog["name"]?.stringValue != nil, name.utf8.count <= 1024, BloggerDraft.safe(name),
               blog["status"] == nil || blog["status"] == .string("LIVE"),
               let address = blog["url"]?.stringValue, let parts = URLComponents(string:address),
               let host = parts.host?.lowercased(), BloggerIntent.validDomain(host),
@@ -25,7 +25,9 @@ struct BloggerSite: Sendable {
     init(_ pair: CJ, selected: BloggerBlog) throws {
         guard let info = pair["blog_user_info"], let raw = pair["blog"] else { throw ComponentAdapterError.denied }
         blog = try BloggerBlog(raw)
-        role = info["role"]?.text ?? ""
+        // Older responses may only carry the admin flag. A false flag
+        // never implies author privileges.
+        role = info["role"]?.text ?? (info["hasAdminAccess"] == .bool(true) ? "ADMIN" : "READER")
         author = info["userId"]?.text ?? ""
         guard blog.id == selected.id, blog.domain == selected.domain, BloggerIntent.validAuthor(author),
               info["blogId"] == .string(blog.id), ["ADMIN","AUTHOR","READER"].contains(role),
@@ -45,6 +47,8 @@ struct BloggerPost: Sendable {
     let body: String?
 
     static func date(_ stamp: String) -> Date? {
+        guard stamp.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})/) != nil
+        else { return nil }
         let parser = ISO8601DateFormatter()
         if let date = parser.date(from:stamp) { return date }
         parser.formatOptions.insert(.withFractionalSeconds)
@@ -64,7 +68,9 @@ struct BloggerPost: Sendable {
         guard value["blog"]?["id"] == .string(site.blog.id), BloggerIntent.validID(id),
               BloggerIntent.validAuthor(author), ["LIVE","DRAFT","SCHEDULED"].contains(state),
               site.writable || state == "LIVE", site.role != "AUTHOR" || state == "LIVE" || site.author == author,
+              value["title"] == nil || value["title"]?.stringValue != nil,
               title.utf8.count <= 2048, BloggerDraft.safe(title), Self.date(updated) != nil,
+              value["published"] == nil || published != nil,
               published.map({ Self.date($0) != nil }) ?? true,
               labelList.arrayValue?.count == labels.count, labels.joined(separator:", ").utf8.count <= 2048,
               labels.allSatisfy({ BloggerDraft.safe($0) })
@@ -74,7 +80,7 @@ struct BloggerPost: Sendable {
         if state == "LIVE", let address = value["url"]?.stringValue, address.utf8.count <= 2048,
            let url = URLComponents(string:address), url.scheme == "https", url.host?.lowercased() == site.blog.domain,
            url.user == nil, url.password == nil, url.port == nil, url.fragment == nil, url.query == nil,
-           url.percentEncodedPath.wholeMatch(of: #//[0-9]{4}/[0-9]{2}/[A-Za-z0-9_%-]+\.html/#) != nil {
+           url.string == address, url.path.wholeMatch(of: #//[0-9]{4}/[0-9]{2}/[\p{L}\p{M}0-9_-]+\.html/#) != nil {
             link = address
         } else { link = nil }
         guard detail else { content = nil; body = nil; editable = false; return }
@@ -97,7 +103,7 @@ struct BloggerPost: Sendable {
             let source = raw.unicodeScalars.filter {
                 !$0.properties.isBidiControl && ($0.value == 10 || !CharacterSet.controlCharacters.contains($0))
             }
-            body = String(String(source).prefix(8191)) + (source.count > 8191 ? "…" : "")
+            body = String(source.prefix(8191)) + (source.count > 8191 ? "…" : "")
         }
     }
 

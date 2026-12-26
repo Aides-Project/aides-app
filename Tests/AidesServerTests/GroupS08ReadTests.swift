@@ -120,3 +120,25 @@ struct GroupS08ReadTests {
         #expect(throws:ComponentAdapterError.invalid) { try BloggerAPI.decode(malformed) }
     }
 }
+
+extension GroupS08ReadTests {
+    @Test func legacyRoleEvidenceAndInvalidDates() throws {
+        let blog = try BloggerBlog(F.blog)
+        func access(_ admin: Bool) throws -> BloggerSite {
+            let info: CJ = .object(["blogId":.string(blog.id),"userId":.string("012"),"hasAdminAccess":.bool(admin)])
+            return try BloggerSite(.object(["blog":F.blog,"blog_user_info":info]),selected:blog)
+        }
+        let reader = try access(false)
+        #expect(!reader.writable)
+        #expect(throws:ComponentAdapterError.invalid) { try BloggerPost(.object(F.post),site:reader,detail:true) }
+        let admin = try access(true)
+        #expect(admin.role == "ADMIN")
+        var post = F.post
+        post["updated"] = .string("2026-11-02T12:13:14-08:00\nForged")
+        #expect(throws:ComponentAdapterError.invalid) { try BloggerPost(.object(post),site:admin,detail:true) }
+        post = F.post
+        post["status"] = .string("LIVE")
+        post["url"] = .string("https://site.example/2026/10/title%2Fmalformed.html")
+        #expect(try BloggerPost(.object(post),site:admin,detail:true).link == nil)
+    }
+}

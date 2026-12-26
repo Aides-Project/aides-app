@@ -69,3 +69,27 @@ struct GroupS08IntentTests {
         #expect(throws:ComponentAdapterError.denied) { try scheduled("2027-11-07T01:30:00-05:00") }
     }
 }
+
+extension GroupS08IntentTests {
+    @Test func googleProductScopeAndOldPackageIsolation() throws {
+        let product = EcosystemGoogleOAuth.Product.blogger
+        #expect(!product.supportsAgent && product.component == "blogger")
+        #expect(product.origin(agent:false) == BloggerIntent.origin)
+        #expect(product.permissions == ["read":"https://www.googleapis.com/auth/blogger.readonly",
+                                         "write":"https://www.googleapis.com/auth/blogger"])
+        #expect(EcosystemGoogleOAuth.Product.reviewed("bloggeragent") == nil)
+        func contract(_ entry: String, _ profile: String) -> CJ {
+            .object(["connections":.array([.object(["id":.string(entry),"origin":.string(BloggerIntent.origin)])]),
+                     "operations":.array([.object(["id":.string("list"),"connection":.string(entry),
+                        "availability":.array([.string("view")]),"execution":.object(["capability":.string("service"),
+                            "adapter":.string("host"),"action":.string("read"),"profile":.object(["id":.string(profile)])])])])])
+        }
+        for entry in ["blogger","googlecalendar","searchconsole"] {
+            try GoogleDriveContract.validate(contract(entry,entry),entry:entry,minimum:"0.8.3")
+            let other = entry == "blogger" ? "googlecalendar" : "blogger"
+            #expect(throws:StorageError.self) {
+                try GoogleDriveContract.validate(contract(entry,other),entry:entry,minimum:"0.8.3")
+            }
+        }
+    }
+}
