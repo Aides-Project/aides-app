@@ -4,6 +4,7 @@ import Foundation
 enum GroupS07a: ServiceAdapter {
     static let routes = BotChannel.routes(profile: "discord", origin: DiscordAPI.origin)
                       + BotOutbox.routes(profile: "discord", origin: DiscordAPI.origin)
+                      + [BotChannel.statusRoute(profile: "discord", origin: DiscordAPI.origin)]
 
     private static func requireAccount(_ account: HostAccount) throws {
         guard account.method == "token", account.entry == "discord", account.declaration == "discord",
@@ -16,10 +17,12 @@ enum GroupS07a: ServiceAdapter {
         try session.route.requirePurposes(session.request.purposeGrant)
         let account = try session.principal(), request = session.request
         try requireAccount(account)
-        guard request.caller == "view", request.binding.entry == "discord", request.selector == "discord",
+        guard request.binding.entry == "discord", request.selector == "discord",
               request.input["resource"] == .string("discord"), session.route.profile == "discord",
               case .specialized = session.route.endpoint, session.route.scopes.isSubset(of: account.scopes)
         else { throw ComponentAdapterError.denied }
+        if session.route.operation == "status" { return try await BotChannel.widget(session) }
+        guard request.caller == "view" else { throw ComponentAdapterError.denied }
         if BotChannel.operations.contains(session.route.operation) {
             if session.route.operation == "bindcode" {
                 do { try await client(session, account).verify() }

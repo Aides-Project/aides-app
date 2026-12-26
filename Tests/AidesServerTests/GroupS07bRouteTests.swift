@@ -6,7 +6,7 @@ import Testing
 struct GroupS07bRouteTests {
     @Test func hostOwnsEveryRouteAndSeparatesSendPermission() {
         let operations = Set(["bindcode","confirm","inbox","mute","unbind","dismiss",
-                              "outbox","subscribe","unsubscribe","notify","reply"])
+                              "outbox","subscribe","unsubscribe","notify","reply","status"])
         let routes = GroupS07b.routes
         #expect(routes.count == operations.count)
         #expect(Set(routes.map(\.operation)) == operations)
@@ -14,12 +14,13 @@ struct GroupS07bRouteTests {
             guard case .specialized = route.endpoint else { Issue.record("Generic endpoint"); continue }
             #expect(route.profile == "telegram")
             #expect(route.origin == "https://api.telegram.org")
-            #expect(route.callers == ["view"])
+            let widget = route.operation == "status"
+            #expect(route.callers == (widget ? ["widget"] : ["view"]))
             #expect(route.uses == [.display])
             #expect(route.methods == ["token"])
             #expect(route.inputs.contains("resource"))
             #expect(route.inputs.isDisjoint(with:["url","token","method","authorization","headers"]))
-            let receiveOnly = BotChannel.operations.contains(route.operation)
+            let receiveOnly = widget || BotChannel.operations.contains(route.operation)
             #expect(route.scopes == (receiveOnly ? ["bot.receive"] : ["bot.receive","bot.send"]))
         }
     }

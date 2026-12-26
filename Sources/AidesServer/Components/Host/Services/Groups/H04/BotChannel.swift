@@ -121,6 +121,51 @@ enum BotChannel {
         try await update(host: host, store: store) { _, _ in }
     }
 
+    static func statusRoute(profile: String, origin: String) -> ServiceRoute {
+        ServiceRoute(profile: profile, operation: "status", action: "read", origin: origin,
+                     endpoint: .specialized, methods: ["token"], scopes: ["bot.receive"],
+                     callers: ["widget"], inputs: ["resource"], uses: [.display])
+    }
+
+    private static func authorizedScope(_ request: HostRequest, account: HostAccount,
+                                        in state: ServerState) throws -> BotScope {
+        try state.requirePairedDevice(request.device)
+        let (scope, live) = try BotScope.resolve(request.binding.id, in: state)
+        guard let target = state.devices?.host, request.target == target,
+              live == account, scope.area == request.binding.area,
+              let consent = request.purposeGrant, consent.allowed.contains(.display),
+              let authorized = try DataPurposePolicy.grant(for: request.operation, binding: request.binding,
+                                                          state: state, resource: account.entry),
+              authorized.allowed.contains(.display), authorized.expiresAt > .now,
+              consent.permits(.display, current: authorized.sources) else { throw ComponentAdapterError.denied }
+        return scope
+    }
+
+    /// Widgets never enter the View transaction, open a transport or read
+    /// credentials. The account, inbox and status grants must all still match.
+    static func widget(_ session: ServiceSession) async throws -> CJ {
+        let request = session.request, route = session.route
+        let account = try session.principal()
+        let profile = account.entry
+        guard request.caller == "widget", request.localModel == nil, let host = request.host,
+              route.callers == ["widget"], route.operation == "status", route.action == "read",
+              route.profile == profile, route.origin == account.origin, case .specialized = route.endpoint,
+              route.methods == ["token"], route.scopes == ["bot.receive"], route.uses == [.display],
+              request.profile == profile, request.selector == profile, request.capability == "service",
+              request.action == "read", request.operation["id"] == .string("status"),
+              request.operation["availability"] == .array([.string("widget")]),
+              request.input == .object(["resource": .string(profile)])
+        else { throw ComponentAdapterError.denied }
+        try session.requireSelectedPurposes()
+        try await session.check()
+        let state = await request.store.snapshot()
+        let scope = try authorizedScope(request, account: account, in: state)
+        let ledger = try read(state, host: host)
+        let result = ledger.widgetStatus(scope, sendGranted: account.scopes.contains("bot.send"), now: .now)
+        try await session.check()
+        return result
+    }
+
     static func transact<T: Sendable>(_ session: ServiceSession,
                                       _ body: @Sendable (inout BotLedger, BotScope) throws -> T) async throws -> T {
         let request = session.request
@@ -131,14 +176,7 @@ enum BotChannel {
               let consent = request.purposeGrant, consent.allowed.contains(.display)
         else { throw ComponentAdapterError.denied }
         return try await update(host: host, store: request.store) { ledger, state in
-            try state.requirePairedDevice(request.device)
-            let (scope, live) = try BotScope.resolve(request.binding.id, in: state)
-            guard let target = state.devices?.host, request.target == target,
-                  live == account, scope.area == request.binding.area,
-                  let authorized = try DataPurposePolicy.grant(for: request.operation, binding: request.binding,
-                                                              state: state, resource: account.entry),
-                  authorized.allowed.contains(.display), authorized.expiresAt > .now,
-                  consent.permits(.display, current: authorized.sources) else { throw ComponentAdapterError.denied }
+            let scope = try authorizedScope(request, account: account, in: state)
             if request.action != "read" {
                 let reviewer = try BotOutboxPage.reviewer(state.components.receipts[request.id],
                     operation: session.route.operation, origin: request.device, area: scope.area,
