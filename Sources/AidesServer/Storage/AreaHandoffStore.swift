@@ -117,7 +117,10 @@ extension ServerState {
 
     /// Must be repeated by the target executor at each approval/dispatch boundary.
     func checkedHandoff(for claim: ClaimedReply) throws -> AreaHandoffRecord {
-        let run = runs[try claim.index(in: self)]
+        let status: WorkStatus = runs.contains(where: {
+            $0.id == claim.run.id && $0.status == .waiting && $0.error == "componentApproval"
+        }) ? .waiting : .running
+        let run = runs[try claim.index(in: self, status: status)]
         guard let id = run.handoffID, let record = handoffs?.records[id], record.id == id,
               record.status.mayExecute, record.targetTaskID == run.id, record.targetChatID == run.chatID,
               record.targetMessageID == run.inputMessageID, claim.run.handoffID == id,
@@ -126,7 +129,7 @@ extension ServerState {
               request.scope.areaID == record.targetAreaID, request.scope.projectID == record.proposal.projectID,
               let model = app.models.first(where: { $0.id == run.modelID })
         else { throw StorageError("The handoff no longer matches the target task.") }
-        try claim.validate(in: self, model: model)
+        try claim.validate(in: self, model: model, status: status)
         try validateHandoffEndpoints(record)
         return record
     }

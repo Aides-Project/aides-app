@@ -272,16 +272,25 @@ struct AidesService: Sendable {
             try CloudBoundary.validate(text, local: true)
             try CloudBoundary.checkFiles(attachments)
         } catch { throw Abort(.badRequest, reason: error.localizedDescription) }
+        let digest = try input.requestID.map { _ in try TaskBasis.fingerprint(input) }
+        if input.requestID != nil {
+            let latest = await store.snapshot()
+            if try latest.acceptedSubmission(input.requestID, digest: digest, chatID: id, deviceID: deviceID) {
+                return latest.chatState(for: deviceID)
+            }
+        }
         let labels = attachments.map(\.label)
         let original = Message(text, role: .user, attachments: labels.isEmpty ? nil : labels)
         let replyID = UUID()
         let snapshots = try await stageSnapshots(input, for: id, message: original.id, reply: replyID, device: deviceID)
         defer { withExtendedLifetime(snapshots) {} }
-        return try await change(deviceID: deviceID) { state in
+        return try await store.update { state in
+            if try state.acceptedSubmission(input.requestID, digest: digest, chatID: id, deviceID: deviceID) {
+                return state.chatState(for: deviceID)
+            }
             guard let index = state.app.chats.firstIndex(where: { $0.id == id && $0.archivedAt == nil }) else {
                 throw Abort(.notFound)
             }
-            guard state.app.devices.contains(where: { $0.id == deviceID }) else { throw Abort(.unauthorized) }
             let selectedID = input.modelID ?? state.app.chats[index].modelID ?? state.app.settings.defaultModelID
             if state.app.models.contains(where: { $0.id == selectedID && $0.needsMLXReplacement }) {
                 throw Abort(.conflict, reason: LocalModelMigration.required)
@@ -326,7 +335,7 @@ struct AidesService: Sendable {
                           state.matchesSnapshotRetry(attachments, message: existing, in: state.app.chats[index]) else {
                         throw Abort(.conflict, reason: "Select the attachments again before sending another message.")
                     }
-                    return
+                    return state.chatState(for: deviceID)
                 }
                 guard model.supportsLocalFiles else {
                     throw Abort(.badRequest, reason: "Select an available local model before attaching files or folders.")
@@ -352,55 +361,11 @@ struct AidesService: Sendable {
             let message = try snapshots.attach(to: original, scope: scope, state: &state)
             state.app.chats[index].messages.append(message)
             if input.modelID != nil { state.app.chats[index].modelID = model.id }
-            var reply = Run(chatID: id, input: message, modelID: model.id,
-                            authority: .frozen(cutoff: state.app.revision), approvedCloud: !model.kind.isLocal,
-                            id: replyID, operationSeal: try projectWork.map { try TaskBasis.fingerprint($0) })
-            reply.cloudCredentialRevision = state.app.cloudConnection(for: model)?.credentialRevision
-            reply.cloudPreferenceRevision = model.kind.isLocal ? nil : input.cloudPreferenceRevision
-            state.runs.append(reply)
-            if let selection = input.selection {
-                try state.validateSelection(selection, chat: state.app.chats[index], model: model)
-            }
-            var request = ContextRequest(
-                scope: scope, deviceID: deviceID, taskID: reply.id, origin: message.id, modelID: model.id,
-                connectionID: state.app.cloudConnection(for: model)?.id,
-                credentialRevision: reply.cloudCredentialRevision, preferenceRevision: state.app.settings.preferenceRevision,
-                cutoff: state.app.revision, selection: input.selection, reviewModelID: state.app.settings.reviewModelID,
-                contextLength: model.contextLength
-            )
-            if !attachments.isEmpty {
-                state.pendingChatAttachments = (state.pendingChatAttachments ?? [:])
-                state.pendingChatAttachments?[reply.id] = PendingChatAttachments(deviceID: deviceID, files: attachments)
-            }
-            request.projectWork = projectWork
-            request.sensitiveReply = input.sensitiveReply
-            let turn = try Policy().resolveTurn(request, text:text, selected:input.targetDevice, cloud:!model.kind.isLocal,
-                                                sender:input.senderDescription, hostInfo:host.deviceDescription, in:state)
-            if projectWork != nil && turn.clarify {
-                throw Abort(.conflict,reason:"The project is bound to the workspace host. Review the target.")
-            }
-            request.deviceTurn = turn
-            if let zone = input.componentTimeZone, zone.utf8.count <= 80, TimeZone(identifier:zone) != nil {
-                request.componentTimeZone = zone
-            }
-            if let locale = input.componentLocale, locale.utf8.count <= 80,
-               locale.wholeMatch(of:/[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*/) != nil {
-                request.componentLocale = locale
-            }
-            var board = state.devices ?? DeviceBoard()
-            board.turns.removeAll { $0.chat == id }
-            board.turns.append(turn)
-            state.devices = board
-            try request.freeze(work: reply, model: model, in: state)
-            if input.selection?.canvasRevision != nil {
-                guard ChatProjection.enabled, input.expectedRoute != nil, input.modelID == model.id,
-                      input.targetDevice == nil, (try? state.canvasRevisionSource(request)) != nil else {
-                    throw Abort(.conflict, reason: "Review this canvas and model before sending.")
-                }
-            }
-            _ = try RecordEvidence.shared.read(request,state:state,local:model.kind.isLocal,claim:true)
-            state.context.requests[reply.id] = request
-            state.context.replyRevision = state.app.revision + 1
+            try state.enqueueMessage(message, input: input, replyID: replyID, deviceID: deviceID,
+                                     scope: scope, model: model, hostInfo: host.deviceDescription,
+                                     projectWork: projectWork, submissionDigest: digest)
+            state.revise()
+            return state.chatState(for: deviceID)
         }
     }
 

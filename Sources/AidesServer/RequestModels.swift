@@ -16,7 +16,7 @@ struct NewChat: Decodable {
 
 struct NewProject: Decodable { let id: UUID?; let name: String; let areaID: UUID }
 struct ProjectAreaChange: Decodable { let areaID: UUID }
-struct NewMessage: Decodable {
+struct NewMessage: Codable, Sendable {
     let text: String
     let modelID: UUID?
     let approveCloud: Bool?
@@ -33,6 +33,7 @@ struct NewMessage: Decodable {
     var componentLocale: String? = nil
     var expectedRoute: ChatModelRoute? = nil
     var sensitiveReply: SensitiveReplyConsent? = nil
+    var requestID: UUID? = nil
 }
 struct ChatModelSelection: Decodable {
     let modelID: UUID

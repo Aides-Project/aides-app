@@ -1,0 +1,87 @@
+import AidesCore
+import Foundation
+import Vapor
+
+extension ServerState {
+    /// A retry can only observe its accepted turn. Never recover by selecting
+    /// the latest task, re-running an intent or reauthorizing old attachments.
+    func acceptedSubmission(_ id: UUID?, digest: String?, chatID: UUID, deviceID: UUID) throws -> Bool {
+        try requirePairedDevice(deviceID)
+        guard let id, let run = runs.first(where: {
+            $0.submissionID == id && $0.chatID == chatID && context.requests[$0.id]?.deviceID == deviceID
+        }) else { return false }
+        guard let digest, run.submissionDigest == digest, context.requests[run.id]?.scope.workspaceID == workspaceID,
+              let chat = app.chats.first(where: { $0.id == chatID }), chat.messages.contains(where: run.matches) else {
+            throw Abort(.conflict, reason: "This message request has already been used. Review the original message.")
+        }
+        return true
+    }
+
+    /// Both the user and an authenticated host delivery enter the ordinary
+    /// reply queue. The host supplies a new, independent input for a handoff.
+    mutating func enqueueMessage(_ message: Message, input: NewMessage, replyID: UUID, deviceID: UUID,
+                                 scope: ResolvedScope, model: ModelProfile, hostInfo: DeviceDescription,
+                                 projectWork: ProjectAuthority? = nil, submissionDigest: String? = nil,
+                                 handoff: AreaHandoffRecord? = nil) throws {
+        let id = scope.chatID
+        let attachments = input.attachments ?? []
+        try requirePairedDevice(deviceID)
+        guard let index = app.chats.firstIndex(where: { $0.id == id && $0.archivedAt == nil }),
+              !runs.contains(where: { $0.id == replyID || $0.inputMessageID == message.id }),
+              model.kind.isLocal || input.approveCloud == true else { throw Abort(.conflict) }
+        var reply = Run(chatID: id, input: message, modelID: model.id,
+                        authority: .frozen(cutoff: app.revision), approvedCloud: !model.kind.isLocal,
+                        id: replyID, operationSeal: try projectWork.map { try TaskBasis.fingerprint($0) })
+        reply.cloudCredentialRevision = app.cloudConnection(for: model)?.credentialRevision
+        reply.cloudPreferenceRevision = model.kind.isLocal ? nil : input.cloudPreferenceRevision
+        reply.submissionID = input.requestID
+        reply.submissionDigest = submissionDigest
+        reply.handoffID = handoff?.id
+        reply.handoffDigest = try handoff?.digest()
+        runs.append(reply)
+        if let selection = input.selection {
+            try validateSelection(selection, chat: app.chats[index], model: model)
+        }
+        var request = ContextRequest(
+            scope: scope, deviceID: deviceID, taskID: reply.id, origin: message.id, modelID: model.id,
+            connectionID: app.cloudConnection(for: model)?.id,
+            credentialRevision: reply.cloudCredentialRevision, preferenceRevision: app.settings.preferenceRevision,
+            cutoff: app.revision, selection: input.selection, reviewModelID: app.settings.reviewModelID,
+            contextLength: model.contextLength
+        )
+        if !attachments.isEmpty {
+            pendingChatAttachments = (pendingChatAttachments ?? [:])
+            pendingChatAttachments?[reply.id] = PendingChatAttachments(deviceID: deviceID, files: attachments)
+        }
+        request.projectWork = projectWork
+        request.sensitiveReply = input.sensitiveReply
+        request.handoffDigest = reply.handoffDigest
+        let turn = try Policy().resolveTurn(request, text:message.text, selected:input.targetDevice, cloud:!model.kind.isLocal,
+                                            sender:input.senderDescription, hostInfo:hostInfo, in:self)
+        if projectWork != nil && turn.clarify {
+            throw Abort(.conflict,reason:"The project is bound to the workspace host. Review the target.")
+        }
+        request.deviceTurn = turn
+        if let zone = input.componentTimeZone, zone.utf8.count <= 80, TimeZone(identifier:zone) != nil {
+            request.componentTimeZone = zone
+        }
+        if let locale = input.componentLocale, locale.utf8.count <= 80,
+           locale.wholeMatch(of:/[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*/) != nil {
+            request.componentLocale = locale
+        }
+        var board = devices ?? DeviceBoard()
+        board.turns.removeAll { $0.chat == id }
+        board.turns.append(turn)
+        devices = board
+        try request.freeze(work: reply, model: model, in: self)
+        if input.selection?.canvasRevision != nil {
+            guard ChatProjection.enabled, input.expectedRoute != nil, input.modelID == model.id,
+                  input.targetDevice == nil, (try? canvasRevisionSource(request)) != nil else {
+                throw Abort(.conflict, reason: "Review this canvas and model before sending.")
+            }
+        }
+        _ = try RecordEvidence.shared.read(request,state:self,local:model.kind.isLocal,claim:true)
+        context.requests[reply.id] = request
+        context.replyRevision = app.revision + 1
+    }
+}

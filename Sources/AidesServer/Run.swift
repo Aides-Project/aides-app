@@ -57,7 +57,8 @@ struct Run: Codable, Identifiable, Sendable {
     }
 
     func checkAuthority(_ request: ContextRequest?) throws {
-        guard operationSeal == (try request?.projectWork.map { try TaskBasis.fingerprint($0) }),
+        guard handoffDigest == request?.handoffDigest, (handoffID == nil) == (handoffDigest == nil),
+              operationSeal == (try request?.projectWork.map { try TaskBasis.fingerprint($0) }),
               authority == Authority(request) else { throw StorageError("The original run authorization is missing or changed.") }
         guard let request else { return }
         try request.validateFormat()
