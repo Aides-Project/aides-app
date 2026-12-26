@@ -71,7 +71,7 @@ extension ServerState {
         let ids = Set((bindings ?? []).filter { $0.component == key }.map(\.id))
         detach(ids)
         components.activationChoices?.removeAll { $0.installation.uuidString == key }
-        components.activationReceipts = components.activationReceipts?.filter { $0.value["installation"]?.text != key }
+        components.activationReceipts = components.activationReceipts?.filter { $0.value["result"]?["installation"]?.text != key }
         bindings?.removeAll { ids.contains($0.id) }
         installed?[key] = nil
         components.connections = components.connections.filter { $0.value["installation"]?.text != key }

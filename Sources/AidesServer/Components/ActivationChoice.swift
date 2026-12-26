@@ -88,7 +88,9 @@ extension ServerState {
             let explicit = request["intent"]?["enabled"]?[key] != nil ||
                 (kind == .connector && request["intent"]?["operations"]?[entry] != nil)
             let ready = row["status"] == .string("ready")
-            let pending = row["status"] == .string("needsChoice") && row["binding"] == nil
+            let waiting = row["status"] == .string("needsChoice") || row["status"] == .string("unavailable")
+            let pending = waiting && row["binding"] == nil && row["reason"] != .string("binding") &&
+                (explicit || row["history"] == .string("first"))
             let disabled = row["status"] == .string("disabled") && explicit
             guard ready || pending || disabled else { continue }
             let candidates = (bindings ?? []).filter {
