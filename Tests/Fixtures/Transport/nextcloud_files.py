@@ -62,6 +62,15 @@ class Nextcloud(http.server.BaseHTTPRequestHandler):
         history = '/cloud/remote.php/dav/versions/id1/versions/143'
         tag = '"file-v2"'
         target = self.path.rstrip('/')
+        if target.startswith(root + '/status-'):
+            assert self.command == 'PROPFIND' and self.headers['Depth'] == '1'
+            status = int(target.rsplit('-', 1)[1])
+            assert status in (401, 403, 404, 405, 429, 501, 503)
+            self.send_response(status)
+            self.send_header('Retry-After', '37')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         assert target in (root, root+'/notes.txt', root+'/copy.txt', root+'/moved.txt', history)
         item = target.rsplit('/', 1)[-1]
         if self.command == 'GET':
