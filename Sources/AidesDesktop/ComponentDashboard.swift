@@ -10,6 +10,7 @@ struct AreaDashboard: View {
     let openChat: (UUID) -> Void
     let openSettings: () -> Void
     @ViewState private var miroFocus = MiroWidgetFocus()
+    @ViewState private var projectFocus = ProjectWidgetFocus()
     @ViewState private var daySelection: WidgetDaySelection?
     @ViewState private var editor: WidgetLayoutDraft?
     @ViewState private var setup: Setup?
@@ -94,10 +95,12 @@ struct AreaDashboard: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("area-dashboard")
         .environment(\.miroFocus,miroFocus)
+        .environment(\.projectWidgetFocus,projectFocus)
         .onChange(of:selection) {
+            projectFocus.keepOnly(selection)
             if let daySelection, selection != .component(daySelection.view.fieldID) { self.daySelection = nil }
         }
-        .onChange(of:client.epoch) { daySelection = nil }
+        .onChange(of:client.epoch) { daySelection = nil; projectFocus.keepOnly(nil) }
         .managementFocusRestore(coveredBy: editor != nil || nextSetup != nil || setup != nil)
         .onChange(of: workspace.workspaceResetRevision) { editor = nil; setup = nil; nextSetup = nil }
         .sheet(item: $editor, onDismiss: {
@@ -414,6 +417,7 @@ struct PageReadBatch {
 
 struct ComponentPanel: View {
     let workspace: Workspace
+    @Environment(\.projectWidgetFocus) private var projectFocus
     @ViewState private var review: InboxReview?
     @ViewState private var received: InboxAttachments?
     @ViewState private var saveReceipt: ComponentJSON?
@@ -722,7 +726,7 @@ struct ComponentPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            if let destination {
+            if let destination, !ProjectWidgetFocus.applies(binding,client:client) {
                 Button { open(destination) } label: {
                     Color.clear.contentShape(.rect)
                 }.buttonStyle(.plain).accessibilityHidden(true)
@@ -1039,7 +1043,15 @@ struct ComponentPanel: View {
     }
 
     private func open(_ target: String) {
-        if client.mailWidget(binding) != nil {
+        if ProjectWidgetFocus.applies(binding,client:client) {
+            guard online, let projectFocus, let page, page.content.text("target") == target,
+                  projectFocus.stage(binding,page:page,client:client,device:workspace.deviceID),
+                  navigate(target) else {
+                projectFocus?.keepOnly(nil)
+                message = L10n.text("Choose a compatible view in Area Settings.")
+                return
+            }
+        } else if client.mailWidget(binding) != nil {
             launch {
                 guard await client.confirmMailDestination(target,from:binding), navigate(target) else {
                     data = [:]
@@ -1275,6 +1287,12 @@ struct ComponentPanel: View {
 
     private func refresh() async {
         guard !busy, !(isMetric || isRSS || isArtWidget) || canRead else { return }
+        let projectLocation = projectFocus?.take(binding)
+        if projectLocation != nil {
+            // A late navigation must not reset an existing form or its approval.
+            guard page == nil, form.fields == .object([:]), form.edited.isEmpty,
+                  form.actionID == nil, form.result == nil, waiting == nil, !uncertain else { return }
+        }
         ProjectRowSelection.reset(&form,binding:binding)
         if isMetric { clearMetric() }
         if nextcloudStorage != nil, nextcloudStage != nil { clearReceipt() }
@@ -1315,7 +1333,17 @@ struct ComponentPanel: View {
                     throw ComponentPage.Invalid.unsupported
                 }
             }
-            if page == nil {
+            if let projectLocation {
+                var initial = ComponentActionForm()
+                initial.fields = loaded.content["state"] ?? .object([:])
+                guard binding["configuration"]?.objectValue?.isEmpty != false,
+                      projectLocation.prefill(&initial,view:binding,page:loaded,client:client,
+                                              device:workspace.deviceID,online:online) else {
+                    message = L10n.text("Choose a compatible view in Area Settings.")
+                    return
+                }
+                form = initial
+            } else if page == nil {
                 form.fields = loaded.content["state"] ?? .object([:])
                 for (key, value) in binding["configuration"]?.objectValue ?? [:] {
                     form.fields = form.fields.updating(key, value)
