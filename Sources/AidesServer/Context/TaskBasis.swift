@@ -165,7 +165,8 @@ extension ContextRequest {
             componentEpoch: scope.areaID.flatMap { state.components.areaEpochs?[$0] })
         if !skipCatalog, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
            selection?.analysisDocuments == nil, selection?.canvasSummary == nil, selection?.canvasRevision == nil,
-           local || selection?.lookup == true || selection?.workspaceSources != nil {
+           local || selection?.lookup == true || selection?.workspaceSources != nil ||
+            (try? AreaHandoffIntent.parse(message.text, areas: state.app.areas)) != nil {
             basis?.workspaceRead = try WorkspaceReadBasis(in: state)
         }
         for source in selection?.workspaceSources ?? [] {

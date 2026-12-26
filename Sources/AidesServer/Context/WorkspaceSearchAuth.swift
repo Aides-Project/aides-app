@@ -65,6 +65,30 @@ extension ServerState {
         try WorkspaceAdapters.adapter(for: source).validate(source, in: self)
     }
 
+    func workspaceHandoffIntent(_ request: ContextRequest) throws -> AreaHandoffIntent {
+        guard request.handoffDigest == nil, request.projectWork == nil, request.sensitiveReply == nil,
+              request.scope.workspaceID == workspaceID, request.basis?.workspaceRead != nil,
+              let work = runs.first(where: { $0.id == request.taskID && $0.handoffID == nil }),
+              let chat = app.chats.first(where: { $0.id == work.chatID && $0.archivedAt == nil }),
+              request.accepts(try resolve(chat)),
+              let intent = try AreaHandoffIntent.parse(work.acceptedInput(in: chat, request: request).message.text,
+                                                       areas: app.areas),
+              request.basis?.target.provider.isLocal == true || [.record, .rule].contains(intent.action.kind)
+        else { throw OperationGateway.Denied() }
+        return intent
+    }
+
+    /// Host-only uniqueness checks may include local records even when the
+    /// model is remote. They never grant a read through the model gateway.
+    func validateHandoffSource(_ source: WorkspaceSource, for request: ContextRequest) throws {
+        let intent = try workspaceHandoffIntent(request)
+        try validateWorkspaceSource(source)
+        let adapter = try WorkspaceAdapters.adapter(for: source)
+        guard intent.action.kind == source.kind, intent.area == nil || intent.area == source.area,
+              let frozen = request.basis?.workspaceRead?.frozen(for: adapter),
+              adapter.allows(source, frozen: frozen, in: self) else { throw OperationGateway.Denied() }
+    }
+
     func validateWorkspaceSource(_ source: WorkspaceSource, for request: ContextRequest) throws {
         try validateWorkspaceSource(source)
         let adapter = try WorkspaceAdapters.adapter(for: source)

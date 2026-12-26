@@ -11,7 +11,8 @@ private struct WorkspaceReader {
     let request: ContextRequest?
     let persisted: Bool
 
-    var local: Bool { request?.basis?.target.provider.isLocal ?? true }
+    private(set) var handoff: AreaHandoffIntent?
+    var local: Bool { handoff != nil || (request?.basis?.target.provider.isLocal ?? true) }
 
     init(_ caller: WorkspaceCaller, policy: Policy, in state: ServerState) throws {
         switch caller {
@@ -31,13 +32,14 @@ private struct WorkspaceReader {
             self.device = device
             request = nil
             persisted = stored != nil
-        case let .run(request):
+        case let .run(request), let .handoff(request):
             subject = try policy.scope(for: request, in: state)
             guard request.basis?.workspaceRead != nil,
                   let pin = state.context.requests[request.taskID] else { throw OperationGateway.Denied() }
             // Use the server copy, never an attempted replacement of a field
             // not needed by the ordinary operation policy.
             self.request = pin
+            if case .handoff = caller { handoff = try state.workspaceHandoffIntent(pin) }
             scope = pin.scope
             device = pin.deviceID
             persisted = true
@@ -69,7 +71,8 @@ private struct WorkspaceReader {
 
     func recheck(_ caller: WorkspaceCaller, gateway: OperationGateway, in state: ServerState) throws {
         let current = try Self(caller, policy: gateway.policy, in: state)
-        guard current.subject == subject, current.persisted == persisted, current.scope.path == scope.path else {
+        guard current.subject == subject, current.persisted == persisted, current.scope.path == scope.path,
+              current.handoff == handoff else {
             throw Abort(.conflict, reason: "Conversation changed. Search again.")
         }
     }
@@ -85,6 +88,10 @@ extension OperationGateway {
               reader.local || reader.request?.selection?.lookup == true else { throw Abort(.forbidden) }
         guard !query.isEmpty, search.query.utf8.count <= 512, (1...40).contains(search.limit),
               (search.cursor?.utf8.count ?? 0) <= 96 else { throw Abort(.badRequest) }
+        if let intent = reader.handoff {
+            guard query == intent.query, search.kind == intent.action.kind, search.cursor == nil,
+                  intent.area == nil || intent.area == search.area else { throw Denied() }
+        }
         if let area = search.area { try state.requireArea(area) }
         let level = CloudBoundary.classify(query)
         guard level != .credential, reader.local || level == .ordinary else {
@@ -125,7 +132,7 @@ extension OperationGateway {
         let latest = await store?.snapshot() ?? state
         try reader.recheck(caller, gateway: self, in: latest)
         if let area = search.area { try latest.requireArea(area) }
-        return try observed("search_workspace", scope: reader.subject, key: search.kind?.rawValue ?? "all") {
+        return try observed(reader.handoff == nil ? "search_workspace" : "handoff_candidates", scope: reader.subject, key: search.kind?.rawValue ?? "all") {
             try WorkspaceResults.page(results, for: search, reader: reader, in: latest)
         }
     }
@@ -135,6 +142,7 @@ extension OperationGateway {
         let reader = try WorkspaceReader(caller, policy: policy, in: state)
         let current = await store?.snapshot() ?? state
         try reader.recheck(caller, gateway: self, in: current)
+        guard reader.handoff == nil else { throw Denied() }
         try reader.check(source, in: current)
         let adapter = try WorkspaceAdapters.adapter(for: source)
         let access = try reader.access(adapter, in: current, gateway: self, host: host, store: store,
@@ -199,7 +207,7 @@ private enum WorkspaceResults {
             let level = max(CloudBoundary.classify(candidate.title), CloudBoundary.classify(candidate.excerpt))
             guard level != .credential, level == .ordinary || (reader.local && source.localOnly) else { continue }
             let hit = WorkspaceSearchHit(source: try auth.issue(source), title: prefix(candidate.title, bytes: 256),
-                                         excerpt: prefix(candidate.excerpt, bytes: 1024))
+                                         excerpt: reader.handoff == nil ? prefix(candidate.excerpt, bytes: 1024) : "")
             let rank = Ranked(priority: priority(source, in: reader.scope), score: candidate.score, hit: hit)
             if let prior = visible[source], !Ranked.ordered(rank, prior) { continue }
             visible[source] = rank

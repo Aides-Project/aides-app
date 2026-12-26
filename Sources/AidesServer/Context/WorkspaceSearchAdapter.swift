@@ -6,6 +6,8 @@ import Foundation
 enum WorkspaceCaller: Sendable {
     case page(device: UUID, draft: OptionsRequest)
     case run(ContextRequest)
+    // Host-side disambiguation only. Never a model lookup or a content read.
+    case handoff(ContextRequest)
 }
 
 protocol WorkspaceSearchAdapter: Sendable {
