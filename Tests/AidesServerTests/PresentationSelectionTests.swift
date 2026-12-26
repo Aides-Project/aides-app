@@ -199,3 +199,49 @@ extension PresentationSelectionTests {
         }
     }
 }
+
+extension PresentationSelectionTests {
+    /// Inspect the actual provider body and stop before any network exchange.
+    /// No live credentials or remote model are involved.
+    @Test(arguments: CloudConnectionMethod.allCases)
+    func providerWireFormatsRetainOnlyTheNegotiatedOffer(_ route: CloudConnectionMethod) async throws {
+        let model: String
+        let key: String
+        switch route {
+        case .openAIKey: (model, key) = ("gpt-test", "test-key")
+        case .chatGPTSubscription: (model, key) = ("gpt-5.4", "oauth-fixture")
+        case .anthropicKey: (model, key) = ("claude-sonnet-4-6", "test-key")
+        case .xAIKey: (model, key) = ("grok-4", "test-key")
+        case .geminiKey: (model, key) = ("gemini-3.7-flash", "test-key")
+        case .deepSeekKey: (model, key) = ("deepseek-v4-pro", "test-key")
+        case .qwenKey: (model, key) = ("qwen4-max", "sk-test")
+        case .qwenTokenPlan: (model, key) = ("qwen4-max", "sk-sp-test")
+        case .miniMaxKey: (model, key) = ("MiniMax-M4", "sk-api-test")
+        case .miniMaxMPlan: (model, key) = ("MiniMax-M4", "sk-cp-test")
+        }
+        let selected = plan("Plot a line chart of 20, 30, 25 minutes.", provider: route.kind)
+        let offer = try #require(selected.presentationOffer)
+        let endpoint = try #require(URL(string: route == .chatGPTSubscription ? "https://api.openai.com/v1" : route.endpoint))
+        let request = ModelRequest(provider: route.executionProvider, endpoint: endpoint, model: model, apiKey: key,
+                                   context: selected.input, cloudMethod: route)
+        enum Stop: Error { case captured }
+        @Sendable func inspect(_ wire: URLRequest) throws -> Never {
+            let data = try #require(wire.httpBody)
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let messages = body["messages"] as? [[String: Any]]
+            let system = (body["instructions"] ?? body["system"] ?? messages?.first?["content"]) as? String
+            #expect(system == selected.input.applicationInstructions)
+            #expect(system?.contains(offer.header) == true)
+            #expect(system?.contains("interactive calculator") == false)
+            #expect(body["tools"] == nil)
+            #expect(!String(decoding: data, as: UTF8.self).contains(key))
+            throw Stop.captured
+        }
+        let client = ModelClient(exchange: { try inspect($0) },
+                                 exchangeLines: { wire, _ in try inspect(wire) })
+        do {
+            _ = try await client.generateStreaming(request) { _ in }
+            Issue.record("Expected the synthetic network boundary to stop this request")
+        } catch Stop.captured {}
+    }
+}
