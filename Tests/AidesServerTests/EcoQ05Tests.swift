@@ -119,5 +119,46 @@ struct EcoQ05Tests {
             #expect(repeated == (basis == "latest" ? 12 : 0))
         }
     }
+
+    @Test func amendedValueAndMissingConceptRemainDistinctInTheChartAndExport() async throws {
+        let client = SECClient(operation: "compare", input: ["cik": "1"]) { path, _ in
+            let data: String
+            switch path.last {
+            case "CIK0000000001.json":
+                data = """
+                {"cik":"0000000001","name":"=1+1","filings":{"files":[],"recent":{
+                "accessionNumber":["0000000001-24-000001","0000000001-24-000002"],
+                "form":["10-K","10-K/A"],"filingDate":["2024-03-25","2024-04-01"],
+                "reportDate":["2023-12-31","2023-12-31"]}}}
+                """
+            case "NetIncomeLoss.json":
+                data = """
+                {"cik":1,"taxonomy":"us-gaap","tag":"NetIncomeLoss","units":{"USD":[
+                {"fy":2023,"fp":"FY","start":"2023-01-01","end":"2023-12-31","filed":"2024-03-25",
+                 "accn":"0000000001-24-000001","form":"10-K","val":10},
+                {"fy":2023,"fp":"FY","start":"2023-01-01","end":"2023-12-31","filed":"2024-04-01",
+                 "accn":"0000000001-24-000002","form":"10-K/A","val":-4}]}}
+                """
+            default: throw EDGAR.Failure.missing
+            }
+            return Data(data.utf8)
+        }
+        let raw = try await client.run()
+        #expect(raw["status"] == .string("partial"))
+        let report = try #require(ComparisonReport(source: .sec, result: raw))
+        let rows = report.rows
+        #expect(rows.count == 3)
+        #expect(rows.filter { $0["status"] == .string("missing") && $0["value"] == nil }.count == 2)
+        let revised = try #require(rows.first { $0["status"] == .string("changed") })
+        #expect(revised["value"] == .string("-4"))
+        #expect(revised["accession"] == .string("0000000001-24-000002"))
+        let csv = String(decoding: try #require(report.csv()), as: UTF8.self)
+        #expect(!csv.contains("=1+1"))
+        #expect(csv.contains(#""income",-4,"USD""#))
+        #expect(csv.contains(#""revenue",,"""#))
+        let trend = try #require(report.trends(yearLabel: "FY", valueLabel: "USD").first)
+        #expect(trend.chart.points.compactMap(\.y) == [-4])
+        #expect(trend.chart.points.filter { $0.y == nil }.count == 2)
+    }
 }
 #endif
