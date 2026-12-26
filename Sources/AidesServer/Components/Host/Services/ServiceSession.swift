@@ -3,7 +3,8 @@ import Foundation
 import os
 
 /// Per-invocation credentials and DNS pin. A single mutation is allowed after
-/// approval. Read-back may follow, but no automatic replay after uncertainty.
+/// approval, except for a bounded Miro layout whose individual position
+/// patches require a verified predecessor. Never replay an uncertain dispatch.
 struct ServiceSession: Sendable {
     let request: HostRequest
     let route: ServiceRoute
@@ -37,6 +38,7 @@ struct ServiceSession: Sendable {
     }
 
     private enum Mutation { case none, dispatched, conflict, unknown }
+    private let miroSequence: OSAllocatedUnfairLock<MiroSequence>?
     private let mutation = OSAllocatedUnfairLock(initialState: Mutation.none)
 
     init(_ request: HostRequest, route: ServiceRoute, transport: ServiceTransport,
@@ -46,6 +48,8 @@ struct ServiceSession: Sendable {
         self.transport = transport
         self.account = account
         self.target = endpoint
+        miroSequence = route.profile == "miro" && route.operation == "move"
+            ? OSAllocatedUnfairLock(initialState: MiroSequence()) : nil
     }
 
     func principal() throws -> HostAccount {
@@ -135,6 +139,9 @@ struct ServiceSession: Sendable {
                 try verifySearch()
             }
         }
+        if route.profile == "miro", route.operation == "move", plan.mutating {
+            throw ComponentAdapterError.denied
+        }
         if route.profile == "immich", plan.mutating {
             guard query.isEmpty, !trailingSlash else { throw ComponentAdapterError.denied }
             try ImmichWrite.authorize(command, route: route, caller: request.caller, selector: request.selector, path: path)
@@ -142,8 +149,31 @@ struct ServiceSession: Sendable {
         return try await deliver(plan, url: url, limit: limit, destinationEndpoint: endpoint)
     }
 
+    /// The only multi-row write. No caller-supplied URL, headers, body,
+    /// retry flag or alternative profile can use this path.
+    func miroPosition(_ patch: MiroPatch) async throws -> ServiceResponse {
+        try requireSelectedPurposes()
+        let endpoint = try endpoint()
+        guard let miroSequence, route.profile == "miro", route.operation == "move", route.action == "update",
+              route.scopes == ["read","write"], request.caller == "view",
+              request.profile == "miro", request.action == "update", request.operation["id"] == .string("move"),
+              request.selector == patch.resource, request.conditional == nil,
+              try endpoint.url().absoluteString == MiroScope.origin,
+              try principal().method == "oauth", try principal().entry == "miro"
+        else { throw ComponentAdapterError.denied }
+        let plan = try ServiceCommand.patch(patch.body).prepare(on: endpoint, path: patch.path,
+            action: route.action, headers: [:], profile: "miro")
+        try miroSequence.withLock { try $0.begin(patch, approved: request.input) }
+        return try await deliver(plan, url: endpoint.url(segments: patch.path), limit: 128 << 10, miro: patch)
+    }
+
+    func confirmMiroPosition(_ patch: MiroPatch, readback: CJ) throws {
+        guard let miroSequence else { throw ComponentAdapterError.denied }
+        try miroSequence.withLock { try $0.confirm(patch, readback: readback) }
+    }
+
     private func deliver(_ plan: ServicePlan, url: URL, limit: Int,
-                         destinationEndpoint: ServiceEndpoint? = nil) async throws -> ServiceResponse {
+                         destinationEndpoint: ServiceEndpoint? = nil, miro: MiroPatch? = nil) async throws -> ServiceResponse {
         guard (0...ServiceTransport.maximum).contains(limit),
               (plan.body?.count ?? 0) <= ServiceTransport.maximum else { throw ComponentAdapterError.limit }
         let endpoint = try destinationEndpoint ?? endpoint()
@@ -188,6 +218,7 @@ struct ServiceSession: Sendable {
         }
         let recheck: @Sendable () async throws -> Void = {
             try await check()
+            if route.profile == "miro" { try requireSelectedPurposes() }
             if reviewed {
                 guard let host = request.host else { throw ComponentAdapterError.denied }
                 let live = try HostAccountVault(host: host).read(account)
@@ -204,7 +235,7 @@ struct ServiceSession: Sendable {
         else { try await check() }
         if plan.mutating {
             try mutation.withLock {
-                guard $0 == .none else { throw ComponentAdapterError.denied }
+                guard $0 == .none || (miro != nil && $0 == .dispatched) else { throw ComponentAdapterError.denied }
                 $0 = .dispatched
             }
         }
@@ -216,7 +247,7 @@ struct ServiceSession: Sendable {
                 if route.profile == "googledrive" { try GoogleDriveService.requireView(account) }
             })
             if plan.mutating {
-                if [409, 412].contains(result.status) { mutation.withLock { $0 = .conflict } }
+                if miro == nil, [409, 412].contains(result.status) { mutation.withLock { $0 = .conflict } }
                 if result.status >= 500 || result.status == 408 { throw ComponentAdapterError.unknown }
             }
             try await recheck()
@@ -234,7 +265,9 @@ struct ServiceSession: Sendable {
             return result
         } catch {
             if plan.mutating {
-                mutation.withLock { $0 = .unknown }
+                // An unconfirmed row seals its sequence. Keep .dispatched
+                // so the adapter may return the partial, uncertain receipt.
+                if miro == nil { mutation.withLock { $0 = .unknown } }
                 throw ComponentAdapterError.unknown
             }
             throw error
