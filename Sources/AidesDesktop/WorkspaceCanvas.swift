@@ -66,14 +66,9 @@ struct WorkspaceCanvas: View {
 
 extension View {
     func aidesCanvasFrame(width: CGFloat = 1_230, height: CGFloat = 800) -> some View {
-        let typography = DesktopTypography()
-        return self
-            .buttonStyle(.desktopFlat)
-            .desktopColors()
+        self
             .menuStyle(.borderlessButton)
-            .font(typography.uiFont(.body))
-            .environment(\.desktopTypography, typography)
-            .environment(\.locale, L10n.locale)
+            .modifier(DesktopWindowStyle(host: .scene))
             .frame(width: width, height: height)
     }
 }

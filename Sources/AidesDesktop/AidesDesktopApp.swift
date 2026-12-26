@@ -37,36 +37,18 @@ struct WorkspaceCommands: Commands {
 struct AidesDesktopApp: App {
     @ViewState private var workspace = Workspace(preview: CloudPreviewData.isPreview)
     @ViewState private var updates = DesktopUpdates()
-    @AppStorage("aides.appearance") private var appearance = DesktopAppearance.system
-    @AppStorage(DesktopTypography.uiKey) private var uiSize = DesktopTypography.defaultUISize
-    @AppStorage(DesktopTypography.codeKey) private var codeSize = DesktopTypography.defaultCodeSize
-    @AppStorage(DesktopTypography.contentKey) private var contentSize = DesktopTypography.defaultContentSize
-
-    private var typography: DesktopTypography {
-        DesktopTypography(ui: uiSize, code: codeSize, content: contentSize)
-    }
 
     var body: some Scene {
         WindowGroup(CloudPreviewData.isPreview || ComponentPreview.requested ? "Aides Preview" : "Aides", id: "aides-workspace") {
             if ComponentPreview.requested {
                 ComponentPreview()
-                    .buttonStyle(.desktopFlat)
-                    .desktopColors()
-                    .font(typography.uiFont(.body))
-                    .environment(\.desktopTypography, typography)
-                    .preferredColorScheme(appearance.colorScheme)
-                    .environment(\.locale, L10n.locale)
+                    .modifier(DesktopWindowStyle(host: .scene))
             } else {
                 WorkspaceView(workspace: workspace, updates: updates)
                     .environment(updates)
                     .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
-                    .buttonStyle(.desktopFlat)
-                    .desktopColors()
                     .menuStyle(.borderlessButton)
-                    .font(typography.uiFont(.body))
-                    .environment(\.desktopTypography, typography)
-                    .environment(\.locale, L10n.locale)
-                    .preferredColorScheme(appearance.colorScheme)
+                    .modifier(DesktopWindowStyle(host: .scene))
                     .frame(minWidth: CloudPreviewData.isPreview ? 540 : 820, minHeight: 522)
                     .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                         workspace.stopContextPreview()
@@ -94,12 +76,7 @@ struct AidesDesktopApp: App {
             DesktopUpdateView(host: ComponentUpdateHost.current(workspace), updates: updates, workspace: workspace) {
                 updates.check(workspace: workspace)
             }
-                .buttonStyle(.desktopFlat)
-                .desktopColors()
-                .font(typography.uiFont(.body))
-                .environment(\.desktopTypography, typography)
-                .environment(\.locale, L10n.locale)
-                .preferredColorScheme(appearance.colorScheme)
+            .modifier(DesktopWindowStyle(host: .scene))
         }
         .defaultSize(width: 520, height: 465)
         .defaultLaunchBehavior(.suppressed)
@@ -117,6 +94,96 @@ enum DesktopAppearance: String, CaseIterable, Identifiable {
         case .system: nil
         case .light: .light
         case .dark: .dark
+        }
+    }
+}
+
+extension View {
+    /// Only Aides-owned windows may change their AppKit appearance. An accessory
+    /// inherits its system panel's actual color scheme and native controls.
+    func desktopWindowStyle(accessory: Bool = false) -> some View {
+        modifier(DesktopWindowStyle(host: accessory ? .accessory : .window))
+    }
+}
+
+struct DesktopWindowStyle: ViewModifier {
+    enum Host { case scene, window, accessory }
+    let host: Host
+    @AppStorage("aides.appearance") private var appearance = DesktopAppearance.system
+    @AppStorage(DesktopTypography.uiKey) private var uiSize = DesktopTypography.defaultUISize
+    @AppStorage(DesktopTypography.codeKey) private var codeSize = DesktopTypography.defaultCodeSize
+    @AppStorage(DesktopTypography.contentKey) private var contentSize = DesktopTypography.defaultContentSize
+
+    private var typography: DesktopTypography {
+        DesktopTypography(ui: uiSize, code: codeSize, content: contentSize)
+    }
+
+    func body(content: Content) -> some View {
+        let styled = content
+            .background { if host != .accessory { DesktopWindowSurface() } }
+            .desktopColors()
+            .font(typography.uiFont(.body))
+            .environment(\.desktopTypography, typography)
+            .environment(\.locale, L10n.locale)
+
+        switch host {
+        case .scene:
+            styled.buttonStyle(.desktopFlat).preferredColorScheme(appearance.colorScheme)
+        case .window:
+            styled.buttonStyle(.desktopFlat)
+                .background {
+                    HostedWindowAppearance(mode: appearance)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+        case .accessory:
+            styled
+        }
+    }
+}
+
+private struct DesktopWindowSurface: View {
+    @Environment(\.desktopPalette) private var palette
+
+    var body: some View { palette.surface.color.ignoresSafeArea() }
+}
+
+/// NSHostingView does not have a SwiftUI scene to consume preferredColorScheme.
+/// Observe only its own enclosing window, never the active window or NSApp.
+private struct HostedWindowAppearance: NSViewRepresentable {
+    let mode: DesktopAppearance
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+
+    func updateNSView(_ view: Anchor, context: Context) {
+        view.mode = mode
+    }
+
+    final class Anchor: NSView {
+        var mode = DesktopAppearance.system {
+            didSet { if oldValue != mode { synchronize() } }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            synchronize()
+        }
+
+        private func synchronize() {
+            guard let window else { return }
+            // Changing AppKit appearance invalidates the SwiftUI environment.
+            // Finish the current layout pass before applying the latest value.
+            Task { @MainActor [weak self, weak window] in
+                guard let self, let window, self.window === window else { return }
+                let name: NSAppearance.Name? = switch mode {
+                case .system: nil
+                case .light: .aqua
+                case .dark: .darkAqua
+                }
+                if window.appearance?.name != name {
+                    window.appearance = name.flatMap { NSAppearance(named: $0) }
+                }
+            }
         }
     }
 }
