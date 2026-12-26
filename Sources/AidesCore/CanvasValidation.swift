@@ -263,7 +263,7 @@ private extension CanvasValidators {
 extension CanvasDocument {
     public static func decode(_ data: Data, validators: CanvasValidators = .init()) throws -> Self {
         let value = try CanvasWire.read(data, "document", bytes: CanvasLimits.documentBytes)
-        try CanvasWire.fields(value, "document", allowed: ["work", "snapshot", "savedState"])
+        try CanvasWire.fields(value, "document", allowed: ["manifest", "work", "snapshot", "savedState"])
         guard let proposal = value["work"], let snapshot = value["snapshot"] else {
             throw Invalid("document", "missing work or snapshot")
         }
@@ -275,6 +275,9 @@ extension CanvasDocument {
             throw Invalid("snapshot", "invalid metadata")
         }
         let document = Self(work: work, snapshot: decoded, savedState: value["savedState"])
+        guard let expected = try? ComponentJSON.encoding(document.manifest), value["manifest"] == expected else {
+            throw Invalid("manifest", "missing or incompatible runtime")
+        }
         try document.validate(validators: validators)
         return document
     }
@@ -285,6 +288,10 @@ extension CanvasDocument {
     }
 
     public func validate(validators: CanvasValidators = .init()) throws {
+        guard manifest == CanvasManifest(work: work, snapshot: snapshot),
+              work.scene == nil || manifest.dependencies["three"] != nil else {
+            throw Invalid("manifest", "incompatible runtime")
+        }
         try work.validate(validators: validators)
         try CanvasWire.text(snapshot.scope, "snapshot.scope", bytes: 1024)
         guard !CanvasWire.isLocalPath(snapshot.scope),

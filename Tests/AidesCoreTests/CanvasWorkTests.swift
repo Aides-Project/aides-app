@@ -33,6 +33,33 @@ struct CanvasWorkTests {
         #expect(try document.invocation(state: frame.state).state == frame.state)
     }
 
+    @Test func hostManifestMatchesBundledRuntimeAndRejectsTampering() throws {
+        let document = CanvasDocument(work: try work(), snapshot: snapshot())
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let version = try String(contentsOf: source.appending(path: "Vendor/quickjs/VERSION"), encoding: .utf8)
+        #expect(document.manifest.dependencies["quickjs"] == version.trimmingCharacters(in: .whitespacesAndNewlines))
+        #expect(document.manifest.renderers == ["controls"])
+        let bytes = try document.encoded()
+        let value = try JSONDecoder().decode(ComponentJSON.self, from: bytes)
+        var root = try #require(value.objectValue)
+        let manifest = try #require(root["manifest"]?.objectValue)
+        for (key, bad): (String, ComponentJSON) in [
+            ("offlineOnly", .bool(false)), ("basis", .string("verified")),
+            ("dependencies", .object(["quickjs": .string("external")])),
+            ("renderers", .array([.string("scene3d")])), ("unknown", .bool(true))
+        ] {
+            var changed = manifest
+            changed[key] = bad
+            root["manifest"] = .object(changed)
+            let forged = try JSONEncoder().encode(root)
+            #expect(throws: CanvasValidationError.self) { try CanvasDocument.decode(forged) }
+        }
+        root["manifest"] = nil
+        let incomplete = try JSONEncoder().encode(root)
+        #expect(throws: CanvasValidationError.self) { try CanvasDocument.decode(incomplete) }
+    }
+
     @Test func rejectsAmbiguousAndPrivilegedProposals() throws {
         for bad in [#""version":2"#, #""version":1,"snapshot":{}"#, #""version":1,"id":"spoof""#,
                     #""version":1,"source":"malicious""#, #""version":1,"\u0076ersion":1"#,
