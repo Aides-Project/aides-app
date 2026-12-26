@@ -33,6 +33,7 @@ enum EcoN04: MCPAuthorizationSource {
     static func execute(_ session: ServiceSession) async throws -> CJ {
         let route = session.route, account = try session.principal(), input = session.request.input
         guard session.request.selector == "library", account.entry == route.profile, account.declaration == route.profile,
+              session.request.binding.entry == route.profile, session.request.settings["resources"] == .array([.string("library")]),
               account.origin == route.origin, route.methods.contains(account.method), route.scopes.isSubset(of: account.scopes),
               input.objectValue?.values.allSatisfy({ $0.stringValue != nil }) == true
         else { throw ComponentAdapterError.denied }
@@ -68,8 +69,11 @@ enum EcoN04: MCPAuthorizationSource {
             switch route.operation {
             case "books", "highlights": return try await api.list(input, books: route.operation == "books")
             case "review": return try await api.review()
-            case "createhighlight": return try await api.create(input)
-            case "editnote": return try await api.edit(input)
+            case "createhighlight", "editnote":
+                return try await ReadwiseWriteGate.shared.perform(account.generation) {
+                    if route.operation == "createhighlight" { return try await api.create(input) }
+                    return try await api.edit(input)
+                }
             case "refresh":
                 return try await session.syncWithRows(queryVersion: queryVersion, mode: .delta) { cursor, committed in
                     try await api.export(cursor, committed: committed)
