@@ -28,7 +28,33 @@ function loopback(uri,id) {
   return port >= 1024 && port <= 65535 && uri === 'http://127.0.0.1:'+port+'/oauth/'+id;
 }
 
-// One row per issuer, environment, review and upstream confidential client.
+// Miro assigns the full app scope set at installation. The default
+// registration is always read-only. A separately reviewed editor can be
+// added under the same public PKCE issuer without broadening that grant.
+function miroRegistrations(row) {
+  requireValid(row.scopes.length === 1 && row.scopes[0] === 'boards:read');
+  const edit = row.miroEditor;
+  let editor;
+  if (edit !== undefined) {
+    requireValid(edit?.approved === true && edit.environment === row.environment &&
+      Number.isSafeInteger(edit.review) && edit.review > 0 && edit.review !== row.review &&
+      Number.isSafeInteger(edit.expires) && edit.expires > now() &&
+      opaque(edit.client) && opaque(edit.secret) &&
+      new Set([row.clientID,row.client,row.secret,edit.client,edit.secret]).size === 5 &&
+      Array.isArray(edit.scopes) && edit.scopes.length === 2 &&
+      edit.scopes.includes('boards:read') && edit.scopes.includes('boards:write'));
+    editor = Object.freeze({id:row.id,callback:row.callback,client:edit.client,secret:edit.secret,
+      scopes:Object.freeze([...edit.scopes]),review:edit.review,expires:Math.min(row.expires,edit.expires)});
+  }
+  return selected => {
+    requireValid(selected.includes('boards:read'));
+    if (selected.length === 1) return row;
+    requireValid(editor && selected.length === 2 && selected.includes('boards:write'));
+    return editor;
+  };
+}
+
+// One row per issuer, environment and public client.
 // An authenticated server-side admission must independently authorize this
 // browser principal for this exact distribution. Never accept request claims.
 export function createRelay(config, {permits, send=fetch}) {
@@ -50,6 +76,7 @@ export function createRelay(config, {permits, send=fetch}) {
   const mcp = id === 'hubspot';
   const extra = mcp ? hubspotReview(config) : {};
   const row = Object.freeze({...config,...extra,scopes:Object.freeze([...scopes]),callback:issuer+'/callback'});
+  const registration = id === 'miro' ? miroRegistrations(row) : () => row;
   const mandatory = ['jira','confluence'].includes(id) ? ['read:me','offline_access'] :
     ['lark','feishu'].includes(id) ? ['offline_access'] : [];
   const tickets = new Map();
@@ -79,23 +106,27 @@ export function createRelay(config, {permits, send=fetch}) {
     exact(input,mcp ? [...names,'resource'] : names);
   }
   async function admit(principal,selected,subject) {
-    const context = mcp ? {resource:hubspotResource,subject,upstreamScopes:row.upstreamScopes} : {};
-    requireValid(!closed && opaque(principal) && expires > now() &&
-      await permits({...context,principal,issuer,clientID,scopes:[...selected]}) === true && !closed && expires > now());
+    const app = registration(selected);
+    const context = mcp ? {resource:hubspotResource,subject,upstreamScopes:row.upstreamScopes} :
+      id === 'miro' ? {upstreamReview:app.review} : {};
+    requireValid(!closed && opaque(principal) && app.expires > now() &&
+      await permits({...context,principal,issuer,clientID,scopes:[...selected]}) === true &&
+      !closed && app.expires > now());
   }
   async function authorize(query,principal) {
     grantFields(query,['client_id','response_type','redirect_uri','state','scope','code_challenge','code_challenge_method']);
     const selected = query.scope.split(' ');
+    const app = registration(selected);
     requireValid(query.client_id === clientID && query.response_type === 'code' &&
       loopback(query.redirect_uri,id) && isPKCE(query.state) && isNonce(query.code_challenge) &&
       query.code_challenge_method === 'S256' && selected.length === new Set(selected).size &&
-      selected.every(s => row.scopes.includes(s)) && mandatory.every(s => selected.includes(s)) &&
+      selected.every(s => app.scopes.includes(s)) && mandatory.every(s => selected.includes(s)) &&
       selected.some(s => !mandatory.includes(s)));
     await admit(principal,selected);
     if (mcp) await verifyHubspotServer(send);
     const browser = nonce(), verifier = nonce();
     const state = put('state',{principal,scopes:selected,browser:digest(browser),verifier,query},300);
-    return redirect(authorization(row,{scopes:selected,state,verifier}),
+    return redirect(authorization(app,{scopes:selected,state,verifier}),
       '__Host-relay-'+state+'='+browser+'; Max-Age=300');
   }
   async function callback(query,request,principal) {
@@ -111,7 +142,7 @@ export function createRelay(config, {permits, send=fetch}) {
     if (Object.hasOwn(query,'error') && !Object.hasOwn(query,'code')) {
       target.searchParams.set('error','access_denied');
     } else {
-      checkCallback(row,query,now());
+      checkCallback(registration(saved.scopes),query,now());
       const code = put('code',{principal,scopes:saved.scopes,verifier:saved.verifier,
         code:query.code,challenge:saved.query.code_challenge,redirect:saved.query.redirect_uri},60);
       target.searchParams.set('code',code);
@@ -137,14 +168,15 @@ export function createRelay(config, {permits, send=fetch}) {
       await admit(principal,scopes,grant.subject);
     }
     const start = now();
-    const result = await exchange(row,grant,send);
+    const app = registration(scopes);
+    const result = await exchange(app,grant,send);
     requireValid(!grant.subject || grant.subject === result.subject);
     await admit(principal,scopes,result.subject);
-    const lifetime = Math.min(expires,start+result.lifetime)-now();
+    const lifetime = Math.min(app.expires,start+result.lifetime)-now();
     requireValid(lifetime > 0);
     let refresh;
     if (result.refresh) refresh = put('refresh',{principal,scopes,refresh:result.refresh,subject:result.subject,
-      revokeAccess:id === 'miro' ? result.access : undefined},86400*30);
+      revokeAccess:id === 'miro' ? result.access : undefined},Math.min(86400*30,app.expires-now()));
     return json({iss:issuer,aud:mcp ? hubspotResource : clientID,token_type:'Bearer',access_token:result.access,
       refresh_token:refresh,expires_in:lifetime,scope:scopes.join(' '),sub:result.subject});
   }
@@ -170,7 +202,7 @@ export function createRelay(config, {permits, send=fetch}) {
           exact(input,['client_id','token_type_hint','token']);
           requireValid(input.token_type_hint === 'refresh_token');
           const grant = consume(input.token,'refresh');
-          if (await withdraw(row,grant,send)) return json({success:true});
+          if (await withdraw(registration(grant.scopes),grant,send)) return json({success:true});
           // The relay grant is gone. Never claim upstream withdrawal without a
           // provider receipt. OAuthProvider will report "unconfirmed".
           return json({error:'upstream_revocation_unconfirmed'},501);

@@ -89,6 +89,36 @@ Local deletion and token expiry alone provide no upstream confirmation.
 | [Polar](https://www.polar.com/polar-api-v4/) | Grant sleep and training separately. Use an unrelated opaque subject per consent chain. Never link separate logins from jti or personal details. No profile request. |
 | [Shopify](https://shopify.dev/docs/apps/build/authentication-authorization/access-tokens/authorization-code-grant) | Check exact shop, signed callback and timestamp. Require per-user online tokens and matching user and app scopes. No refresh, offline access, write or historical order scope. Reconnect after expiry. |
 
+## Miro read and edit registrations
+
+Miro grants the registered app's full permissions. Keep one public PKCE
+profile for the workspace and paired devices, with distinct confidential
+registrations at the relay. The two Miro apps can use the same reviewed
+HTTPS callback because the issuer binds each pending flow to its own
+one-time state and exact scope selection.
+
+1. Set the primary registration's `scopes` to `["boards:read"]` only. Map
+   desktop `read` to `boards:read`. This is sufficient for a read-only build.
+2. To add editing, independently review a second Miro app with expiring user
+   grants. Supply an optional server-side `miroEditor` row with separate
+   `client`, `secret`, `review`, `expires`, explicit `approved`, matching
+   `environment` and exact `scopes` of `["boards:read","boards:write"]`.
+   Add `write` mapped to `boards:write` alongside the existing desktop read
+   permission. Assign a new issuer revision whenever either registration
+   changes. Never store either secret in the desktop review.
+3. Check `upstreamReview` in the deployment's `permits` callback against
+   the current user's entitlement for that specific app. Read-only consent
+   always selects the primary registration, including on an edit-capable
+   build. Only explicit read and write consent selects the editor. A missing,
+   expired or revoked editor cannot be replaced with another registration.
+   Refresh and withdrawal use the original selection. Switching modes
+   requires new consent. Each grant must match the selected registration's
+   exact scopes and the team and user binding.
+
+Sentry's internal read-only integration stays outside this relay. Public
+Sentry integrations require their own installation-specific authorization
+and distribution review. Neither can register as a relay product.
+
 ## HubSpot remote MCP
 
 The [remote MCP connector](https://developers.hubspot.com/docs/apps/developer-platform/build-apps/integrate-with-the-remote-hubspot-mcp-server)
