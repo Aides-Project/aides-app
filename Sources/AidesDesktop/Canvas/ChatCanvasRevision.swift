@@ -5,9 +5,9 @@ import Foundation
 enum ChatCanvasRevision {
     private static var chinese: Bool { DesktopLocalization.shared.language.resolved == .simplifiedChinese }
 
-    static func history(context: ChatBlockContext) -> [ArtifactAccess] {
+    static func history(context: ChatBlockContext, original: ArtifactAccess? = nil) -> [ArtifactAccess] {
         guard context.isCurrent, let workspaceID = context.scope.workspaceID,
-              let id = context.block.artifact?.id,
+              let id = original?.reference.id ?? context.block.artifact?.id,
               let owner = context.workspace.state.chats.first(where: { $0.id == context.chat.id }) else { return [] }
         var history = [ArtifactAccess]()
         for message in owner.messages where message.role == .assistant && message.privateReplyExpiry == nil {

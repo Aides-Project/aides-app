@@ -33,6 +33,8 @@ private struct CanvasVersionSheet: View {
     let liveState: ComponentJSON
     @Environment(\.dismiss) private var dismiss
     @ViewState private var revision: Int?
+    @ViewState private var original: ArtifactAccess?
+    @ViewState private var comparedVersion: Int?
     @ViewState private var loaded: CanvasDocument?
     @ViewState private var comparison: CanvasDocument?
     @ViewState private var parent: ArtifactAccess?
@@ -45,10 +47,14 @@ private struct CanvasVersionSheet: View {
     @ViewState private var inspectSource = false
 
     private var workspace: Workspace { context.workspace }
-    private var history: [ArtifactAccess] { ChatCanvasRevision.history(context: context) }
+    private var history: [ArtifactAccess] { ChatCanvasRevision.history(context: context, original: original) }
     private var number: Int { revision ?? context.block.artifact?.revision ?? 1 }
     private var source: ArtifactAccess? { history.first { $0.reference.revision == number } }
     private var latest: ArtifactAccess? { history.first }
+    private var originalHead: ArtifactAccess? {
+        guard let parent else { return nil }
+        return ChatCanvasRevision.history(context: context, original: parent).first
+    }
     private var model: ModelProfile? { workspace.state.chatModels.first { $0.id == context.chat.modelID } }
     private var target: ChatTurnTarget? {
         guard let value = ChatTurnTarget(workspace, chat: context.chat, model: model),
@@ -99,7 +105,7 @@ private struct CanvasVersionSheet: View {
         .desktopUIFont(.body)
         .frame(width: 470, height: document.isIndependentExample ? 520 : 225, alignment: .topLeading)
         .interactiveDismissDisabled(pending != nil)
-        .task(id: number) { await load() }
+        .task(id: source?.messageID) { await load() }
         .onDisappear { pending?.cancel() }
     }
 
@@ -123,7 +129,7 @@ private struct CanvasVersionSheet: View {
     @ViewBuilder private func controls(_ current: CanvasDocument, source: ArtifactAccess) -> some View {
         Text(verbatim: current.work.summary).desktopContentFont()
         if let comparison {
-            DisclosureGroup(canvasLabel("Compare versions", "比较版本")) {
+            DisclosureGroup(canvasLabel("Compare v\(comparedVersion ?? 1) → v\(number)", "比较 v\(comparedVersion ?? 1) → v\(number)")) {
                 VStack(alignment: .leading, spacing: 6) {
                     let difference = CanvasComparison.between(comparison, current)
                     Text(verbatim: comparison.work.title + " → " + current.work.title)
@@ -158,9 +164,20 @@ private struct CanvasVersionSheet: View {
 
     @ViewBuilder private func saveButtons(source: ArtifactAccess, parameters: [String: ComponentJSON]) -> some View {
         if let parent, latest == source {
-            Button(canvasLabel("Test and apply to original v\(parent.reference.revision)", "试运行并应用到原作 v\(parent.reference.revision)")) {
-                save(.adopt, source: source, base: parent, parameters: parameters)
-            }.disabled(!validName).buttonStyle(.desktopFlatProminent).accessibilityIdentifier("canvas-adopt")
+            if let originalHead, originalHead != parent {
+                Text(canvasLabel("The original changed after you requested this draft. Start again from the latest version or save the draft separately.",
+                                 "生成草稿后原作已有更新。请从最新版重新修改，或另存草稿。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                Button(canvasLabel("Edit latest original", "基于原作最新版修改")) {
+                    loaded = nil
+                    original = originalHead
+                    revision = originalHead.reference.revision
+                }.accessibilityIdentifier("canvas-rebase")
+            } else {
+                Button(canvasLabel("Test and apply to original v\(parent.reference.revision)", "试运行并应用到原作 v\(parent.reference.revision)")) {
+                    save(.adopt, source: source, base: parent, parameters: parameters)
+                }.disabled(!validName).buttonStyle(.desktopFlatProminent).accessibilityIdentifier("canvas-adopt")
+            }
         }
         ViewThatFits(in: .horizontal) {
             HStack { actions(source, parameters: parameters) }
@@ -233,8 +250,9 @@ private struct CanvasVersionSheet: View {
             if let other { previous = try await ChatCanvasRevision.read(other, context: context) }
             else { previous = nil }
             try Task.checkCancellation()
-            guard context.isCurrent, source.reference.revision == number else { return }
+            guard context.isCurrent, source == self.source else { return }
             parent = original
+            comparedVersion = other?.reference.revision
             comparison = previous
             name = item.work.title
             loaded = item
