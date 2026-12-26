@@ -116,6 +116,15 @@ extension TurnSession {
         if !lookup {
             plan.verifiedIDs = verifiedIDs
             plan.unresolved = missingCount
+        }
+        if request.selection?.canvasSummary != nil {
+            guard !lookup, !privateTurn, request.projectWork == nil, !dependencies.mail,
+                  !dependencies.deviceOperation, let grant = CanvasInputGrant(selection: request.selection, plan: plan)
+            else { throw StorageError("Review the selected CSV summary and canvas request.") }
+            plan.canvasInput = grant
+            try plan.restrictToCanvasSchema()
+        }
+        if !lookup {
             // A private result may have been dropped by fitting. Its original
             // lifetime still applies even if no excerpt reached this request.
             if !privateTurn { plan.selectPresentation(for: model) }

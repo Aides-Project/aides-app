@@ -39,11 +39,18 @@ struct PresentationSelection {
         if requestsCanvas(intent) {
             // Even approved display data are not an approved canvas snapshot.
             // The artifact owner must check purpose independently at creation.
-            guard !needsSource, !plan.trace.restricted, sources.isEmpty, plan.coverage.missing == 0 else { return missing }
+            guard plan.coverage.missing == 0 else { return missing }
             kinds.insert("canvas")
             rules.append(CanvasAuthoringGuidance.forRequest(intent))
-            rules.append("Use only examples or public values supplied in this message. No real-source substitution.")
+            if let grant = plan.canvasInput {
+                guard sources == [grant.key] else { return missing }
+                rules.append(grant.guidance)
+            } else {
+                guard !needsSource, !plan.trace.restricted, sources.isEmpty else { return missing }
+                rules.append("Use only examples or public values supplied in this message. No real-source substitution.")
+            }
         } else {
+            guard plan.canvasInput == nil else { return missing }
             if let chart = BuiltinVisualizationSkill.guidance(for: intent, chinese: chinese) {
                 kinds.insert("chart")
                 rules.append(chart)

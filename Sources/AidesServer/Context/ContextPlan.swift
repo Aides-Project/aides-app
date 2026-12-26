@@ -68,6 +68,15 @@ struct ContextPlan: Sendable {
     var unresolved = 0
     private(set) var presentationOffer: PresentationOffer?
     private var plainInput: ModelContext?
+    var canvasInput: CanvasInputGrant?
+
+    /// Replace the selected document before capturing *either* the enriched
+    /// or the retry context. The model is allowed to see only the fixed schema.
+    mutating func restrictToCanvasSchema() throws {
+        guard let canvasInput else { return }
+        input = canvasInput.schemaOnly(input)
+        try dependencies.fit(input, trace: &trace)
+    }
 
     /// This is the same already approved, fitted context on every transport.
     /// Guidance is strictly optional, and never exposed to the lookup loop.
@@ -107,6 +116,7 @@ struct ContextPlan: Sendable {
             input = plainInput
             self.plainInput = nil
             presentationOffer = nil
+            canvasInput = nil
             trace.estimatedBytes = try input.inputBytes()
             return true
         }
