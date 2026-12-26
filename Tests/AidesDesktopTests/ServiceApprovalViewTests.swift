@@ -43,6 +43,39 @@ struct ServiceApprovalViewTests {
         }
     }
 
+    // Resolve the native control after layout rather than baking the old
+    // 500-point sheet's button positions into a test.
+    private func click(_ identifier: String, in window: NSWindow) async throws {
+        let host = try #require(window.contentView)
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        repeat {
+            try await Task.sleep(for: .milliseconds(60))
+            host.layoutSubtreeIfNeeded()
+            _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+            _ = host.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
+            var queue: [AnyObject] = [host]
+            var seen = Set<ObjectIdentifier>()
+            while let child = queue.popLast(), seen.count < 500 {
+                guard seen.insert(ObjectIdentifier(child)).inserted else { continue }
+                if child.accessibilityIdentifier?() == identifier,
+                   let frame = child.accessibilityFrame?(), !frame.isEmpty {
+                    let point = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+                    guard window.contentLayoutRect.contains(point) else { continue }
+                    try click(in: window, at: point)
+                    return
+                }
+                queue += (child.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+            }
+        } while ContinuousClock.now < deadline
+        Issue.record("Missing or clipped approval button \(identifier)")
+        throw ServerError.invalidResponse
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_SERVICE_APPROVAL_PREVIEWS"] != nil),
           arguments: [false, true])
     func mountedPrompt(escape: Bool) async throws {
@@ -139,7 +172,7 @@ struct ServiceApprovalViewTests {
                 view.cacheDisplay(in: view.bounds, to: image)
                 let png = try #require(image.representation(using: .png, properties: [:]))
                 try png.write(to: folder.appending(path: dark ? "service-zh.png" : "service-en.png"))
-                try click(in: window, at: dark ? NSPoint(x: 450, y: 30) : NSPoint(x: 120, y: 108))
+                try await click(dark ? "service-approval-cancel" : "service-approval-choice-2", in: window)
                 try await Task.sleep(for: .milliseconds(100))
                 #expect(answers == (dark ? [nil] : ["once"]))
             }
@@ -276,7 +309,7 @@ extension ServiceApprovalViewTests {
                 scroll.reflectScrolledClipView(clip)
                 try await capture("end")
                 #expect(answers.isEmpty)
-                try click(in: window, at: NSPoint(x: 100, y: 100))
+                try await click("service-approval-choice-1", in: window)
                 try await waitUntil { !answers.isEmpty }
                 #expect(answers == ["ALLOW_ONCE"])
             }

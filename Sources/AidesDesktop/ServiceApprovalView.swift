@@ -140,7 +140,7 @@ struct ServiceApprovalSheet: View {
                         field(L10n.text("Service question · Options (\(prompt.choices.count))"), prompt.question)
                     }
                     Divider()
-                    ForEach(prompt.choices) { choice in
+                    ForEach(Array(prompt.choices.enumerated()), id: \.element.id) { index, choice in
                         Button { submit(choice.id) } label: {
                             ViewThatFits(in: .horizontal) {
                                 HStack {
@@ -159,7 +159,7 @@ struct ServiceApprovalSheet: View {
                             .padding(.vertical, 9)
                         }
                         .buttonStyle(.desktopFlat)
-                        .accessibilityIdentifier("service-approval-choice-\(choice.id)")
+                        .accessibilityIdentifier("service-approval-choice-\(index)")
                         .accessibilityLabel(Text(verbatim: choice.label))
                         .accessibilityValue(Text(L10n.text(effect(choice))))
                     }
