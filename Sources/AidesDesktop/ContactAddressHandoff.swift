@@ -59,7 +59,7 @@ struct ContactAddressHandoff: View {
     }
 
     private func choose(_ target: ContactDestination) {
-        guard let session = ChatSession(workspace), target.current(client) else { return }
+        guard delivery == nil, let session = ChatSession(workspace), target.current(client) else { return }
         let origin = UUID(uuidString: target.sourceLink["apple"]?.text("device") ?? "")
         let host = workspace.files.board.host
         delivery = ContactDelivery(client: client, destination: target, selection: selection, online: { [workspace] in
@@ -85,6 +85,8 @@ struct ContactDeliverySheet: View {
     @ViewState private var end = Date.now.addingTimeInterval(7200)
     @ViewState private var zone = TimeZone.current
     @ViewState private var task: Task<Void, Never>?
+    @ViewState private var discard = false
+    @ViewState private var datesChanged = false
 
     private var calendar: Bool { delivery.destination.calendar != nil }
 
@@ -104,10 +106,8 @@ struct ContactDeliverySheet: View {
                             if delivery.current {
                                 let source = delivery.destination.sourceLink["apple"]
                                 let device = UUID(uuidString: source?.text("device") ?? "")
-                                Text(verbatim: [L10n.text("Source"), source?.text("label") ?? "", workspace.deviceLabel(device)]
-                                    .joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
-                                Text(verbatim: L10n.text("Destination") + " · " + destination)
-                                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                ReviewField(title: L10n.text("Source"), value: [source?.text("label") ?? "", workspace.deviceLabel(device)].joined(separator: " · "))
+                                ReviewField(title: L10n.text("Destination"), value: destination)
                                 if let outcome = delivery.outcome {
                                     receipt(outcome)
                                 } else {
@@ -121,10 +121,13 @@ struct ContactDeliverySheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Divider()
-                    HStack {
-                        Button(L10n.text("Close")) { dismiss() }.buttonStyle(.desktopFlat)
+                    SettingsActions(alignment: .trailing) {
+                        Button(L10n.text("Close")) {
+                            if delivery.current, delivery.outcome == nil, datesChanged || !subject.isEmpty || !message.isEmpty {
+                                discard = true
+                            } else { dismiss() }
+                        }.buttonStyle(.desktopFlat)
                             .keyboardShortcut(.cancelAction).disabled(delivery.busy)
-                        Spacer()
                         if delivery.busy {
                             ProgressView().controlSize(.small)
                         } else if delivery.current, delivery.outcome == nil {
@@ -138,11 +141,18 @@ struct ContactDeliverySheet: View {
                     }
                 }
                 .padding(18)
-                .frame(minWidth: 390, idealWidth: 490, minHeight: 390, idealHeight: 450)
+                .reviewSheetSize()
             }
         }
         .desktopUIFont(.body)
         .interactiveDismissDisabled()
+        .privacySensitive()
+        .onChange(of: start) { datesChanged = true }
+        .onChange(of: end) { datesChanged = true }
+        .confirmationDialog(L10n.text("Discard unsaved changes?"), isPresented: $discard, titleVisibility: .visible) {
+            Button(L10n.text("Keep editing"), role: .cancel) {}
+            Button(L10n.text("Discard changes"), role: .destructive) { if !delivery.busy { dismiss() } }
+        }
         .onDisappear {
             task?.cancel()
             delivery.close()
@@ -163,8 +173,14 @@ struct ContactDeliverySheet: View {
         let field = calendar ? L10n.text("Event title") : L10n.text("Subject")
         TextField(field, text: $subject).desktopInput().accessibilityLabel(field)
         if calendar {
-            DatePicker(L10n.text("Starts at"), selection: $start).desktopSelectionControl().environment(\.timeZone, zone)
-            DatePicker(L10n.text("Ends at"), selection: $end).desktopSelectionControl().environment(\.timeZone, zone)
+            SettingsField(L10n.text("Starts at")) {
+                DatePicker(L10n.text("Starts at"), selection: $start).labelsHidden()
+                    .desktopSelectionControl().environment(\.timeZone, zone)
+            }
+            SettingsField(L10n.text("Ends at")) {
+                DatePicker(L10n.text("Ends at"), selection: $end).labelsHidden()
+                    .desktopSelectionControl().environment(\.timeZone, zone)
+            }
             Text(verbatim: zone.identifier).desktopUIFont(.caption).foregroundStyle(.secondary)
             if end <= start { Text(L10n.text("Choose an end time after the start.")).foregroundStyle(DesktopWarning()) }
         } else {

@@ -1,4 +1,11 @@
 {
   "Cancelling declines this request.": "取消会拒绝本次请求。",
-  "Closing this review leaves the request pending in Activity.": "关闭复核后，请求仍在“活动”中等待审批。"
+  "Closing this review leaves the request pending in Activity.": "关闭复核后，请求仍在“活动”中等待审批。",
+  "You can review the recipients and attachments again before sending. Closing this draft does not send it.": "发送前可再次核对收件人和附件。关闭草稿不会发送邮件。",
+  "Discard your edits to this note?": "放弃对这条备忘录的编辑？",
+  "Only unsaved changes will be lost. The original note will not be deleted.": "只会丢失未保存的更改，不会删除原备忘录。",
+  "Cancelling may not stop a download already accepted by macOS.": "如果 macOS 已接受下载请求，取消可能无法停止下载。",
+  "Checking the official catalog…": "正在核对官方目录…",
+  "Waiting for the workspace host to verify the installation…": "正在等待工作区主机核验安装结果…",
+  "This clears the current result, status and output name. Your source text and saved files are kept.": "将清空当前译文、状态和输出名称。原文和已保存的文件会保留。"
 }

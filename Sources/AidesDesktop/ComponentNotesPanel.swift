@@ -43,6 +43,8 @@ struct ComponentNotesPanel: View {
                     Text(verbatim: label).desktopUIFont(.callout).foregroundStyle(.secondary)
                 }
                 ComponentNoteForm(workspace: workspace, session: session)
+                    .preference(key: SettingsDraftKey.self, value: copy != nil && session.dirty && !session.verified)
+                    .preference(key: SettingsBusyKey.self, value: copy != nil && session.locked)
             } else if failed || session != nil {
                 Text(L10n.text("Review required")).foregroundStyle(DesktopWarning())
             } else {
@@ -126,9 +128,15 @@ struct ComponentNoteForm: View {
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("component-apple-notes")
-        .confirmationDialog(label("discard"), isPresented: $confirmDiscard) {
-            Button(label("discard"), role: .destructive) { session.discard() }
-            Button(label("cancel"), role: .cancel) {}
+        .confirmationDialog(L10n.text("Discard your edits to this note?"), isPresented: $confirmDiscard,
+                            titleVisibility: .visible) {
+            Button(label("discard"), role: .destructive) {
+                guard !session.locked else { return }
+                session.discard()
+            }
+            Button(L10n.text("Keep editing"), role: .cancel) {}
+        } message: {
+            Text(L10n.text("Only unsaved changes will be lost. The original note will not be deleted."))
         }
         .sheet(isPresented: Binding(get: { session.waiting != nil }, set: { shown in
             if !shown, let pending = session.waiting { session.decide(pending, allow: false) }

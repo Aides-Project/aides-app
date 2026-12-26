@@ -136,12 +136,15 @@ private struct ChatComponentResult: View {
         .accessibilityIdentifier("chat-component-result")
         .task { await load() }
         .onDisappear { clear() }
+        .onChange(of: current() && lifetime.visible) { _, authorized in
+            if !authorized { clear() }
+        }
         .sheet(item:$review) { item in
             if let card, current(), lifetime.visible {
                 ComponentApprovalSheet(source:card.component + " · " + card.source,
                     summary:item.reply.text("summary"),detail:item.reply["review"],
                     devices:DecisionDevices(item.reply).labels(in:workspace,reviewing:true)) { choice in
-                        guard review?.id == item.id, !busy, item.gesture.deadline > .now else { return }
+                        guard review?.id == item.id, active, self.card == card, !busy, item.gesture.deadline > .now else { return }
                         review = nil
                         // A dismissed review must not leave a second pending edit.
                         let phase: ChatCardGesture.Phase = choice == true ? .confirm(item.digest) : .deny(item.digest)
@@ -207,6 +210,7 @@ private struct ChatComponentResult: View {
                     review = pending
                     return
                 }
+                guard active, self.card == card else { return }
                 let receipt = ChatCardReceipt(gesture,response)
                 report?(receipt)
                 locked = receipt.status == "unknown" || receipt.status == "ok"
@@ -218,6 +222,7 @@ private struct ChatComponentResult: View {
                 if (try? await fetch()) != card { clear(); failed = true }
                 else { problem = L10n.text("This item changed. Check the original view and Activity.") }
             } catch {
+                guard active, self.card == card else { return }
                 locked = true
                 report?(ChatCardReceipt(gesture,.null))
             }

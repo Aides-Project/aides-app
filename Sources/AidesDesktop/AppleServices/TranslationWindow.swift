@@ -122,10 +122,17 @@ private struct TranslationProgress: View {
                         .desktopUIFont(.body).foregroundStyle(.secondary)
                 }
             }
-            Button(L10n.text("Cancel")) { owner.cancel() }
+            if case .download = owner.mode {
+                Text(L10n.text("Cancelling may not stop a download already accepted by macOS."))
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button(L10n.text("Cancel"), role: .cancel) { owner.cancel() }
                 .keyboardShortcut(.cancelAction).desktopUIFont(.body)
+                .accessibilityIdentifier("translation-progress-cancel")
         }
-        .fixedSize()
+        .frame(idealWidth: 360, maxWidth: 440)
+        .fixedSize(horizontal: false, vertical: true)
         .padding(24)
         .environment(\.desktopTypography, DesktopTypography(ui: uiSize))
         .translationTask(source: owner.pair.from, target: owner.pair.to, action: owner.perform)

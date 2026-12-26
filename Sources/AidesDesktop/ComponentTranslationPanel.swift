@@ -30,6 +30,8 @@ struct ComponentTranslationPanel: View {
             } else if let session, session.current {
                 ComponentTranslationForm(session:session, devices: approvalDevices(session),
                     target: session.appleDevice.map { workspace.deviceLabel($0) })
+                    .preference(key: SettingsDraftKey.self, value: selectedText != nil && session.draft.text != selectedText)
+                    .preference(key: SettingsBusyKey.self, value: selectedText != nil && (session.busy || session.waiting != nil))
             } else if failure != nil || session != nil {
                 Text(failure ?? L10n.text("Permission denied.")).foregroundStyle(DesktopWarning())
                 Button(L10n.text("Reload")) { reload = UUID() }.buttonStyle(.desktopFlat)
@@ -180,11 +182,14 @@ struct ComponentTranslationForm: View {
         .alert(label("discard"),isPresented:$discard) {
             Button(label("cancel"),role:.cancel) {}
             Button(label("reset"),role:.destructive) {
+                guard session.current, !locked, session.waiting == nil else { return }
                 session.result = nil
                 session.message = nil
                 session.saved = nil
                 session.outputName = ""
             }
+        } message: {
+            Text(L10n.text("This clears the current result, status and output name. Your source text and saved files are kept."))
         }
     }
 

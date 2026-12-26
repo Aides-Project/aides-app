@@ -12,7 +12,6 @@ struct OfficialInstallSheet: View {
     let openArea: (UUID) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.componentSetupNavigation) private var setupNavigation
-    @Environment(\.desktopTypography) private var typography
     @ViewState private var client: ComponentClient
     @ViewState private var host: ComponentUpdateHost?
     @ViewState private var session: ServerClient?
@@ -61,8 +60,7 @@ struct OfficialInstallSheet: View {
                     .task(id: workspace.state.revision) { await checkRevision() }
             }
         }
-        .frame(minWidth: 330, idealWidth: setup == nil ? 480 : 610, maxWidth: 680,
-               minHeight: 260, idealHeight: 510, maxHeight: 660)
+        .reviewSheetSize(width: 680, height: 640)
         .buttonStyle(.desktopFlat)
         .interactiveDismissDisabled(writing || client.busy)
         .onChange(of: ComponentUpdateHost.current(workspace)) { if !current { dismiss() } }
@@ -108,12 +106,19 @@ struct OfficialInstallSheet: View {
                 .padding(.horizontal, 22).padding(.vertical, 20)
             }
             Divider()
-            HStack(spacing: 10) {
-                if loading || writing { ProgressView().controlSize(.small) }
-                if !loading, !writing, installed == nil, ticket?.review.request == nil {
-                    Button(L10n.text("Reload")) { reload = UUID() }
+            VStack(alignment: .leading, spacing: 8) {
+                if loading || writing {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(writing ? L10n.text("Waiting for the workspace host to verify the installation…")
+                                     : L10n.text("Checking the official catalog…"))
+                            .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+                    }.accessibilityElement(children: .combine)
                 }
                 SettingsActions(alignment: .trailing) {
+                    if !loading, !writing, installed == nil, ticket?.review.request == nil {
+                        Button(L10n.text("Reload")) { reload = UUID() }
+                    }
                     Button(installed == nil || onInstalled != nil ? L10n.text("Cancel") : L10n.text("Set up later")) {
                         dismiss()
                     }
@@ -130,7 +135,10 @@ struct OfficialInstallSheet: View {
                         .buttonStyle(.desktopFlatProminent)
                         .disabled(!current || !installed.valid(in: workspace))
                     } else if let review, review.request != nil {
-                        Button(review.actionLabel) { if !writing { writing = true } }
+                        Button(review.actionLabel) {
+                            guard !loading, !writing, current, ticket?.review.request != nil else { return }
+                            writing = true
+                        }
                             .accessibilityIdentifier("official-confirm")
                             .buttonStyle(.desktopFlatProminent)
                             .disabled(loading || writing || !current)
@@ -148,13 +156,7 @@ struct OfficialInstallSheet: View {
     }
 
     @ViewBuilder private func fact(_ title: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(title).foregroundStyle(.secondary)
-                .frame(width: min(136, typography.uiSize * 7.8), alignment: .leading)
-            Text(verbatim: value).frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .combine)
+        ReviewField(title: title, value: value)
         Divider()
     }
 
@@ -182,7 +184,7 @@ struct OfficialInstallSheet: View {
             Label(impact.sensitive.joined(separator: " · "), systemImage: "exclamationmark.shield")
                 .foregroundStyle(DesktopWarning())
         }
-        Label(L10n.text("Installation grants no access. Add a component to an Area before configuring it."), systemImage: "lock")
+        Label(ccText("Installation alone grants no access. Choose an Area and review permissions before enabling.", "仅安装不会授予访问权。请选择领域，核对权限后再启用。"), systemImage: "lock")
             .desktopUIFont(.callout).foregroundStyle(.secondary)
         if installed == nil, let previous {
             updateWarnings(previous, capabilities: capabilities)
@@ -211,7 +213,7 @@ struct OfficialInstallSheet: View {
     }
 
     @ViewBuilder private func updateWarnings(_ previous: ComponentJSON, capabilities: [ComponentJSON]) -> some View {
-        Label(L10n.text("Updating pauses affected bindings until you review them."),
+        Label(ccText("Changes beyond the version and translations can pause access until you review it.", "除版本号和翻译外，其他变更可能暂停访问，需复核后才能恢复。"),
               systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
         Text(ccText("File access must be selected again for affected bindings.", "涉及文件访问的绑定需要重新选择文件。"))
         if let difference = OfficialCapabilityChanges(installed: previous, proposed: capabilities) {

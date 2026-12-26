@@ -188,15 +188,25 @@ private struct MailReplySheet: View {
 
     var body: some View {
         VStack(spacing:12) {
+            let current = draft.current(client) && workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition
             HStack {
-                Text(verbatim:draft.sender.label).desktopUIFont(.headline)
+                DesktopSectionHeader(L10n.text("Email draft"))
                 Spacer()
-                Button(L10n.text("Close")) { confirming = true }
+                Button(L10n.text("Close")) {
+                    if current { confirming = true } else { dismiss() }
+                }
+                .keyboardShortcut(.cancelAction)
+                .buttonStyle(.desktopFlat)
+                .accessibilityIdentifier("mail-draft-close")
             }
             Divider()
-            if draft.current(client), workspace.isConnected, workspace.connectionError == nil, !workspace.hasPendingTransition {
+            if current {
                 ScrollViewReader { scroll in
                     ScrollView {
+                        ReviewField(title: L10n.text("Account"), value: draft.sender.label)
+                        Text(L10n.text("You can review the recipients and attachments again before sending. Closing this draft does not send it."))
+                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 10)
                         ComponentPanel(workspace:workspace,client:client,binding:draft.sender.binding,
                             alias:client.entryTitle(draft.sender.binding),label:client.pagePresentation(draft.sender.binding).label,
                             inbox:nil,scroll:scroll,navigate:{ _ in false },daySelection:.constant(nil),continuedMail:draft)
@@ -204,7 +214,7 @@ private struct MailReplySheet: View {
                     }
                 }
             } else { Text(L10n.text("Permission denied.")) }
-        }.padding(18).frame(minWidth:420,idealWidth:580,minHeight:360,idealHeight:640)
+        }.desktopUIFont(.body).privacySensitive().padding(16).reviewSheetSize(width: 760, height: 680)
             .interactiveDismissDisabled()
             .confirmationDialog(L10n.text("Close this sending draft? Unsaved edits will be lost."),isPresented:$confirming,
                                 titleVisibility:.visible) {

@@ -11,6 +11,9 @@ struct SelectionSheet: View {
     @ViewState private var busy = false
     @ViewState private var truncated = false
     @ViewState private var task: Task<Void,Never>?
+    @ViewState private var dirty = false
+    @ViewState private var blocked = false
+    @ViewState private var pendingClose: Bool?
 
     private var route: SelectionDestination? {
         if let destination { return destination }
@@ -31,9 +34,12 @@ struct SelectionSheet: View {
             if current {
                 HStack {
                     Text(verbatim:destination == .flashcards ? SelectionCommand.card.title : request.command.title)
-                        .desktopUIFont(.title2,weight:.semibold)
+                        .desktopUIFont(.body,weight:.semibold)
+                        .accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button(L10n.text("Close")) {
+                        if dirty { pendingClose = true } else { dismiss() }
+                    }.keyboardShortcut(.cancelAction).disabled(blocked).buttonStyle(.desktopFlat)
                 }
                 Divider()
                 ScrollView {
@@ -41,7 +47,7 @@ struct SelectionSheet: View {
                         if let selected, let context = request.context, let client = context.client {
                             let handoff = SelectionHandoff(client:client,source:request.source,target:selected,
                                 connected:{ request.allowed })
-                            Text(verbatim:label(selected)).desktopUIFont(.callout).foregroundStyle(.secondary)
+                            ReviewField(title: L10n.text("Destination"), value: label(selected))
                             switch selected.destination {
                             case .notes:
                                 ComponentNotesPanel(workspace: context.workspace, client: client, binding: selected.page,
@@ -75,7 +81,8 @@ struct SelectionSheet: View {
             }
         }
         .desktopUIFont(.body).padding(20)
-        .frame(minWidth:340,idealWidth:540,minHeight:280,idealHeight:450)
+        .reviewSheetSize(width: 700, height: 640)
+        .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $pendingClose) { _ in dismiss() }
         .privacySensitive().accessibilityIdentifier("selection-review")
         .environment(\.openURL,OpenURLAction { _ in .discarded })
         .task {
@@ -147,6 +154,7 @@ struct SelectionSheet: View {
             do {
                 if target.destination == .dictionary {
                     let match = try await handoff.lookUp(request.excerpt)
+                    guard current, handoff.current, !Task.isCancelled else { return }
                     result = match.0
                     truncated = match.1
                 } else { try await handoff.check() }
@@ -182,11 +190,13 @@ struct SelectionSheet: View {
 private struct SelectionCardEditor: View {
     let workspace: Workspace
     @ViewState private var card: SelectionCard
+    private let original: SelectionCard
     @ViewState private var review: SelectionCardReview
 
     init(request: SelectionRequest, handoff: SelectionHandoff, workspace: Workspace) {
         self.workspace = workspace
-        _card = ViewState(initialValue:SelectionCard(request.excerpt))
+        original = SelectionCard(request.excerpt)
+        _card = ViewState(initialValue: original)
         _review = ViewState(initialValue:SelectionCardReview(handoff))
     }
 
@@ -206,6 +216,8 @@ private struct SelectionCardEditor: View {
                     .disabled(card.input(revision:review.handoff.target.revision ?? -1) == nil || !review.handoff.current)
             }
         }
+        .preference(key: SettingsDraftKey.self, value: !review.started && (card.question != original.question || card.answer != original.answer))
+        .preference(key: SettingsBusyKey.self, value: review.busy || review.pending != nil)
         .sheet(isPresented:Binding(get:{ review.pending != nil },set:{ _ in })) {
             if let pending = review.pending {
                 ComponentApprovalSheet(source:review.handoff.target.label,summary:pending.text("summary"),

@@ -80,10 +80,8 @@ struct CalendarReminderSheet: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
                             if delivery.current {
-                                Text(verbatim: L10n.text("Source") + " · " + source)
-                                    .desktopUIFont(.callout).foregroundStyle(.secondary)
-                                Text(verbatim: L10n.text("Destination") + " · " + destination)
-                                    .desktopUIFont(.callout)
+                                ReviewField(title: L10n.text("Source"), value: source)
+                                ReviewField(title: L10n.text("Destination"), value: destination)
                                 Text(verbatim: delivery.selection.title).desktopContentFont()
                                 Text(verbatim: L10n.text("Starts at") + " · " + delivery.selection.start)
                                     .desktopUIFont(.caption).foregroundStyle(.secondary)
@@ -105,10 +103,9 @@ struct CalendarReminderSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Divider()
-                    HStack {
+                    SettingsActions(alignment: .trailing) {
                         Button(L10n.text("Close")) { dismiss() }
                             .keyboardShortcut(.cancelAction).buttonStyle(.desktopFlat).disabled(delivery.busy)
-                        Spacer()
                         if delivery.busy {
                             ProgressView().controlSize(.small)
                         } else if delivery.current, !delivery.submitted, delivery.message == nil {
@@ -119,7 +116,7 @@ struct CalendarReminderSheet: View {
                     }
                 }
                 .padding(18)
-                .frame(minWidth: 360, idealWidth: 480, minHeight: 350, idealHeight: 390)
+                .reviewSheetSize()
             }
         }
         .interactiveDismissDisabled()
