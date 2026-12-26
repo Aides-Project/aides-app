@@ -43,6 +43,8 @@ import time
 
 scope = "https://www.googleapis.com/auth/drive.file"
 scenario = pathlib.Path("scenario")
+office_projects = {str(72000 + i) + "-fixture.apps.googleusercontent.com": "google" + product
+                   for i, product in enumerate(["docs", "sheets", "slides", "docsagent", "sheetsagent", "slidesagent"])}
 
 
 def record(event):
@@ -74,13 +76,14 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert set(values) == {"grant_type", "code", "code_verifier", "redirect_uri", "client_id"}
         assert all(len(v) == 1 for v in values.values()) and values["grant_type"] == ["authorization_code"]
         entry = {"123-human.apps.googleusercontent.com": "googledrive",
-                 "456-agent.apps.googleusercontent.com": "googledriveagent"}[values["client_id"][0]]
+                 "456-agent.apps.googleusercontent.com": "googledriveagent", **office_projects}[values["client_id"][0]]
         redirect = values["redirect_uri"][0]
         if redirect == "http://127.0.0.1:50123/oauth/" + entry:
             assert values["code"] == [entry]
             return self.reply(dict(token_type="Bearer", expires_in=3600, scope="openid " + scope,
                                    access_token=entry, refresh_token=entry + "-refresh"))
-        assert redirect == "http://127.0.0.1:49152/oauth/googledrive-picker" and entry == "googledrive"
+        assert redirect == "http://127.0.0.1:49152/oauth/" + entry + "-picker"
+        assert entry == "googledrive" or entry in office_projects.values()
         digest = hashlib.sha256(values["code_verifier"][0].encode()).digest()
         challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
         assert values["code"] == ["synthetic+/=" + challenge]
@@ -101,7 +104,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
             assert self.path == "/v1/userinfo" and token in ("Bearer googledrive", "Bearer googledriveagent")
             return self.reply(dict(sub="1234567890"))
         assert self.headers["Host"] == "www.googleapis.com"
-        assert token in ("Bearer googledrive", "Bearer ephemeral")
+        assert token in ("Bearer googledrive", "Bearer ephemeral", "Bearer office")
         mode = scenario.read_text()
         url = urllib.parse.urlsplit(self.path)
         query = urllib.parse.parse_qs(url.query, strict_parsing=True)
@@ -112,6 +115,19 @@ class Peer(http.server.BaseHTTPRequestHandler):
             return self.reply(dict(user=dict(permissionId="other" if new and mode == "wrong" else "owner")))
         assert url.path == "/drive/v3/files/Pick_Me-1"
         assert query["supportsAllDrives"] == ["true"]
+        if query["fields"] == ["id,mimeType,trashed,isAppAuthorized,capabilities(canEdit)"]:
+            assert token != "Bearer googledrive"
+            assert set(query) == {"fields", "supportsAllDrives"}
+            record("picked" if token == "Bearer ephemeral" else "durable")
+            if mode in ("401", "403", "429", "500"):
+                return self.reply(dict(error="rejected"), int(mode))
+            mime = {"sheets": "spreadsheet", "slides": "presentation", "shortcut": "shortcut",
+                    "folder": "folder"}.get(mode, "document")
+            return self.reply(dict(id="pick_Me-1" if mode == "different" else "Pick_Me-1",
+                                   mimeType="application/vnd.google-apps." + mime,
+                                   trashed=mode == "trashed", isAppAuthorized=mode != "unauthorized",
+                                   capabilities={} if mode == "missing" else dict(
+                                       canEdit=mode != "readonly" and not (mode == "drift" and token == "Bearer office"))))
         if token == "Bearer ephemeral":
             assert query["fields"] == ["id,mimeType,trashed,isAppAuthorized"]
             record("picked")
