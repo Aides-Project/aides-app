@@ -22,6 +22,7 @@ struct DesktopUpdateView: View {
     let updates: DesktopUpdates
     var workspace: Workspace?
     let check: () -> Void
+    @Environment(\.desktopPalette) private var palette
     @ViewState private var media = CenterMedia()
     @Environment(\.dismissWindow) private var dismissWindow
 
@@ -46,12 +47,12 @@ struct DesktopUpdateView: View {
                 } header: {
                     DesktopSectionHeader(L10n.text("Workspace components"))
                     if let host, host.address != ServerEndpoint.localAddress {
-                        Text(verbatim: host.address).desktopUIFont(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: host.address).desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
                             .textCase(nil).fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
-            .formStyle(.grouped)
+            .formStyle(.desktopSettings)
             .textSelection(.enabled)
             Divider()
             SettingsActions(alignment: .trailing) {
@@ -112,7 +113,7 @@ struct ComponentUpdateRows: View {
                               kind: "mono", size: 18, fallback: row.componentSymbol)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(row.text("name").isEmpty ? row.installationKey : row.text("name"))
-                            .desktopUIFont(.body, weight: .medium)
+                            .desktopUIFont(.body)
                         ComponentUpdateLabel(notice: row)
                     }
                 }
@@ -141,7 +142,7 @@ struct ComponentUpdateLabel: View {
         } else if notice.text("status") == "available" {
             label.foregroundStyle(palette.link)
         } else {
-            label.foregroundStyle(.secondary)
+            label.foregroundStyle(palette.secondary.color)
         }
     }
 }
