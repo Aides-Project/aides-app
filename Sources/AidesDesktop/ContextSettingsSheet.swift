@@ -118,6 +118,11 @@ struct ContextManagement: View {
     @ViewState private var projectClient: ComponentClient?
     @ViewState private var drawer = false
     @ViewState private var filter = ""
+    @ViewState private var requestedFocus = false
+    @ViewState private var componentPosition = ScrollPosition(edge: .top)
+    @ViewState private var projectPosition = ScrollPosition(edge: .top)
+    @ViewState private var joinedPosition = ScrollPosition(edge: .top)
+    @ViewState private var availablePosition = ScrollPosition(edge: .top)
     @FocusState private var searching: Bool
     @Environment(\.desktopPalette) private var palette
     @Environment(\.componentSetupNavigation) private var navigation
@@ -202,12 +207,7 @@ struct ContextManagement: View {
     }
 
     var body: some View {
-        ManagementShell(drawer: $drawer, onEscape: escape, onFind: {
-            Task { @MainActor in
-                await Task.yield()
-                searching = true
-            }
-        }) { _ in
+        ManagementShell(drawer: $drawer, onEscape: escape, onFind: { requestedFocus = true }) { _ in
             sidebar
         } toolbar: { layout in
             ManagementToolbar(compact: layout.compact,
@@ -232,6 +232,11 @@ struct ContextManagement: View {
         .managementDraftGuard(dirty: $history.dirty, blocked: $history.blocked, pending: $history.pending) {
             leave($0, discarding: true)
         }
+        .onChange(of: workspace.connectionRevision) {
+            history.pending = nil
+            drawer = false
+            requestedFocus = false
+        }
         .onDisappear { client.invalidate(); projectClient?.invalidate() }
         .accessibilityIdentifier("context-settings")
     }
@@ -247,12 +252,21 @@ struct ContextManagement: View {
                     .focused($searching).accessibilityIdentifier("context-settings-search")
                 DesktopClearSearch(text: $filter) { searching = true }
             }.desktopInput(.search)
+            .onChange(of: requestedFocus, initial: true) {
+                if requestedFocus { searching = true; requestedFocus = false }
+            }
+            .onSubmit {
+                guard !filter.trimmed.isEmpty else { return }
+                if let result = page.sidebar.first(where: { matches($0.title) }) {
+                    leave(.page(result))
+                } else if !page.isProject, matchingMembers.count == 1, let item = matchingMembers.first {
+                    leave(.page(.installation(.init(item))))
+                }
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     let options = page.sidebar.filter { matches($0.title) }
-                    let members = page.isProject ? [] : client.members.filter {
-                        matches($0.componentName) || matches($0["manifest"]?.fieldName ?? "")
-                    }
+                    let members = matchingMembers
                     ForEach(options, id: \.self) { item in
                         row(item, title: item.title)
                             .accessibilityIdentifier("context-settings-" + item.symbol)
@@ -272,6 +286,13 @@ struct ContextManagement: View {
             }.scrollBounceBehavior(.basedOnSize)
         }
         .padding(10)
+    }
+
+    private var matchingMembers: [ComponentJSON] {
+        guard !page.isProject else { return [] }
+        return client.members.filter {
+            matches($0.componentName) || matches($0["manifest"]?.fieldName ?? "")
+        }
     }
 
     private func matches(_ title: String) -> Bool {
@@ -317,6 +338,7 @@ struct ContextManagement: View {
             default:
                 if let area, let projectClient {
                     ProjectComponents(area: area, client: projectClient) { leave(.page(.components)) }
+                        .scrollPosition($projectPosition)
                 } else { ProjectNeedsArea() }
             }
         } else if !page.isProject, let area {
@@ -354,8 +376,10 @@ struct ContextManagement: View {
                     }
                 }
             }.formStyle(.grouped)
+                .scrollPosition($componentPosition)
         case .manage:
-            AreaComponentsManager(client: client, area: area, browse: browse == nil ? nil : { leave(.page(.catalog)) }) {
+            AreaComponentsManager(client: client, area: area, browse: browse == nil ? nil : { leave(.page(.catalog)) },
+                                  joinedPosition: $joinedPosition, availablePosition: $availablePosition) {
                 leave(.page(.installation(.init($0, adding: true))))
             }
         case .data, .rules:
@@ -431,8 +455,18 @@ struct ComponentStatusRow: View {
             guard row.text("installation") == item.fieldID, row.flag("enabled"),
                   client.accountIssue(for: row) == nil else { return false }
             if ["widget", "view"].contains(row.text("kind")) && client.pagePresentation(row).needsReview { return false }
+            if row.text("kind") == "connector", !row.strings("operations").isEmpty && effectiveOperations(row).isEmpty {
+                return false
+            }
             return true
         }
+    }
+
+    static func effectiveOperations(_ row: ComponentJSON) -> [String] {
+        let selected = row.strings("operations")
+        guard row["availableOperations"]?.arrayValue != nil else { return selected }
+        let allowed = Set(row.strings("availableOperations"))
+        return selected.filter(allowed.contains)
     }
 
     private var summary: String {
@@ -442,8 +476,11 @@ struct ComponentStatusRow: View {
             let grants = Self.projectGrants(for: item, in: client)
             return grants.isEmpty ? L10n.text("Unavailable in this project") : grants.map { row in
                 let name = client.entryTitle(row)
-                let operations = row.strings("operations")
-                return operations.isEmpty ? name : name + " · " + operations.joined(separator: ", ")
+                let definitions = item["connectors"]?[row.text("entry")]?.items("operations") ?? []
+                let operations = Self.effectiveOperations(row).map { id in
+                    definitions.first { $0.fieldID == id }.map { item.componentCopy.resolve($0.fieldName) } ?? id
+                }
+                return operations.isEmpty ? name : name + " · " + operations.formatted(.list(type: .and).locale(L10n.locale))
             }.joined(separator: "\n")
         }
         if client.areaEnabled, client.bindings.contains(where: {

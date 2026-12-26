@@ -83,6 +83,14 @@ struct ContextSettingsTests {
         #expect(ContextInstallation(item, adding: true).resolve(in: adding) != nil)
     }
 
+    @Test func projectSummaryNarrowsOperationsToThoseAvailableOnTheConnection() {
+        let selected = grant().updating("operations", .array([.string("list"), .string("comment")]))
+        let current = selected.updating("availableOperations", .array([.string("comment"), .string("write")]))
+        #expect(ComponentStatusRow.effectiveOperations(selected) == ["list", "comment"])
+        #expect(ComponentStatusRow.effectiveOperations(current) == ["comment"])
+        #expect(ComponentStatusRow.effectiveOperations(selected.updating("availableOperations", .array([]))).isEmpty)
+    }
+
     @Test func projectsSeeEffectiveBindingsOnly() async {
         let id = UUID()
         let permitted = grant(project: id)

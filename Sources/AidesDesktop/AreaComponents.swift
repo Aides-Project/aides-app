@@ -99,6 +99,8 @@ struct AreaComponentsManager: View {
     let client: ComponentClient
     let area: Area
     let browse: (() -> Void)?
+    var joinedPosition: Binding<ScrollPosition> = .constant(ScrollPosition(edge: .top))
+    var availablePosition: Binding<ScrollPosition> = .constant(ScrollPosition(edge: .top))
     var activate: ((ComponentJSON) -> Void)? = nil
     @Environment(\.desktopTypography) private var typography
     @ViewState private var failure: String?
@@ -132,12 +134,13 @@ struct AreaComponentsManager: View {
                                 Divider()
                                 availableContent(layout).padding(14)
                             }
-                        }
+                        }.scrollPosition(availablePosition)
                     } else {
                         HStack(spacing: 0) {
-                            ScrollView { joinedContent.padding(14) }.frame(width: layout.sidebar)
+                            ScrollView { joinedContent.padding(14) }.scrollPosition(joinedPosition)
+                                .frame(width: layout.sidebar)
                             Divider()
-                            ScrollView { availableContent(layout).padding(17) }
+                            ScrollView { availableContent(layout).padding(17) }.scrollPosition(availablePosition)
                         }
                     }
                 }
