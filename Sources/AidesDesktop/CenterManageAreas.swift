@@ -28,7 +28,6 @@ struct CenterAreas: View {
 
     private struct MembershipChange {
         let area: Area
-        let join: Bool
         let scope: CenterManagementScope
     }
 
@@ -66,7 +65,8 @@ struct CenterAreas: View {
             if manage {
                 Text(ccText("Areas", "加入的领域")).desktopUIFont(.title3, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
-                Text(L10n.text("Adding a component grants no access. Configure features and permissions separately."))
+                Text(ccText("Review actions and sources for each Area. Adding a component never runs its actions.",
+                            "分别核对每个领域的操作和来源。加入组件不会执行这些操作。"))
                     .desktopUIFont(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if !membershipKnown {
@@ -109,6 +109,19 @@ struct CenterAreas: View {
                 reload()
             }
         }
+        .onChange(of: rows.map(\.id), initial: true) {
+            if let preferred, let area = rows.first(where: { $0.id == preferred }), target != nil {
+                configuring = area
+                self.preferred = nil
+            }
+            if let configuring, !rows.contains(where: { $0.id == configuring.id }) { self.configuring = nil }
+        }
+        .onChange(of: preferred) { _, id in
+            if let id, let area = rows.first(where: { $0.id == id }), target != nil {
+                configuring = area
+                preferred = nil
+            }
+        }
         .sheet(item: $configuring, onDismiss: reload) { area in
             if let target {
                 CenterSettingsPanel(name: target.name + " · " + area.name) {
@@ -120,15 +133,13 @@ struct CenterAreas: View {
                 }
             }
         }
-        .alert(change?.join == true ? ccText("Add to Area?", "加入领域？") : L10n.text("Remove from Area?"),
+        .alert(L10n.text("Remove from Area?"),
                isPresented: Binding(get: { change != nil }, set: { if !$0 { change = nil } }),
                presenting: change) { request in
-            Button(request.join ? L10n.text("Add to Area") : L10n.text("Remove"),
-                   role: request.join ? nil : .destructive) { apply(request) }
+            Button(L10n.text("Remove"), role: .destructive) { apply(request) }
             Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: { request in
-            let effect = request.join ? L10n.text("Adding a component grants no access. Configure features and permissions separately.") :
-                L10n.text("Bindings, dependent permissions and automations in this Area will be removed. The installation, data and other Areas are kept.")
+            let effect = L10n.text("Bindings, dependent permissions and automations in this Area will be removed. The installation, data and other Areas are kept.")
             Text(verbatim: [request.scope.package.trustedPackageLabel, model.hostName, request.area.name, effect]
                 .joined(separator: "\n"))
         }
@@ -196,15 +207,18 @@ struct CenterAreas: View {
         if manage {
             if joined {
                 if target != nil, status != nil, status != .notAdded {
-                    Button(ccText("Configure…", "配置…")) { configuring = area }
+                    let label = status == .unconfigured ? ccText("Finish setup", "完成设置") :
+                        status == .review || status == .resource ? ccText("Repair…", "修复…") : ccText("Configure…", "配置…")
+                    Button(label) { configuring = area }
                         .accessibilityIdentifier("center-configure-" + area.id.uuidString)
                 }
                 Button(L10n.text("Remove"), role: .destructive) {
-                    change = MembershipChange(area: area, join: false, scope: scope)
+                    change = MembershipChange(area: area, scope: scope)
                 }.accessibilityIdentifier("center-remove-" + area.id.uuidString)
-            } else if package.canJoinArea {
+            } else if target != nil {
                 Button(L10n.text("Add to Area")) {
-                    change = MembershipChange(area: area, join: true, scope: scope)
+                    guard scope.matches(host: host, client: model.client), !busy else { return }
+                    configuring = area
                 }.accessibilityIdentifier("center-add-" + area.id.uuidString)
             }
         }
@@ -296,7 +310,7 @@ struct CenterAreas: View {
                 return
             }
             do {
-                try await expected.setMembership(request.join, area: request.area.id, host: host,
+                try await expected.setMembership(false, area: request.area.id, host: host,
                                                  inventory: model.client, scoped: client)
             } catch {
                 guard host == expected.session else { return }

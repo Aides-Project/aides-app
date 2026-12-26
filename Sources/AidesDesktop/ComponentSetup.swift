@@ -51,6 +51,11 @@ struct ComponentSetupTarget: Identifiable, Equatable {
     }
 }
 
+struct ActivationMembershipKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
 struct ComponentSetupFlow: View {
     @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
@@ -60,6 +65,27 @@ struct ComponentSetupFlow: View {
     let open: (UUID, WorkspacePage) -> Void
     @ViewState private var areaID: UUID?
     @ViewState private var creating = false
+    @ViewState private var joined = false
+    @ViewState private var offered = false
+    @ViewState private var dirty = false
+    @ViewState private var blocked = false
+    @ViewState private var pending: Departure?
+
+    private enum Departure: Equatable {
+        case back, close, destination(UUID, WorkspacePage)
+    }
+
+    private func leave(_ target: Departure, discard: Bool = false) {
+        guard !blocked else { return }
+        if dirty && !discard { pending = target; return }
+        pending = nil
+        switch target {
+        case .close: close()
+        case .back: areaID = nil
+        case .destination(let id, let page):
+            if id == area?.id && self.target.valid(in: workspace) { open(id, page) }
+        }
+    }
 
     private var area: Area? { workspace.state.areas.first { $0.id == areaID } }
 
@@ -67,7 +93,7 @@ struct ComponentSetupFlow: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 if area != nil {
-                    Button { areaID = nil } label: { Image(systemName: "chevron.left") }
+                    Button { leave(.back) } label: { Image(systemName: "chevron.left") }
                         .buttonStyle(DesktopIconButtonStyle())
                         .accessibilityLabel(L10n.text("Choose an Area"))
                         .help(L10n.text("Choose an Area"))
@@ -81,13 +107,14 @@ struct ComponentSetupFlow: View {
                 ComponentSettings(workspace: workspace, areaID: area.id, installationID: target.id.uuidString,
                                   setup: target) { page in
                     guard target.valid(in: workspace), area.id == self.area?.id else { return }
-                    open(area.id, page)
+                    leave(.destination(area.id, page))
                 }.id(area.id)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         Text(L10n.text("Choose an Area")).desktopUIFont(.title3, weight: .semibold)
-                        Text(L10n.text("Choose an Area, then add the component or edit its permissions."))
+                        Text(ccText("Choose where to use this component. Review actions and data before enabling it.",
+                                    "选择使用此组件的领域，启用前可核对操作和数据。"))
                             .desktopUIFont(.callout).foregroundStyle(.secondary)
                         ForEach(workspace.state.areas.sorted { $0.sortOrder < $1.sortOrder }) { item in
                             Button { areaID = item.id } label: {
@@ -113,7 +140,8 @@ struct ComponentSetupFlow: View {
             Divider()
             HStack {
                 Spacer()
-                Button(area == nil ? L10n.text("Set up later") : L10n.text("Done"), action: close)
+                Button(joined ? L10n.text("Done") : L10n.text("Set up later")) { leave(.close) }
+                    .disabled(blocked)
                     .keyboardShortcut(.cancelAction)
             }.padding(16)
         }
@@ -122,6 +150,12 @@ struct ComponentSetupFlow: View {
             NewAreaSheet(workspace: workspace) { id in
                 if target.valid(in: workspace) { areaID = id }
             }
+        }
+        .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $pending) { leave($0, discard: true) }
+        .onPreferenceChange(ActivationMembershipKey.self) { joined = $0 }
+        .onAppear {
+            if !offered, workspace.state.areas.count == 1 { areaID = workspace.state.areas.first?.id }
+            offered = true
         }
         .onChange(of: target.valid(in: workspace), initial: true) { _, valid in if !valid { close() } }
         .accessibilityIdentifier("component-setup")
@@ -134,21 +168,31 @@ struct ComponentNextStep: View {
     let client: ComponentClient
     let target: ComponentSetupTarget
     let open: (WorkspacePage) -> Void
+    @ViewState private var layout: WidgetLayoutDraft?
 
     var body: some View {
         let active = client.bindings.filter {
             $0.text("installation") == target.id.uuidString && $0.flag("enabled") && $0.items("projects").isEmpty
         }
         let pages = active.filter { $0.text("kind") == "view" && !client.pagePresentation($0).needsReview }
-        let widgets = active.contains { $0.text("kind") == "widget" && !client.pagePresentation($0).needsReview }
-        if !active.isEmpty {
+        let widgets = active.filter { $0.text("kind") == "widget" && !client.pagePresentation($0).needsReview }
+        if !active.isEmpty, client.areaEnabled, let package = client.installations.first(where: target.matches),
+           client.isMember(package) {
             Section {
                 SettingsActions {
                     ForEach(pages, id: \.fieldID) { page in
-                        Button(L10n.text("Open \(client.entryTitle(page))")) { open(.component(page.fieldID)) }
+                        Button(L10n.text("Open \(client.entryTitle(page))")) {
+                            guard client.pages("view").contains(page) else { return }
+                            open(.component(page.fieldID))
+                        }.accessibilityIdentifier("activation-open-" + page.fieldID)
                     }
-                    if widgets { Button(L10n.text("Open Dashboard")) { open(.dashboard) } }
-                    if pages.isEmpty && !widgets {
+                    if widgets.contains(where: { $0["widgetLayout"]?.flag("hidden") == true }) {
+                        Button(ccText("Add to Dashboard…", "添加到仪表板…")) { layout = WidgetLayoutDraft(client) }
+                    }
+                    if widgets.contains(where: { $0["widgetLayout"]?.flag("hidden") != true }) {
+                        Button(L10n.text("Open Dashboard")) { open(.dashboard) }
+                    }
+                    if pages.isEmpty && widgets.isEmpty {
                         if active.contains(where: { $0.text("kind") == "skill" }) {
                             Text(L10n.text("Type / in a new chat in this Area to choose a skill."))
                         }
@@ -157,6 +201,9 @@ struct ComponentNextStep: View {
                         }
                     }
                 }
+            }
+            .sheet(item: $layout) { draft in
+                WidgetLayoutEditor(client: client, draft: draft) { _ in layout = nil }
             }
         }
     }
