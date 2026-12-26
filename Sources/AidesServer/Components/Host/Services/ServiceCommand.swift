@@ -29,6 +29,9 @@ enum ServiceCommand: Sendable {
         case .get:
             allowed.formUnion(["range", "if-range"])
             if ["data.sec.gov", "www.sec.gov"].contains(endpoint.authority) { allowed.insert("user-agent") }
+            if endpoint.authority == "openlibrary.org", profile == "openlibrary", action == "read" {
+                allowed.insert("user-agent")
+            }
         case .dropboxDownload: allowed.insert("range")
         case .post, .patch: allowed.insert("idempotency-key")
         case .put: allowed.insert("content-type")

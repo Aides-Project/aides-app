@@ -145,7 +145,7 @@ extension ServiceTransport {
         if endpoint.authority == "api.zotero.org" {
             allowed.formUnion(["zotero-api-key", "zotero-write-token", "if-unmodified-since-version"])
         }
-        if ["data.sec.gov", "www.sec.gov"].contains(endpoint.authority), method == "GET", !endpoint.privateNetwork {
+        if ["data.sec.gov", "www.sec.gov", "openlibrary.org"].contains(endpoint.authority), method == "GET", !endpoint.privateNetwork {
             allowed.insert("user-agent")
         }
         // Workspace MCP is never a generic HTTP resource. Limit both the exact
