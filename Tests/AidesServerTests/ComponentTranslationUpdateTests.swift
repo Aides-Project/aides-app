@@ -55,6 +55,38 @@ struct ComponentTranslationUpdateTests {
         #expect(changed.components.activationChoices?.map(\.enabled) == [true, false])
     }
 
+    @Test func rejectedDowngradeKeepsChoicesAndUninstallDoesNotTransferThem() async throws {
+        let f = try await ComponentUpdateTests.Fixture()
+        defer { f.dispose() }
+        try await f.remote.localized("1.0.1")
+        let receipt = try await f.perform("install", f.selection())
+        let key = try #require(receipt["installation"]?.text)
+        let original = try #require(await f.service.store.snapshot().installed?[key])
+        try await f.join(original)
+        try await f.service.store.update { state in
+            let binding = ComponentBinding(area: f.area.id, component: key, kind: .view, entry: "example")
+            try state.bind(binding)
+            try state.recordBindingChoice(binding.id)
+        }
+        let before = await f.service.store.snapshot()
+        try await f.remote.localized("1.0.0")
+        let rollback = try await f.selection()
+        await #expect(throws: (any Error).self) { try await f.perform("install", rollback) }
+        let unchanged = await f.service.store.snapshot()
+        #expect(unchanged.installed?[key]?.generation == original.generation)
+        #expect(unchanged.contextRevision == before.contextRevision)
+        #expect(try TaskBasis.fingerprint(before.bindings) == TaskBasis.fingerprint(unchanged.bindings))
+        #expect(unchanged.components.activationChoices?.map(\.enabled) == [true])
+
+        try await f.remote.localized("1.0.1")
+        try await f.perform("uninstall", ["installation": .string(key)])
+        let fresh = try await f.perform("install", f.selection())
+        let after = await f.service.store.snapshot()
+        #expect(fresh["installation"]?.uuid != original.installation)
+        #expect(after.componentMembership.isEmpty && after.bindings?.isEmpty == true)
+        #expect(after.components.activationChoices?.isEmpty != false)
+    }
+
     @Test func verifiedTranslationOnlyUpgradePreservesGrantsAndOffSwitches() async throws {
         let f = try await ComponentUpdateTests.Fixture()
         defer { f.dispose() }
