@@ -26,11 +26,25 @@ public struct SourceLocation: Codable, Hashable, Sendable {
     public let id: UUID
     public let version: Int
     public let position: String
+    public let workspaceSource: WorkspaceSource?
+
+    fileprivate init(workspace source: WorkspaceSource) {
+        id = source.id
+        version = source.version
+        position = "workspace"
+        workspaceSource = source
+    }
+
     public init(_ id: UUID, version: Int = 1, position: String = "") {
         self.id = id
         self.version = version
         self.position = position
+        workspaceSource = nil
     }
+}
+
+extension WorkspaceSource {
+    public var location: SourceLocation { SourceLocation(workspace: self) }
 }
 
 /// Only these fields may be serialized as an additional model block.

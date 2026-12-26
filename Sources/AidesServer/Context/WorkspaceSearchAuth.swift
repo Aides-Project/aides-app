@@ -1,0 +1,84 @@
+import AidesCore
+import CryptoKit
+import Foundation
+
+/// The workspace key stays in the private server database. A signature
+/// authenticates the exact host locator, not the caller or a current grant.
+struct WorkspaceSourceAuth {
+    private let key: SymmetricKey
+
+    static func newKey() -> Data {
+        SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+    }
+
+    init(_ state: ServerState) throws {
+        guard let bytes = state.workspaceSourceKey, bytes.count == 32 else {
+            throw StorageError("Workspace references are unavailable.")
+        }
+        key = SymmetricKey(data: bytes)
+    }
+
+    private func payload(_ source: WorkspaceSource) throws -> Data {
+        Data(("workspace-source-v1/" + (try TaskBasis.fingerprint(source.unsigned))).utf8)
+    }
+
+    func issue(_ source: WorkspaceSource) throws -> WorkspaceSource {
+        var signed = source
+        let tag = HMAC<SHA256>.authenticationCode(for: try payload(source), using: key)
+        signed.signature = Data(tag).base64EncodedString()
+        return signed
+    }
+
+    func verify(_ source: WorkspaceSource) throws {
+        guard source.signature.utf8.count == 44, let tag = Data(base64Encoded: source.signature),
+              tag.base64EncodedString() == source.signature,
+              HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating: try payload(source), using: key)
+        else { throw StorageError("Invalid workspace source. Search again.") }
+    }
+
+    func cursor(offset: Int, digest: String) -> String {
+        let bytes = Data("workspace-cursor-v1/\(offset)/\(digest)".utf8)
+        let tag = HMAC<SHA256>.authenticationCode(for: bytes, using: key)
+        return "\(offset)." + Data(tag).base64EncodedString()
+    }
+}
+
+extension ServerState {
+    func validateWorkspaceOwner(_ source: WorkspaceSource) throws {
+        guard source.workspace == workspaceID, source.version >= 0, source.position.utf8.count <= 4096,
+              (1...256).contains(source.fingerprint.utf8.count),
+              try chatArea(source.area, projectID: source.project) == source.area
+        else { throw StorageError("Workspace source changed. Search again.") }
+        if let area = source.area { try requireArea(area) }
+        if let id = source.chat {
+            guard let chat = app.chats.first(where: { $0.id == id && $0.archivedAt == nil }),
+                  chat.projectID == source.project, try resolve(chat).areaID == source.area
+            else { throw StorageError("Workspace source moved. Search again.") }
+        }
+    }
+
+    /// Synchronous current-state checks for selection, handoff, dispatch, and
+    /// recovery. Actual bytes are only read through a caller-specific gateway.
+    func validateWorkspaceSource(_ source: WorkspaceSource) throws {
+        try WorkspaceSourceAuth(self).verify(source)
+        try validateWorkspaceOwner(source)
+        try WorkspaceAdapters.adapter(for: source).validate(source, in: self)
+    }
+
+    func validateWorkspaceSource(_ source: WorkspaceSource, for request: ContextRequest) throws {
+        try validateWorkspaceSource(source)
+        let adapter = try WorkspaceAdapters.adapter(for: source)
+        guard request.scope.workspaceID == workspaceID, let basis = request.basis,
+              let frozen = basis.workspaceRead?.frozen(for: adapter),
+              basis.target.provider.isLocal || (basis.approvedCloud && !source.localOnly &&
+                (request.selection?.lookup == true || request.selection?.workspaceSources?.contains(source) == true)),
+              adapter.allows(source, frozen: frozen, in: self)
+        else { throw StorageError("The source is outside the authorized turn.") }
+    }
+}
+
+extension OperationGateway {
+    func validateWorkspaceSource(_ source: WorkspaceSource, in state: ServerState) throws {
+        try state.validateWorkspaceSource(source)
+    }
+}

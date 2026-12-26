@@ -50,6 +50,8 @@ struct TaskBasis: Codable, Sendable {
     var selectedConnectors: [UUID]?
     var deviceDigest: String?
     var componentEpoch: UUID?
+    // Absent on pre-upgrade turns. Resume must never infer a new ceiling.
+    var workspaceRead: WorkspaceReadBasis?
 
     static func fingerprint(_ value: some Encodable) throws -> String {
         let encoder = AppJSON.encoder()
@@ -160,6 +162,14 @@ extension ContextRequest {
             operationGrants: grants.isEmpty ? nil : grants, agentVersion: 1,
             selectedConnectors: selected.isEmpty ? nil : selected, deviceDigest: try deviceTurn.map(TaskBasis.fingerprint),
             componentEpoch: scope.areaID.flatMap { state.components.areaEpochs?[$0] })
+        if !skipCatalog, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
+           selection?.analysisDocuments == nil, selection?.canvasSummary == nil, selection?.canvasRevision == nil,
+           local || selection?.lookup == true || selection?.workspaceSources != nil {
+            basis?.workspaceRead = try WorkspaceReadBasis(in: state)
+        }
+        for source in selection?.workspaceSources ?? [] {
+            try state.validateWorkspaceSource(source, for: self)
+        }
     }
 
     func validateFormat() throws {
