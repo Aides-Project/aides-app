@@ -36,7 +36,7 @@ struct FileHandoffTests {
             "connector/files.json": Data(connector.utf8), "views/panel.json": Data(page.utf8)])
     }
 
-    @Test(arguments: ["approve", "reject", "collision", "replace", "revoke", "approver",
+    @Test(arguments: ["approve", "selected", "reject", "collision", "replace", "revoke", "approver",
                       "expire", "tamper", "unknown", "differentRoot", "readOnly", "wrongDevice"])
     func owningChatRenamesExactlyOneOriginal(_ mode: String) async throws {
         let f = try await OperationFixture()
@@ -89,11 +89,29 @@ struct FileHandoffTests {
             state.revise()
             return id
         }
-        let text = mode == "approve" ? "把Receipts领域的文件Voucher.txt重命名为Filed.txt" :
-            "Rename Receipts file Voucher.txt to Filed.txt"
+        let approver = try await service.pair(code: service.host.createInvite(), name: "Reviewer").deviceID
+        let approved = mode == "approve" || mode == "selected"
+        var selection: TurnSelection?
+        let text: String
+        if mode == "selected" {
+            let state = await store.snapshot()
+            let draft = OptionsRequest(f.chat)
+            let query = WorkspaceSearchRequest(workspace: try #require(state.workspaceID), draft: draft,
+                query: "Voucher.txt", area: owner.id, kind: .file)
+            let page = try await OperationGateway(registry: registry).searchWorkspace(query,
+                caller: .page(device: f.peer, draft: draft), in: state, host: service.host, store: store)
+            var choice = TurnSelection(revision: state.contextRevision ?? 0)
+            choice.modelID = f.model.id
+            choice.workspaceSources = [try #require(page.hits.first?.source)]
+            selection = choice
+            text = "Rename this file to Filed.txt"
+        } else {
+            text = mode == "approve" ? "把Receipts领域的文件Voucher.txt重命名为Filed.txt" :
+                "Rename Receipts file Voucher.txt to Filed.txt"
+        }
         let message = NewMessage(text: text, modelID: f.model.id, approveCloud: false, cloudPreferenceRevision: nil,
             computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil,
-            targetDevice: mode == "wrongDevice" ? f.peer : nil)
+            selection: selection, targetDevice: mode == "wrongDevice" ? f.peer : nil)
         _ = try await service.message(in: f.chat.id, input: message, deviceID: f.peer)
         let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: .init())
@@ -125,7 +143,7 @@ struct FileHandoffTests {
         let rows = pending.agentReceipts(task)
         try #require(rows.count == 1)
         let stored = String(decoding: try JSONEncoder.sortedComponent(rows[0].1), as: UTF8.self)
-        let details = try await service.operationDetails(task, device: f.owner)
+        let details = try await service.operationDetails(task, device: approver)
         let review = try #require(details.componentReview)
         let visible = try review.field("summary")
         #expect(visible.contains("Voucher.txt") && visible.contains("Filed.txt"))
@@ -136,7 +154,7 @@ struct FileHandoffTests {
         #expect(!stored.contains("Voucher.txt") && !stored.contains("Filed.txt"))
         let vote = OperationDecision(id: try review.identifier("operationID"), fingerprint: try review.field("digest"),
                                      sequence: try #require(details.sequence), approve: mode != "reject")
-        _ = try await service.decide(task, input: vote, device: f.owner)
+        _ = try await service.decide(task, input: vote, device: approver)
         await #expect(throws: (any Error).self) { try await service.decide(task, input: vote, device: f.peer) }
         if mode != "reject" {
             let resume = try #require(try await store.claimQueuedReply())
@@ -146,7 +164,7 @@ struct FileHandoffTests {
             try await store.update { state in
                 switch mode {
                 case "revoke": state.components.settings[binding] = nil
-                case "approver": state.app.devices.removeAll { $0.id == f.owner }
+                case "approver": state.app.devices.removeAll { $0.id == approver }
                 case "expire","tamper","unknown":
                     var fields = try #require(state.components.receipts[vote.id]?.objectValue)
                     if mode == "expire" { fields["timestamp"] = .int(1) }
@@ -163,16 +181,16 @@ struct FileHandoffTests {
                 state.revise()
             }
             let result = try await AreaHandoffExecution.run(resume, gateway: gateway, registry: registry)
-            #expect(result == (mode == "approve" ? .completed : .failed))
+            #expect(result == (approved ? .completed : .failed))
         }
         let final = await store.snapshot()
         #expect(final.agentReceipts(task).count == 1 && final.agentReceipts(origin.run.id).isEmpty)
         #expect(final.context.calls.isEmpty && final.handoffs?.records.count == 1)
         let outcome = final.handoff(forTargetTask: task)
-        if mode == "approve" {
+        if approved {
             #expect(outcome?.status == .completed && outcome?.receipt == vote.id)
             #expect(final.components.receipts[vote.id]?["status"] == .string("ok"))
-            #expect(final.components.receipts[vote.id]?["approver"]?.uuid == f.owner)
+            #expect(final.components.receipts[vote.id]?["approver"]?.uuid == approver)
             #expect(try Data(contentsOf: after) == bytes)
             #expect(!FileManager.default.fileExists(atPath: before.path))
         } else {
