@@ -20,6 +20,7 @@ struct StripeNativeAccess: Equatable {
 
     static func accepts(_ page: ComponentPage) -> Bool {
         guard page.content["presentationVersion"]?.intValue == 4, page.sources.isEmpty, page.editor == nil,
+              page.content["refresh"] == nil,
               page.content["state"]?["resource"] == .string(""),
               page.content["configuration"]?["properties"]?["resource"]?.text("format") == "resource"
         else { return false }
@@ -63,5 +64,17 @@ struct StripeNativeAccess: Equatable {
             return true
         })
         guard !allowed.isEmpty else { return nil }
+    }
+}
+
+extension StripeNativeAccess {
+    static func edit(_ proposed: ComponentJSON, previous: ComponentJSON) -> ComponentJSON {
+        var fields = proposed.updating("resource",previous["resource"])
+        if ["from","to","currency","invoiceState","paymentState","subscriptionState"].contains(where: {
+            fields[$0] != previous[$0]
+        }) { fields = fields.updating("page",.string("1")) }
+        if fields["invoice"] != previous["invoice"] { fields = fields.updating("allocationPage",.string("1")) }
+        if fields["payment"] != previous["payment"] { fields = fields.updating("chargePage",.string("1")) }
+        return fields
     }
 }

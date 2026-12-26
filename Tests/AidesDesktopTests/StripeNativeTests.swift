@@ -132,3 +132,16 @@ struct StripeNativeTests {
         }
     }
 }
+
+extension StripeNativeTests {
+    @Test func editsResetOnlyRelevantPages() {
+        let state = J.object(["resource":.string(account),"page":.string("3"),
+                              "allocationPage":.string("2"),"chargePage":.string("7")])
+        for (field,key) in [("invoice","allocationPage"),("payment","chargePage"),("from","page"),
+                            ("currency","page"),("subscriptionState","page")] {
+            let changed = StripeNativeAccess.edit(state.updating(field,.string("x")),previous:state)
+            #expect(changed == state.updating(field,.string("x")).updating(key,.string("1")))
+        }
+        #expect(StripeNativeAccess.edit(state.updating("resource",.string("acct_B")),previous:state) == state)
+    }
+}

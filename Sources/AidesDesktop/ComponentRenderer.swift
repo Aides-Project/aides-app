@@ -68,6 +68,7 @@ struct ComponentRenderer: View {
     var serviceLinks: ComponentServiceLinks?
     var metSelection: MetSelection?
     var userEdited: ((ComponentJSON) -> Void)?
+    var stripe: StripeNativeControls?
     struct Replacement {
         let action: String?
         let row, fields: ComponentJSON
@@ -550,6 +551,20 @@ struct ComponentRenderer: View {
                 }
             }
             guard let result, resultAction == action, row == .null || row == submittedRow else { return AnyView(EmptyView()) }
+            if let stripe {
+                guard let read = stripe.result, read.operation == action, read.output == result,
+                      read.fields == state, stripe.allowed.contains(action), node == page.resultNode(for:action)
+                else { return AnyView(EmptyView()) }
+                return AnyView(VStack(alignment:.leading,spacing:10) {
+                    if !title.isEmpty { Text(title).desktopUIFont(.headline) }
+                    StripeNativeSummary(result:read,allowed:stripe.allowed,chinese:page.copy.languages.first == "zh-Hans",
+                                        select:stripe.select)
+                    if !read.rows.isEmpty {
+                        PresentationResult(node:node,title:"",result:result,columns:columns,query:"",
+                                           reference:nil,serviceLinks:serviceLinks)
+                    }
+                }.privacySensitive())
+            }
             if let comparison, action == "compare" {
                 let source = comparison.report.source
                 if node.text("itemsKey") == source.key {
@@ -616,6 +631,7 @@ struct ComponentRenderer: View {
 
     private func buttonLocked(_ action: String, row: ComponentJSON) -> Bool {
         guard let entry = page.action(action) else { return false }
+        if let stripe { return row != .null || !stripe.allowed.contains(action) }
         if let files = storage?.nextcloud { return !files.accepts(entry,readOnly:false) }
         return serviceDocuments?.allowed.contains(entry.text("operation")) == false ||
             serviceDocuments?.allowsImmichRow(entry.text("operation"),row:row) == false ||
