@@ -58,11 +58,13 @@ struct LarkBase: Sendable {
         let root = tables + [id]
         let detail = try await api.request(.get, root + ["views",viewID])
         guard let view = detail["view"], view["view_id"] == .string(viewID),
-              let properties = view["property"]?.objectValue,
+              let visibility = view["property"]?["hidden_fields"],
               let name = view["view_name"]?.stringValue, !name.isEmpty, name.utf8.count <= 1024, LarkCell.safe(name),
               let type = view["view_type"]?.stringValue, LarkAPI.valid(type)
         else { throw ComponentAdapterError.denied }
-        let hidden = properties["hidden_fields"] == .null ? .array([]) : properties["hidden_fields"] ?? .array([])
+        // Both regional view-detail APIs show explicit null for an empty
+        // hidden list. An omitted key does not establish field visibility.
+        let hidden: CJ = visibility == .null ? .array([]) : visibility
         guard let rawIDs = hidden.arrayValue, rawIDs.count == Set(hidden.strings).count,
               hidden.strings.allSatisfy({ LarkAPI.valid($0) }) else { throw ComponentAdapterError.denied }
         let suppressed = Set(hidden.strings)
