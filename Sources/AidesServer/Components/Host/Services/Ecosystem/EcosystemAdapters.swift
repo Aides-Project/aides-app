@@ -18,6 +18,7 @@ enum EcosystemAdapters {
         EcoN11.self,
         EcoN12.self,
         EcoN12b.self,
+        EcoN13b.self,
         EcoN14b.self,
         EcoN15b.self,
         EcoN15c.self,
