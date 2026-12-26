@@ -1,0 +1,194 @@
+#if DEBUG
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Synchronization
+import Testing
+
+/// Synthetic public service. The transport records the request only after
+/// HostRequest.check(), the last check a provider performs before writing.
+struct ServicePurposeIntegrationTests {
+    private static let route = ServiceRoute(profile: "fixture.public", operation: "find", action: "read",
+        origin: "", endpoint: .anonymous, methods: [], scopes: [], callers: ["view", "agent"],
+        inputs: ["resource", "query"], uses: [.display, .cloudModel])
+
+    private static var archive: LocalImport {
+        let manifest = #"""
+        {"id":"sample","name":"Sample","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
+        "connectors":[{"id":"library","name":"Library","entry":"connector/library.json"}],
+        "views":[{"id":"panel","name":"Panel","entry":"views/panel.json","requires":["connector:library"]}]}
+        """#
+        let connector = #"""
+        {"resources":[{"id":"shelf","type":"resource"}],"operations":[
+          {"id":"find","name":"Find","effects":["read","outbound"],"availability":["view","agent"],
+           "resources":["shelf"],"input":{"type":"object","properties":{"query":{"type":"string"},"resource":{"type":"string"}}},
+           "output":{"type":"object","properties":{"excerpt":{"type":"string"}},"required":["excerpt"]},
+           "execution":{"adapter":"host","capability":"service","version":1,"action":"read","profile":{"id":"fixture.public"}}}
+        ]}
+        """#
+        let view = #"""
+        {"title":"Panel","actions":[{"id":"lookup","operation":"find"}],"layout":[{"type":"button","action":"lookup"}]}
+        """#
+        return LocalImport(source: "test", files: ["component.json": Data(manifest.utf8),
+            "connector/library.json": Data(connector.utf8), "views/panel.json": Data(view.utf8)])
+    }
+
+    @Test(arguments: ["allowed", "revokeBeforeService", "revokeBeforeModel", "view"])
+    func oneShotDelivery(_ scenario: String) async throws {
+        try await DataPurposePolicy.$fixtureRoutes.withValue([Self.route]) {
+            try await run(scenario)
+        }
+    }
+
+    private func run(_ scenario: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try Host(environment: ["AIDES_DATA_DIR": root.path])
+        let service = try await AidesService(host: host)
+        let registry = ComponentRegistry(workspace: host.directory)
+        let store = service.store
+        let area = Area(name: "Reading", icon: .book, sortOrder: 0)
+        let chat = Chat(title: "Reader fixture", role: .area, areaID: area.id)
+        let owner = PairedDevice(name: "First"), remote = PairedDevice(name: "Second")
+        let connection = CloudConnection(method: .openAIKey, isEnabled: true)
+        let model = ModelProfile(name: "Cloud", kind: .openAI, endpoint: "", model: "fixture",
+                                 hasCredential: true, connectionID: connection.id)
+        let (source, page) = try await store.update { state -> (ComponentBinding, ComponentBinding) in
+            state.app.devices += [owner, remote]
+            state.app.areas.append(area)
+            state.app.chats = [chat]
+            state.app.cloudConnections = [connection]
+            state.app.models = [model]
+            state.contextRevision = state.contextRevision ?? 0
+            try registry.install(Self.archive, state: &state)
+            let id = try #require(state.installed?.keys.first)
+            state.components.areaMembers = [area.id: [id]]
+            try state.saveBinding(.object(["installation": .string(id), "area": .id(area.id), "kind": .string("connector"),
+                "entry": .string("library"), "eligible": .bool(true), "resources": .array([.string("selected")]),
+                "dataPurposes": .array([.string("display"), .string("cloudModel")]),
+                "operations": .array([.string("find")])]), registry: registry)
+            let binding = try #require(state.bindings?.last)
+            try state.saveBinding(.object(["installation": .string(id), "area": .id(area.id), "kind": .string("view"),
+                "entry": .string("panel"), "connector": .id(binding.id)]), registry: registry)
+            state.revise()
+            return (binding, try #require(state.bindings?.last))
+        }
+        let sent = Mutex<[CJ]>([])
+        let input: CJ = .object(["resource": .string("selected"), "query": .string("private-tool-query")])
+        let result: CJ = .object(["excerpt": .string("bounded-reader-fragment")])
+        @Sendable func revoke() async throws {
+            try await store.update { state in
+                var settings = try #require(state.components.settings[source.id]?.objectValue)
+                settings["dataPurposes"] = .array([.string("display")])
+                state.components.settings[source.id] = .object(settings)
+                state.revise()
+            }
+        }
+        let delivery = ComponentDelivery(testHostHandler: { request in
+            if scenario == "revokeBeforeService" { try await revoke() }
+            try await request.check()
+            sent.withLock { $0.append(request.input) }
+            return result
+        })
+        if scenario == "view" {
+            let id = UUID()
+            let payload: [String:CJ] = ["binding": .id(page.id), "area": .id(area.id), "version": .int(page.version),
+                "hostCapabilities": HostCapability.advertisement, "requestID": .id(id), "operation": .string("find"),
+                "readOnly": .bool(false), "input": input]
+            var start = payload
+            start["action"] = .string("invoke")
+            let waiting = try await service.invokePage(.object(start), device: owner.id, delivery: delivery)
+            #expect(waiting["status"] == .string("waiting"))
+            var approve = payload
+            approve["action"] = .string("approve")
+            approve["approval"] = .id(id)
+            approve["allow"] = .bool(true)
+            let pending = await store.snapshot()
+            #expect(pending.components.receipts[id]?["payload"] == nil)
+            #expect(pending.components.receipts[id]?["summary"] == nil)
+            approve["reviewDigest"] = try pending.reviewPage(id, payload: .object(approve), device: remote.id)["reviewDigest"]
+            let receipt = try await service.invokePage(.object(approve), device: remote.id, delivery: delivery)
+            #expect(receipt["data"] == nil)
+            #expect(await store.snapshot().components.receipts[id]?["resultDigest"] == nil)
+            let first = try await service.pickupPageResult(id, payload: .object(approve), device: owner.id)
+            let second = try await service.pickupPageResult(id, payload: .object(approve), device: owner.id)
+            #expect(first["data"] == result && second["data"] == nil)
+            #expect(sent.withLock { $0 } == [input])
+            return
+        }
+
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        let state = await latest()
+        try host.saveAPIKey("fixture-key", for: state.keyFiles(for: connection).id(for: model))
+        var selected = TurnSelection(revision: state.contextRevision ?? 0)
+        selected.lookup = true
+        selected.approved = [source.id]
+        selected.modelID = model.id
+        selected.connectionID = connection.id
+        selected.credentialRevision = connection.credentialRevision
+        let message = NewMessage(text: "Summarize my selected reading.", modelID: model.id, approveCloud: true,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, selection: selected)
+        _ = try await service.message(in: chat.id, input: message, deviceID: owner.id)
+        let initial = try #require(try await store.claimQueuedReply())
+        let task = initial.run.id
+        let pin = try #require(await latest().context.requests[task])
+        let operations = OperationGateway(registry: registry)
+        await #expect(throws: ApprovalWait.self) {
+            try await operations.invokeAgent(store: store, request: pin, binding: source, operation: "find",
+                input: input, host: host, delivery: delivery, requestKey: "fixture")
+        }
+        #expect(sent.withLock { $0.isEmpty })
+        let details = try await service.operationDetails(task, device: owner.id)
+        let review = try #require(details.componentReview)
+        let decision = OperationDecision(id: try review.identifier("operationID"), fingerprint: try review.field("digest"),
+                                         sequence: try #require(details.sequence), approve: true)
+        _ = try await service.decide(task, input: decision, device: owner.id)
+        let claim = try #require(try await store.claimQueuedReply())
+        let snapshot = await latest()
+        let current = try #require(snapshot.context.requests[task])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: snapshot)
+        var turn = try await TurnSession(current, latest: latest, work: claim.run, model: model, registry: registry,
+            base: base, recovering: true, componentStore: store, componentHost: host, delivery: delivery)
+        if scenario == "revokeBeforeService" {
+            do { try await turn.continueActions(latest: latest); Issue.record("Expected revocation") } catch {}
+            #expect(sent.withLock { $0.isEmpty })
+            return
+        }
+        try await turn.continueActions(latest: latest)
+        #expect(sent.withLock { $0 } == [input])
+        #expect(!turn.needsLookup)
+        let plan = try turn.plan(.reply, model: model, privateTurn: true)
+        let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
+        let bodies = Mutex<[String]>([])
+        let client = ModelClient(exchange: { request in
+            bodies.withLock { $0.append(String(decoding: request.httpBody ?? Data(), as: UTF8.self)) }
+            let reply = #"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"derived-fixture-answer"}]}]}"#
+            return HTTPPayload(statusCode: 200, body: Data(reply.utf8))
+        }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
+        let gateway = ModelGateway(host: host, store: store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: client)
+        if scenario == "revokeBeforeModel" {
+            try await revoke()
+            await #expect(throws: ApprovalExpired.self) { try await gateway.invoke(policy) }
+            #expect(bodies.withLock { $0.isEmpty })
+            return
+        }
+        let answer = try await gateway.invoke(policy)
+        await #expect(throws: ApprovalExpired.self) { try await gateway.invoke(policy) }
+        #expect(bodies.withLock { $0.count } == 1)
+        let body = try #require(bodies.withLock { $0.first })
+        #expect(body.contains("bounded-reader-fragment") && !body.contains("private-tool-query"))
+        try await store.update { try $0.completeReply(claim, model: model, result: answer, trace: plan.trace) }
+        let done = await latest()
+        #expect(done.context.mail[task]?.reply == "derived-fixture-answer")
+        for bytes in try [done.workspaceSnapshot()] + Array(done.workspaceRows().values) {
+            let raw = String(decoding: bytes, as: UTF8.self)
+            for marker in ["bounded-reader-fragment", "private-tool-query", "derived-fixture-answer"] {
+                #expect(!raw.contains(marker))
+            }
+        }
+    }
+}
+#endif
