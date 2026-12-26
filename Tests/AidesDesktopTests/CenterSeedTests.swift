@@ -30,4 +30,25 @@ struct CenterSeedTests {
         try manager.createSymbolicLink(at: file, withDestinationURL: directory.appending(component: "zh.json"))
         #expect(read() == nil)
     }
+
+    @Test func copiedSeedResolvesBothLocalesAndPublicImages() async throws {
+        for locale in ["en", "zh"] {
+            let loaded = await CenterSeed.load(locale: locale)
+            let seed = try #require(loaded)
+            #expect(seed.index["locale"] == .string(locale))
+            #expect(seed.artwork != nil)
+            let entries = try #require(seed.index["entries"]?.arrayValue)
+            guard let record = entries.first else { continue } // All recommendations may be withdrawn.
+            #expect(record["detail"] == nil)
+            let color = try #require(record["assets"]?["color"]?.arrayValue?.first)
+            let digest = try #require(color["sha256"]?.stringValue)
+            let size = try #require(color["bytes"]?.intValue)
+            let reference = try #require(ImageReference(source: "fixture", scope: UUID(), resource: "seed",
+                kind: "color", original: digest, digest: digest, format: .png, bytes: size,
+                width: 72, height: 72, scale: 1, policy: .bundleOnly))
+            let url = try #require(DesktopResources.bundledImage(for: reference))
+            let data = try Data(contentsOf: url)
+            #expect(reference.matches(data))
+        }
+    }
 }

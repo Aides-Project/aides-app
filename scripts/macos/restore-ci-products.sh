@@ -45,6 +45,7 @@ codesign --verify --deep --strict "$app"
 contents="$app/Contents"
 [[ -d "$contents/Frameworks/Sparkle.framework" && -s "$contents/Resources/mlx.metallib" ]] || fail "Missing Sparkle framework or Metal library."
 bash "$(dirname "$0")/verify-sparkle-link.sh" "$contents/MacOS/AidesDesktop"
+bash "$(dirname "$0")/verify-desktop-resources.sh" "$contents/Resources/Aides_AidesDesktop.bundle"
 # Repackage only the SwiftPM outputs. Signing tools and frameworks come from the lockfile.
 mkdir "$stage/products"
 for executable in "$contents/MacOS/AidesDesktop" "$contents/Helpers/AidesServer" "$contents/Helpers/AidesComponentRunner" "$contents/Helpers/AidesFormatRunner"; do

@@ -4,6 +4,7 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 repo="$(cd "$script_dir/../.." && pwd -P)"
 cd "$repo"
+node "$script_dir/artwork-seed.mjs" verify-full >&2
 
 output="${AIDES_PREVIEW_DIR:-/private/tmp/aides-cloud-preview}"
 mkdir -p "$output"
@@ -59,6 +60,7 @@ fi
 install -m 755 "$products/AidesDesktop" "$contents/MacOS/AidesDesktop"
 install -m 644 "$script_dir/Resources/AppIcon.icns" "$contents/Resources/AppIcon.icns"
 ditto "$products/Aides_AidesDesktop.bundle" "$contents/Resources/Aides_AidesDesktop.bundle"
+bash "$script_dir/verify-desktop-resources.sh" "$contents/Resources/Aides_AidesDesktop.bundle" >&2
 if [[ "${AIDES_ENABLE_LINUX_VM:-0}" == 1 && "${AIDES_CONTEXT_PREVIEW:-0}" == 1 ]]; then
     bash "$script_dir/install-linux-vm.sh" "$contents" -
 fi

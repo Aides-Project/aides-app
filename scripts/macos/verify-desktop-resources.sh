@@ -4,9 +4,13 @@
 set -euo pipefail
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 bundle="${1:?Expected the packaged Aides desktop resource bundle}"
+fail() { echo "$1" >&2; exit 1; }
+[[ -d "$bundle" && ! -L "$bundle" ]] || fail "Invalid desktop bundle."
 resources="$bundle"
-if [[ -d "$bundle/Contents" ]]; then
+if [[ -e "$bundle/Contents" || -L "$bundle/Contents" ]]; then
     resources="$bundle/Contents/Resources"
+    [[ -d "$resources" && ! -L "$bundle/Contents" && ! -L "$resources" ]] || fail "Invalid desktop resource directory."
+    [[ ! -e "$bundle/ComponentArtworkSeed" && ! -L "$bundle/ComponentArtworkSeed" ]] || fail "Duplicate desktop seed."
 fi
 for source in "$script_dir"/../../Sources/AidesDesktop/Resources/*.json; do
     name="${source##*/}"
@@ -15,3 +19,4 @@ for source in "$script_dir"/../../Sources/AidesDesktop/Resources/*.json; do
         exit 1
     fi
 done
+node "$script_dir/artwork-seed.mjs" verify "$resources/ComponentArtworkSeed"

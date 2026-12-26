@@ -93,13 +93,15 @@ jobs:
           package-manager-cache: false
       - name: Validate reviewed OAuth registrations
         run: bash scripts/check-oauth-registrations.sh
+      - name: Verify bundled component artwork offline
+        run: node scripts/macos/artwork-seed.mjs verify-full
       - name: Verify packaging scripts
         run: |
-          for script in scripts/macos/{aides-service,package.sh,preview.sh,prepare-mlx-metal.sh,verify-mlx-dmg.sh,appcast.sh,release.sh,restore-ci-products.sh,restore-release.sh,verify-release.sh}; do
+          for script in scripts/macos/{aides-service,package.sh,preview.sh,prepare-mlx-metal.sh,verify-mlx-dmg.sh,verify-desktop-resources.sh,appcast.sh,release.sh,restore-ci-products.sh,restore-release.sh,verify-release.sh}; do
             bash -n "$script"
           done
           plutil -lint scripts/macos/Info.plist
-          node --test scripts/macos/deliver/*.test.mjs
+          node --test scripts/macos/artwork-seed.test.mjs scripts/macos/deliver/*.test.mjs
       - name: Run package tests
         run: |
           swift build --product AidesComponentRunner
@@ -131,6 +133,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify bundled component artwork offline
+        run: node scripts/macos/artwork-seed.mjs verify-full
       - name: Run MLX-enabled package tests
         run: |
           swift build --product AidesComponentRunner

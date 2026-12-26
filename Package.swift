@@ -71,7 +71,10 @@ let package = Package(
             ],
             swiftSettings: [.define("AIDES_RELEASE_BUILD", .when(configuration: .release))]
         ),
-        .executableTarget(name: "AidesDesktop", dependencies: desktopDependencies, resources: [.process("Resources")]),
+        .executableTarget(
+            name: "AidesDesktop", dependencies: desktopDependencies,
+            resources: [.process("Resources"), .copy("ComponentArtworkSeed")]
+        ),
         .testTarget(name: "AidesDesktopTests", dependencies: ["AidesDesktop"]),
         .testTarget(name: "AidesCoreTests", dependencies: ["AidesCore"]),
         .testTarget(name: "AidesExecutionTests", dependencies: ["AidesExecution"]),

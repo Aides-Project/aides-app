@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -9,6 +9,14 @@ import { sha } from './artifacts.mjs'
 
 const mac = { skip: process.platform !== 'darwin' }
 const scripts = resolve(import.meta.dirname,'..')
+const desktop = resolve(scripts,'../../Sources/AidesDesktop')
+const seed = 'ComponentArtworkSeed'
+const bundled = 'Resources/Aides_AidesDesktop.bundle/Contents/Resources'
+
+function copyDesktop(resources) {
+  cpSync(join(desktop,'Resources'),resources,{recursive:true})
+  cpSync(join(desktop,seed),join(resources,seed),{recursive:true})
+}
 
 // Exercise the shipped /bin/bash. Bash 3.2's set -e can ignore a failed standalone [[ ... ]].
 function fixture(t) {
@@ -19,8 +27,9 @@ function fixture(t) {
     writeFileSync(join(dir,file),text,{mode})
   }
   const stub = (name,script=':') => write('bin/'+name,'#!/bin/bash\nset -eu\n'+script+'\n',0o755)
+  stub('node','exec "$FIXTURE_NODE" "$@"')
   const run = (file,args,env={}) => spawnSync('/bin/bash',[join(scripts,file),...args],{
-    cwd:dir,encoding:'utf8',env:{PATH:dir+'/bin:/usr/bin:/bin:/usr/sbin:/sbin',TMPDIR:dir,HOME:dir,...env}
+    cwd:dir,encoding:'utf8',env:{FIXTURE_NODE:process.execPath,PATH:dir+'/bin:/usr/bin:/bin:/usr/sbin:/sbin',TMPDIR:dir,HOME:dir,...env}
   })
   return { dir,write,stub,run }
 }
@@ -71,8 +80,7 @@ function image(t) {
     'Frameworks/Sparkle.framework/stub','Resources/mlx.metallib','Resources/swift-transformers_Hub.bundle/stub']) {
     write(contents+'/'+file)
   }
-  cpSync(resolve(scripts,'../../Sources/AidesDesktop/Resources'),
-    join(dir,contents,'Resources/Aides_AidesDesktop.bundle/Contents/Resources'),{recursive:true})
+  copyDesktop(join(dir,contents,bundled))
   return {...scratch,contents}
 }
 
@@ -83,10 +91,12 @@ test('both desktop bundle layouts require every translation in the active resour
   for (const nested of [false,true]) {
     const bundle = join(dir,nested ? 'mac.bundle' : 'flat.bundle')
     const resources = nested ? join(bundle,'Contents/Resources') : bundle
-    cpSync(source,resources,{recursive:true})
+    copyDesktop(resources)
     if (nested) cpSync(join(source,name),join(bundle,name))
     const verify = () => run('verify-desktop-resources.sh',[bundle])
-    assert.equal(verify().status,0)
+    const valid = verify()
+    assert.equal(valid.status,0,valid.stderr)
+    assert.match(valid.stdout,/Verified artwork seed/)
     writeFileSync(join(resources,name),'{}')
     assert.equal(verify().status,1)
     rmSync(join(resources,name))
@@ -94,10 +104,49 @@ test('both desktop bundle layouts require every translation in the active resour
   }
 })
 
+test('both layouts reject extra, missing, mismatched and linked artwork before signing',mac,t=>{
+  const {dir,run} = fixture(t)
+  for (const nested of [false,true]) {
+    const bundle = join(dir,nested ? 'mac.bundle' : 'flat.bundle')
+    const resources = nested ? join(bundle,'Contents/Resources') : bundle
+    copyDesktop(resources)
+    const reject = () => {
+      const result = run('verify-desktop-resources.sh',[bundle])
+      assert.equal(result.status,1,result.stderr)
+    }
+    const root = join(resources,seed)
+    const extra = join(root,'.unexpected')
+    writeFileSync(extra,'')
+    reject()
+    rmSync(extra)
+    const name = readdirSync(join(root,'assets')).find(name=>name.endsWith('.png'))
+    // A fully withdrawn catalog still has required indexes, but no images.
+    const relative = name ? join('assets',name) : 'en.json'
+    const file = join(root,relative)
+    const data = readFileSync(file)
+    data[name ? 19 : 0] ^= 1 // IHDR width or JSON, same file length
+    writeFileSync(file,data)
+    reject()
+    rmSync(file)
+    reject()
+    symlinkSync(join(desktop,seed,relative),file)
+    reject()
+    rmSync(root,{recursive:true})
+    symlinkSync(join(desktop,seed),root)
+    reject()
+    rmSync(root)
+    if (nested) {
+      cpSync(join(desktop,seed),join(bundle,seed),{recursive:true})
+      reject()
+    }
+  }
+})
+
 test('release verification stops before recording any mismatched mounted inputs',mac,t=>{
   const {dir,write,stub,run,contents} = image(t)
   for (const tool of ['xcrun','spctl','python3']) stub(tool)
-  stub('node','echo recorded')
+  stub('node',`if [[ "$1" == */deliver/record.mjs ]]; then echo recorded
+    else exec "$FIXTURE_NODE" "$@"; fi`)
   const resources = contents+'/Resources/'
   for (const file of ['Aides.txt','AidesOffice/OpenXML-LICENSE.txt','AidesOffice/LICENSE.TXT',
     'quickjs/LICENSE','mlx-swift-lm/LICENSE','Sparkle/LICENSE']) write(resources+'Licenses/'+file)
@@ -129,6 +178,10 @@ test('release verification stops before recording any mismatched mounted inputs'
     reject(verify({[key]:typeof value==='boolean' ? !value : 'wrong'}),key)
   }
   for (const env of [{TEAM:'INVALID'},{ARCH:'x86_64'},{VERSION:'0.8.0'}]) reject(verify({},env),JSON.stringify(env))
+  const index = join(dir,contents,bundled,seed,'zh.json')
+  writeFileSync(index,'{}')
+  reject(verify(),'mismatched mounted artwork')
+  cpSync(join(desktop,seed,'zh.json'),index)
   write(resources+'mlx.metallib','')
   reject(verify(),'empty Metal library')
   write(resources+'mlx.metallib')
@@ -201,6 +254,10 @@ test('CI restore requests a rebuild instead of reusing mismatched or stale produ
   write(contents+'/Resources/mlx.metallib','')
   reject()
   write(contents+'/Resources/mlx.metallib')
+  const mapping = join(dir,contents,bundled,seed,'artwork.json')
+  writeFileSync(mapping,'{}')
+  reject()
+  cpSync(join(desktop,seed,'artwork.json'),mapping)
   const valid = restore()
   assert.equal(valid.status,0,valid.stderr)
   assert.equal(existsSync(join(destination,'AidesServer')),true)
