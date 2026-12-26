@@ -14,8 +14,9 @@ struct HomeHistory: Sendable {
 
     static func date(_ raw: CJ?) throws -> Date {
         guard let text = raw?.stringValue, text.utf8.count <= 40,
-              let date = (try? Date(text,strategy:.iso8601.time(includingFractionalSeconds:true))) ??
-                (try? Date(text,strategy:.iso8601)) else { throw ComponentAdapterError.invalid }
+              text.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})/) != nil,
+              let date = try? Date(text,strategy:Date.ISO8601FormatStyle(includingFractionalSeconds:text.contains(".")))
+        else { throw ComponentAdapterError.invalid }
         return date
     }
 
@@ -66,7 +67,7 @@ struct HomeHistory: Sendable {
     }
 
     func trend(hours: String, now:Date = Date()) async throws -> CJ {
-        guard sensor.wholeMatch(of: /sensor\.[a-z0-9_]{1,120}/) != nil, ["1","6","24","72"].contains(hours),
+        guard sensor.wholeMatch(of: /sensor\.[a-z0-9_]{1,80}/) != nil, ["1","6","24","72"].contains(hours),
               let hourCount = Int(hours) else { throw ComponentAdapterError.denied }
         let end = Date(timeIntervalSince1970:floor(now.timeIntervalSince1970))
         guard let info = try await current() else { return result("removed",end:end) }
