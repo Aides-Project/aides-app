@@ -57,21 +57,54 @@ struct ProjectEditCandidateTests {
     }
 
     /// Real host, admission, model policy, presentation commit, project binding
-    /// and one-use ticket. Only the MLX output and model files are synthetic.
-    @Test(.timeLimit(.minutes(1))) func draftingDoesNotReadOrWriteTheChosenFiles() async throws {
+    /// and one-use ticket. Synthetic MLX and HTTPS responses, no weights or account.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func draftingDoesNotReadOrWriteTheChosenFiles(pairedCloud: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let service = f.service
-        let library = try await ReviewTestLibrary(root: f.root, store: service.store).library
-        let model = try #require(await service.store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
+        let sender = pairedCloud ? f.peer : f.owner
+        let service: AidesService
+        let library: LocalModelLibrary
+        let model: ModelProfile
+        if pairedCloud {
+            service = try await AidesService(host: f.service.host, cloudCatalog: { _, _ in
+                [.init(id: "gpt-test", name: "Fixture")]
+            })
+            let saved = try await service.saveCloudKey(.init(apiKey: "fixture-key", replace: false),
+                                                       method: .openAIKey, deviceID: f.owner)
+            let id = try #require(saved.cloudConnections?.first?.id)
+            let enabled = try await service.enableCloudConnection(id, deviceID: f.owner)
+            model = try #require(enabled.chatModels.first { $0.kind == .openAI })
+            library = service.localModels
+        } else {
+            service = f.service
+            library = try await ReviewTestLibrary(root: f.root, store: service.store).library
+            model = try #require(await service.store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
+        }
         let original = f.folder.appending(path: "private-existing.txt")
         try Data("PRIVATE-ORIGINAL".utf8).write(to: original)
-        let message = NewMessage(text: Self.question, modelID: model.id, approveCloud: false,
+        let message = NewMessage(text: Self.question, modelID: model.id, approveCloud: pairedCloud,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil)
-        _ = try await service.message(in: f.chat.id, input: message, deviceID: f.owner)
+        _ = try await service.message(in: f.chat.id, input: message, deviceID: sender)
         let claim = try #require(try await service.store.claimQueuedReply())
-        let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+        let client = ModelClient(exchange: { request in
+            #expect(pairedCloud)
+            let data = try #require(request.httpBody)
+            let wire = String(decoding: data, as: UTF8.self)
+            for secret in ["PRIVATE-ORIGINAL", original.lastPathComponent, sender.uuidString, "fixture-key"] {
+                #expect(!wire.contains(secret))
+            }
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(body["tools"] == nil)
+            let instructions = try #require(body["instructions"] as? String)
+            let header = try #require(instructions.split(separator: "\n").first { $0.hasPrefix("AIDES-PRESENTATION/1 ") })
+            let output = String(header) + "\n" + Self.body
+            let response: [String: Any] = ["status": "completed", "output": [
+                ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": output]]]
+            ], "usage": ["input_tokens": 100, "output_tokens": 12]]
+            return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: response))
+        },
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, onText in
                 let context = request.context
                 #expect(request.provider == .mlx && context.currentMessage.text == Self.question)
@@ -119,7 +152,7 @@ struct ProjectEditCandidateTests {
         #expect(rejected(state, [items[0], .init(kind: .delete, name: "other.txt", model: true)]))
         #expect(rejected(state, [items[0], .init(kind: .create, name: "other.txt", text: "injected", model: true)]))
         var changed = state
-        changed.app.devices.removeAll { $0.id == f.owner }
+        changed.app.devices.removeAll { $0.id == sender }
         #expect(rejected(changed, items))
         changed = state
         changed.context.calls.removeAll()
