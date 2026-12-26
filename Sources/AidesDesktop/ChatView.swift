@@ -192,7 +192,7 @@ struct ChatView: View {
                         ForEach(messages) { message in
                             VStack(alignment: .leading, spacing: 4) {
                                 let streaming = hasPreview && message.id == preview?.id
-                                ChatMessageView(message: message, isPreview: streaming)
+                                ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming)
                                     .contextMenu {
                                         if !streaming && message.role != .system && message.privateReplyExpiry == nil {
                                             Button(L10n.text("Remember…")) { remember = message }
@@ -310,7 +310,7 @@ struct ChatView: View {
                     break
                 }
             }
-            .onChange(of: messages.last?.text) { _, _ in
+            .onChange(of: ChatReplyTail(messages.last)) { _, _ in
                 if followsLatestReply, !isScrollingManually {
                     scrollPosition.scrollTo(edge: .bottom)
                 }
@@ -662,7 +662,21 @@ struct ThinkingIndicator: View {
     }
 }
 
+private struct ChatReplyTail: Equatable {
+    let id: UUID?
+    let text: String?
+    let revision: Int?
+
+    init(_ message: Message?) {
+        id = message?.id
+        text = message?.text
+        revision = message?.presentation?.revision
+    }
+}
+
 private struct ChatMessageView: View {
+    let workspace: Workspace
+    let chat: Chat
     let message: Message
     let isPreview: Bool
 
@@ -692,9 +706,13 @@ private struct ChatMessageView: View {
                     .frame(maxWidth: 514, alignment: .trailing)
                 }
             } else if message.role == .assistant {
-                // The transient renderer bypasses the global Markdown cache
-                // and component selection actions.
-                ChatMarkdownView(source: message.text, streaming: isPreview || message.privateReplyExpiry != nil)
+                switch ChatReplyBody(message, streaming: isPreview) {
+                case .markdown(let source, let transient):
+                    // Drafts and private messages never enter a block renderer or shared cache.
+                    ChatMarkdownView(source: source, streaming: transient)
+                case .blocks(let presentation):
+                    ChatMessageBlocks(workspace: workspace, chat: chat, message: message, presentation: presentation)
+                }
             } else {
                 SelectionText(systemMessageText,style:.message)
                     .frame(maxWidth: .infinity, alignment: .leading)
