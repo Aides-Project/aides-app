@@ -15,6 +15,7 @@ private struct EditScope: Hashable, Identifiable {
     let chat: UUID
     let run: UUID
     let question: UUID
+    let area: UUID
     let project: UUID
     let binding: UUID
     let device: UUID
@@ -24,7 +25,8 @@ private struct EditScope: Hashable, Identifiable {
         guard let session = ChatSession(workspace), !workspace.isPreview,
               let workspaceID = workspace.currentWorkspaceID, let device = workspace.deviceID,
               let owner = workspace.state.chats.first(where: { $0.id == chat && $0.archivedAt == nil }),
-              let project = workspace.project(for: owner), let binding = project.checkBinding,
+              let project = workspace.project(for: owner), let area = project.areaID, owner.areaID == area,
+              let binding = project.checkBinding,
               binding.platform == .trustedMac,
               let task = workspace.state.tasks.first(where: { $0.id == reply && $0.chatID == chat }),
               task.isChatReply, task.status == .completed, let question = task.inputMessageID,
@@ -36,6 +38,7 @@ private struct EditScope: Hashable, Identifiable {
         self.chat = chat
         self.run = reply
         self.question = question
+        self.area = area
         self.project = project.id
         self.binding = binding.id
         self.device = device
@@ -136,7 +139,7 @@ private struct ChatProjectEditSheet: View {
                         }
                     }
                     Picker(L10n.text("Review"), selection: $selected) {
-                        if workspace.isLocalMode { Text(L10n.text("New proposal")).tag(nil as UUID?) }
+                        Text(L10n.text("New proposal")).tag(nil as UUID?)
                         ForEach(plans.reversed()) { plan in
                             Text(plan.reviewTitle).tag(Optional(plan.id))
                         }
@@ -148,15 +151,13 @@ private struct ChatProjectEditSheet: View {
                         reverse: { submit(.reverse(plan.id)) })
                         .id(generation.description + plan.id.uuidString)
                         .disabled(busy)
-                } else if workspace.isLocalMode {
+                } else {
                     ScrollView {
-                        ChatProjectEditProposal(run: scope.run, binding: scope.binding, device: scope.device,
+                        ChatProjectEditProposal(workspace: workspace, project: scope.project, area: scope.area,
+                            run: scope.run, binding: scope.binding, device: scope.device,
                             drafts: drafts, preview: { submit(.prepare($0)) })
                             .frame(maxWidth: .infinity, alignment: .leading).padding(2)
                     }.disabled(busy)
-                } else {
-                    Text(L10n.text("No review is available. Select files on the workspace host, then refresh here."))
-                    Spacer()
                 }
             } else {
                 Spacer()
@@ -169,6 +170,24 @@ private struct ChatProjectEditSheet: View {
             if !live { clear(); dismiss() }
         }
         .onDisappear { active = false; clear() }
+        .task {
+            // These sensitive reviews are deliberately absent from the
+            // workspace snapshot. Refresh only while the sheet is open.
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                guard current, loaded, !busy, let client = try? workspace.authenticated() else { continue }
+                let prior = generation
+                do {
+                    let history = try await client.projectEditHistory(scope.run)
+                    guard current, !busy, prior == generation, !Task.isCancelled else { continue }
+                    if history.plans != plans { await apply(history, selecting: selected, prior: prior) }
+                } catch {
+                    guard current, !busy, prior == generation, !Task.isCancelled else { continue }
+                    clear()
+                    warning = L10n.text("Could not verify project receipts. Refresh before taking further action.")
+                }
+            }
+        }
         .task {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
@@ -204,7 +223,7 @@ private struct ChatProjectEditSheet: View {
 
     private enum Action {
         case refresh
-        case prepare(ProjectEditChoice)
+        case prepare(ProjectEditDelivery)
         case decision(ProjectEditDecision)
         case reverse(UUID)
     }
@@ -224,7 +243,7 @@ private struct ChatProjectEditSheet: View {
             switch action {
             case .refresh:
                 break
-            case .prepare(let choice):
+            case .prepare(.native(let choice)):
                 guard workspace.isLocalMode, client.endpoint.isLoopback, choice.run == scope.run,
                       choice.device == scope.device, choice.binding == scope.binding else { throw ServerError.invalidAddress }
                 let root: URL
@@ -234,6 +253,10 @@ private struct ChatProjectEditSheet: View {
                 let ticket = try await Task.detached { try choice.stage(in: root) }.value
                 guard current else { return }
                 target = try await client.prepareProjectEdits(scope.run, request: .init(ticket: ticket)).id
+            case .prepare(.references(let proposal)):
+                guard proposal.target == workspace.files.board.host, proposal.binding == scope.binding,
+                      client.credential?.deviceID == scope.device else { throw ServerError.invalidAddress }
+                target = try await client.submitProjectEdits(scope.run, submission: proposal).id
             case .decision(let decision):
                 guard selected == decision.id, plans.contains(where: {
                     $0.id == decision.id && $0.fingerprint == decision.fingerprint &&
@@ -250,6 +273,12 @@ private struct ChatProjectEditSheet: View {
             // may be retried here, even if the server rejects the first POST.
             if case .decision = action {
                 warning = L10n.text("Decision not confirmed. Check the refreshed receipt and actual files before trying again.")
+            } else if case .prepare(.references) = action {
+                if case ServerError.response(404, _) = error {
+                    warning = L10n.text("Update Aides on the workspace host to choose resources from this device.")
+                } else {
+                    warning = L10n.text("Check the latest receipts. If no preview appeared, verify access and select the files again on the resource Mac.")
+                }
             } else {
                 warning = L10n.text("Preview unavailable. Check folder access, file names and proposal limits.")
             }
@@ -258,22 +287,28 @@ private struct ChatProjectEditSheet: View {
         do {
             let history = try await client.projectEditHistory(scope.run)
             guard current else { return }
-            let groups = await Task.detached { history.chains }.value
-            guard current else { return }
-            let now = Date.now
-            plans = history.plans.filter { $0.run == scope.run && $0.project == scope.project && $0.live(at: now) }
-            let visible = Set(plans.map(\.id))
-            chains = groups.filter { $0.steps.allSatisfy { visible.contains($0.planID) } }
-            // Refreshing another plan must not replace a partially typed proposal.
-            if target != nil || !loaded || !workspace.isLocalMode {
-                selected = plans.first(where: { $0.id == target })?.id ?? plans.last?.id
-            }
-            loaded = true
-            generation += 1
+            await apply(history, selecting: target)
         } catch {
             clear()
             warning = L10n.text("Could not verify project receipts. Refresh before taking further action.")
         }
+    }
+
+    private func apply(_ history: ProjectEditHistory, selecting target: UUID?, prior: Int? = nil) async {
+        let groups = await Task.detached { history.chains }.value
+        guard current, prior == nil || (prior == generation && !busy && !Task.isCancelled) else { return }
+        let now = Date.now
+        let previous = plans.first { $0.id == selected }
+        plans = history.plans.filter { $0.run == scope.run && $0.project == scope.project && $0.live(at: now) }
+        let visible = Set(plans.map(\.id))
+        chains = groups.filter { $0.steps.allSatisfy { visible.contains($0.planID) } }
+        // A receipt arriving on another client must not replace a draft.
+        let focus = prior == nil ? target : selected
+        if focus != nil || !loaded {
+            selected = plans.first(where: { $0.id == focus })?.id ?? plans.last?.id
+        }
+        loaded = true
+        if prior == nil || previous != plans.first(where: { $0.id == selected }) { generation += 1 }
     }
 }
 

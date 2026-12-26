@@ -2,6 +2,10 @@ import AidesCore
 import Foundation
 
 @MainActor extension ServerClient {
+    func submitProjectEdits(_ run: UUID, submission: ProjectEditSubmission) async throws -> ProjectEditPlan {
+        try await post(["tasks", run.uuidString, "edits", "proposal"], body: submission)
+    }
+
     func prepareProjectEdits(_ run: UUID, request: ProjectEditRequest) async throws -> ProjectEditPlan {
         try await post(["tasks", run.uuidString, "edits"], body: request)
     }

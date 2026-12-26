@@ -57,7 +57,16 @@ private struct ResourceSummary: View {
         VStack(alignment: .leading, spacing: 4) {
             let area = workspace.state.areas.first { $0.id.uuidString == row.text("area") }
             Text(verbatim: L10n.text("Area") + " · " + (area?.name ?? row.text("area")))
-            if let platform = ProjectPlatform(rawValue: row.text("platform")) {
+            if row.text("purpose") == "projectEdit" {
+                let project = workspace.state.projects.first { $0.id.uuidString == row.text("project") }
+                Text(verbatim: L10n.text("Project file changes") + " · " + (project?.name ?? row.text("project")))
+                if row.flag("folder") {
+                    Text(L10n.text("Select the bound project folder for new files only. Existing files cannot be read or replaced with this selection."))
+                } else {
+                    Text(L10n.text("Select a file directly inside this project. The requester can preview changes, renaming or deletion."))
+                }
+                Text(L10n.text("Preview allows the host to read these files and share the review with paired devices for up to 24 hours. Nothing is sent to the model. Writing requires a separate decision."))
+            } else if let platform = ProjectPlatform(rawValue: row.text("platform")) {
                 let project = workspace.state.projects.first { $0.id.uuidString == row.text("project") }
                 Text(verbatim: L10n.text("Project") + " · " + (project?.name ?? row.text("project")) + " · check.sh")
                 Text(L10n.text(platform.label))
@@ -161,6 +170,8 @@ private struct ResourceChoiceSheet: View {
                     let reply = try await send(scope.request("available"))
                     guard reply["items"]?.arrayValue != nil else { throw ServerError.invalidResponse }
                     available = reply.items("items").compactMap { ResourceOption($0,folder:scope.folder,metric:scope.fields["sheet"] != nil) }
+                } catch ServerError.response(400, _) where scope.purpose == "projectEdit" {
+                    failure = L10n.text("Update Aides on the workspace host to choose resources from this device.")
                 } catch { failure = ResourceNotice.message(error) }
             }
         }
@@ -191,7 +202,14 @@ private struct ResourceChoiceSheet: View {
         busy = true
         Task {
             defer { busy = false }
-            do { _ = try receive(try await send(scope.request("start",reuse:reuse)), expected:nil) }
+            do {
+                if let reuse, scope.purpose == "projectEdit" {
+                    let resume = ComponentJSON.object(["op": .string("status"), "id": .string(reuse.uuidString)])
+                    _ = try receive(try await send(resume), expected: reuse)
+                } else {
+                    _ = try receive(try await send(scope.request("start",reuse:reuse)), expected:nil)
+                }
+            }
             catch { failure = ResourceNotice.message(error) }
         }
     }

@@ -20,6 +20,7 @@ private struct ProposedFile: Identifiable {
     var destination = ""
     var text = ""
     var model = false
+    var resource: ReadyResource?
 
     var writes: Bool { kind == .create || kind == .modify }
     var input: ProjectEditInput {
@@ -28,68 +29,149 @@ private struct ProposedFile: Identifiable {
     }
 }
 
+enum ProjectEditDelivery {
+    case native(ProjectEditChoice)
+    case references(ProjectEditSubmission)
+}
+
 struct ChatProjectEditProposal: View {
+    let workspace: Workspace
+    let project: UUID
+    let area: UUID
     let run: UUID
     let binding: UUID
     let device: UUID
     let drafts: [String]
-    let preview: (ProjectEditChoice) -> Void
+    let preview: (ProjectEditDelivery) -> Void
+    @ViewState private var creation: ReadyResource?
     @ViewState private var folder: URL?
     @ViewState private var files: [ProposedFile] = []
     @ViewState private var invalidFolder = false
 
-    private var choice: ProjectEditChoice? {
-        guard let folder else { return nil }
-        let value = ProjectEditChoice(run: run, binding: binding, device: device, folder: folder, items: files.map(\.input))
-        let count = value.items.filter(\.model).count
-        guard count == 0 || count == drafts.count, (try? value.validate()) != nil else { return nil }
-        return value
+    private var host: UUID? { workspace.files.board.host }
+    private var nativePicker: Bool {
+        workspace.isLocalMode && (host == nil || host == device)
+    }
+
+    private func scope(_ target: UUID, folder: Bool) -> ResourceScope {
+        ResourceScope(target: target, project: project, area: area, binding: binding, run: run, folder: folder)
+    }
+
+    private var validInputs: Bool {
+        let inputs = files.map(\.input)
+        let count = inputs.filter(\.model).count
+        return (count == 0 || count == drafts.count) && (try? ProjectEditChoice.validate(inputs)) != nil
+    }
+
+    private var choice: ProjectEditDelivery? {
+        guard validInputs else { return nil }
+        let inputs = files.map(\.input)
+        if nativePicker {
+            guard let folder else { return nil }
+            return .native(ProjectEditChoice(run: run, binding: binding, device: device, folder: folder, items: inputs))
+        }
+        guard let host else { return nil }
+        let tickets = files.compactMap { file -> UUID? in
+            let create = file.kind == .create
+            guard let resource = create ? creation : file.resource,
+                  resource.requester == device, resource.scope == scope(host, folder: create),
+                  create || resource.name.utf8.elementsEqual(file.name.utf8) else { return nil }
+            return resource.id
+        }
+        guard let submission = try? ProjectEditSubmission(binding: binding, target: host, items: inputs, tickets: tickets)
+        else { return nil }
+        return .references(submission)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.text("Choose the bound project folder. Only direct children are supported. Use up to 16 files, 64 KiB each and 256 KiB in total."))
+            if nativePicker {
+                Text(L10n.text("Choose the bound project folder. Only direct children are supported. Use up to 16 files, 64 KiB each and 256 KiB in total."))
+            } else {
+                Text(L10n.text("Choose existing files on the resource Mac. For new files, select the project folder once. Selections last up to two minutes and can be used in one preview."))
+                Text(L10n.text("Use up to 16 files directly in the project folder, 64 KiB each and 256 KiB in total."))
+                    .foregroundStyle(.secondary)
+            }
             if drafts.isEmpty {
                 Text(L10n.text("For model drafts, start a new message with “Suggest file changes: ” and describe the complete files in order. Omit attachments, references and skills. You can also enter text here."))
                     .foregroundStyle(.secondary)
             } else {
                 Text(L10n.text("Available drafts · \(drafts.count). Assign all in order or enter your own text."))
             }
-            Button(L10n.text("Choose project folder…")) { Task { await choose(directory: true) } }
-            if let folder {
-                Text(verbatim: folder.path).desktopCodeFont().textSelection(.enabled)
-                ForEach($files) { $file in
-                    Divider()
-                    editor($file)
+            if nativePicker {
+                Button(L10n.text("Choose project folder…")) { Task { await choose(directory: true) } }
+                if let folder {
+                    Text(verbatim: folder.path).desktopCodeFont().textSelection(.enabled)
                 }
-                ViewThatFits(in: .horizontal) {
-                    HStack { addButtons }
-                    VStack(alignment: .leading) { addButtons }
-                }.disabled(files.count >= 16)
-                if invalidFolder {
-                    Text(L10n.text("Select files directly inside this folder.")).foregroundStyle(DesktopWarning())
+            } else {
+                ResourceDevices(workspace: workspace, requester: device)
+                if let host, !workspace.files.board.profiles.contains(where: { $0.id == host && $0.online }) {
+                    Text(L10n.text("Open Aides on the resource Mac for a new selection. Existing selections expire after two minutes."))
+                        .foregroundStyle(.secondary)
                 }
-                if !files.isEmpty {
-                    if choice == nil {
-                        Text(L10n.text("Check names, sizes and draft assignments. Use unique names, keep the extension when renaming and exclude check.sh."))
-                            .foregroundStyle(DesktopWarning())
+                if files.contains(where: { $0.kind == .create }) {
+                    ResourceChoiceButton(workspace: workspace, title: L10n.text("Choose project folder…"),
+                                         scope: { scope($0, folder: true) }) { ready in
+                        if creation?.id != ready.id { workspace.discardResource(creation) }
+                        creation = ready
                     }
-                    Text(L10n.text("Preview allows the host to read these files and share the review with paired devices for up to 24 hours. Nothing is sent to the model. Writing requires a separate decision."))
-                    Button(L10n.text("Allow read and preview")) {
-                        if let choice { preview(choice) }
-                    }
-                    .buttonStyle(.desktopFlatProminent)
-                    .disabled(choice == nil)
-                    .accessibilityIdentifier("project-edits-preview")
+                    if let creation { Text(verbatim: creation.name).desktopCodeFont() }
                 }
+            }
+            ForEach($files) { $file in
+                Divider()
+                editor($file)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { addButtons }
+                VStack(alignment: .leading) { addButtons }
+            }
+            if invalidFolder {
+                Text(L10n.text("Select files directly inside this folder.")).foregroundStyle(DesktopWarning())
+            }
+            if !files.isEmpty {
+                if !validInputs {
+                    Text(L10n.text("Check names, sizes and draft assignments. Use unique names, keep the extension when renaming and exclude check.sh."))
+                        .foregroundStyle(DesktopWarning())
+                }
+                Text(L10n.text("Preview allows the host to read these files and share the review with paired devices for up to 24 hours. Nothing is sent to the model. Writing requires a separate decision."))
+                Button(L10n.text("Allow read and preview")) {
+                    if let choice { preview(choice) }
+                }
+                .buttonStyle(.desktopFlatProminent)
+                .disabled(choice == nil)
+                .accessibilityIdentifier("project-edits-preview")
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .onDisappear {
+            workspace.discardResource(creation)
+            for file in files { workspace.discardResource(file.resource) }
+        }
     }
 
     @ViewBuilder private var addButtons: some View {
-        Button(L10n.text("Choose existing files…")) { Task { await choose(directory: false) } }
+        if nativePicker {
+            Button(L10n.text("Choose existing files…")) { Task { await choose(directory: false) } }
+                .disabled(folder == nil || files.count >= 16)
+        } else {
+            ResourceChoiceButton(workspace: workspace, title: L10n.text("Choose existing files…"),
+                                 scope: { scope($0, folder: false) }) { ready in
+                if let i = files.firstIndex(where: { $0.name == ready.name && $0.kind != .create }) {
+                    if files[i].resource?.id != ready.id { workspace.discardResource(files[i].resource) }
+                    files[i].resource = ready
+                } else if files.count < 16 {
+                    files.append(ProposedFile(name: ready.name, kind: .modify, resource: ready))
+                } else {
+                    workspace.discardResource(ready)
+                    invalidFolder = true
+                }
+            }
+            .accessibilityIdentifier("project-edits-request-file")
+        }
         Button(L10n.text("Add new file")) { files.append(ProposedFile()) }
+            .disabled(files.count >= 16)
+            .accessibilityIdentifier("project-edits-add-file")
     }
 
     @ViewBuilder private func editor(_ file: Binding<ProposedFile>) -> some View {
@@ -107,6 +189,7 @@ struct ChatProjectEditProposal: View {
                 }.labelsHidden().desktopSelectionControl().fixedSize()
             }
             Button {
+                workspace.discardResource(value.resource)
                 files.removeAll { $0.id == value.id }
             } label: {
                 Image(systemName: "xmark.circle")
@@ -148,7 +231,7 @@ struct ChatProjectEditProposal: View {
         guard response == .OK, let first = panel.url else { return }
         invalidFolder = false
         if directory {
-            if folder != first { files = [] }
+            if folder != first { files.removeAll { $0.kind != .create } }
             folder = first
         } else {
             guard let folder, panel.urls.count <= 16 - files.count,

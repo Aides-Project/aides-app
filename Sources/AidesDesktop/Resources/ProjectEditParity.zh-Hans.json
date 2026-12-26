@@ -1,0 +1,8 @@
+{
+  "Choose existing files on the resource Mac. For new files, select the project folder once. Selections last up to two minutes and can be used in one preview.": "请在资源所在的 Mac 上选取已有文件。新建文件只需选取一次项目文件夹。选取最多保留两分钟，仅可预览一次。",
+  "Use up to 16 files directly in the project folder, 64 KiB each and 256 KiB in total.": "最多可选项目文件夹下的 16 个直属文件，每个不超过 64 KiB，合计不超过 256 KiB。",
+  "Select the bound project folder for new files only. Existing files cannot be read or replaced with this selection.": "请选择已绑定的项目文件夹。此选取仅用于新建文件，不允许读取或替换已有文件。",
+  "Select a file directly inside this project. The requester can preview changes, renaming or deletion.": "请选择项目文件夹下的直属文件。发起端可预览修改、重命名或删除操作。",
+  "Open Aides on the resource Mac for a new selection. Existing selections expire after two minutes.": "请在资源所在的 Mac 上打开 Aides 以进行新选取。已有选取将在两分钟后过期。",
+  "Check the latest receipts. If no preview appeared, verify access and select the files again on the resource Mac.": "请查看最新回执。如果没有出现预览，请核实访问权限，再在资源所在的 Mac 上重新选取文件。"
+}

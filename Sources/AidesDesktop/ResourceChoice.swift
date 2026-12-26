@@ -8,7 +8,16 @@ struct ResourceScope: Equatable {
     let fields: ComponentJSON
 
     var purpose: String { fields.text("purpose") }
-    var folder: Bool { !["source","output"].contains(purpose) || fields.flag("folder") }
+    var folder: Bool { !["source","output","projectEdit"].contains(purpose) || fields.flag("folder") }
+
+    init(target: UUID, project: UUID, area: UUID, binding: UUID, run: UUID, folder: Bool) {
+        self.target = target
+        fields = .object([
+            "purpose": .string("projectEdit"), "target": .string(target.uuidString), "area": .string(area.uuidString),
+            "project": .string(project.uuidString), "binding": .string(binding.uuidString),
+            "run": .string(run.uuidString), "folder": .bool(folder)
+        ])
+    }
 
     init(target: UUID, project: UUID, area: UUID, previous: UUID?, platform: ProjectPlatform, canReport: Bool) {
         self.target = target
@@ -46,10 +55,10 @@ struct ResourceScope: Equatable {
               UUID(uuidString: response.text("requester")) == requester,
               response["path"] == nil else { throw ServerError.invalidResponse }
         for key in ["target","purpose","area","project","previous","platform","canReport",
-                    "installation","entry","binding","version","connection","resource","sheet","cell"] {
+                    "installation","entry","binding","version","connection","resource","sheet","cell","run"] {
             guard fields[key] == response[key] else { throw ServerError.invalidResponse }
         }
-        guard (!["source","output"].contains(purpose) || fields["folder"] == response["folder"]),
+        guard (!["source","output","projectEdit"].contains(purpose) || fields["folder"] == response["folder"]),
               ["actions","projects"].allSatisfy({ fields.strings($0).sorted() == response.strings($0).sorted() })
         else { throw ServerError.invalidResponse }
         return id
@@ -96,8 +105,12 @@ struct ResourcePrompt: Identifiable {
         guard let id = UUID(uuidString: row.fieldID), row.text("status") == "pending",
               let requester = UUID(uuidString: row.text("requester")),
               UUID(uuidString: row.text("target")) == host, UUID(uuidString: row.text("area")) != nil,
-              ["project","directory","source","output"].contains(row.text("purpose")),
+              ["project","directory","source","output","projectEdit"].contains(row.text("purpose")),
               row["path"] == nil else { return nil }
+        if row.text("purpose") == "projectEdit" {
+            guard ["project", "binding", "run"].allSatisfy({ UUID(uuidString: row.text($0)) != nil }),
+                  row["folder"]?.boolValue != nil, row["reuse"] == nil else { return nil }
+        }
         self.id = id
         self.requester = requester
         target = host
