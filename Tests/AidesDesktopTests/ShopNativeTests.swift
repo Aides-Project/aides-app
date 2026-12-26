@@ -199,13 +199,14 @@ extension GroupShopNativeTests {
             throw ServerError.invalidResponse
         }
 
-        func page(automatic: Bool = false, location: String = "") throws -> ComponentPage {
+        func page(automatic: Bool = false, location: String = "", extra: J? = nil) throws -> ComponentPage {
             let actions = keys.map { key in
                 let refs = Dictionary(uniqueKeysWithValues:(ShopNativeAccess.inputs[key] ?? []).map { ($0,J.string("$state." + $0)) })
                 return J.object(["id":.string(key),"operation":.string(key),"input":.object(refs)])
             }
-            let nodes = keys.map { J.object(["type":.string("result"),"action":.string($0),"itemsKey":.string("items"),
+            var nodes = keys.map { J.object(["type":.string("result"),"action":.string($0),"itemsKey":.string("items"),
                                             "fields":.array([.string("id")])]) }
+            if let extra { nodes.append(extra) }
             let fields = J.object(["resource":.string(""),"page":.string("1"),"product":.string(""),"item":.string(""),
                                   "location":.string(location),"threshold":.string("5"),"days":.string("60")])
             var body = J.object(["presentationVersion":.number(4),"title":.string("Shopify"),"actions":.array(actions),
@@ -230,6 +231,9 @@ extension GroupShopNativeTests {
         let preset = try host.page(location:"42")
         let automatic = try host.page(automatic:true)
         #expect(!ShopNativeAccess.accepts(preset) && !ShopNativeAccess.accepts(automatic))
+        let input = J.object(["type":.string("input"),"id":.string("location"),"title":.string("Choose ID")])
+        let injected = try host.page(extra:.object(["type":.string("stack"),"children":.array([input])]))
+        #expect(!ShopNativeAccess.accepts(injected))
         host.orders = false
         await host.client.refresh(force:true)
         let stock = try #require(ShopNativeAccess(host.client,binding:host.binding,page:page))
@@ -240,7 +244,7 @@ extension GroupShopNativeTests {
         await host.client.refresh(force:true)
         #expect(!refreshed.current(host.client,binding:host.binding,page:page,online:true))
         let switched = try #require(ShopNativeAccess(host.client,binding:host.binding,page:page))
-        #expect(switched.accountLabel != stock.accountLabel)
+        #expect(switched.accountID != stock.accountID)
         host.active = false
         await host.client.refresh(force:true)
         #expect(ShopNativeAccess(host.client,binding:host.binding,page:page) == nil)
