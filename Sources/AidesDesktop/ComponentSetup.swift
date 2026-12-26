@@ -7,6 +7,7 @@ struct ComponentSetupNavigation: Sendable {
 
 extension EnvironmentValues {
     @Entry var componentSetupNavigation: ComponentSetupNavigation?
+    @Entry var componentSetupFooter = false
 }
 
 /// Short IDs are shared by forks. Confirm both the installation and its exact
@@ -17,10 +18,25 @@ struct ComponentSetupTarget: Identifiable, Equatable {
     let device: UUID
     let reset: Int
     let name: String
-    let source: String
+    private let origin: String
+    let disambiguation: String?
     let icon: String
 
-    init?(_ item: ComponentJSON, device: UUID?, reset: Int) {
+    var source: String {
+        switch origin {
+        case "official": L10n.text("Official")
+        case "local": L10n.text("Local")
+        default: L10n.text("Community")
+        }
+    }
+
+    func subtitle(area: String?) -> String {
+        // The selected Area already shows a localized package origin in the
+        // settings header. Only add an identifier for indistinguishable copies.
+        [area ?? source, disambiguation].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    init?(_ item: ComponentJSON, device: UUID?, reset: Int, alternatives: [ComponentJSON] = []) {
         guard let device, item.canJoinArea, let manifest = item["manifest"],
               let id = UUID(uuidString: item.fieldID),
               let generation = UUID(uuidString: item.text("generation")) else { return nil }
@@ -29,7 +45,13 @@ struct ComponentSetupTarget: Identifiable, Equatable {
         self.device = device
         self.reset = reset
         name = item.componentCopy.message("component.name") ?? manifest.fieldName
-        source = item.sourceLabel
+        origin = item.isOfficial ? "official" : item.text("source") == "local" ? "local" : "community"
+        let conflicts = alternatives.filter {
+            $0.fieldID != item.fieldID && $0.canJoinArea && $0.componentName == item.componentName
+        }
+        let short = String(item.fieldID.prefix(8))
+        disambiguation = conflicts.isEmpty ? nil :
+            (conflicts.contains { $0.fieldID.hasPrefix(short) } ? item.fieldID : short)
         icon = item.componentSymbol
     }
 
@@ -42,7 +64,7 @@ struct ComponentSetupTarget: Identifiable, Equatable {
             $0["id"] == receipt["installation"] && $0["generation"] == receipt["generation"]
         }
         guard candidates.count == 1, let row = candidates.first else { return nil }
-        return Self(row, device: device, reset: reset)
+        return Self(row, device: device, reset: reset, alternatives: items)
     }
 
     @MainActor func valid(in workspace: Workspace) -> Bool {
@@ -56,6 +78,27 @@ struct ActivationMembershipKey: PreferenceKey {
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
+/// The confirmation is still owned by the exact preview in the form. The
+/// parent only places its button alongside the sheet's dismissal control.
+struct ActivationFooterAction: Equatable, Sendable {
+    let area: UUID
+    let request: String
+    let title: String
+    let disabled: Bool
+    let perform: @MainActor @Sendable () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.area == rhs.area && lhs.request == rhs.request && lhs.title == rhs.title && lhs.disabled == rhs.disabled
+    }
+}
+
+struct ActivationFooterKey: PreferenceKey {
+    static let defaultValue: ActivationFooterAction? = nil
+    static func reduce(value: inout ActivationFooterAction?, nextValue: () -> ActivationFooterAction?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
 struct ComponentSetupFlow: View {
     @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
@@ -66,6 +109,7 @@ struct ComponentSetupFlow: View {
     @ViewState private var areaID: UUID?
     @ViewState private var creating = false
     @ViewState private var joined = false
+    @ViewState private var primary: ActivationFooterAction?
     @ViewState private var offered = false
     @ViewState private var dirty = false
     @ViewState private var blocked = false
@@ -100,7 +144,7 @@ struct ComponentSetupFlow: View {
                 }
                 CenterArt(entry: media?.entry(forInstallation: target.id.uuidString, generation: target.generation.uuidString),
                           kind: "color", size: 24, fallback: target.icon)
-                PageHeading(target.name, description: [area?.name, target.source].compactMap { $0 }.joined(separator: " · "))
+                PageHeading(target.name, description: target.subtitle(area: area?.name))
             }.padding(20)
             Divider()
             if let area, target.valid(in: workspace) {
@@ -109,6 +153,7 @@ struct ComponentSetupFlow: View {
                     guard target.valid(in: workspace), area.id == self.area?.id else { return }
                     leave(.destination(area.id, page))
                 }.id(area.id)
+                .environment(\.componentSetupFooter, true)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -138,11 +183,16 @@ struct ComponentSetupFlow: View {
                 }
             }
             Divider()
-            HStack {
-                Spacer()
+            SettingsActions(alignment: .trailing) {
                 Button(joined ? L10n.text("Done") : L10n.text("Set up later")) { leave(.close) }
                     .disabled(blocked)
                     .keyboardShortcut(.cancelAction)
+                if let primary, primary.area == area?.id, target.valid(in: workspace) {
+                    Button(primary.title) { primary.perform() }
+                        .buttonStyle(.desktopFlatProminent)
+                        .disabled(blocked || primary.disabled)
+                        .accessibilityIdentifier("activation-confirm")
+                }
             }.padding(16)
         }
         .buttonStyle(.desktopFlat)
@@ -153,6 +203,7 @@ struct ComponentSetupFlow: View {
         }
         .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $pending) { leave($0, discard: true) }
         .onPreferenceChange(ActivationMembershipKey.self) { joined = $0 }
+        .onPreferenceChange(ActivationFooterKey.self) { primary = $0 }
         .onAppear {
             if !offered, workspace.state.areas.count == 1 { areaID = workspace.state.areas.first?.id }
             offered = true

@@ -16,6 +16,8 @@ struct ComponentActivationSection: View {
     let target: ComponentSetupTarget
     let open: ((WorkspacePage) -> Void)?
 
+    @Environment(\.componentSetupFooter) private var pinned
+    @Environment(\.isEnabled) private var enabled
     @ViewState private var intent = ComponentJSON.object([:])
     @ViewState private var review: ComponentActivationReview?
     @ViewState private var loading = true
@@ -111,6 +113,7 @@ struct ComponentActivationSection: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .preference(key: ActivationMembershipKey.self, value: joined)
+        .preference(key: ActivationFooterKey.self, value: footer)
         .preference(key: SettingsDraftKey.self, value: dirty)
         .preference(key: SettingsBusyKey.self, value: writing || source != nil || account != nil)
         .task(id: stamp) { await load(stamp) }
@@ -131,6 +134,28 @@ struct ComponentActivationSection: View {
             ForEach(rows, id: \.activationKey) { row in
                 configuration(row)
             }
+        }
+    }
+
+    private func canConfirm(_ selection: ComponentActivationReview) -> Bool {
+        enabled && valid && !loading && !writing && !changed && !client.busy &&
+            source == nil && account == nil && failure == nil && writeFailure == nil && !hasEdits &&
+            review === selection && !selection.consumed && selection.fields["intent"] == proposed &&
+            selection.epoch == client.epoch && selection.revision == client.revision
+    }
+
+    private func confirm(_ selection: ComponentActivationReview) {
+        Task {
+            guard canConfirm(selection) else { return }
+            try? await save(selection)
+        }
+    }
+
+    private var footer: ActivationFooterAction? {
+        guard pinned, let area = client.area, let review, needsSave, valid, review.epoch == client.epoch,
+              let id = review.fields["requestID"]?.stringValue else { return nil }
+        return ActivationFooterAction(area: area, request: id, title: action, disabled: !canConfirm(review)) {
+            confirm(review)
         }
     }
 
@@ -217,10 +242,12 @@ struct ComponentActivationSection: View {
             Text(ccText("This saves only the available features. Actions still require the original approvals. No automation or cloud sharing is started.",
                         "仅保存可用功能。执行操作仍需原有审批，不会启动自动化或开启云端共享。"))
                 .desktopUIFont(.callout).foregroundStyle(.secondary)
-            Button(action) { Task { try? await save(review) } }
-                .buttonStyle(.desktopFlatProminent)
-                .accessibilityIdentifier("activation-confirm")
-                .disabled(failure != nil || writeFailure != nil || hasEdits || review.consumed || client.busy || review.fields["intent"] != proposed)
+            if !pinned {
+                Button(action) { confirm(review) }
+                    .buttonStyle(.desktopFlatProminent)
+                    .accessibilityIdentifier("activation-confirm")
+                    .disabled(!canConfirm(review))
+            }
         }
     }
 
@@ -397,6 +424,11 @@ struct ComponentActivationSection: View {
         let change = resource.flag("create") ? ccText("New empty collection", "新建空集合") : ccText("Use", "使用")
         let access = resource.strings("permissions").contains("manage") ? ccText("Read and manage", "读取和管理") : ccText("Read only", "只读")
         Text(verbatim: [change, resource.fieldName, access].joined(separator: " · ")).desktopUIFont(.callout).foregroundStyle(.secondary)
+        if resource.flag("ordinaryRecordLookup") {
+            Text(ccText("The host can search ordinary records. Use depends on the selected model and this turn’s permissions.",
+                        "主机可检索普通记录，使用范围取决于所选模型和本轮许可。"))
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
+        }
         if let projection = resource["fields"]?.objectValue {
             DisclosureGroup(L10n.text("Read-only fields")) {
                 ForEach(projection.keys.sorted(), id: \.self) { key in

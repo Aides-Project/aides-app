@@ -70,3 +70,37 @@ extension ComponentSetupTests {
         #expect(Set((rows + copy).map(\.id)).count == 4)
     }
 }
+
+extension ComponentSetupTests {
+    @Test func setupShowsOneLocalizedOriginAndDistinguishesOnlySameNameInstallations() throws {
+        let local = row(instance, generation).updating("source", .string("local"))
+        let target = try #require(ComponentSetupTarget.resolve(receipt, in: [local], device: device, reset: 0))
+        #expect(target.subtitle(area: nil) == L10n.text("Local"))
+        #expect(target.subtitle(area: "Work") == "Work")
+        #expect(target.disambiguation == nil)
+        let unverified = local.updating("source", .string("official"))
+        #expect(ComponentSetupTarget(unverified, device: device, reset: 0)?.source == L10n.text("Community"))
+        let other = row(UUID(), generation)
+        let copy = try #require(ComponentSetupTarget.resolve(receipt, in: [local, other], device: device, reset: 0))
+        #expect(copy.subtitle(area: "Work") == "Work · " + String(instance.uuidString.prefix(8)))
+        let samePrefix = String(instance.uuidString.dropLast()) + (instance.uuidString.last == "1" ? "2" : "1")
+        let collision = other.updating("id", .string(samePrefix))
+        let precise = try #require(ComponentSetupTarget.resolve(receipt, in: [local, collision], device: device, reset: 0))
+        #expect(precise.disambiguation == instance.uuidString)
+    }
+
+    @MainActor @Test func fixedActivationActionChangesWithThePreviewAndDisabledState() {
+        let area = UUID()
+        let title = "Repair"
+        let initial = ActivationFooterAction(area: area, request: "first", title: title, disabled: false) {}
+        let next = ActivationFooterAction(area: area, request: "second", title: title, disabled: false) {}
+        let paused = ActivationFooterAction(area: area, request: "second", title: title, disabled: true) {}
+        #expect(initial != next && next != paused)
+        var value = ActivationFooterKey.defaultValue
+        ActivationFooterKey.reduce(value: &value, nextValue: { initial })
+        ActivationFooterKey.reduce(value: &value, nextValue: { nil })
+        #expect(value == initial)
+        ActivationFooterKey.reduce(value: &value, nextValue: { paused })
+        #expect(value == paused)
+    }
+}
