@@ -63,7 +63,7 @@ struct ReviewedAccountConsentTests {
         }
     }
 
-    @Test func mcpTenantAndCallbackRemainBound() throws {
+    @Test func mcpTenantAndCallbackRemainBound() async throws {
         let issuer = "https://house.example:8123/tenant"
         let resource = issuer + "/api/mcp/assist"
         let approval = profile("homeassistant").updating("mcp",.bool(true)).updating("issuer",.string(issuer))
@@ -74,15 +74,18 @@ struct ReviewedAccountConsentTests {
         #expect(!allowed(approval,reply.updating("resource",.string(issuer)),["read"]))
         #expect(!allowed(approval,reply.updating("authorization",.string(destination + "/other")),["read"]))
         let path = "/oauth/homeassistant"
+        let listener = try await OAuthLoopbackReceiver(.component,timeout:.seconds(10))
+        defer { listener.close() }
         let tail = "&response_type=code&client_id=demo&code_challenge_method=S256&code_challenge=" +
             String(repeating:"x",count:43) + "&state=" + String(repeating:"a",count:32) +
-            "&redirect_uri=http://127.0.0.1:1234" + path
+            "&redirect_uri=http://127.0.0.1:\(listener.port)" + path
         let url = try #require(URL(string:destination + tail))
-        let challenge = try OAuthLoopbackReceiver.Challenge(kind:.component,port:1234,url:url,path:path,
-                                                             issuer:issuer,reviewedMCP:resource)
-        #expect(challenge.issuer == issuer)
         #expect(throws:OAuthLoopbackReceiver.Failure.self) {
-            try OAuthLoopbackReceiver.Challenge(kind:.component,port:1234,url:url,path:path,issuer:issuer)
+            try listener.arm(authorizationURL:url,callbackPath:path,issuer:issuer)
         }
+        #expect(throws:OAuthLoopbackReceiver.Failure.self) {
+            try listener.arm(authorizationURL:url,callbackPath:path,issuer:issuer,reviewedMCP:resource + "/wrong")
+        }
+        try listener.arm(authorizationURL:url,callbackPath:path,issuer:issuer,reviewedMCP:resource)
     }
 }
