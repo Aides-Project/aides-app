@@ -673,6 +673,7 @@ struct ComponentPanel: View {
             ComponentFilePreviewSheet(item:item, host:workspace.deviceLabel(workspace.files.board.host),
                 active:item.epoch == client.epoch && filePreview?.id == item.id &&
                     client.bindings.contains(binding) && !client.pagePresentation(binding).needsReview && online &&
+                    client.permitsOpenBitmap(item,page:binding) &&
                     client.serviceDocuments(binding)?.allowed.contains("preview") != false,
                 server:try? workspace.authenticated())
                 .managementSheetSize()
@@ -1371,6 +1372,10 @@ struct ComponentPanel: View {
                 values["filelist"] = .object(["directory":.string(directory)])
             }
         }
+        if client.privateBitmap(action,page:binding) != nil {
+            guard !readOnly, online, action == page?.action(action.fieldID),
+                  client.storageRead(action,page:binding) else { throw ComponentPage.Invalid.unsupported }
+        }
         if action.text("operation") == "previewfile", client.isDrivePreview(action,page:binding) {
             guard let storage = client.storageContext(binding),
                   storage.canPreviewWebDAV(row,listing:values["browse"],fields:form.fields) else {
@@ -1445,6 +1450,11 @@ struct ComponentPanel: View {
             guard online, client.serviceDocuments(binding) == documents else { throw CancellationError() }
             if response["data"]?["preview"] != nil && !client.isDrivePreview(action,page:binding) {
                 throw ServerError.invalidResponse
+            }
+            // Restrict both the initial list and any focused follow-up before
+            // directory handles become available to page expressions.
+            if readOnly, let value = response["data"] {
+                return response.updating("data",documents.projection(value,source:action.fieldID))
             }
         }
         guard transfer, response.text("status") == "ok", let fileAction, let value = response["data"] else {
@@ -1588,8 +1598,13 @@ struct ComponentPanel: View {
                         message = L10n.text("File preview unavailable. Reload and try again.")
                         return
                     }
-                    if documents == nil { form.result = output }
+                    if documents == nil, output != .null { form.result = output }
                     return
+                }
+                // A late bitmap whose triggering action disappeared must not
+                // fall through to the editor, clipboard or generic result.
+                if response["data"]?["preview"]?["type"] == .string("bitmap") {
+                    throw ServerError.invalidResponse
                 }
                 if var output = response["data"], output["contentPreview"] != nil {
                     guard submitted == form.fields, epoch == client.epoch,

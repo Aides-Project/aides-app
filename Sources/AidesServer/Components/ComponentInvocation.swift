@@ -89,6 +89,15 @@ struct ComponentInvocation: Sendable {
                 guard !child, source.name == "view", payload["readOnly"] == .bool(false) else { throw invalid }
             }
         }
+        if let preview = ServiceBitmapPreview(op) {
+            guard !child, case .page(let page) = source, page.kind == .view,
+                  payload["readOnly"] == .bool(false), payload["chatGesture"] == nil,
+                  payload["selectionSource"] == nil, package.manifest.id == preview.component,
+                  preview.permits(op,connector:binding.entry,view:page.entry,source:payload["source"]),
+                  package.definition(page)?["actions"]?.list.contains(where: {
+                      $0["id"] == .string(name) && $0["operation"] == .string(name)
+                  }) == true else { throw invalid }
+        }
         if ServiceLinks.privateOutput(op) {
             guard !child, case .page(let page) = source, page.kind == .view, payload["readOnly"] == .bool(false),
                   payload["chatGesture"] == nil, payload["source"] == .string(name),
@@ -775,6 +784,9 @@ struct ComponentInvocation: Sendable {
             let raw: CJ
             if let grant { raw = try await executeHost(op,state:initial,grant:grant) }
             else { raw = try await execute(name:name,args:input) }
+            if let preview = ServiceBitmapPreview(op) {
+                guard serviceView != nil, preview.accepts(raw) else { throw ComponentAdapterError.denied }
+            }
             let data: CJ
             if privateDataset, case .agent = source {
                 data = try AgentProjection.localResult(raw)
