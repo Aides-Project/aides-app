@@ -8,6 +8,8 @@ struct GoogleDriveChoiceLease: Sendable {
     let connection: UUID
     let fingerprint: String
     let directory: Bool
+    var officeEditable: Bool? = nil
+    var officeRevision: Int? = nil
     let expires = ContinuousClock.now + .seconds(900)
 
     /// Device IDs can survive re-pairing. A selection from an earlier
@@ -31,7 +33,11 @@ struct GoogleDriveChoiceLease: Sendable {
 
 extension ServerState {
     mutating func requireDriveChoice(_ fields: [String:CJ], binding: ComponentBinding, device: UUID) throws {
-        guard binding.entry == "googledrive", binding.enabled else { return }
+        guard binding.enabled else { return }
+        if let product = GoogleOfficeFile(rawValue:binding.entry) {
+            return try requireOfficeChoice(fields,binding:binding,product:product,device:device)
+        }
+        guard binding.entry == "googledrive" else { return }
         guard !binding.eligible, let id = fields["connection"]?.uuid, let row = components.connections[id],
               let resource = fields["resources"]?.strings.first,
               fields["resources"] == .array([.string(resource)]), let operations = fields["operations"]?.arrayValue,
