@@ -11,6 +11,8 @@ struct VerifiedCSVSum: Sendable {
     static func request(_ question: String) -> Self? {
         guard question.utf8.count <= 1024 else { return nil }
         let text = question.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.range(of: #"不要|无需|别|禁止|请勿|如何|怎么|只计算|仅计算|除去|排除|忽略|筛选|按.+分组"#,
+                         options: .regularExpression) == nil else { return nil }
         let clauses = text.split(whereSeparator: { "。,，.?!？！;；\n".contains($0) })
         var result: Self?
         for clause in clauses {
@@ -47,16 +49,26 @@ struct VerifiedCSVSum: Sendable {
             let names = table.rows.map { Self.normalize($0[day]) }
             guard Set(names).count == 2, !names.contains("") else { return nil }
         }
+        let unitColumns = headers.indices.filter {
+            ["currency","currency_code","currencycode","currency code","币种","货币","货币代码","unit","units","单位"].contains(headers[$0])
+        }
+        guard unitColumns.count <= 1, !unitColumns.contains(index) else { return nil }
         var unit: String?
-        for i in headers.indices where i != index {
-            if ["currency","currency_code","currencycode","币种","货币","unit","units","单位"].contains(headers[i]) {
-                let values = Set(table.rows.map { Self.normalize($0[i]) })
-                guard unit == nil, values.count == 1, let value = values.first else { return nil }
-                if aliases.contains(value) { continue }
+        if let i = unitColumns.first {
+            let values = Set(table.rows.map { Self.normalize($0[i]) })
+            guard values.count == 1, let value = values.first else { return nil }
+            let isUnit = ["unit","units","单位"].contains(headers[i])
+            if !isUnit || !aliases.contains(value) {
                 guard ["amount","cost","price","金额","费用","支出"].contains(column),
-                      value.wholeMatch(of: /[a-z]{3}/) != nil else { return nil }
+                      Locale.commonISOCurrencyCodes.contains(value.uppercased()) else { return nil }
                 unit = value.uppercased()
             }
+        }
+        for i in headers.indices where i != index && !unitColumns.contains(i) {
+            // Unknown dimensions may be units, filters or a second measure.
+            // Refuse to collapse them absent an explicit column role.
+            guard Self.dimensions.contains(headers[i]) ||
+                    Self.units.contains(where: { $0.contains(headers[i]) }) else { return nil }
             for row in table.rows {
                 let label = Self.normalize(row[i])
                 if ["total","subtotal","grand total","合计","小计","总计"].contains(label) { return nil }
@@ -82,6 +94,11 @@ struct VerifiedCSVSum: Sendable {
     private static func normalize(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
+
+    private static let dimensions: Set<String> = [
+        "day", "date", "month", "year", "category", "group", "name", "label", "id", "item", "product",
+        "日", "日期", "星期", "周几", "月份", "年", "类别", "分类", "名称", "项目", "产品"
+    ]
 
     private static let units: [Set<String>] = [
         ["minutes", "minute", "分钟"], ["hours", "hour", "小时"], ["seconds", "second", "秒"]

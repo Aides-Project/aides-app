@@ -65,6 +65,14 @@ struct PreparedReply: Sendable {
     fileprivate let blocks: [MessageBlock]
     fileprivate let objects: [PreparedArtifact]
 
+    /// The plain-text fallback and the rich reply must lose source access
+    /// together. A late revocation cannot leave the derived amount in text.
+    func validatedText(claim: ClaimedReply, trace: ContextTrace, state: ServerState) -> String {
+        if let projection, let unavailable = projection.totalUnavailable,
+           !projection.isCurrent(claim: claim, trace: trace, state: state) { return unavailable }
+        return text
+    }
+
     func matches(_ claim: ClaimedReply, _ result: CallResult) -> Bool {
         owner == claim.owner && callID == result.id && original.utf8.elementsEqual(result.output.text.utf8)
     }
@@ -79,9 +87,10 @@ extension ServerState {
             pendingChatAttachments?[id] == nil && plan.input.attachments.isEmpty &&
             plan.trace.attachmentLabels?.isEmpty != false && !Task.isCancelled
         let proposal = PresentationProposal.parse(result.output.text, offer: eligible ? plan.presentationOffer : nil)
+        var answer = proposal.text
         func prepared(_ projection: TrustedReplyProjection? = nil, _ blocks: [MessageBlock] = [],
                       _ files: [PreparedArtifact] = []) -> PreparedReply {
-            .init(owner: claim.owner, callID: result.id, original: result.output.text, text: proposal.text,
+            .init(owner: claim.owner, callID: result.id, original: result.output.text, text: answer,
                   projection: projection, blocks: blocks, objects: files)
         }
         guard eligible, (try? claim.index(in: self)) != nil,
@@ -113,9 +122,22 @@ extension ServerState {
             default: return projection.resolve(block)
             }
         }
-        let presentation = proposal.materialize(resolveBlock)
+        // Do not merge model prose, code, titles or fallbacks into an
+        // independently calculated answer. Malformed proposals cannot mint
+        // attachments. All display requests here come from the original user.
+        let hostAnswer = projection.verifiedTotal ?? projection.totalUnavailable
+        let presentation = hostAnswer == nil ? proposal.materialize(resolveBlock) : nil
         var blocks = presentation?.blocks ?? []
-        if proposal.isPlainAnswer, context.requests[id]?.selection?.canvasSummary == nil,
+        if let hostAnswer {
+            answer = hostAnswer
+            blocks = [Self.summaryBlock(answer)]
+            let recognized = !proposal.blocks.isEmpty && proposal.blocks.allSatisfy {
+                $0.kind == "markdown" || (["chart", "file", "citation"].contains($0.kind) && $0.source != nil)
+            }
+            if projection.verifiedTotal != nil, proposal.isPlainAnswer || recognized {
+                blocks += projection.requestedAttachments(plan).compactMap(resolveBlock)
+            }
+        } else if proposal.isPlainAnswer, context.requests[id]?.selection?.canvasSummary == nil,
            proposal.text.utf8.elementsEqual(result.output.text.utf8) {
             // A plain answer cannot suggest a path, issue a command, select a
             // source or provide a value. A failed proposal is never repaired
@@ -125,7 +147,7 @@ extension ServerState {
         }
         let citations = projection.remaining(excluding: blocks)
         guard !blocks.isEmpty || !citations.isEmpty else { return prepared() }
-        let rich = blocks.isEmpty ? [Self.summaryBlock(proposal.text)] : blocks
+        let rich = blocks.isEmpty ? [Self.summaryBlock(answer)] : blocks
         let extra = citations.prefix(max(0, MessagePresentationLimits.maxBlocks - rich.count))
         let combined = MessagePresentation(blocks: rich + extra).validated ?? presentation
         guard let combined else { return prepared() }

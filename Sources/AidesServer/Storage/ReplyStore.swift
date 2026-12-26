@@ -140,7 +140,8 @@ extension ServerState {
         if components.receipts.values.contains(where: { $0["task"]?.uuid == id && $0["mail"] == .bool(true) }) {
             guard context.mail[id]?.active(id,in:self) == true else { throw ObsoleteAttempt() }
         }
-        var text = prepared?.text ?? PresentationProposal.parse(result.output.text, offer: nil).text
+        var text = prepared?.validatedText(claim: claim, trace: trace, state: self) ??
+            PresentationProposal.parse(result.output.text, offer: nil).text
         let cards = prepareChatCards(task: id, trace: trace)
         let presentation = adoptPresentation(prepared, claim: claim, trace: trace, text: text, cards: cards)
         transitionRun(at: index, to: .completed)
