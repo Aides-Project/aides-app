@@ -79,10 +79,13 @@ struct GroupXeroAuthFlowTests {
             #expect(items.count == expected.count && items.allSatisfy { expected[$0.name] == $0.value && $0.value != nil })
             let target = callback.redirect + "?code=synthetic&state=" + callback.state
             for rejected in [target + "&code=second",target + "&extra=bad",target + "x",
+                             target + "&scope=accounting.invoices",target + "&session_state=",
+                             target + "&iss=https://other.invalid",
                              target.replacingOccurrences(of:"aides.dev",with:"other.invalid")] {
                 #expect(throws:ComponentAdapterError.denied) { try callback.consume(rejected) }
             }
-            #expect(try callback.consume(target) == .code("synthetic"))
+            let granted = target + "&scope=openid+offline_access+accounting.invoices.read&session_state=example"
+            #expect(try callback.consume(granted) == .code("synthetic"))
             #expect(throws:ComponentAdapterError.denied) { try callback.consume(target) }
             try challenge.write(to:root.appending(path:"challenge"),atomically:true,encoding:.utf8)
             try scenario("normal")
@@ -113,6 +116,10 @@ struct GroupXeroAuthFlowTests {
             record["generation"] = .id(UUID())
             let stale = try HostAccount.decode(.object(record))
             #expect(await GroupXeroOAuth.withdraw(fresh,for:stale,provider:provider,transport:transport) == "unconfirmed")
+            let interrupted = await GroupXeroOAuth.withdraw(fresh,for:account,provider:provider,transport:transport) {
+                throw ComponentAdapterError.denied
+            }
+            #expect(interrupted == "unconfirmed")
             let receipt = root.appending(path:"withdraw")
             #expect(!FileManager.default.fileExists(atPath:receipt.path))
             try scenario("false200")

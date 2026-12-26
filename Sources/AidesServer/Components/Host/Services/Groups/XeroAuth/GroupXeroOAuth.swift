@@ -74,7 +74,8 @@ enum GroupXeroOAuth {
     /// *all* of this user's connections to the application. Ordinary unbinding,
     /// lost refresh races and per-organisation removals must not invoke it.
     static func withdraw(_ prior: HostAccountSecret, for account: HostAccount, provider: OAuthProvider,
-                         transport: ServiceTransport) async -> String {
+                         transport: ServiceTransport,
+                         beforeWrite: @escaping @Sendable () async throws -> Void = {}) async -> String {
         guard provider.id == "xero", provider.ecosystem?.family == .xero,
               provider.origin == XeroAppLink.origin, provider.accepts(prior,for:account),
               let client = provider.registeredClientID, client == XeroAppLink.clientID,
@@ -86,7 +87,7 @@ enum GroupXeroOAuth {
             let target = try ServiceEndpoint(official:XeroGrant.issuer + "/connect/revocation")
             let response = try await transport.send(target,url:target.url(),method:"POST",
                 headers:["Authorization":"Basic " + basic,"Content-Type":"application/x-www-form-urlencoded"],
-                body:OAuthProvider.formBody(["token":refresh]),limit:4096,timeout:15)
+                body:OAuthProvider.formBody(["token":refresh]),limit:4096,timeout:15,beforeWrite:beforeWrite)
             guard response.status == 200, response.body.isEmpty else { return "unconfirmed" }
             return "accepted"
         } catch { return "unconfirmed" }
