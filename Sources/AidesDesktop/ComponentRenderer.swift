@@ -55,6 +55,7 @@ struct ComponentRenderer: View {
     var templates: IWorkTemplateControls?
     var mailReplyMenu: MailReplyMenu?
     var driveActions: ComponentDriveActions?
+    var serviceDocuments: ServiceDocumentAccess?
     var storage: ComponentStorageContext?
     var driveLabels: DriveSourceLabels?
     var webDAVOperations: Set<String> = []
@@ -396,6 +397,8 @@ struct ComponentRenderer: View {
             if let storage, storage.profile == .webdav, page.action(action)?.text("operation") == "previewfile",
                !storage.canPreviewWebDAV(row,listing:data["browse"],fields:state) { return AnyView(EmptyView()) }
             if let entry = page.action(action),
+                serviceDocuments?.allowed.contains(entry.text("operation")) == false ||
+                (serviceDocuments?.service == "paperless" && ["compare","update"].contains(entry.text("operation")) && !row.flag("editable")) ||
                 cloudflareOperations?.contains(entry.text("operation")) == false ||
                 vercelOperations?.contains(entry.text("operation")) == false ||
                 templates?.permits(action) == false ||
@@ -419,7 +422,8 @@ struct ComponentRenderer: View {
             } ?? false
             let review = page.action(action).map { !ComponentActionForm.ready($0,result:nil) } ?? false
             let previousRow = submittedRow ?? (action == "send" ? stagedMailRow : nil)
-            let repeatable = incoming != nil || (github?.canInspect == true && action == "inspect")
+            let repeatable = (serviceDocuments?.service == "paperless" && page.action(action)?.text("operation") == "task") ||
+                incoming != nil || (github?.canInspect == true && action == "inspect")
             return AnyView(Button(title) { submit(action,row:row) }
                 .buttonStyle(.desktopFlat)
                 .disabled(!ready || !valid(action) || (review && previousRow != row) ||

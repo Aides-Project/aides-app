@@ -42,8 +42,12 @@ extension ComponentClient {
 
     func storageRead(_ action: ComponentJSON, page: ComponentJSON) -> Bool {
         guard let op = nativeHostOperation(action,page:page), op["execution"]?.text("capability") == "service",
-              op["execution"]?.text("action") == "read", let storage = storageContext(page)
-        else { return false }
+              op["execution"]?.text("action") == "read" else { return false }
+        if op["execution"]?["profile"]?.fieldID == "paperless" {
+            guard let access = serviceDocuments(page), access.service == "paperless" else { return false }
+            return access.allowed.contains(op.fieldID)
+        }
+        guard let storage = storageContext(page) else { return false }
         return storage.accepts(op)
     }
 
@@ -53,7 +57,7 @@ extension ComponentClient {
         guard let op = nativeHostOperation(action,page:page),
               op["execution"]?.text("capability") == "service" else { return false }
         switch (op["execution"]?["profile"]?.fieldID, op.fieldID) {
-        case ("dropbox","preview"), ("onedrive","preview"), ("googledrive","preview"), ("webdav","previewfile"): return true
+        case ("paperless","preview"), ("dropbox","preview"), ("onedrive","preview"), ("googledrive","preview"), ("webdav","previewfile"): return true
         default: return false
         }
     }
@@ -67,6 +71,12 @@ extension ComponentClient {
                   op["output"]?["properties"]?["preview"]?["type"] == .string("object"),
                   output["kind"] == .string("staged"), output["file"] == nil, output["handle"] == nil
             else { throw ServerError.invalidResponse }
+            if op["execution"]?["profile"]?.fieldID == "paperless" {
+                guard output["preview"]?.text("type") == "bitmap",
+                      ["application/pdf","image/png","image/jpeg"].contains(output.text("mediaType")),
+                      Set(output.objectValue?.keys.map { $0 } ?? []) == ["name","size","kind","mediaType","preview"]
+                else { throw ServerError.invalidResponse }
+            }
         } else if nativeFileAction(action,page:page) != "preview" {
             throw ServerError.invalidResponse
         }
@@ -102,6 +112,9 @@ extension ComponentStorageContext {
 
 extension ComponentClient {
     func storageSources(_ page: ComponentPage, binding: ComponentJSON) -> Set<String>? {
+        if let access = serviceDocuments(binding) {
+            return Set(page.sources.filter(access.permitsSource).map(\.fieldID))
+        }
         // A system lookup is independent of the personal vocabulary dataset.
         // Probing an ungranted history read on refresh would purge the definition.
         if let connector = bindings.first(where: { $0["id"] == binding["connector"] }),
