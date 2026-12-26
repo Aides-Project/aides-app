@@ -127,7 +127,7 @@ struct HostAccount: Codable, Equatable, Sendable {
 
     /// A standard service remains OAuth-only even before first sync and
     /// after expiry or withdrawal. Recheck old rows as well as new grants.
-    func validateAuthorization(in state: ServerState) throws {
+    func validateAuthorization(in state: ServerState, operation: CJ? = nil) throws {
         guard let package = state.installed?[installation.uuidString],
               let connector = package.manifest.connectors?.first(where:{ $0.id == entry }),
               let body = package.definitions?[connector.entry] else { throw ComponentAdapterError.denied }
@@ -165,19 +165,24 @@ struct HostAccount: Codable, Equatable, Sendable {
                   VercelOAuth.permits(scopes), subject == "oauth" || VercelOAuth.validUser(subject)
             else { throw ComponentAdapterError.denied }
         }
-        if Self.referencesStandard(body) ||
+        try validateService(in:package,body:body,operation:operation)
+        if OAuthServiceProfile.requiresNative(entry) || Self.referencesStandard(body) ||
            OAuthProvider.requiresStandard(entry:entry,declaration:declaration,origin:origin,endpoint:endpoint,in:state) {
             guard method == "oauth", endpoint == nil, !privateNetwork,
                   let profile = OAuthProvider.standardProfile(installation:installation,entry:entry,in:state)?.standard,
                   profile.declaration == declaration, profile.origin == origin,
-                  scopes == Set(profile.scopes.keys)
+                  profile.permits(scopes)
             else { throw ComponentAdapterError.denied }
+            if let operation {
+                guard profile.permits(scopes,for:operation) else { throw ComponentAdapterError.denied }
+            }
         }
     }
 
     static func referencesStandard(_ definition: CJ) -> Bool {
         definition["operations"]?.list.contains {
-            $0["execution"]?["profile"]?["id"]?.text.hasPrefix("oauth.") == true
+            guard let id = $0["execution"]?["profile"]?["id"]?.stringValue else { return false }
+            return id.hasPrefix("oauth.") || OAuthServiceProfile.requiresNative(id)
         } == true
     }
 
