@@ -17,7 +17,6 @@ struct ComponentLogPanel: View {
     @ViewState var reader = ComponentLogReader()
     @ViewState private var onScreen = false
     @ViewState private var inViewport = false
-    @ViewState private var showingSource = false
 
     private var widget: Bool { binding.text("kind") == "widget" }
     private var connected: Bool {
@@ -65,13 +64,8 @@ struct ComponentLogPanel: View {
                     Button { _ = navigate(target) } label: { heading }.help(L10n.text("Open view"))
                 } else { heading }
                 if reader.busy { ProgressView().controlSize(.small) }
-                Button { showingSource.toggle() } label: {
-                    Label(L10n.text("Source details"), systemImage: "info.circle")
-                }.labelStyle(.iconOnly).help(L10n.text("Source details"))
-                    .popover(isPresented: $showingSource) {
-                        Text(verbatim: client.pagePresentation(binding).label)
-                            .frame(width: 320, alignment: .leading).padding(16)
-                    }
+                ComponentSourceButton(workspace: workspace, client: client, binding: binding,
+                                      deviceLabel: hostLabel)
                 Button { reader.reset(session) } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
                 }.labelStyle(.iconOnly).help(L10n.text("Reload"))

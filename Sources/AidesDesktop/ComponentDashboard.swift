@@ -422,7 +422,6 @@ struct ComponentPanel: View {
     @ViewState private var uncertain = false
     @ViewState private var appleWrite: AppleWriteReceipt?
     @ViewState private var templateChoice = IWorkTemplateChoice()
-    @ViewState private var showingSource = false
     @ViewState private var work: Task<Void, Never>?
     @ViewState private var fileSources: PageFileSources?
     @ViewState private var locationPicks = PageLocationPicks()
@@ -499,16 +498,7 @@ struct ComponentPanel: View {
                 } else { heading }
                 let loading = busy || selectionRead != nil || mailReads.loading
                 ProgressView().controlSize(.small).opacity(loading ? 1 : 0).accessibilityHidden(!loading)
-                Button { showingSource.toggle() } label: {
-                    Label(L10n.text("Source details"), systemImage: "info.circle")
-                }.labelStyle(.iconOnly).help(L10n.text("Source details"))
-                .popover(isPresented: $showingSource) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(label)
-                        Text(binding.text("installation"))
-                        Text(binding.fieldID)
-                    }.textSelection(.enabled).frame(width: 320, alignment: .leading).padding(16)
-                }
+                ComponentSourceButton(workspace: workspace, client: client, binding: binding)
                 Button { launch { form.result = nil; await refresh() } } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
                 }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || (isMetric && !canRead))

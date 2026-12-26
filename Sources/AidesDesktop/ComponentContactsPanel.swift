@@ -10,7 +10,6 @@ struct ComponentContactsPanel: View {
     @ViewState private var session: ComponentContactSession?
     @ViewState private var failed = false
     @ViewState private var reload = UUID()
-    @ViewState private var showingSource = false
 
     private var connected: Bool {
         workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition
@@ -26,13 +25,7 @@ struct ComponentContactsPanel: View {
             HStack {
                 Text(verbatim: alias).desktopUIFont(.title2, weight: .semibold)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button { showingSource.toggle() } label: {
-                    Label(L10n.text("Source details"), systemImage: "info.circle")
-                }.labelStyle(.iconOnly).help(L10n.text("Source details"))
-                    .popover(isPresented: $showingSource) {
-                        Text(verbatim: client.pagePresentation(binding).label)
-                            .textSelection(.enabled).frame(width: 320, alignment: .leading).padding(16)
-                    }
+                ComponentSourceButton(workspace: workspace, client: client, binding: binding)
                 Button { reload = UUID() } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
                 }.labelStyle(.iconOnly).help(L10n.text("Reload"))

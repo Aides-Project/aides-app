@@ -19,7 +19,6 @@ struct ComponentWeatherPanel: View {
     @ViewState private var page: ComponentPage?
     @ViewState private var report: WeatherDisplay?
     @ViewState private var failure: String?
-    @ViewState private var showingSource = false
 
     private var widget: Bool { binding.text("kind") == "widget" }
     private var eligible: Bool { ApplePrivacy.permits(profile: WeatherSession.profile) }
@@ -52,13 +51,7 @@ struct ComponentWeatherPanel: View {
                 if let destination {
                     Button { _ = navigate(destination) } label: { heading }.help(L10n.text("Open view"))
                 } else { heading }
-                Button { showingSource.toggle() } label: {
-                    Label(L10n.text("Source details"), systemImage: "info.circle")
-                }.labelStyle(.iconOnly).help(L10n.text("Source details"))
-                    .popover(isPresented: $showingSource) {
-                        Text(verbatim: client.pagePresentation(binding).label)
-                            .frame(width: 320, alignment: .leading).padding(16)
-                    }
+                ComponentSourceButton(workspace: workspace, client: client, binding: binding)
                 Button { restart = UUID() } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
                 }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(active == nil || loaded != active)

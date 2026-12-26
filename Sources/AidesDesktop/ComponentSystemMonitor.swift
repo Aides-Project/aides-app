@@ -79,7 +79,6 @@ struct ComponentSystemMonitor: View {
     @ViewState private var page: ComponentPage?
     @ViewState private var data: [String: ComponentJSON] = [:]
     @ViewState private var failure: String?
-    @ViewState private var showingSource = false
     @ViewState private var fields = ComponentJSON.object([:])
 
     private var session: SystemMonitorSession? {
@@ -107,13 +106,8 @@ struct ComponentSystemMonitor: View {
                 if let destination {
                     Button { _ = navigate(destination) } label: { heading }.help(L10n.text("Open view"))
                 } else { heading }
-                Button { showingSource.toggle() } label: {
-                    Label(L10n.text("Source details"), systemImage: "info.circle")
-                }.labelStyle(.iconOnly).help(L10n.text("Source details"))
-                    .popover(isPresented: $showingSource) {
-                        Text(client.pagePresentation(binding).label).textSelection(.enabled)
-                            .frame(width: 320, alignment: .leading).padding(16)
-                    }
+                ComponentSourceButton(workspace: workspace, client: client, binding: binding,
+                                      deviceLabel: active.map { workspace.deviceLabel($0.target.device) })
                 Button { restart = UUID() } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
                 }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(active == nil || (page == nil && failure == nil))
