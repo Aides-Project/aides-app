@@ -50,6 +50,12 @@ struct EcoSearchSubmitTests {
                 try await checkReturn(page, node, expected: [action])
                 fields += 1
                 print("Return", name, node.fieldID, action)
+                if node.fieldID == "page", node.text("type") == "input" {
+                    try await checkReturn(page, node, value: "1", editPage: true, expected: [action])
+                    try await checkReturn(page, node, value: "  ", expected: [])
+                    try await checkReturn(page, node, locked: true, expected: [])
+                    try await checkReturn(page, node, completed: action, expected: [])
+                }
                 if name == "research/views/crossref" {
                     try await checkReturn(page, node, value: "  ", expected: [])
                     try await checkReturn(page, node, locked: true, expected: [])
@@ -67,17 +73,27 @@ struct EcoSearchSubmitTests {
         #expect(fields == 11)
     }
 
+    @MainActor @Observable fileprivate final class Draft {
+        var state: ComponentJSON = .object([:])
+    }
+
     private func checkReturn(_ page: ComponentPage, _ node: ComponentJSON, value: String = "12345",
-                             locked: Bool = false, completed: String? = nil, expected: [String]) async throws {
-        let state = (page.content["state"] ?? .object([:])).updating(node.fieldID, .string(value))
+                             editPage: Bool = false, locked: Bool = false, completed: String? = nil, expected: [String]) async throws {
+        let draft = Draft()
+        draft.state = (page.content["state"] ?? .object([:])).updating(node.fieldID, .string(value))
         var calls = [String]()
-        let renderer = ComponentRenderer(page: page, data: [:], state: .constant(state),
+        var edits = Set<String>()
+        let renderer = ComponentRenderer(page: page, data: [:],
+            state: Binding(get: { draft.state }, set: { draft.state = $0 }),
             perform: { action, row in
                 #expect(row == .null)
                 calls.append(action)
             }, navigate: { _ in Issue.record("Unexpected navigation") }, preview: true,
-            completedAppleWrite: completed, cloudflareOperations: locked ? [] : nil)
-        let host = NSHostingView(rootView: renderer.padding().frame(width: 680))
+            completedAppleWrite: completed, cloudflareOperations: locked ? [] : nil,
+            userEdited: { edits.insert($0.fieldID) })
+        let type = editPage ? DesktopTypography(ui: 20, code: 26, content: 28) : DesktopTypography()
+        let host = NSHostingView(rootView: renderer.padding().frame(width: editPage ? 420 : 820)
+            .font(type.uiFont(.body)).environment(\.desktopTypography, type))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                               styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -93,6 +109,23 @@ struct EcoSearchSubmitTests {
             return nil
         }
         let input = try #require(field(in: host))
+        if node.text("type") == "input" {
+            // Ordinary fields use the persistent SettingsField caption. A search
+            // placeholder disappears as soon as a user enters a value.
+            #expect((input.placeholderString ?? "").isEmpty)
+        }
+        if editPage {
+            try #require(window.makeFirstResponder(input))
+            let editor = try #require(input.currentEditor() as? NSTextView)
+            editor.insertText("23", replacementRange: NSRange(location: 0, length: 1))
+            try #require(window.makeFirstResponder(nil))
+            try await Task.sleep(for: .milliseconds(60))
+            #expect(calls.isEmpty)
+            #expect(edits == ["page"])
+            #expect(draft.state.text("page") == "23")
+            #expect(input.stringValue == "23")
+            #expect(input.currentEditor() == nil)
+        }
         try #require(window.makeFirstResponder(input))
         let editor = try #require(input.currentEditor() as? NSTextView)
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))

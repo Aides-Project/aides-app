@@ -219,7 +219,8 @@ struct ComponentRenderer: View {
             if visible(node, row: row) {
                 let view = control(node, row: row, inForm: inForm, scope: scope ?? nodes)
                 if let label = node["accessibility"]?.stringValue {
-                    if Self.groupedAccessibilityTypes.contains(node.text("type")) {
+                    if Self.groupedAccessibilityTypes.contains(node.text("type")) ||
+                        (node.text("type") == "input" && node["action"] != nil) {
                         view
                             .accessibilityElement(children: .contain)
                             .accessibilityLabel(page.localize(label))
@@ -415,7 +416,8 @@ struct ComponentRenderer: View {
         case "input","search":
             if let entry = page.action(action) {
                 let explicit = Self.hasSubmitButton(action, in: scope) { visible($0, row: row) }
-                return AnyView(PageSearch(title:title, label:explicit ? nil : page.localize(entry.fieldName), text:value(node)) {
+                let label = explicit ? nil : page.localize(entry.fieldName)
+                let send: () -> Void = {
                     guard !buttonLocked(action, row: row) else { return }
                     if explicit {
                         // Return follows the declared button's review and row checks.
@@ -425,7 +427,25 @@ struct ComponentRenderer: View {
                         if drive != nil { submit(action,row:row) }
                         else { perform(action,row) }
                     }
-                })
+                }
+                if kind == "input" {
+                    // An action adds Return handling, not search chrome or initial focus.
+                    let text = value(node)
+                    func blank() -> Bool {
+                        text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    }
+                    return AnyView(VStack(alignment: .leading, spacing: 6) {
+                        TextField("", text: text)
+                            .desktopInput(label: title + (node.flag("required") ? " *" : ""))
+                            .accessibilityIdentifier("component-field-" + key)
+                            .onSubmit { if !blank() { send() } }
+                        if let label {
+                            Button(label, action: send).buttonStyle(.desktopFlat).disabled(blank())
+                                .accessibilityIdentifier("component-action-" + action)
+                        }
+                    })
+                }
+                return AnyView(PageSearch(title: title, label: label, text: value(node), search: send))
             }
             if editing != nil {
                 return AnyView(PageMultilineField(title: title, text: value(node)))
