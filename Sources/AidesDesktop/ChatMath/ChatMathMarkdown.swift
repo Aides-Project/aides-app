@@ -77,15 +77,28 @@ struct ChatMathMarkdown {
                 continue
             }
             var j = body
+            var nested = 0
+            var markdownEscape = false
             while j < chars.count, j - body <= ChatLaTeX.byteLimit, probes > 0 {
                 probes -= 1
                 if chars[j...].starts(with: closing) { break }
                 if !display && chars[j].isNewline || chars[j] == "`" || chars[j] == "$" { break }
+                if c == "\\" {
+                    // A later formula owns its own closer. If we never find
+                    // one for this opener, an ordinary balanced "[…]" or
+                    // "(…)" is Markdown escaping, not an unfinished formula.
+                    if chars[j] == "\\", chars[safeMath: j + 1] == next { break }
+                    if chars[j] == next { nested += 1 }
+                    if chars[j] == (display ? "]" : ")") {
+                        if nested == 0 { markdownEscape = true }
+                        else { nested -= 1 }
+                    }
+                }
                 j += chars[j] == "\\" ? 2 : 1
             }
             guard j < chars.count, j > body, chars[j...].starts(with: closing),
                   width > 1 || (!chars[j - 1].isWhitespace && chars[safeMath: j + 1]?.isNumber != true) else {
-                if c == "\\" {
+                if c == "\\", !markdownEscape {
                     // Markdown alone would consume the backslash of an
                     // unclosed TeX opener, including during streaming.
                     result += String(chars[start..<i]) + marker + String(originals.count) + "Z"

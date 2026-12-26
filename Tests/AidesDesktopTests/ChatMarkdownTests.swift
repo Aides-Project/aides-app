@@ -66,6 +66,29 @@ struct ChatMarkdownTests {
         #expect(content.first?.listMarker == "1." && content.last?.listMarker == "2.")
     }
 
+    @Test func escapedBracketsAndUnfinishedMathBeforeOtherFormulas() {
+        let content = blocks(#"""
+        - \[X] literal
+        - \[ ] blank
+        - \[注] text
+        - \(note) and \(x+1\)
+
+        \[a+b\]
+
+        \(f(x)
+
+        \[a[b]
+        """#)
+        let spans = content.flatMap { block in
+            block.text.runs.filter { $0[ChatMathSpan.self] != nil }.map { String(block.text[$0.range].characters) }
+        }
+        #expect(content.allSatisfy { $0.checked == nil })
+        #expect(content.map { String($0.text.characters) } == [
+            "[X] literal", "[ ] blank", "[注] text", #"(note) and \(x+1\)"#, #"\[a+b\]"#, #"\(f(x)"#, #"\[a[b]"#
+        ])
+        #expect(spans == [#"\(x+1\)"#, #"\[a+b\]"#])
+    }
+
     @Test func linksAndImagesAreOnlyPassiveSources() {
         let source = """
         [ok](https://example.org/) [mail](mailto:test@example.org)
