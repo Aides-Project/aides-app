@@ -132,3 +132,103 @@ struct ProjectRowSelectionTests {
         }
     }
 }
+
+extension ProjectRowSelectionTests {
+    @MainActor private final class Catalog {
+        var state: ComponentJSON = .null
+        var otherRequests = 0
+        let area = UUID()
+        lazy var client = ComponentClient(area:area) { [unowned self] payload in
+            guard payload["action"] == .string("catalog") else {
+                self.otherRequests += 1
+                throw ServerError.invalidResponse
+            }
+            return self.state
+        }
+    }
+
+    /// Run against an unpacked project-management component, not a second
+    /// hardcoded copy of the package's templates, result columns and locales.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_PROJECT_MANAGEMENT"] != nil),
+          arguments: ["asana","trello","jira"])
+    func packagedViewsAndLease(_ profile: String) async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_PROJECT_MANAGEMENT"])
+        func json(_ file: String) throws -> ComponentJSON {
+            let data = try Data(contentsOf: URL(fileURLWithPath:path).appending(path:file + ".json"))
+            return try JSONDecoder().decode(ComponentJSON.self,from:data)
+        }
+        let tables = try ["en":json("locales/en"),"zh-Hans":json("locales/zh-Hans")]
+        let page = try ComponentPage(json("views/" + profile),tables:tables,preferences:["zh-Hans"])
+        let connector = try json("connector/" + profile)
+        let names = connector.items("operations").map(\.fieldID)
+        let purposes = Dictionary(uniqueKeysWithValues:names.map { ($0,ComponentJSON.array([.string("display")])) })
+        let actions = ComponentJSON.array(names.map(ComponentJSON.string))
+        let (sample,_,row) = try sample(profile)
+        let resources = try #require(Selection.resources(profile:profile,fields:sample.fields))
+        let host = Catalog()
+        let area = ComponentJSON.string(host.area.uuidString)
+        let accountID = UUID().uuidString
+        let scopes = profile == "asana" ? ["users.read","projects.read","workspaces.read","tasks.read"] : ["read","users"]
+        let account = ComponentJSON.object(["id":.string(accountID),"name":.string("Shared name"),
+            "entry":.string(profile),"declaration":.string(profile),"installation":.string("app"),
+            "origin":.string(connector.items("connections").first?.text("origin") ?? ""),
+            "method":.string(profile == "trello" ? "token" : "oauth"),
+            "scopes":.array(scopes.map(ComponentJSON.string)),"serviceOperations":actions])
+        let source = ComponentJSON.object(["id":.string("source"),"area":area,"entry":.string(profile),
+            "kind":.string("connector"),"enabled":.bool(true),"version":.number(2),"operations":actions,
+            "installation":.string("app"),"connection":.string(accountID),
+            "resources":.array(resources.sorted().map(ComponentJSON.string))])
+        let binding = view(profile).updating("area",area).updating("connector",.string("source"))
+            .updating("connectorVersion",.number(2)).updating("installation",.string("app")).updating("id",.string("view"))
+        let package = ComponentJSON.object(["id":.string("app"),"generation":.string(UUID().uuidString),
+            "manifest":try json("component"),"connectors":.object([profile:connector.updating("purposeUses",.object(purposes))])])
+        let catalog = ComponentJSON.object(["workspaceID":.string(UUID().uuidString),"revision":.number(1),
+            "installations":.array([package]),"connections":.array([account]),"bindings":.array([binding,source]),
+            "accountAccess":.object([accountID:.object(["status":.string("active")])])])
+        host.state = catalog
+        await host.client.refresh(force:true)
+        let lease = try #require(ComponentServiceDraft(host.client,binding:binding,page:page))
+        let id = try #require(Selection.lists[profile])
+        let action = try #require(page.action(id))
+        let granted = Selection.grants(action,binding:binding,page:page,client:host.client,lease:lease)
+        #expect(granted == resources)
+        for name in ["detail","members","sections"] {
+            if let request = page.action(name) {
+                #expect(Selection.grants(request,binding:binding,page:page,client:host.client,lease:lease) == resources)
+            }
+        }
+        var fields = try #require(page.content["state"])
+        fields = fields.updating("resource",sample.fields["resource"])
+        if profile == "asana" { fields = fields.updating("also",sample.fields["also"]) }
+        var form = ComponentActionForm(fields:fields)
+        _ = try form.begin(action,row:.null,data:[:],page:page)
+        form.result = sample.result
+        #expect(Selection.preservesResult(form,binding:binding,client:host.client,page:page))
+        let filled = Selection.fill(&form,binding:binding,action:action,granted:granted,index:0,row:row)
+        #expect(filled)
+        let detail = try #require(page.action("detail"))
+        let input = try form.begin(detail,row:.null,data:[:],page:page)
+        #expect(input["id"] == row["id"] && input["resource"] == (row["projectResource"] ?? fields["resource"]))
+        #expect(!lease.current(host.client,binding:binding,page:page,online:false))
+        let other = account.updating("id",.string(UUID().uuidString))
+        let swaps = [
+            catalog.updating("workspaceID",.string(UUID().uuidString)),
+            catalog.updating("connections",.array([other]))
+                .updating("bindings",.array([binding,source.updating("connection",other["id"])]))
+                .updating("accountAccess",.object([other.fieldID:.object(["status":.string("active")])])),
+            catalog.updating("accountAccess",.object([accountID:.object(["status":.string("disconnected")])])),
+            catalog.updating("connections",.array([account.updating("serviceOperations",.array([]))])),
+            catalog.updating("bindings",.array([binding,source.updating("resources",.array([]))])),
+            catalog.updating("bindings",.array([binding,source.updating("dataPurposes",.array([]))])),
+            catalog.updating("installations",.array([package.updating("generation",.string(UUID().uuidString))])),
+            catalog.updating("revision",.number(2))
+        ]
+        for state in swaps {
+            host.state = state
+            await host.client.refresh(force:true)
+            #expect(!lease.current(host.client,binding:binding,page:page,online:true))
+            #expect(Selection.grants(action,binding:binding,page:page,client:host.client,lease:lease).isEmpty)
+        }
+        #expect(host.otherRequests == 0)
+    }
+}

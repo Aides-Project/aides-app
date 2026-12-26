@@ -23,7 +23,11 @@ enum ProjectRowSelection {
     }
 
     static func deselect(_ fields: ComponentJSON) -> ComponentJSON {
-        cleared(fields, keys: identity + drafts).updating("selected", .bool(false))
+        var next = cleared(fields, keys: identity + drafts).updating("selected", .bool(false))
+        for key in ["editComment","editDue","editAssign","editMove"] where next[key] != nil {
+            next = next.updating(key,.bool(false))
+        }
+        return next
     }
 
     /// Synchronous invalidation also covers A → B → A within one UI turn.
@@ -152,9 +156,11 @@ enum ProjectRowSelection {
         case "members":
             guard fields.flag("selected"), requested.count == 1 else { return false }
             next = fields.updating("targetMember",row["id"]).updating("targetMemberName",row["title"])
+            if next["editAssign"] != nil { next = next.updating("editAssign",.bool(true)) }
         case "sections":
             guard requested.count == 1, profile == "asana" ? fields.flag("selected") : fields.flag("composing") else { return false }
             next = fields.updating("targetSection",row["id"]).updating("targetSectionName",row["title"])
+            if next["editMove"] != nil { next = next.updating("editMove",.bool(true)) }
         default:
             guard row.text("version").wholeMatch(of: /[0-9a-f]{64}/) != nil else { return false }
             let detail = operation == "detail"
