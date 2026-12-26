@@ -27,9 +27,16 @@ struct DeviceFolder: Sendable {
         guard fstat(fd,&root) == 0 else { throw Failure.unsafe }
         rootStamp = Self.stamp(root)
         self.url = url
+        let (entries, more) = try Self.inventory(fd, volume: root.st_dev, offset: offset)
+        grant = FolderGrant(version:version,workspace:workspace,device:device,area:chat.areaID,project:chat.projectID,
+                            label:url.lastPathComponent,listing:entries,offset:offset,more:more)
+        guard try JSONEncoder().encode(grant).count < 80_000 else { throw Failure.limit }
+    }
+
+    private static func inventory(_ fd: Int32, volume: dev_t, offset: Int) throws -> ([FileEntry], Bool) {
         let names = try Self.names(fd).sorted()
         let entries = try names.dropFirst(offset).prefix(64).compactMap { name -> FileEntry? in
-            guard var entry = Self.entry(fd,name,volume:root.st_dev) else { return nil }
+            guard var entry = Self.entry(fd,name,volume:volume) else { return nil }
             if entry.directory {
                 let child = openat(fd,name,O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                 guard child >= 0 else { return nil }
@@ -44,9 +51,22 @@ struct DeviceFolder: Sendable {
             }
             return entry
         }
-        grant = FolderGrant(version:version,workspace:workspace,device:device,area:chat.areaID,project:chat.projectID,
-                            label:url.lastPathComponent,listing:entries,offset:offset,more:names.count > offset + 64)
-        guard try JSONEncoder().encode(grant).count < 80_000 else { throw Failure.limit }
+        return (entries, names.count > offset + 64)
+    }
+
+    func page(_ probe: FolderPageProbe, protected: [String], ledger: URL) throws -> FolderPage {
+        guard probe.query.matches(grant) else { throw Failure.changed }
+        let fd = try Self.openRoot(url, protected)
+        defer { close(fd) }
+        var root = stat()
+        guard fstat(fd, &root) == 0, Self.stamp(root) == rootStamp else { throw Failure.changed }
+        let (entries, more) = try Self.inventory(fd, volume: root.st_dev, offset: probe.query.offset)
+        let response = FolderPage(probe: probe, entries: entries, more: more)
+        guard try JSONEncoder().encode(response).count < 80_000 else { throw Failure.limit }
+        if probe.rechecking != nil {
+            try FolderPageReceipts(ledger).record(response)
+        }
+        return response
     }
 
     private static func openRoot(_ url:URL,_ protected:[String]) throws -> Int32 {
@@ -144,8 +164,14 @@ struct DeviceFolder: Sendable {
             return (receipt,b.action == .read ? data : nil)
         }
         let volume = info.st_dev
+        func listed(_ item: FileEntry) throws -> Bool {
+            if let id = b.inventoryPage {
+                return try FolderPageReceipts(ledger).contains(item, page: id, caller: b.caller, grant: grant)
+            }
+            return grant.listing.contains(item)
+        }
         if let source = step.source {
-            guard !source.directory, grant.listing.contains(source), Self.entry(fd,source.name,volume:volume) == source
+            guard !source.directory, try listed(source), Self.entry(fd,source.name,volume:volume) == source
             else { return try finish(.failed) }
         }
         switch b.action {
@@ -191,7 +217,7 @@ struct DeviceFolder: Sendable {
                 let parentRecord = ledger.appending(path:b.id.uuidString + ".parent")
                 let expected: String
                 if let parent = step.parent {
-                    guard parent.name == folder, parent.directory, grant.listing.contains(parent) else { return try finish(.failed) }
+                    guard parent.name == folder, parent.directory, try listed(parent) else { return try finish(.failed) }
                     expected = parent.stamp
                 } else if let existing = try? String(contentsOf:parentRecord,encoding:.utf8) {
                     expected = existing

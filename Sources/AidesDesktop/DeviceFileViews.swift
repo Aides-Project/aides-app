@@ -346,6 +346,32 @@ struct DeviceFilePanel: View {
     @ViewState private var source = ""
     @ViewState private var name = ""
     @ViewState private var artifact: UUID?
+    @ViewState private var page: FolderPage?
+    @ViewState private var loading: UUID?
+    @ViewState private var pageIssue: String?
+    @ViewState private var previewing = false
+    private struct BrowseScope: Equatable {
+        let session: ObjectIdentifier
+        let requester: UUID
+        let initial: FolderPageQuery
+    }
+    private var scope: BrowseScope? {
+        guard let profile, profile.available, profile.folderPaging == true,
+              let grant = profile.grant, grant.matches(live), live.archivedAt == nil,
+              let requester = workspace.deviceID else { return nil }
+        return BrowseScope(session: ObjectIdentifier(files.registration), requester: requester,
+                           initial: FolderPageQuery(grant, chat: chat.id, offset: 0))
+    }
+    private var visiblePage: FolderPage? {
+        guard let page, let scope, page.probe.requester == scope.requester,
+              let grant = profile?.grant, page.probe.query.matches(grant),
+              page.probe.query.chat == live.id else { return nil }
+        return page
+    }
+    private var entries: [FileEntry] {
+        if profile?.folderPaging != true { return profile?.grant?.listing ?? [] }
+        return visiblePage?.entries ?? []
+    }
     private var files:DeviceSession { workspace.files }
     private var turn: DeviceTurn? { files.board.turns.first { $0.chat == chat.id } }
     private var resolved:UUID? { target ?? turn?.target }
@@ -379,17 +405,10 @@ struct DeviceFilePanel: View {
                                 .desktopUIFont(.callout).foregroundStyle(.secondary)
                         }
                     }
-                    if resolved == nil || resolved == workspace.deviceID,
-                       files.board.profiles.first(where:{ $0.id == workspace.deviceID })?.access?.pending == nil,
-                       let local = files.folder, local.grant.matches(chat) {
-                        HStack {
-                            Button(L10n.text("Refresh")) { Task { await files.choose(chat,offset:local.grant.offset) } }
-                            if local.grant.offset > 0 {
-                                Button(L10n.text("Previous")) { Task { await files.choose(chat,offset:local.grant.offset - 64) } }
-                            }
-                            if local.grant.more {
-                                Button(L10n.text("Next")) { Task { await files.choose(chat,offset:local.grant.offset + 64) } }
-                            }
+                    if let profile, let grant = profile.grant, grant.matches(live) {
+                        Text(verbatim: grant.label + " · " + (profile.available ? L10n.text("Online") : L10n.text("Offline")))
+                        if turn == nil {
+                            browsing(profile)
                         }
                     }
                     if let turn { proposal(turn) }
@@ -399,6 +418,61 @@ struct DeviceFilePanel: View {
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
         }.padding(20).frame(minWidth:390,idealWidth:520,maxWidth:620,minHeight:380,idealHeight:560)
+        .task(id: scope) {
+            page = nil
+            pageIssue = nil
+            loading = nil
+            source = ""
+            if scope != nil { await load(0) }
+        }
+        .onDisappear { loading = nil; page = nil }
+    }
+
+    private func load(_ offset: Int) async {
+        guard let expected = scope, let grant = profile?.grant else { return }
+        let nonce = UUID()
+        loading = nonce
+        pageIssue = nil
+        source = ""
+        defer { if loading == nonce { loading = nil } }
+        do {
+            let fresh = try await files.browse(FolderPageQuery(grant, chat: chat.id, offset: offset))
+            guard scope == expected, loading == nonce, !Task.isCancelled else { return }
+            page = fresh
+        } catch {
+            guard scope == expected, loading == nonce, !Task.isCancelled else { return }
+            page = nil
+            pageIssue = "Couldn’t load this folder. Check the target device and refresh."
+        }
+    }
+
+    @ViewBuilder private func browsing(_ profile: DeviceProfile) -> some View {
+        if profile.folderPaging != true {
+            Text(L10n.text("Update Aides on the workspace server and target Mac to browse folder pages."))
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
+        } else if scope != nil {
+            let offset = visiblePage?.probe.query.offset ?? 0
+            HStack {
+                Button(L10n.text("Refresh")) { Task { await load(offset) } }
+                    .accessibilityIdentifier("device-folder-refresh")
+                if offset > 0 {
+                    Button(L10n.text("Previous")) { Task { await load(offset - 64) } }
+                        .accessibilityIdentifier("device-folder-previous")
+                }
+                if visiblePage?.more == true && offset < 4032 {
+                    Button(L10n.text("Next")) { Task { await load(offset + 64) } }
+                        .accessibilityIdentifier("device-folder-next")
+                }
+                if loading != nil || previewing { ProgressView().controlSize(.small) }
+            }
+            .disabled(loading != nil || previewing)
+            if let pageIssue { Text(L10n.lookup(pageIssue)).foregroundStyle(DesktopWarning()) }
+        }
+        if intent == .list || turn == nil || intent == .organize {
+            ForEach(entries) { item in
+                Label { Text(verbatim: item.name) } icon: { Image(systemName: item.directory ? "folder" : "doc") }
+            }
+        }
     }
 
     private var targetSelection: some View {
@@ -411,6 +485,7 @@ struct DeviceFilePanel: View {
             }
             .labelsHidden()
             .desktopSelectionControl()
+            .disabled(previewing)
             .help(resolved.map { workspace.deviceLabel($0) } ?? L10n.text("Choose device"))
         }
     }
@@ -434,19 +509,17 @@ struct DeviceFilePanel: View {
 
     @ViewBuilder private func proposal(_ turn:DeviceTurn) -> some View {
         if turn.clarify && target == nil { Text(L10n.text("Which device should handle these files?")).desktopUIFont(.headline) }
-        if let profile, let grant = profile.grant, grant.matches(chat) {
-            Text(verbatim:grant.label + " · " + (profile.available ? L10n.text("Online") : L10n.text("Offline")))
+        if let profile, let grant = profile.grant, grant.matches(live) {
             Picker(L10n.text("Action"),selection:Binding(get:{ intent },set:{ action = $0; source = ""; name = "" })) {
                 ForEach(FileAction.allCases,id:\.self) { op in Text(op.title).tag(op) }
             }.desktopSelectionControl()
-            if intent == .list {
-                ForEach(grant.listing) { item in Label(item.name,systemImage:item.directory ? "folder" : "doc") }
-            } else {
+            if [.list, .read, .rename, .organize].contains(intent) { browsing(profile) }
+            if intent != .list {
                 if intent == .read || intent == .rename {
                     Picker(L10n.text("File"),selection:$source) {
                         Text(L10n.text("Choose file")).tag("")
-                        ForEach(grant.listing.filter { !$0.directory }) { item in Text(verbatim:item.name).tag(item.name) }
-                    }.desktopSelectionControl()
+                        ForEach(entries.filter { !$0.directory }) { item in Text(verbatim:item.name).tag(item.name) }
+                    }.desktopSelectionControl().disabled(loading != nil || previewing)
                 }
                 if intent == .organize { TextField(L10n.text("Extension (pdf)"),text:$source).desktopInput() }
                 if intent == .save {
@@ -460,10 +533,24 @@ struct DeviceFilePanel: View {
                 if intent != .read {
                     TextField(intent == .save ? "Report.md" : L10n.text("Destination name"),text:$name).desktopInput()
                 }
+                let needsPage = [.read, .rename, .organize].contains(intent) && profile.folderPaging == true
                 Button(L10n.text("Preview plan")) {
-                    Task { await files.propose(turn,target:profile.id,action:intent,source:intent == .organize && source.isEmpty ? "pdf" : source,
-                                               name:name,artifact:artifact) }
-                }.disabled(!profile.available || (intent != .read && !FileAction.leaf(name)))
+                    let selected = visiblePage, expected = scope
+                    let value = intent == .organize && source.isEmpty ? "pdf" : source
+                    let operation = intent, destination = name, message = artifact
+                    previewing = true
+                    Task {
+                        defer { previewing = false }
+                        let ok = await files.propose(turn, grant: grant, action: operation, source: value,
+                                                     name: destination, artifact: message, page: selected)
+                        if !ok, let selected, needsPage, expected == scope, selected == visiblePage {
+                            await load(selected.probe.query.offset)
+                        }
+                    }
+                }
+                .disabled(!profile.available || previewing || loading != nil || (needsPage && visiblePage == nil)
+                          || ((intent == .read || intent == .rename) && !entries.contains { !$0.directory && $0.name == source })
+                          || (intent != .read && !FileAction.leaf(name)))
             }
         } else if resolved != nil && profile == nil {
             Text(L10n.text("Reconnect the selected Mac to register its capabilities."))

@@ -113,6 +113,12 @@ final class DeviceSession {
                         guard generation == self.epoch, !Task.isCancelled else { return }
                         if self.enabled, !self.changingAccess {
                             if self.folder != nil {
+                                for probe in poll.pageProbes ?? [] {
+                                    guard generation == self.epoch, !Task.isCancelled else { return }
+                                    // A failed page must not starve approved file plans.
+                                    try? await self.answer(probe)
+                                }
+                                guard generation == self.epoch, !Task.isCancelled else { return }
                                 try await self.executeNext()
                             } else if let own = self.ownProfile, own.access?.managed == true, own.grant != nil {
                                 // The original bookmark could not be reopened on this Mac.
@@ -240,6 +246,7 @@ final class DeviceSession {
         let managed = ownProfile?.access?.managed == true
         request.profile = DeviceProfile(device,alias:alias,enabled:enabled,
                                         grant:managed ? nil : folder?.grant,description:.current)
+        request.profile?.folderPaging = true
         if !managed { request.profile?.systemGrant = systemGrant }
         _ = try await call(request)
     }
@@ -254,6 +261,37 @@ final class DeviceSession {
         var reply = DeviceCall(.poll, workspace:workspaceID)
         reply.systemDelivery = SystemDelivery(probe:probe, sample:sample)
         _ = try await call(reply)
+    }
+
+    private func answer(_ probe: FolderPageProbe) async throws {
+        guard enabled, !changingAccess, let folder, folder.grant == ownProfile?.grant,
+              probe.query.target == device, probe.query.workspace == workspaceID,
+              probe.query.matches(folder.grant), workspace?.isConnectionBusy == false else { return }
+        let generation = epoch
+        let protected = protected, ledger = ledger
+        let page = try? await Task.detached(priority: .userInitiated) {
+            try folder.page(probe, protected: protected, ledger: ledger)
+        }.value
+        guard generation == epoch, !Task.isCancelled, enabled, !changingAccess,
+              self.folder?.grant == folder.grant, ownProfile?.grant == folder.grant else { return }
+        var delivery = DeviceCall(.deliverFolderPage, workspace: workspaceID)
+        delivery.pageID = probe.id
+        delivery.page = page
+        _ = try await call(delivery)
+    }
+
+    func browse(_ query: FolderPageQuery) async throws -> FolderPage {
+        guard query.workspace == workspaceID, let profile = board.profiles.first(where: { $0.id == query.target }),
+              profile.available, profile.folderPaging == true, let grant = profile.grant, query.matches(grant)
+        else { throw DeviceFolder.Failure.changed }
+        var request = DeviceCall(.browseFolder, workspace: workspaceID)
+        request.pageQuery = query
+        let reply = try await call(request)
+        guard let page = reply.page, page.probe.requester == device, page.probe.query == query,
+              page.probe.rechecking == nil, page.entries.count <= 64,
+              board.profiles.contains(where: { $0.id == query.target && $0.available && $0.grant == grant })
+        else { throw DeviceFolder.Failure.changed }
+        return page
     }
 
     private var ownProfile: DeviceProfile? { board.profiles.first { $0.id == device } }
@@ -323,7 +361,7 @@ final class DeviceSession {
         }
     }
 
-    func choose(_ chat:Chat, offset:Int? = nil, request:UUID? = nil) async {
+    func choose(_ chat:Chat, request:UUID? = nil) async {
         guard let own = ownProfile, !changingAccess,
               own.access == nil || own.access?.managed == true,
               own.access?.pending?.matches(chat) != false,
@@ -334,23 +372,18 @@ final class DeviceSession {
         let generation = epoch
         changingAccess = true
         defer { if generation == epoch { changingAccess = false } }
-        let url:URL
-        if offset != nil, let existing = folder?.url { url = existing }
-        else {
-            let panel = NSOpenPanel()
-            panel.canChooseDirectories = true
-            panel.canChooseFiles = false
-            panel.allowsMultipleSelection = false
-            panel.message = L10n.text("Share file names in this chat’s area and project. Reading or changing files requires a separate plan.")
-            guard await panel.begin() == .OK, let chosen = panel.url, generation == epoch else { return }
-            url = chosen
-        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.message = L10n.text("Share file names in this chat’s area and project. Reading or changing files requires a separate plan.")
+        guard await panel.begin() == .OK, let url = panel.url, generation == epoch else { return }
         do {
             guard ownProfile?.access?.fileVersion == own.access?.fileVersion else {
                 throw ServerError.response(status:409,message:"")
             }
             let next = try DeviceFolder(url:url,workspace:workspaceID,device:device,chat:chat,protected:protected,
-                                        offset:offset ?? 0,version:own.access?.fileVersion ?? UUID())
+                                        version:own.access?.fileVersion ?? UUID())
             let record = Bookmark(bookmark:try url.bookmarkData(),stamp:next.rootStamp,generation:next.grant.version)
             if own.access != nil {
                 try await edit(.publishFolder, profile:own, chat:chat, folder:next.grant)
@@ -372,16 +405,26 @@ final class DeviceSession {
         }
     }
 
-    func propose(_ turn:DeviceTurn, target:UUID, action:FileAction, source:String, name:String, artifact:UUID?) async {
-        var request = DeviceCall(.plan,workspace:workspaceID)
+    func propose(_ turn: DeviceTurn, grant: FolderGrant, action: FileAction, source: String,
+                 name: String, artifact: UUID?, page: FolderPage?) async -> Bool {
+        guard grant.workspace == workspaceID,
+              let target = board.profiles.first(where: { $0.id == grant.device }),
+              target.grant == grant, target.available else { return false }
+        let usesPage = target.folderPaging == true && [.read, .rename, .organize].contains(action)
+        var request = DeviceCall(usesPage ? .planFromPage : .plan, workspace: workspaceID)
+        if usesPage {
+            guard let probe = page?.probe, probe.requester == device, probe.query.chat == turn.chat,
+                  probe.query.matches(grant) else { return false }
+            request.pageID = probe.id
+        }
         request.run = turn.id
-        request.target = target
-        request.grant = board.profiles.first { $0.id == target }?.grant?.version
+        request.target = grant.device
+        request.grant = grant.version
         request.operation = action
         request.source = source
         request.name = name
         request.artifact = artifact
-        await submit(request)
+        return await submit(request)
     }
 
     private func request(_ action:DeviceCall.Action,_ t:FileTicket, approve:Bool = true) -> DeviceCall {
@@ -408,12 +451,18 @@ final class DeviceSession {
         }
     }
 
-    private func submit(_ request:DeviceCall) async {
+    @discardableResult private func submit(_ request:DeviceCall) async -> Bool {
         do {
             _ = try await call(request)
             warning = nil
+            return true
         } catch is CancellationError { }
-        catch { warning = "The plan changed or access expired. Review the device and folder." }
+        catch {
+            warning = request.action == .planFromPage
+                ? "Couldn’t preview this selection. Check the folder and select the files again."
+                : "The plan changed or access expired. Review the device and folder."
+        }
+        return false
     }
 
     private func executeNext() async throws {
