@@ -34,6 +34,12 @@ struct CalStamp: Sendable {
         return format.string(from:at)
     }
 
+    fileprivate init(_ date: Date, like source: CalStamp) {
+        self.date = date
+        day = source.day
+        zone = source.zone
+    }
+
     init(_ line: CalLine) throws {
         let day = line.params["VALUE"]?.uppercased() == "DATE"
         let id = line.params["TZID"]?.trimmingCharacters(in:CharacterSet(charactersIn:"\""))
@@ -50,43 +56,85 @@ struct CalStamp: Sendable {
         let format = DateFormatter()
         format.locale = Locale(identifier:"en_US_POSIX")
         format.calendar = Calendar(identifier:.gregorian)
-        format.timeZone = zone
+        // Validate the civil fields independently. DateFormatter in a local
+        // zone selects the *last* instant of a repeated hour.
+        format.timeZone = Self.utc
         format.dateFormat = day ? "yyyyMMdd" : "yyyyMMdd'T'HHmmss" + (id == nil ? "'Z'" : "")
         guard let date = format.date(from:line.value), format.string(from:date) == line.value else { throw invalid }
         self.day = day
         self.zone = zone
-        self.date = date
+        guard id != nil else {
+            self.date = date
+            return
+        }
+        var calendar = Calendar(identifier:.gregorian)
+        calendar.timeZone = Self.utc
+        let fields = calendar.dateComponents([.year,.month,.day,.hour,.minute,.second],from:date)
+        calendar.timeZone = zone
+        // RFC 5545 §3.3.5: resolve folds to the first occurrence and
+        // gaps using the pre-transition offset, preserving smaller units.
+        guard let instant = calendar.date(from:fields) else { throw invalid }
+        self.date = instant
     }
+}
+
+private struct CalDuration: Sendable {
+    let days: Int
+    let seconds: TimeInterval
+
+    init(seconds: TimeInterval) {
+        days = 0
+        self.seconds = seconds
+    }
+
+    init(_ text: String, day: Bool) throws {
+        let invalid = ComponentAdapterError.invalid
+        if let weeks = text.wholeMatch(of:/P([0-9]{1,2})W/) {
+            days = (Int(weeks.1) ?? 0) * 7
+            seconds = 0
+        } else {
+            guard let m = text.wholeMatch(of:/P(?:([0-9]{1,3})D)?(?:T(?:([0-9]{1,4})H)?(?:([0-9]{1,6})M)?(?:([0-9]{1,8})S)?)?/),
+                  !text.hasSuffix("T"), !day || !text.contains("T") else { throw invalid }
+            days = Int(m.1 ?? "0") ?? 0
+            seconds = Double((Int(m.2 ?? "0") ?? 0) * 3600 + (Int(m.3 ?? "0") ?? 0) * 60 + (Int(m.4 ?? "0") ?? 0))
+        }
+        guard days > 0 || seconds > 0 else { throw invalid }
+    }
+
+    // RFC 5545 §§3.3.6, 3.8.5.3: add nominal days at each occurrence,
+    // then add the elapsed clock units. DTEND always gives exact seconds.
+    func finish(from date: Date, calendar: Calendar) throws -> Date {
+        if days == 0 { return date.addingTimeInterval(seconds) }
+        guard let next = calendar.date(byAdding:.day,value:days,to:date) else { throw ComponentAdapterError.invalid }
+        return next.addingTimeInterval(seconds)
+    }
+
+    // Keep starts whose longer local day overlaps the query. Two days
+    // bound the possible difference between the two UTC offsets.
+    var lookback: TimeInterval { seconds + (days == 0 ? 0 : Double(days + 2) * 86400) }
 }
 
 struct CalSpan: Sendable {
     let start, end: CalStamp
     let explicitEnd: Bool
-    var duration: TimeInterval { end.date.timeIntervalSince(start.date) }
+    fileprivate let duration: CalDuration
 
     init(_ event: CalEvent) throws {
-        let first = try event.required("DTSTART")
-        let start = try CalStamp(first)
+        let start = try CalStamp(event.required("DTSTART"))
         self.start = start
         explicitEnd = event["DTEND"] != nil
         if let finish = event["DTEND"] {
             end = try CalStamp(finish)
+            duration = CalDuration(seconds:end.date.timeIntervalSince(start.date))
         } else {
-            var seconds = start.day ? 86400 : 0
-            if let length = event["DURATION"]?.value {
-                guard let m = length.wholeMatch(of:/P(?:([0-9]{1,3})D)?(?:T(?:([0-9]{1,4})H)?(?:([0-9]{1,6})M)?(?:([0-9]{1,8})S)?)?/),
-                      !start.day || !length.contains("T") else { throw ComponentAdapterError.invalid }
-                let days = Int(m.1 ?? "0") ?? 0
-                let clock = (Int(m.2 ?? "0") ?? 0) * 3600 + (Int(m.3 ?? "0") ?? 0) * 60 + (Int(m.4 ?? "0") ?? 0)
-                guard let day = start.calendar.date(byAdding:.day,value:days,to:start.date), days + clock > 0 else {
-                    throw ComponentAdapterError.invalid
-                }
-                seconds = Int(day.timeIntervalSince(start.date)) + clock
-            }
-            let finish = start.date.addingTimeInterval(Double(seconds))
-            end = try CalStamp(first.replacing(start.value(finish,as:first)))
+            duration = try event["DURATION"].map { try CalDuration($0.value,day:start.day) }
+                ?? CalDuration(seconds:start.day ? 86400 : 0)
+            // Avoid serializing the computed instant through an ambiguous
+            // local clock reading, e.g. PT1H ending on a second 01:30.
+            end = try CalStamp(duration.finish(from:start.date,calendar:start.calendar),like:start)
         }
-        guard start.day == end.day, duration >= 0, (!start.day || duration > 0), duration <= 367 * 86400
+        let elapsed = end.date.timeIntervalSince(start.date)
+        guard start.day == end.day, elapsed >= 0, (!start.day || elapsed > 0), elapsed <= 367 * 86400
         else { throw ComponentAdapterError.invalid }
     }
 }
@@ -110,14 +158,14 @@ extension CalDocument {
         var dates: Set<Date> = [span.start.date], replaced = Set<Date>()
         var items = [CalOccurrence]()
         func append(_ index: Int, at original: Date, span: CalSpan, from: Date) throws {
-            let until = from.addingTimeInterval(span.duration)
+            let until = try span.duration.finish(from:from,calendar:span.start.calendar)
             if from < window.until && (until > window.from || (until == from && from >= window.from)) {
                 items.append(CalOccurrence(index:index,original:original,span:span,from:from,until:until))
             }
         }
         if let line = base["RRULE"] {
             let rule = try CalRule.parse(line.value,start:span.start)
-            let lower = window.from.addingTimeInterval(-span.duration)
+            let lower = window.from.addingTimeInterval(-span.duration.lookback)
             guard span.start.date.distance(to:window.until) < 150 * 366 * 86400 else { throw ComponentAdapterError.limit }
             // Foundation counts only dates inside the requested range. For
             // COUNT rules evaluate from DTSTART so a later page cannot
@@ -186,7 +234,7 @@ private enum CalRule {
             end = .afterDate(stop.date)
         }
         var rule = Calendar.RecurrenceRule(calendar:calendar,frequency:freq,interval:interval,end:end,
-                                           matchingPolicy:.strict)
+                                           matchingPolicy:.strict,repeatedTimePolicy:.first)
         func numbers(_ key: String, _ range: ClosedRange<Int>) throws -> [Int] {
             guard let list = fields.removeValue(forKey:key) else { return [] }
             return try list.split(separator:",",omittingEmptySubsequences:false).map {
