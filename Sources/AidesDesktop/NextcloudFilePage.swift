@@ -134,6 +134,11 @@ struct NextcloudStagedFile {
         descriptor = file
     }
 
+    static func canSave(_ name: String, original: String) -> Bool {
+        (try? ComponentFilePin.validate(name)) != nil &&
+            (name as NSString).pathExtension.lowercased() == (original as NSString).pathExtension.lowercased()
+    }
+
     func matches(_ output: ComponentJSON) -> Bool {
         output["file"] == descriptor && output.text("name").utf8.elementsEqual(name.utf8) &&
             output["size"] == descriptor["size"]
@@ -152,9 +157,9 @@ struct NextcloudStagedFile {
                   input["directory"] == data["filelist"]?["directory"],
                   input.text("directory").wholeMatch(of:/[0-9a-f]{64}/) != nil,
                   action["input"]?["name"] == .string("$state.name"),
-                  input.text("name").utf8.elementsEqual(fields.text("name").utf8)
+                  input.text("name").utf8.elementsEqual(fields.text("name").utf8),
+                  Self.canSave(input.text("name"),original:name)
             else { throw ComponentPage.Invalid.missingValue }
-            try ComponentFilePin.validate(input.text("name"))
         case "preview":
             guard action["input"]?["page"] == .string("$state.page"), input["page"] == fields["page"],
                   (1...500).contains(input["page"]?.intValue ?? 0),

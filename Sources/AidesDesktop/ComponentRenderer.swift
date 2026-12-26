@@ -406,10 +406,11 @@ struct ComponentRenderer: View {
             // Preserve full instructions in scrolling forms, even when nested
             // groups propose a smaller height. Dashboard cards can compress.
             let widget = binding?.text("kind") == "widget"
+            let wrap = inForm || storage?.nextcloud != nil
             if selectionContext == nil || widget || preview {
-                return AnyView(Text(text).textSelection(.enabled).fixedSize(horizontal:false,vertical:inForm && !widget))
+                return AnyView(Text(text).textSelection(.enabled).fixedSize(horizontal:false,vertical:wrap && !widget))
             }
-            return AnyView(SelectionText(text).fixedSize(horizontal:false,vertical:inForm))
+            return AnyView(SelectionText(text).fixedSize(horizontal:false,vertical:wrap))
         case "icon": return AnyView(Image(systemName:text).accessibilityLabel(page.localize(node.text("accessibility"))))
         case "stat":
             return AnyView(VStack(alignment:.leading,spacing:5) {
@@ -581,6 +582,12 @@ struct ComponentRenderer: View {
 
     private func buttonEnabled(_ action: String, row: ComponentJSON) -> Bool {
         let incoming = inbox != nil ? InboxAttachmentAction(rawValue:action) : nil
+        if action == "save", storage?.nextcloud != nil, let file = result?["file"],
+           !NextcloudStagedFile.canSave(state.text("name"),original:file.text("name")) { return false }
+        if action == "preview", storage?.nextcloud != nil, let file = result?["file"] {
+            guard let limit = FilePreviewSupport.maximumBytes(for:file.text("name")),
+                  let size = file["size"]?.intValue, (0...limit).contains(size) else { return false }
+        }
         let ready = page.action(action).map { entry in
             guard incoming == .save || ComponentActionForm.ready(entry,result:result,data:data) else { return false }
             guard let incoming else { return true }
