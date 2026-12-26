@@ -29,6 +29,7 @@ struct ChatSearchOverlay: View {
     let openChat: (UUID) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.desktopTypography) private var type
     @ViewState private var entireWorkspace = false
     @ViewState private var query = ""
     @ViewState private var selected: UUID?
@@ -38,6 +39,7 @@ struct ChatSearchOverlay: View {
         let results = matchingChats(chats, query: query)
         let current = results.first(where: { $0.id == selected }) ?? results.first
         GeometryReader { geometry in
+            let compact = geometry.size.width < 420 + max(0, type.uiSize - 13) * 12
             ZStack {
                 DesktopSurface.modalBackdrop(in: colorScheme)
                     .contentShape(.rect)
@@ -46,11 +48,11 @@ struct ChatSearchOverlay: View {
 
                 VStack(spacing: 0) {
                     HStack {
-                        Picker(L10n.text("Search scope"), selection: $entireWorkspace) {
-                            Text(L10n.text("Chats")).tag(false)
-                            Text(L10n.text("Entire workspace")).tag(true)
-                        }.labelsHidden().pickerStyle(.segmented)
-                            .accessibilityIdentifier("chat-search-scope")
+                        if compact {
+                            scopePicker.pickerStyle(.menu)
+                        } else {
+                            scopePicker.pickerStyle(.segmented)
+                        }
                         Button(action: close) {
                             Image(systemName: "xmark")
                                 .foregroundStyle(.secondary)
@@ -61,12 +63,13 @@ struct ChatSearchOverlay: View {
                         .accessibilityLabel(L10n.text("Close search"))
                     }
                     .padding(.horizontal, 14).padding(.top, 12)
+                    .onExitCommand(perform: close)
                     if entireWorkspace {
                         WorkspaceLookupPanel(workspace: workspace, chat: chat, area: area,
                                              close: close, openChat: openChat)
                             .id(ChatSession(workspace))
                     } else {
-                        chatResults(results, current: current)
+                        chatResults(results, current: current, compact: compact)
                             .defaultFocus($searchFocused, true)
                             .task {
                                 await Task.yield()
@@ -86,9 +89,20 @@ struct ChatSearchOverlay: View {
         .ignoresSafeArea(.container, edges: .top)
     }
 
-    private func chatResults(_ results: [Chat], current: Chat?) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
+    private var scopePicker: some View {
+        Picker(L10n.text("Search scope"), selection: $entireWorkspace) {
+            Text(L10n.text("Chats")).tag(false)
+            Text(L10n.text("Entire workspace")).tag(true)
+        }
+        .labelsHidden()
+        .accessibilityIdentifier("chat-search-scope")
+    }
+
+    private func chatResults(_ results: [Chat], current: Chat?, compact: Bool) -> some View {
+        let arrangement = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                                  : AnyLayout(HStackLayout(spacing: 10))
+        return VStack(spacing: 0) {
+            arrangement {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                         .accessibilityHidden(true)
@@ -115,13 +129,14 @@ struct ChatSearchOverlay: View {
                             return .handled
                         }
                     DesktopClearSearch(text: $query) { searchFocused = true }
-                }.desktopInput(.search)
-                Text(scope).lineLimit(1).help(scope).desktopUIFont(.callout, weight: .medium)
+                }.desktopInput(.search).layoutPriority(1)
+                Text(verbatim: scope).lineLimit(1).help(scope).desktopUIFont(.callout, weight: .medium)
+                    .frame(minWidth: compact ? nil : 62, maxWidth: compact ? nil : 156, alignment: .leading)
                     .foregroundStyle(.secondary).padding(.horizontal, 9).padding(.vertical, 4)
                     .background(.primary.opacity(0.06), in: .capsule)
             }
             .desktopUIFont(.title3)
-            .padding(16)
+            .padding(compact ? 10 : 16)
 
             Divider()
             ScrollViewReader { proxy in

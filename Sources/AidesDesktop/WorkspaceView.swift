@@ -475,29 +475,50 @@ struct WorkspaceView: View {
     @ViewBuilder
     private var compactNavigation: some View {
         if !showsChatSidebar {
+            let lease = routeLease
+            let menuLocation = navigation.location
             HStack {
                 Spacer()
                 Menu {
                     if let area = currentArea {
-                        Button(L10n.text("Dashboard")) { navigation.show(.dashboard) }
-                        ForEach(pages) { page in
-                            Button(page.name) { navigation.show(.component(page.id)) }
+                        Button(L10n.text("Dashboard")) {
+                            guard lease == routeLease else { return }
+                            showPage(.dashboard, in: area.id)
                         }
-                        Button(L10n.text("Activity")) { navigation.show(.activity) }
-                        Button(L10n.text("Area Settings")) { showPage(.areaSettings, in: area.id) }
+                        ForEach(pages) { page in
+                            Button(page.name) {
+                                guard lease == routeLease, pages.contains(where: { $0.id == page.id }) else { return }
+                                showPage(.component(page.id), in: area.id)
+                            }
+                        }
+                        Button(L10n.text("Activity")) {
+                            guard lease == routeLease else { return }
+                            showPage(.activity, in: area.id)
+                        }
+                        Button(L10n.text("Area Settings")) {
+                            guard lease == routeLease, menuLocation == navigation.location else { return }
+                            showPage(.areaSettings, in: area.id)
+                        }
                         Divider()
-                        Button(L10n.text("New Project")) { creationSheet = .project(area.id) }.disabled(!canCreate)
+                        Button(L10n.text("New Project")) {
+                            guard lease == routeLease, canCreate, currentArea?.id == area.id else { return }
+                            creationSheet = .project(area.id)
+                        }.disabled(!canCreate)
                     }
                     Button(L10n.text("New Chat")) {
-                        showComposer(at: .init(location: navigation.location, projectID: nil))
+                        guard lease == routeLease, canCreate, menuLocation == navigation.location else { return }
+                        showComposer(at: .init(location: menuLocation, projectID: nil))
                     }.disabled(!canCreate)
-                    Button(L10n.text("Search chats")) { showsChatSearch = true }
+                    Button(L10n.text("Search chats")) {
+                        guard lease == routeLease, menuLocation == navigation.location else { return }
+                        showsChatSearch = true
+                    }
                 } label: {
                     Label(currentArea?.name ?? L10n.text("Home"), systemImage: "rectangle.stack")
                         .lineLimit(1).desktopUIFont(.callout, weight: .medium)
                 }
-                .fixedSize(horizontal: true, vertical: true)
-                .frame(maxWidth: 220, alignment: .trailing).clipped()
+                .frame(maxWidth: 220, alignment: .trailing)
+                .help(currentArea?.name ?? L10n.text("Home"))
                 .accessibilityIdentifier("compact-pages")
             }
             .frame(height: windowControlsInset).padding(.trailing, 20)
@@ -603,7 +624,9 @@ struct WorkspaceView: View {
         }
         .overlayPreferenceValue(SidebarActionHint.self) { hint in
             GeometryReader { geometry in
-                if let hint { hint.overlay(in: geometry) }
+                if let hint, showsChatSidebar, !showsSettings, !showsChatSearch, !showsComponents {
+                    hint.overlay(in: geometry)
+                }
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -816,9 +839,18 @@ struct WorkspaceView: View {
         .frame(width: railWidth)
     }
 
+    private func moveFromMenu(_ id: UUID, up: Bool, order: [Area], lease: WorkspaceRouteLease) {
+        Task {
+            guard lease == routeLease, canCreate,
+                  Area.ordered(workspace.state.areas).map(\.id) == order.map(\.id) else { return }
+            await workspace.moveArea(id, up: up)
+        }
+    }
+
     private var areaButtons: some View {
         VStack(spacing: 8) {
             let ordered = Area.ordered(workspace.state.areas)
+            let lease = routeLease
             ForEach(ordered) { area in
                 let selected = navigation.location == .area(area.id)
                 NavigationRailButton(area.name, icon: area.icon.displaySymbol, highlighted: selected,
@@ -827,12 +859,13 @@ struct WorkspaceView: View {
                 }
                 .contextMenu {
                     Button {
+                        guard lease == routeLease else { return }
                         showPage(.areaSettings, in: area.id)
                     } label: { Label(L10n.text("Area Settings"), systemImage: "gearshape") }
-                    Button { Task { await workspace.moveArea(area.id, up: true) } } label: {
+                    Button { moveFromMenu(area.id, up: true, order: ordered, lease: lease) } label: {
                         Label(L10n.text("Move up"), systemImage: "arrow.up")
                     }.disabled(!canCreate || area.id == ordered.first?.id)
-                    Button { Task { await workspace.moveArea(area.id, up: false) } } label: {
+                    Button { moveFromMenu(area.id, up: false, order: ordered, lease: lease) } label: {
                         Label(L10n.text("Move down"), systemImage: "arrow.down")
                     }.disabled(!canCreate || area.id == ordered.last?.id)
                 }
