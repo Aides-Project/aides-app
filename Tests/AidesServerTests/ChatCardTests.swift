@@ -36,6 +36,16 @@ struct ChatCardTests {
         #expect(throws: (any Error).self) { try ChatCardProjection(input, fields: ["groups"], schema: schema) }
     }
 
+    @Test func mapsCannotBypassNativeReceiptsWithLegacyGenericDeclarations() throws {
+        let maps = try json(#"{"adapter":"apple","profile":{"id":"apple.maps"}}"#)
+        let ordinary = try json(#"{"adapter":"storage","action":"list"}"#)
+        for layout in ["list", "table", "map"] {
+            #expect(!ChatCardRecord.Authority.allowsGenericCard(execution: maps, layout: layout))
+        }
+        #expect(!ChatCardRecord.Authority.allowsGenericCard(execution: ordinary, layout: "map"))
+        #expect(ChatCardRecord.Authority.allowsGenericCard(execution: ordinary, layout: "list"))
+    }
+
     @Test func serviceRefusalsNeverCountAsAnEmptySearch() throws {
         let schema = try json(#"""
             {"type":"object","properties":{"status":{"type":"string"},

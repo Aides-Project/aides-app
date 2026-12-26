@@ -84,6 +84,13 @@ struct ChatCardRecord: Codable, Sendable {
             self.stamp = try state.actionStamp(request)
         }
 
+        // Earlier installations may not have passed the current declaration
+        // checks. Recheck on issuance and replay. Only the native map receipt
+        // can present Apple Maps results, regardless of the declared layout.
+        static func allowsGenericCard(execution: CJ, layout: String?) -> Bool {
+            layout != "map" && execution["profile"]?["id"] != .string(MapControl.profile)
+        }
+
         /// A temporary Agent-only declaration may live on an unrelated human
         /// View. It never borrows that View's identity, grant or navigation.
         func match(in state: ServerState, request: ContextRequest, entryPath: String? = nil)
@@ -95,7 +102,7 @@ struct ChatCardRecord: Codable, Sendable {
                       let page = package.definitions?[entry.entry],
                       let summary = try ChatSummaryDeclaration.parse(page).first(where: {
                           $0.connector == binding.entry && $0.operation == operation.id
-                      }), summary.layout != "map" else { continue }
+                      }), Self.allowsGenericCard(execution: execution, layout: summary.layout) else { continue }
                 let required = (entry.requires ?? []).filter { $0.hasPrefix("connector:") }
                 if summary.mode == "temporary", required != ["connector:" + binding.entry] {
                     return (entry.entry, summary, nil)
