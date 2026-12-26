@@ -97,7 +97,7 @@ struct JiraSite: Sendable {
     let name: String
     let key: String
 
-    init(scope: JiraScope, resources: CJ, project: CJ) throws {
+    static func authorize(_ scope: JiraScope, resources: CJ) throws -> String {
         let matching = resources.list.filter { row in
             row["id"] == .string(scope.cloud) && row["scopes"]?.strings.contains("read:jira-work") == true
         }
@@ -106,7 +106,13 @@ struct JiraSite: Sendable {
               url.wholeMatch(of:#/https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net/#) != nil,
               let scopes = site["scopes"]?.strings,
               scope.route.scopes.allSatisfy({ scopes.contains(JiraScope.grants[$0] ?? "") }),
-              project["id"] == .string(scope.project), project["archived"] != .bool(true),
+              !url.isEmpty else { throw ComponentAdapterError.denied }
+        return url
+    }
+
+    init(scope: JiraScope, resources: CJ, project: CJ) throws {
+        let url = try Self.authorize(scope,resources:resources)
+        guard project["id"] == .string(scope.project), project["archived"] != .bool(true),
               project["deleted"] != .bool(true),
               let key = project["key"]?.stringValue, key.wholeMatch(of:/[A-Z][A-Z0-9_]{0,63}/) != nil,
               let name = project["name"]?.stringValue, (1...512).contains(name.utf8.count)
