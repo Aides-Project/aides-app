@@ -31,7 +31,7 @@ extension OAuthCoordinator {
             let compatible = provider.accepts(current,for:account)
             do { try provider.requireCurrent(for:account,in:state) }
             catch ComponentAdapterError.denied where !compatible { throw ComponentAdapterError.unavailable }
-            guard compatible, let expiry = current.expiresAt,
+            guard compatible, current.expiresAt != nil || provider.isMastodon,
                   current.refreshPending != true, !current.expired || current.refresh != nil else {
                 await invalidate(account,lease:lease,version:current.version,vault:vault,store:store,retired:false)
                 throw ComponentAdapterError.unavailable
@@ -40,7 +40,7 @@ extension OAuthCoordinator {
                 await invalidate(account,lease:lease,version:current.version,vault:vault,store:store,retired:true)
                 throw ComponentAdapterError.unavailable
             }
-            if expiry > Int(Date.now.timeIntervalSince1970) + 60 || current.refresh == nil {
+            if current.refresh == nil || (current.expiresAt ?? 0) > Int(Date.now.timeIntervalSince1970) + 60 {
                 try await check()
                 let latest = await store.snapshot()
                 try provider.requireCurrent(for:account,in:latest)

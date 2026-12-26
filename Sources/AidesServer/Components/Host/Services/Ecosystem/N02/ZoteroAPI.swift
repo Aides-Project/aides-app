@@ -88,6 +88,8 @@ struct ZoteroAPI: Sendable {
         let rows: [CJ]
         let version: Int
         let next: Int?
+        // Only unfiltered transport pages have an authoritative row count.
+        var providerTotal: Int?
     }
 
     func page(_ path: [String], query: [String:String] = [:], start: Int, limit: Int) async throws -> Page {
@@ -100,7 +102,7 @@ struct ZoteroAPI: Sendable {
               (0...9_007_199_254_740_991).contains(version),
               let rows = try Self.decode(response).arrayValue, rows.count == max(0,min(limit,total - start))
         else { throw ComponentAdapterError.invalid }
-        return Page(rows:rows,version:version,next:start + rows.count < total ? start + rows.count : nil)
+        return Page(rows:rows,version:version,next:start + rows.count < total ? start + rows.count : nil,providerTotal:total)
     }
 
     func result(_ rows: [CJ], status: String? = nil, next: Int? = nil, asOf: String? = nil) -> CJ {

@@ -1,0 +1,268 @@
+import AidesCore
+import Foundation
+import Observation
+
+/// Only account-backed service widgets use this path. A public query, local
+/// dataset or older host capability keeps its own offline and refresh rules.
+enum ServiceWidgetKind { case botStatus, service }
+
+extension ComponentClient {
+    func serviceWidgetKind(_ binding: ComponentJSON) -> ServiceWidgetKind? {
+        guard binding.text("kind") == "widget", healthTilePackage(binding) == nil else { return nil }
+        // Claim a bot card even with missing or malformed grants. It must
+        // never fall through to an ordinary service read or a form.
+        if isBotWidget(binding) { return .botStatus }
+        guard let id = binding["connector"],
+              let source = bindings.first(where: { $0["id"] == id }),
+              let package = installations.first(where: { $0["id"] == binding["installation"] }),
+              let definition = package["connectors"]?[source.text("entry")] else { return nil }
+        return definition.items("operations").contains { op in
+            guard op["connection"] != nil, op.strings("availability").contains("widget"),
+                  let execution = op["execution"], execution.text("capability") == "service" else { return false }
+            return HostCapability.isEcosystemProfile(execution["profile"]?.fieldID)
+        } ? .service : nil
+    }
+}
+
+/// An identity for a visible read, not a credential. Host-only account
+/// generations stay on the server. Rotation invalidates the catalog epoch.
+struct ServiceWidgetLease: Equatable {
+    let kind: ServiceWidgetKind
+    private let epoch: UUID
+    private let connection: Int
+    private let device: UUID
+    private let workspace, installationGeneration, binding, connector, account, definition: ComponentJSON
+    private let expires: Date?
+
+    @MainActor
+    init?(_ client: ComponentClient, binding: ComponentJSON, online: Bool, active: Bool, visible: Bool,
+          device: UUID?, connection: Int, now: Date = .now) {
+        guard online, active, visible, let device, client.areaEnabled,
+              client.project == nil, client.chatProject == nil, let kind = client.serviceWidgetKind(binding),
+              kind != .botStatus || client.canShowBotWidget(binding,online:online,visible:visible),
+              let workspace = client.catalog?["workspaceID"], workspace.stringValue?.isEmpty == false,
+              let current = try? client.visibleWidget(matching:binding),
+              let package = client.members.first(where: { $0["id"] == current["installation"] }), package.canJoinArea,
+              let generation = package["generation"], generation.stringValue?.isEmpty == false,
+              let source = client.bindings.first(where: { $0["id"] == current["connector"] }),
+              let id = source["connection"]?.stringValue,
+              let account = client.connections.first(where: { $0.fieldID == id }),
+              client.catalog?["accountAccess"]?[id] != nil, client.accountStatus(id) == .active,
+              account["serviceOperations"]?.arrayValue != nil,
+              let definition = package["connectors"]?[source.text("entry")],
+              definition["purposeUses"]?.objectValue != nil,
+              source["dataPurposes"] == nil || source.strings("dataPurposes").contains("display")
+        else { return nil }
+        var dates = [Date]()
+        for value in [current["expires"], source["expires"], client.catalog?["accountAccess"]?[id]?["expiresAt"]] {
+            guard let value else { continue }
+            guard let seconds = value.intValue else { return nil }
+            dates.append(Date(timeIntervalSince1970:Double(seconds)))
+        }
+        expires = dates.min()
+        guard expires.map({ $0 > now }) != false else { return nil }
+        self.kind = kind
+        epoch = client.epoch
+        self.device = device
+        self.connection = connection
+        self.workspace = workspace
+        installationGeneration = generation
+        // Resizing or reordering alone must not trigger a second provider read.
+        self.binding = current.updating("widgetLayout",nil)
+        connector = source
+        self.account = account
+        self.definition = definition
+    }
+
+    @MainActor
+    func matches(_ client: ComponentClient, widget: ComponentJSON) -> Bool {
+        epoch == client.epoch && widget.updating("widgetLayout",nil) == binding
+    }
+
+    var blogger: Bool { connector.text("entry") == "blogger" }
+
+    func deadline(started: Date) -> Date {
+        min(expires ?? .distantFuture, started.addingTimeInterval(86_400))
+    }
+
+    func permits(_ name: String, input: ComponentJSON) -> Bool {
+        guard connector.strings("operations").contains(name), account.strings("serviceOperations").contains(name),
+              definition["purposeUses"]?.strings(name).contains("display") == true,
+              let op = definition.items("operations").first(where: { $0.fieldID == name }),
+              op["connection"] == connector["entry"], op.strings("availability").contains("widget"),
+              Set(op.strings("effects")) == ["read","outbound"],
+              let execution = op["execution"], execution.text("adapter") == "host",
+              execution["version"]?.intValue == 1, execution.text("capability") == "service",
+              execution.text("action") == "read", let profile = execution["profile"]?.fieldID,
+              HostCapability.isEcosystemProfile(profile),
+              profile == connector.text("entry") || profile == "oauth.v2." + connector.text("entry")
+        else { return false }
+        var roots = connector.strings("resources")
+        if let resource = input["resource"]?.stringValue {
+            guard roots.contains(where: { $0.utf8.elementsEqual(resource.utf8) }) else { return false }
+            roots = [resource]
+        } else if input["resource"] != nil || (!op.items("resources").isEmpty && roots.isEmpty) { return false }
+        guard let rules = connector["resourcePurposes"] else { return true }
+        return !roots.isEmpty && roots.allSatisfy { root in
+            rules.objectValue?.first(where: { $0.key.utf8.elementsEqual(root.utf8) })?.value.arrayValue?
+                .contains(.string("display")) == true
+        }
+    }
+}
+
+/// One in-memory projection per mounted card. A canceled read can finish after
+/// a replacement read (including A → B → A), so compare a per-read ID too.
+@MainActor @Observable
+final class ServiceWidgetSession {
+    struct Snapshot {
+        let page: ComponentPage
+        let fields: ComponentJSON
+        let data: [String:ComponentJSON]
+        let failures: [String]
+    }
+
+    private(set) var snapshot: Snapshot?
+    private(set) var failure: String?
+    private(set) var busy = false
+    private(set) var deadline: Date?
+    private var lease: ServiceWidgetLease?
+    private var bloggerAccessDeadline: Date?
+    private var read = UUID()
+
+    func clear() {
+        read = UUID()
+        lease = nil
+        bloggerAccessDeadline = nil
+        deadline = nil
+        snapshot = nil
+        failure = nil
+        busy = false
+    }
+
+    func current(_ scope: ServiceWidgetLease?, now: Date = .now) -> Bool {
+        guard let deadline, let lease else { return false }
+        return now < deadline && scope == lease
+    }
+
+    func expire(at date: Date) {
+        guard date == deadline else { return }
+        // Keep the separately authorized navigation target, never the expired
+        // sample. Losing the widget lease itself still clears the entire card.
+        if let access = bloggerAccessDeadline, access > date, access > .now, let page = snapshot?.page {
+            snapshot = missingQueue(page)
+            deadline = access
+            bloggerAccessDeadline = nil
+            return
+        }
+        clear()
+        failure = L10n.text("Access expired. Reload the page.")
+    }
+
+    private func missingQueue(_ page: ComponentPage) -> Snapshot {
+        Snapshot(page: page, fields: .object([:]), data: [:],
+                 failures: [page.errorMessage ?? L10n.text("Access expired. Reload the page.")])
+    }
+
+    func load(_ client: ComponentClient, binding: ComponentJSON,
+              validate: (ComponentPage) throws -> Void = { _ in },
+              scope: () -> ServiceWidgetLease?) async {
+        guard !Task.isCancelled else { return }
+        clear()
+        guard let grant = scope(), grant.matches(client,widget:binding) else { return }
+        let id = read
+        lease = grant
+        deadline = grant.deadline(started:.now)
+        busy = true
+        defer { if read == id { busy = false } }
+        func check() throws {
+            guard !Task.isCancelled, read == id, current(scope()) else { throw CancellationError() }
+        }
+        do {
+            let result = try await client.pageRequest("page",binding:binding)
+            try check()
+            let package = client.installations.first { $0["id"] == binding["installation"] }
+            let page = try ComponentPage(result["page"] ?? .null, assets:result["assets"]?.objectValue ?? [:],
+                                         tables:package?["locales"]?.objectValue ?? [:], preferences:client.componentPreferences)
+            guard page.editor == nil, page.content.items("actions").isEmpty else { throw ComponentPage.Invalid.unsupported }
+            // A dedicated card may narrow the package contract before any provider call.
+            try validate(page)
+            var fields = page.content["state"] ?? .object([:])
+            for (key,value) in binding["configuration"]?.objectValue ?? [:] { fields = fields.updating(key,value) }
+            var revoked = false
+            func invoke(_ source: ComponentJSON) async throws -> ComponentJSON {
+                try check()
+                let input = try ComponentPage.parameters(source,state:fields,row:.null)
+                guard !revoked, grant.permits(source.text("operation"),input:input) else {
+                    throw ServerError.response(status:403,message:"")
+                }
+                let response = try await client.pageRequest("invoke",binding:binding,fields:[
+                    "operation":source["operation"] ?? .null, "input":input, "source":.string(source.fieldID),
+                    "requestID":.string(UUID().uuidString), "readOnly":.bool(true)
+                ])
+                try check()
+                return response
+            }
+            if grant.blogger {
+                guard page.content["refresh"] == nil, page.content["target"] == .string("blogger"),
+                      page.sources.count == 1, let source = page.sources.first,
+                      source.fieldID == "queue", source["operation"] == .string("queue"),
+                      source["input"] == .object(["resource": .string("$state.resource")]),
+                      let blog = fields["resource"]?.stringValue, blog.wholeMatch(of: /[1-9][0-9]{0,19}/) != nil
+                else { throw ComponentPage.Invalid.unsupported }
+                let response = try? await invoke(source)
+                try check()
+                guard let response, let access = deadline, response["status"] == .string("ok"),
+                      let stamp = response["displayUntil"]?.intValue, let data = response["data"],
+                      data.objectValue?.count == 6, data["resource"] == .string(blog),
+                      data["source"] == .string("blogger"), ["partial","ok"].contains(data.text("status")),
+                      let drafts = data["drafts"]?.intValue, (0...200).contains(drafts),
+                      let scheduled = data["scheduled"]?.intValue, (0...200).contains(scheduled),
+                      let time = try? Date(data.text("asOf"), strategy: .iso8601),
+                      time.ISO8601Format() == data.text("asOf"), time <= .now,
+                      Date(timeIntervalSince1970: Double(stamp)) > .now else {
+                    snapshot = missingQueue(page)
+                    return
+                }
+                // Reopening or reloading the Widget must never renew a manual sample.
+                let until = min(access, time.addingTimeInterval(300), Date(timeIntervalSince1970: Double(stamp)))
+                guard until > .now else { snapshot = missingQueue(page); return }
+                bloggerAccessDeadline = access
+                deadline = until
+                snapshot = Snapshot(page: page, fields: fields, data: ["queue": data], failures: [])
+                return
+            }
+            if grant.kind == .botStatus {
+                guard page.content["refresh"] == nil,
+                      let source = BotWidgetFormat.source(page,profile:binding.text("entry")) else {
+                    throw ComponentPage.Invalid.unsupported
+                }
+                let response = try await invoke(source)
+                try check()
+                guard response.text("status") != "denied" else { throw ExternalServiceState.insufficientPermissions }
+                guard response.text("status") == "ok", let raw = response["data"],
+                      let status = BotWidgetFormat.projection(raw,copy:page.copy) else {
+                    throw ServerError.invalidResponse
+                }
+                snapshot = Snapshot(page:page,fields:.object([:]),data:["status":status],failures:[])
+                return
+            }
+            let batch = try await PageReadBatch.load(page,fields:fields,accountBound:true,invoke:invoke,accept:{ response in
+                guard ["ok","success","empty"].contains(response.text("status")) else {
+                    throw ExternalServiceState.notice(response) ?? .unavailable
+                }
+                if let value = response["data"], let issue = ExternalServiceState.notice(value),
+                   [.signInRequired,.insufficientPermissions,.expired,.disconnected,.credentialUnavailable].contains(issue) {
+                    throw ServerError.response(status:403,message:"")
+                }
+                return true
+            },purge:{ _ in revoked = true })
+            try check()
+            guard !revoked else { throw ExternalServiceState.insufficientPermissions }
+            snapshot = Snapshot(page:page,fields:fields,data:batch.data,failures:batch.failures)
+        } catch {
+            guard read == id else { return }
+            if Task.isCancelled || error is CancellationError || !current(scope()) { clear(); return }
+            failure = ExternalServiceState.operationError(error)
+        }
+    }
+}

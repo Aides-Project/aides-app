@@ -169,7 +169,9 @@ actor OAuthCoordinator {
 
     private func presentation(_ provider: OAuthProvider) -> [String:CJ] {
         var row: [String:CJ] = ["id":.string(provider.id),"callbackPath":.string(provider.callbackPath)]
-        if provider.id == "trakt" { row["appLink"] = .bool(true) }
+        if provider.isMastodon { GroupMastodonOAuth.present(&row) }
+        if provider.id == "trakt" || provider.id == "xero" { row["appLink"] = .bool(true) }
+        if provider.id == "xero" { row["clientID"] = provider.registeredClientID.map(CJ.string) }
         if let github = provider.github {
             row["callbackPath"] = nil
             row.merge(github.presentation) { _,v in v }
@@ -198,6 +200,10 @@ actor OAuthCoordinator {
             if GoogleOfficeFile(rawValue:provider.id) != nil, review.family == .google {
                 row["pickerEnabled"] = .bool(provider.registeredClientID != nil)
                 row["pickerClientID"] = provider.registeredClientID.map(CJ.string)
+            }
+            if review.family == .relay {
+                row["clientID"] = provider.registeredClientID.map(CJ.string)
+                row["endpoint"] = review.endpoint.map(CJ.string)
             }
             row["ecosystem"] = .string(review.family.rawValue)
             row["scopeMap"] = .object(review.scopeMap.mapValues(CJ.string))
@@ -266,6 +272,12 @@ actor OAuthCoordinator {
                 } else {
                     availability = "missingReview"
                 }
+            } else if entry == "mastodon" {
+                if identitiesFor?.origins == [.string(GroupMastodonOAuth.origin)],
+                   GroupMastodonOAuth.trusts(package,installation:id) {
+                    available.append(try GroupMastodonOAuth.profile())
+                    availability = "available"
+                } else { availability = "untrustedComponent" }
             } else if entry == "cloudflare" {
                 if !CloudflareOAuth.trusted(package, installation:id) {
                     availability = "untrustedComponent"
@@ -279,7 +291,9 @@ actor OAuthCoordinator {
             } else if let origin = identitiesFor?.origins.first?.stringValue,
                       identitiesFor?.origins.count == 1,
                       let provider = profile(origin:origin,declaration:entry), provider.mcp != nil || provider.ecosystem != nil {
-                if provider.mcp?.trusts(package,installation:id) == true ||
+                if provider.ecosystem?.current == false {
+                    availability = "missingReview"
+                } else if provider.mcp?.trusts(package,installation:id) == true ||
                    provider.ecosystem?.trusts(provider,package:package,installation:id) == true {
                     available.append(provider)
                     availability = "available"
@@ -288,7 +302,7 @@ actor OAuthCoordinator {
                 }
             } else if let standard = OAuthProvider.standardProfile(installation:id,entry:entry,in:state) {
                 available.append(standard)
-            } else if EcosystemOAuthReview.requiresReview(entry) || entry == "homeassistant" {
+            } else if EcosystemOAuthReview.requiresReview(entry) || ComponentOAuthService.mcpOrigins[entry] != nil {
                 availability = "missingReview"
             }
         }
@@ -392,6 +406,12 @@ actor OAuthCoordinator {
     /// Explicit opt-in from the initiating device. Neither local workspaces
     /// nor legacy paired clients may silently downgrade to a listener.
     static func usesAppLink(_ p: CJ) throws -> Bool {
+        if p["entry"] == .string("xero") {
+            guard XeroAppLink.isEnabled, p["appLink"] == .bool(true), p["port"] == nil,
+                  p["deviceFlow"] == nil, p["declaration"] == .string("xero"),
+                  p["origin"] == .string(XeroAppLink.origin) else { throw ComponentAdapterError.denied }
+            return true
+        }
         guard p["entry"] == .string("trakt") else {
             guard p["appLink"] == nil else { throw ComponentAdapterError.denied }
             return false
@@ -423,11 +443,16 @@ actor OAuthCoordinator {
         let registration = CJ.object(fields)
         let account = try HostAccount(registration:registration,id:UUID(),generation:UUID(),owner:owner,state:state,
                                       oauth:true,authorizedBy:device)
-        guard let provider = profile(for:account,in:state), (provider.id == "trakt") == appLink,
+        guard let provider = profile(for:account,in:state), (provider.id == "trakt" || provider.id == "xero") == appLink,
               let package = state.installed?[account.installation.uuidString], let generation = package.generation
         else { throw ComponentAdapterError.denied }
+        if provider.isMastodon {
+            guard account.subject == "oauth", p["port"] != nil, account.endpoint != nil,
+                  !account.privateNetwork else { throw ComponentAdapterError.denied }
+            try provider.requireCurrent(for:account,in:state)
+        }
         if provider.ecosystem != nil {
-            guard account.subject == "oauth", p["port"] != nil else { throw ComponentAdapterError.denied }
+            guard account.subject == "oauth", p["port"] != nil || appLink else { throw ComponentAdapterError.denied }
             try provider.requireCurrent(for:account,in:state)
         }
         if let mcp = provider.mcp {
@@ -436,7 +461,10 @@ actor OAuthCoordinator {
             try provider.requireCurrent(for:account,in:state)
         }
         if p["endpoint"] != nil || p["privateNetwork"] != nil {
-            guard provider.mcp != nil, account.entry == "homeassistant" else { throw ComponentAdapterError.denied }
+            let assist = provider.mcp != nil && account.entry == "homeassistant"
+            let shop = provider.ecosystem?.family == .relay && account.entry == "shopify" &&
+                provider.ecosystem?.endpoint == account.endpoint && !account.privateNetwork
+            guard assist || shop || provider.isMastodon else { throw ComponentAdapterError.denied }
         }
         if let purpose = GoogleDrivePurpose(rawValue:account.entry) {
             guard p["drivePurpose"] == .string(purpose.rawValue), p["port"] != nil,
@@ -551,6 +579,7 @@ actor OAuthCoordinator {
             var result = presentation(provider)
             result["flow"] = .id(id)
             result["authorization"] = .string(url.absoluteString)
+            if provider.isMastodon { GroupMastodonOAuth.present(&result,selected:account.scopes) }
             if let review = provider.ecosystem {
                 result["externalScopes"] = .array(try review.requested(account.scopes).sorted().map(CJ.string))
             }
@@ -558,6 +587,9 @@ actor OAuthCoordinator {
                 result["externalScopes"] = .array(Set(account.scopes.compactMap { scopes[$0] }).sorted().map(CJ.string))
             }
             return .object(result)
+        } catch let failure as GroupMastodonOAuth.Failure {
+            callback.close()
+            return .object(["mastodonError":.string(failure.rawValue)])
         } catch {
             callback.close()
             throw ComponentAdapterError.unavailable
@@ -603,6 +635,9 @@ actor OAuthCoordinator {
                                                      registration:flow.registration,transport:transport) {
                 try flow.check(await service.store.snapshot())
             }
+        } catch is EcosystemGoogleIdentity.HealthNotLinked {
+            try flow.check(await service.store.snapshot())
+            return .object(["denied":.bool(true),"healthNotLinked":.bool(true)])
         } catch let refusal as EntraRefusal {
             try flow.check(await service.store.snapshot())
             return refusal.reply

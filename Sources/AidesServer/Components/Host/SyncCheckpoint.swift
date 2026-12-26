@@ -99,7 +99,9 @@ struct SyncCheckpoint: Codable, Sendable {
         ServiceSyncCursor(baseline: draft?.rebuilding == true ? nil : committed?.token, next: draft?.next)
     }
 
-    mutating func accept(_ page: ServiceSyncPage) throws {
+    mutating func accept(_ page: ServiceSyncPage, profile: String? = nil) throws {
+        try Task.checkCancellation()
+        let dav = profile == "caldav" || profile == "carddav" || profile == "nextcloud"
         var round = draft ?? Round(data: mode == .delta ? committed ?? RecordSet() : RecordSet())
         guard !round.complete, round.pages < 32 else { throw ComponentAdapterError.limit }
         switch page {
@@ -117,14 +119,25 @@ struct SyncCheckpoint: Codable, Sendable {
         case let .page(changes, next, baseline):
             guard changes.count <= 2048 else { throw ComponentAdapterError.limit }
             if let next {
-                guard baseline == nil, Self.validToken(next),
+                guard baseline == nil, Self.validToken(next, dav: dav),
+                      !dav || !Self.sameSelector(cursor.baseline, next),
                       round.seen.insert(LocalImport.digest(Data(next.utf8))).inserted else {
                     throw ComponentAdapterError.conflict
                 }
                 guard round.pages < 31 else { throw ComponentAdapterError.limit }
             } else {
-                guard (mode == .snapshot || baseline != nil), baseline.map(Self.validToken) != false else {
+                guard (mode == .snapshot || baseline != nil), baseline.map({ Self.validToken($0, dav: dav) }) != false else {
                     throw ComponentAdapterError.invalid
+                }
+                // DAV uses the same token namespace between pages and
+                // between rounds. A final page may confirm the last token
+                // without changes, but must never rewind to a prior page.
+                if dav, mode == .delta, let baseline {
+                    let repeated = Self.sameSelector(cursor.baseline, baseline) ||
+                        round.seen.contains(LocalImport.digest(Data(baseline.utf8)))
+                    if repeated, !changes.isEmpty || !Self.sameSelector(cursor.next ?? cursor.baseline, baseline) {
+                        throw ComponentAdapterError.conflict
+                    }
                 }
                 round.data.token = baseline
                 round.complete = true
@@ -141,6 +154,7 @@ struct SyncCheckpoint: Codable, Sendable {
                 round = Round(data: RecordSet(), pages: round.pages, rebuilding: true)
             }
         }
+        try Task.checkCancellation()
         round.pages += 1
         draft = round
     }
@@ -149,6 +163,22 @@ struct SyncCheckpoint: Codable, Sendable {
         guard let draft, draft.complete else { throw ComponentAdapterError.invalid }
         committed = draft.data
         self.draft = nil
+    }
+
+    /// Use the same byte-exact input binding as AutomationRule. Swift string
+    /// equality alone collapses distinct provider IDs and opaque filters.
+    static func sameInput(_ lhs: CJ, _ rhs: CJ) throws -> Bool {
+        guard lhs == rhs else { return false }
+        return try TaskBasis.fingerprint(lhs) == TaskBasis.fingerprint(rhs)
+    }
+
+    /// A reader pins its query and selector as well as rows and cursor.
+    /// Concurrent pagination can replace the private draft independently.
+    func publicationDigest() throws -> String {
+        guard committed != nil else { throw ComponentAdapterError.denied }
+        var published = self
+        published.draft = nil
+        return try TaskBasis.fingerprint(published)
     }
 
     static func sameSelector(_ lhs: String?, _ rhs: String?) -> Bool {
@@ -160,9 +190,16 @@ struct SyncCheckpoint: Codable, Sendable {
         (1...512).contains(id.utf8.count) && !id.contains(where: { $0.isNewline || $0 == "\0" })
     }
 
-    private static func validToken(_ token: String) -> Bool {
-        (1...4096).contains(token.utf8.count) && !token.contains("://") &&
-            !token.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    private static func validToken(_ token: String, dav: Bool) -> Bool {
+        guard (1...4096).contains(token.utf8.count),
+              !token.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return false }
+        guard token.contains("://") else { return true }
+        // DAV providers issue URI-valued sync tokens. Keep the original
+        // bytes visible to checkProjection. Only used as XML character data.
+        guard dav, let parts = URLComponents(string: token, encodingInvalidCharacters: false),
+              ["http", "https"].contains(parts.scheme?.lowercased()), parts.host?.isEmpty == false,
+              parts.user == nil, parts.password == nil, parts.fragment == nil else { return false }
+        return true
     }
 }
 

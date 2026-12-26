@@ -4,7 +4,8 @@ import AppKit
 
 extension ComponentJSON {
     var allowsCredentialReplacement: Bool {
-        ["token","appPassword"].contains(text("method")) &&
+        ComponentServiceSource.source(text("entry"))?.requiresNextcloudLogin != true &&
+            ["token","appPassword"].contains(text("method")) &&
             !ComponentOAuthService.required(entry:text("entry"),declaration:text("declaration"),origin:text("origin"))
     }
 
@@ -18,6 +19,10 @@ extension ComponentJSON {
         if text("origin") == CloudflareConnection.origin, text("declaration") == CloudflareConnection.entry {
             let method = text("method") == "oauth" ? "OAuth" : "API Token"
             return "Cloudflare · " + method + " · " + strings("scopes").joined(separator:", ")
+        }
+        if let summary = GroupSourceConsent.summary(strings("scopes"), entry:text("entry"),
+            declaration:text("declaration"), method:text("method"), origin:text("origin")) {
+            return text("entry") + " · " + summary
         }
         if let source = ComponentServiceSource.source(text("entry")), source.bound,
            source.id == text("declaration"), source.origin == text("origin") {
@@ -58,7 +63,10 @@ struct ComponentAccountDraft: Equatable {
     var declaration = ""
     var method = "token"
     var subject = ""
-    var scopeText = ""
+    var healthDisplayConsent = false
+    var scopeText = "" {
+        didSet { if oldValue != scopeText { healthDisplayConsent = false } }
+    }
     var endpoint = ""
     var privateNetwork = false
     var mailServer = ComponentMailProfile.Server()
@@ -269,6 +277,7 @@ struct ComponentAccountEditor: View {
     }
     private var manualScopes: [String] {
         guard let source = serviceSource, source.method != "oauth", let access, access.pairedCallbacks,
+              !source.requiresNextcloudLogin,
               access.availability == nil || access.availability == "available",
               item["manifest"]?.fieldID == source.component, choices.count == 1,
               choice?.fieldID == source.id, choice?.text("origin") == source.origin,
@@ -413,7 +422,10 @@ struct ComponentAccountEditor: View {
     }
 
     var body: some View {
-        if replacing == nil, GitHubSignIn.matches(item,entry:entry.fieldID) {
+        if replacing == nil, serviceSource?.requiresNextcloudLogin == true {
+            NextcloudAccountEditor(workspace:workspace,client:client,revision:revision,item:item,
+                                   entry:entry.fieldID,recovery:reauthorizeConnection,connected:connected,finish:finish)
+        } else if replacing == nil, GitHubSignIn.matches(item,entry:entry.fieldID) {
             GitHubAccountEditor(workspace:workspace,client:client,revision:revision,item:item,
                                 recovery:reauthorizeConnection,label:reauthorizationLabel,
                                 connected:connected,finish:finish)
@@ -428,7 +440,7 @@ struct ComponentAccountEditor: View {
                 Section {
                     ComponentLabel(item: item)
                     if reviewedService {
-                        Text(verbatim:item.displayName("connector",entry)).desktopUIFont(.headline)
+                        Text(verbatim:item.sourceTitle(entry)).desktopUIFont(.headline)
                     }
                     if entry.fieldID == "trakt", item["manifest"]?.fieldID == "movies" {
                         Text(L10n.text("Aides uses Trakt but is not endorsed or certified by Trakt."))
@@ -468,6 +480,9 @@ struct ComponentAccountEditor: View {
                     }
                     ServiceAccountForm(source:serviceSource,profile:profile,replacing:replacing,
                         scopes:browserRequired ? oauthScopes : manualScopes,draft:$draft,secret:$secret)
+                    if GroupSourceConsent.isHealth(entry.fieldID) {
+                        HealthSourceConsent(entry: entry.fieldID, scopes: draft.scopes, accepted: $draft.healthDisplayConsent)
+                    }
                     if blockedEndpoint { signInUnavailable }
                     if !browserRequired { expiration }
                 } else if vercel {
@@ -579,6 +594,7 @@ struct ComponentAccountEditor: View {
             if draft.name.isEmpty || draft.name == prior {
                 draft.name = identities.first { $0.id == new.id }?.name ?? ""
             }
+            draft.healthDisplayConsent = false
             draft.scopeText = vercelDefault ?? driveDefault ?? storage?.required ?? ""
             error = nil
         }
@@ -604,6 +620,19 @@ struct ComponentAccountEditor: View {
             try Task.checkCancellation()
             guard workspace.componentAccountChannel == channel else { throw ComponentAccountAccess.Failure.expired }
             access = options
+            if reviewedService, reauthorizeConnection == nil, replacing == nil,
+               draft.scopeText.isEmpty, original?.scopeText.isEmpty == true,
+               let initial = GroupSourceConsent.initialScope(entry.fieldID, offered:browserRequired ? oauthScopes : manualScopes) {
+                draft.scopeText = initial
+                original?.scopeText = initial
+            }
+            if let reauthorizeConnection, reviewedService, let choice, profile != nil,
+               draft.scopeText.isEmpty, original?.scopeText.isEmpty == true {
+                let previous = GroupSourceChoice.restoreScopes(reauthorizeConnection, installation: item.fieldID,
+                    entry: entry.fieldID, origin: choice.text("origin"), rows: client.connections, offered: oauthScopes)
+                draft.scopeText = previous.joined(separator: ", ")
+                original?.scopeText = draft.scopeText
+            }
             if let replacing, serviceSource != nil {
                 // A route withdrawn by the host can no longer be reselected.
                 let prior = replacing.strings("scopes").filter { options.manualScopes.contains($0) }
@@ -632,9 +661,17 @@ struct ComponentAccountEditor: View {
             if entry.fieldID == "youtubepublic", item["manifest"]?.fieldID == "youtube" {
                 return L10n.text("YouTube search needs an approved project and the official component. Ask the operator to check host approval. Do not enter a personal API key.")
             }
+            if entry.fieldID == "xero", item["manifest"]?.fieldID == "xero",
+               !XeroAppLink.isEnabled || status == "missingReview" {
+                return XeroConsent.unavailable
+            }
             if entry.fieldID == "trakt", item["manifest"]?.fieldID == "movies",
                !TraktAppLink.isEnabled || status == "missingReview" {
                 return L10n.text("Trakt sign-in requires an approved app and a verified link to this Mac. Once available, update Aides on this Mac and the workspace host, then reload account options.")
+            }
+            if entry.fieldID == "hubspot", status == "missingReview" {
+                return ccText("HubSpot requires an approved sign-in service and reviewed read-only tools. Ask your workspace administrator to check both.",
+                              "HubSpot 需要获准的登录服务和已审核的只读工具，请联系工作区管理员检查两项配置。")
             }
             if status == "missingReview" { return ExternalServiceState.notApproved.message }
             if blockedEndpoint {

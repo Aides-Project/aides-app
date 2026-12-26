@@ -21,6 +21,7 @@ struct OAuthIdentityChoice: Sendable {
 }
 
 struct OAuthIdentityNamespace: Equatable, Sendable {
+    static let googleHealth = Self(provider:"Google Health",domain:"google-health")
     static let fastmail = Self(provider:"Fastmail",domain:"fastmail-jmap")
 
     let provider: String
@@ -28,11 +29,19 @@ struct OAuthIdentityNamespace: Equatable, Sendable {
 
     func proof(subject: String, workspace: UUID) throws -> CJ? {
         try HostAccount.validate(subject,limit:512)
+        if domain.hasPrefix("xero-"), subject.wholeMatch(of:/[a-f0-9]{32}/) == nil { return nil }
         switch domain {
         case "microsoft-graph":
             let pair = subject.components(separatedBy:":")
             guard pair.count == 2, UUID(uuidString:pair[0])?.uuidString.lowercased() == pair[0],
                   pair[1].wholeMatch(of:/[A-Za-z0-9-]{1,128}/) != nil else { return nil }
+        case "hubspot":
+            guard subject.wholeMatch(of:/[1-9][0-9]{0,18}:[1-9][0-9]{0,18}/) != nil else { return nil }
+        case "mastodon":
+            guard subject != "oauth", ComponentServiceSource.source("mastodon")?.validSubject(subject) == true
+            else { return nil }
+        case "google-health":
+            guard subject.wholeMatch(of:/[A-Za-z0-9_-]{1,255}:[A-Za-z0-9_-]{1,255}/) != nil else { return nil }
         case "google":
             guard subject.wholeMatch(of:/[A-Za-z0-9_-]{1,255}/) != nil else { return nil }
         default:
@@ -56,6 +65,10 @@ extension OAuthProvider {
     /// Profile epochs include the issuer, OAuth client, identity lookup and
     /// permissions. In particular, a pairwise sub never crosses client IDs.
     var identityNamespace: OAuthIdentityNamespace? {
+        if isMastodon { return .init(provider:"Mastodon",domain:"mastodon") }
+        if id == "hubspot", mcp?.resource == "https://mcp.hubspot.com" {
+            return .init(provider:"HubSpot",domain:"hubspot")
+        }
         if let standard {
             guard let epoch = profileEpoch,
                   ["sub","subject","id","userid","accountid","uuid"].contains(
@@ -67,7 +80,14 @@ extension OAuthProvider {
             // Identity hints only. Grants and client registrations remain
             // isolated even for a verified subject reused across products.
             switch ecosystem.family {
-            case .google: return .init(provider:"Google",domain:"google")
+            case .google: return id == "googlehealth" ? .googleHealth : .init(provider:"Google",domain:"google")
+            case .xero:
+                guard let client = registeredClientID, client == XeroAppLink.clientID else { return nil }
+                return .init(provider:"Xero",domain:"xero-" + client)
+            case .relay:
+                // Each independently reviewed product has its own subject
+                // domain, even when the regional APIs share an issuer.
+                return .init(provider:id,domain:"relay-" + id)
             case .microsoft: return .init(provider:"Microsoft",domain:"microsoft-graph")
             }
         }

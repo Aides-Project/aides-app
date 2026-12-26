@@ -5,7 +5,7 @@ import Foundation
 /// but it cannot grant one. Never display an arbitrary response or provider URL.
 enum ExternalServiceState: String, CaseIterable, Error {
     case notConfigured, notApproved, signInRequired, expired, insufficientPermissions
-    case adminConsentRequired, organizationPolicy, noResources, partial, rateLimited
+    case healthNotLinked, adminConsentRequired, organizationPolicy, noResources, partial, rateLimited
     case unavailable, offline, intervention, unknownResult, paused, disconnected, credentialUnavailable
 
     static func resolve(_ value: String) -> Self? {
@@ -46,15 +46,17 @@ enum ExternalServiceState: String, CaseIterable, Error {
     /// A query with no matches is not evidence that the account has no access.
     static func notice(_ result: ComponentJSON) -> Self? {
         switch result.text("status") {
-        case "missing", "unregistered", "adminConsentRequired", "organizationPolicy": return nil
+        case "missing", "unregistered", "healthNotLinked", "adminConsentRequired", "organizationPolicy": return nil
         default: return resolve(result.text("status"))
         }
     }
 
-    /// Only an explicit refusal from the original Microsoft flow has these semantics.
+    /// Provider-specific instructions apply only to the refusing flow.
     static func refusal(_ status: ComponentJSON?, profile: ComponentJSON?) -> Self? {
-        guard status?.flag("denied") == true, let profile, !profile.flag("standard"),
-              ["outlook", "onedrive"].contains(profile.fieldID) ||
+        guard status?.flag("denied") == true, let profile, !profile.flag("standard") else { return nil }
+        if profile.fieldID == "googlehealth", profile.text("ecosystem") == "google",
+           status?.flag("healthNotLinked") == true { return .healthNotLinked }
+        guard ["outlook", "onedrive"].contains(profile.fieldID) ||
                 (profile.text("ecosystem") == "microsoft" && ReviewedAccountConsent.family(profile.fieldID) == "microsoft"),
               let reason = status?["entraRefusal"]?.stringValue else { return nil }
         switch reason {
@@ -71,6 +73,8 @@ enum ExternalServiceState: String, CaseIterable, Error {
         case .signInRequired: L10n.text("Sign in again in Settings → Accounts to restore access.")
         case .expired: L10n.text("This credential has expired.")
         case .insufficientPermissions: L10n.text("This connection lacks the required permission. Review access in Settings → Accounts.")
+        case .healthNotLinked: ccText("Set up a Google Health profile in the mobile app, then reconnect with the same Google Account.",
+                                      "请先在手机应用中建立 Google Health 档案，再使用同一个 Google 账户重新连接。")
         case .adminConsentRequired: L10n.text("Microsoft requires administrator consent. Ask your organization’s administrator to approve this app.")
         case .organizationPolicy: L10n.text("Your organization’s policy blocks Microsoft sign-in. Contact your administrator.")
         case .noResources: L10n.text("No accessible resources. Check the account and the resources shared with it.")

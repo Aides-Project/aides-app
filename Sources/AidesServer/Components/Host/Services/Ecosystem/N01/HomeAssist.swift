@@ -21,7 +21,8 @@ enum HomeTool: String, CaseIterable, Sendable {
     }
 
     static func payload(_ result: CJ) throws -> CJ {
-        guard let blocks = result["content"]?.arrayValue, blocks.count == 1, blocks[0]["type"] == .string("text"),
+        guard result["isError"] == nil || result["isError"] == .bool(false),
+              let blocks = result["content"]?.arrayValue, blocks.count == 1, blocks[0]["type"] == .string("text"),
               let json = blocks[0]["text"]?.stringValue, json.utf8.count <= 524_288,
               let content = try? ComponentJSONDocument.decode(Data(json.utf8),path:"assist",maxDepth:10),
               content.objectValue != nil, content["error"] == nil else { throw ComponentAdapterError.invalid }
@@ -34,6 +35,17 @@ struct HomeAssist: Sendable {
     let resource, instance, lease: String
     var controls: Set<String> = []
     let call: @Sendable (HomeTool,[String:CJ]) async throws -> CJ
+
+    /// Every control requires the read operation for both checks. A preset
+    /// cannot bypass a separately disabled light operation.
+    static func enabled(_ operation: String, in operations: Set<String>) -> Bool {
+        switch operation {
+        case "devices": operations.contains("devices")
+        case "light": operations.isSuperset(of: ["devices", "light"])
+        case "scene": operations.isSuperset(of: ["devices", "light", "scene"])
+        default: false
+        }
+    }
 
     func live(id: String? = nil) async throws -> (rows:[CJ], version:String) {
         var domains = Set(room.devices.map(\.domain))
@@ -58,14 +70,32 @@ struct HomeAssist: Sendable {
     func result(_ rows:[CJ], status:String, version:String) -> CJ {
         let projected: [CJ] = rows.map { row in
             var object = row.objectValue ?? [:]
-            object["canLight"] = .bool(controls.contains("light") && row["kind"] == .string("light") &&
-                (row["state"] == .string("on") || row["state"] == .string("off")))
-            object["canScene"] = .bool(controls.contains("scene") && row["kind"] == .string("preset"))
+            let light = controls.contains("light") && HomeRoom.permits(row, dim: false)
+            object["canLight"] = .bool(light)
+            if row["integration"] != nil {
+                object["canDim"] = .bool(light && HomeRoom.permits(row, dim: true))
+            }
+            let preset = controls.isSuperset(of: ["light", "scene"]) && row["kind"] == .string("preset") &&
+                rows.contains { $0["id"] == row["state"] && HomeRoom.permits($0, dim: true) }
+            object["canScene"] = .bool(preset)
             return .object(object)
         }
         return .object(["source":.string(instance),"room":.string(room.name),"resource":.string(resource),
                  "asOf":.string(Date.now.ISO8601Format()),"status":.string(status),
                  "version":.string(version),"items":.array(projected)])
+    }
+
+    /// A level can be rounded on the way through the device and HA. Bound
+    /// that tolerance to one percentage point and reject the unchanged old
+    /// value when it differs from the request (e.g. a delayed cloud event).
+    private func confirms(_ row: CJ, previous: CJ, tool: HomeTool, level: Int?) -> Bool {
+        guard ["id", "kind", "title", "integration", "capability"].allSatisfy({ row[$0] == previous[$0] }),
+              HomeRoom.permits(row, dim: level != nil),
+              row["state"] == .string(tool == .off ? "off" : "on") else { return false }
+        guard let level else { return true }
+        guard let raw = row["level"]?.stringValue, let percent = Int(raw),
+              (1...100).contains(percent), abs(percent - level) <= 1 else { return false }
+        return percent == level || row["level"] != previous["level"]
     }
 
     func perform(operation:String, input:CJ) async throws -> CJ {
@@ -106,7 +136,7 @@ struct HomeAssist: Sendable {
         }
         let before = try await live()
         guard before.version == version, let observed = before.rows.first(where:{ $0["id"] == .string(target) }),
-              observed["kind"] == .string("light"), [.string("on"),.string("off")].contains(observed["state"] ?? .null),
+              HomeRoom.permits(observed, dim: level != nil),
               try await live(id:target).rows == [observed] else { throw ComponentAdapterError.conflict }
         var arguments: [String:CJ] = ["area":.string(room.name),"domain":.array([.string("light")]),"name":.string(target)]
         if let level { arguments["brightness"] = .number(Double(level)) }
@@ -115,15 +145,16 @@ struct HomeAssist: Sendable {
         // Require one matching entity AND observed state. A successful MCP
         // frame alone is not evidence of a lamp physically changing state.
         do {
+            try Task.checkCancellation()
             let after = try await live(id:target)
+            try Task.checkCancellation()
             guard response["response_type"] == .string("action_done"),
-                  let data = response["data"], data["failed"] == .array([]),
+                  let data = response["data"], data.objectValue?.count == 2, data["failed"] == .array([]),
                   let successes = data["success"]?.arrayValue, (1...2).contains(successes.count),
                   successes.allSatisfy({ ($0["type"] == .string("area") && $0["name"] == .string(room.name)) ||
                                           ($0["type"] == .string("entity") && $0["id"] == .string(target)) }),
                   successes.filter({ $0["type"] == .string("entity") }).count == 1,
-                  let row = after.rows.first, row["state"] == .string(tool == .off ? "off" : "on"),
-                  level == nil || row["level"]?.stringValue == level.map(String.init)
+                  let row = after.rows.first, confirms(row, previous: observed, tool: tool, level: level)
             else { throw ComponentAdapterError.unknown }
             return result(after.rows,status:"verified",version:after.version)
         } catch { throw ComponentAdapterError.unknown }

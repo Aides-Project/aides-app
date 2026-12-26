@@ -22,6 +22,7 @@ package enum ComponentOAuthService: String, CaseIterable, Sendable {
     /// An MCP resource must also match its exact reviewed path and installer.
     package static let mcpOrigins = [
         "homeassistant":"https://homeassistant.invalid",
+        "hubspot":"https://mcp.hubspot.com",
         "readwiseagent":"https://mcp2.readwise.io",
         "linearagent":"https://mcp.linear.app",
         "airtableagent":"https://mcp.airtable.com",
@@ -50,14 +51,25 @@ package enum ComponentOAuthService: String, CaseIterable, Sendable {
         "googlesheetsagent":"https://sheetsmcp.googleapis.com",
         "googleslidesagent":"https://slidesmcp.googleapis.com",
         "youtube":"https://youtube.googleapis.com",
-        "googlebookslibrary":"https://books.googleapis.com"
+        "googlebookslibrary":"https://books.googleapis.com",
+        "blogger":"https://www.googleapis.com",
+        "mastodon":"https://mastodon.invalid",
+        "xero":XeroAppLink.origin,
+        "ga4":"https://analyticsdata.googleapis.com",
+        "ga4agent":"https://analyticsdata.googleapis.com",
+        "searchconsole":"https://www.googleapis.com",
+        "searchconsoleagent":"https://www.googleapis.com",
+        "googlehealth":"https://health.googleapis.com"
     ]
 
+    private static let relayOrigins = Dictionary(uniqueKeysWithValues:
+        ReviewedRelay.Product.allCases.map { ($0.rawValue,$0.origin) })
+
     private static func pinnedOrigin(_ id: String) -> String? {
-        Self(rawValue:id)?.origin ?? ecosystemOrigins[id] ?? mcpOrigins[id]
+        Self(rawValue:id)?.origin ?? ecosystemOrigins[id] ?? mcpOrigins[id] ?? relayOrigins[id]
     }
 
-    private static let origins = Set(allCases.map(\.origin) + ecosystemOrigins.values + mcpOrigins.values)
+    private static let origins = Set(allCases.map(\.origin) + ecosystemOrigins.values + mcpOrigins.values + relayOrigins.values)
 
     /// Check both the declared service and the effective network destination.
     /// An aliased connector, custom port or trailing DNS dot cannot opt out.
@@ -72,6 +84,7 @@ package enum ComponentOAuthService: String, CaseIterable, Sendable {
             guard let host = URLComponents(string:address)?.host?.lowercased()
                 .trimmingCharacters(in:CharacterSet(charactersIn:".")) else { return false }
             if host == "vercel.com" || host.hasSuffix(".vercel.com") { return true }
+            if host == "myshopify.com" || host.hasSuffix(".myshopify.com") { return true }
             return host == "drive.googleapis.com" || origins.contains("https://" + host)
         }
     }

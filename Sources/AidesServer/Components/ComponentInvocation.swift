@@ -35,10 +35,19 @@ struct ComponentInvocation: Sendable {
     var sendingPageID: UUID?
     // A server-resolved picker can never follow a replaced account, package or host.
     var fileLocationGrant: String?
+    // Set by the native health report only. Never derived from client fields.
+    var healthReview = false
     var input: CJ { payload["input"] ?? .object([:]) }
 
     func resolve(_ state:ServerState, name:String, child:Bool = false) throws -> CJ {
         let invalid = ComponentAdapterError.denied
+        if payload["contactHandoff"] != nil || payload["contactGrant"] != nil {
+            guard !child, case .page = source else { throw invalid }
+            try CardEmailOffer.validate(payload, device: device, in: state)
+        }
+        if let key = payload["selectionSource"]?["cardApproval"] {
+            guard let approval = key.uuid, state.context.contactOffers[approval]?.origin == device else { throw invalid }
+        }
         if payload["selectionSource"] != nil || payload["selectionGrant"] != nil {
             guard case .page = source, !child else { throw invalid }
             try SelectionSourceGrant.check(payload,in:state)
@@ -76,7 +85,22 @@ struct ComponentInvocation: Sendable {
               let op = package.definition(binding)?["operations"]?.list.first(where: { $0["id"]?.text == name }),
               OperationEligibility.permits(op,child ? "script" : source.name),
               let execution = op["execution"], let effects = op["effects"]?.strings, !effects.isEmpty else { throw invalid }
-        let privateDataset = LocalDatasetUse.applies(binding, in: state)
+        guard HealthPrivacy.allows(op, package: package.manifest.id, connector: binding.entry,
+                                   source: source, payload: payload, nativeReport: healthReview, child: child)
+        else { throw invalid }
+        let favorite = KnowledgeFavorites.handles(op, binding: binding, state: state)
+        if favorite {
+            guard !child, case .page(let page) = source, payload["chatGesture"] == nil,
+                  payload["selectionSource"] == nil, page.entry == binding.entry else { throw invalid }
+            if name != "saved" {
+                guard page.kind == .view, payload["readOnly"] == .bool(false),
+                      let action = payload["source"]?.stringValue,
+                      package.definition(page)?["actions"]?.list.contains(where: {
+                          $0["id"] == .string(action) && $0["operation"] == .string(name)
+                      }) == true else { throw invalid }
+            }
+        }
+        let privateDataset = favorite || LocalDatasetUse.applies(binding, in: state)
         if privateDataset {
             // Review a private script as one operation. Its dependencies are
             // restricted again here, before and after each child execution.
@@ -117,6 +141,12 @@ struct ComponentInvocation: Sendable {
                       $0["id"] == .string(action) && $0["operation"] == .string(name) && $0["input"]?["transfer"] == .bool(true)
                   }) == true else { throw invalid }
         }
+        if execution["profile"]?["id"] == .string("blogger") {
+            guard !child, case .page(let page) = source, package.manifest.id == "blogger",
+                  BloggerTile.permits(payload, page: page, definition: package.definition(page),
+                                      settings: state.components.settings[page.id], operation: name)
+            else { throw invalid }
+        }
         // Flight status can incur charges. Never run it during automatic page loads.
         if execution["profile"]?["id"] == .string("aeroapi") {
             guard !child, source.name == "view", payload["readOnly"] == .bool(false),
@@ -134,7 +164,8 @@ struct ComponentInvocation: Sendable {
             guard !child, source.name == "view", payload["readOnly"] != .bool(true) else { throw invalid }
         }
         if execution["adapter"] == .string("host"), execution["capability"] == .string("service"),
-           execution["profile"]?["id"] == .string("webdav"), ["download","previewfile"].contains(name) {
+           ["webdav", "nextcloud"].contains(execution["profile"]?["id"]?.text ?? ""),
+           ["download","previewfile"].contains(name) {
             guard !child, source.name == "view", payload["readOnly"] != .bool(true) else { throw invalid }
         }
         _ = try gateway.policy.page(device,in:state)
@@ -428,6 +459,10 @@ struct ComponentInvocation: Sendable {
             if effects.isSubset(of:["read"]) {
                 let current = await store.snapshot()
                 _ = try resolve(current,name:name,child:child)
+                if KnowledgeFavorites.handles(op, binding: binding, state: current),
+                   try !KnowledgeFavorites.canRetain(op, binding: binding, state: current) {
+                    return .object(["items": .array([]), "revision": .int(0), "total": .int(0), "partial": .bool(false)])
+                }
                 let access = try current.storageAccess(binding,execution:execution)
                 return try access.dataset.query(execution,input:input,projection:access.projection)
             }
@@ -439,7 +474,14 @@ struct ComponentInvocation: Sendable {
                    set.definition["id"] == .string("itinerary") {
                     try EcoN15.validate(input, execution: execution, dataset: set, binding: binding.id, in: current)
                 }
-                let display = try LocalDatasetUse.applies(binding, in: current)
+                let favorite = KnowledgeFavorites.handles(op, binding: binding, state: current)
+                if favorite, name == "save" {
+                    let key = try current.knowledgeOffer(for: payload, device: device, binding: binding)
+                    current.context.knowledgeFavorites[key] = nil
+                    set.favoriteBinding = binding.id
+                    set.ordinaryRecordScope = nil
+                }
+                let display = try (favorite || LocalDatasetUse.applies(binding, in: current))
                     ? ServiceDisplayUse(op, binding: binding, input: input, in: current) : nil
                 let result = try set.perform(execution,input:input,effects:effects,installation:owner)
                 try ComponentSchema.check(result,output,strict:false)
@@ -531,12 +573,15 @@ struct ComponentInvocation: Sendable {
                 row["evidence"] = bytes.count <= 8192 ? result : .object(["truncated":.bool(true)])
             }
         }
-        if let result, ![DriveUse.view,DriveUse.agent,"gmailagent","gmail"].contains(binding.entry) {
+        if let result, ![DriveUse.view,DriveUse.agent,"gmailagent","gmail","nextcloud"].contains(binding.entry) {
             row["resultDigest"] = .string(try TaskBasis.fingerprint(result))
         }
         row["hostGrant"] = grant.map(CJ.string)
         row["fileJournal"] = fileJournal
         if status == "waiting" { row["payload"] = payload }
+        if binding.entry == "mastodon" {
+            GroupS09.stamp(&row, entry: binding.entry, input: input, result: result)
+        }
         return .object(row)
     }
 
@@ -571,7 +616,8 @@ struct ComponentInvocation: Sendable {
         }
         let grant = try op["execution"]?["adapter"] == .string("host") ? hostGrant(op,in:initial) : nil
         let effects = Set(op["effects"]?.strings ?? [])
-        let privateDataset = LocalDatasetUse.applies(binding, in: initial)
+        let favorite = KnowledgeFavorites.handles(op, binding: binding, state: initial)
+        let privateDataset = favorite || LocalDatasetUse.applies(binding, in: initial)
         let sensitive = Self.needsApproval(op,payload:payload) || (privateDataset && source.name == "agent")
         let apple = AppleHost.matches(op["execution"])
         // A local draft can carry a selected address. It belongs in private
@@ -594,7 +640,9 @@ struct ComponentInvocation: Sendable {
             }
         } else { serviceView = nil }
         let privateView = serviceView != nil || gmailView || draftView ||
-            (source.name == "view" && binding.entry == DriveUse.view)
+            (source.name == "view" && binding.entry == DriveUse.view) ||
+            (source.name == "view" && binding.entry == "nextcloud" &&
+             op["execution"]?["adapter"] == .string("host") && op["execution"]?["capability"] == .string("file"))
         if !sensitive && approval != nil { throw Abort(.conflict) }
         if sensitive {
             let fileDetails = approval == nil && initial.components.receipts[id] == nil
@@ -652,11 +700,16 @@ struct ComponentInvocation: Sendable {
                     return approval ? nil : .object(["status":.string("denied")])
                 }
                 guard approval == nil else { throw Abort(.conflict) }
+                if favorite, name == "save" {
+                    _ = try state.knowledgeOffer(for: payload, device: device, binding: binding)
+                }
                 let bytes = try JSONEncoder().encode(input)
                 guard bytes.count <= 524288 else { throw ComponentAdapterError.limit }
                 let service = apple ? try AppleHost(self,op:op,grant:grant ?? "",state:state) : nil
                 let fields: String
-                if let fileDetails {
+                if payload["contactHandoff"] != nil {
+                    fields = try state.contactReview(payload, device: device)
+                } else if let fileDetails {
                     let limit = service.map { AppleReview.argumentLimit($0.route) } ?? 32768
                     guard fileDetails.utf8.count <= limit else { throw ComponentAdapterError.limit }
                     fields = fileDetails
@@ -830,11 +883,13 @@ struct ComponentInvocation: Sendable {
                             try state.retainAppleReview(&fields,id:id,map:map ? data : nil)
                             state.components.receipts[id] = .object(fields)
                         }
+                        try state.offerContactEmail(data, id: id, payload: payload, display: serviceView)
                         state.keepPageResult(data, id: id, serviceView: serviceView)
                     }
                 }
             }
             let latest = await store.snapshot()
+            if latest.context.bloggerTiles[id] != nil { BloggerTile.scheduleExpiry(id, in: store) }
             if latest.context.pageResults[id] != nil { PageDecisionResult.scheduleExpiry(id,in:store) }
             if apple, latest.context.appleReviews[id] != nil { AppleReview.scheduleExpiry(id,store:store) }
             // A successful local handoff has already closed the target run
@@ -854,6 +909,17 @@ struct ComponentInvocation: Sendable {
                 throw ComponentAdapterError.denied
             }
             if let grant, try hostGrant(op,in:latest) != grant { throw ComponentAdapterError.denied }
+            if source.name == "widget", op["execution"]?["profile"]?["id"] == .string("blogger") {
+                let tile = try latest.bloggerTile(device: device, binding: binding.id,
+                                                  resource: input["resource"]?.text ?? "", operation: op)
+                guard tile.counts.data == answer else { throw ComponentAdapterError.denied }
+                return .object(["status": .string("ok"), "data": answer,
+                                "displayUntil": .int(Int(tile.expires.timeIntervalSince1970))])
+            }
+            if let offer = latest.context.contactOffers[id], offer.delivered, offer.target == nil,
+               offer.origin == device, name == "emails" {
+                return .object(["status": .string("ok"), "data": answer, "cardHandoff": .bool(true)])
+            }
             return .object(["status":.string("ok"),"data":answer])
         } catch {
             if sensitive {
@@ -924,7 +990,15 @@ extension AidesService {
         let key = try authorizedKey(state)
         let response = try await widgetReads.join(key:key) { try await invocation.dispatch() }
         try Task.checkCancellation()
-        guard try authorizedKey(await store.snapshot()) == key else { throw ComponentAdapterError.denied }
+        let delivered = await store.snapshot()
+        guard try authorizedKey(delivered) == key else { throw ComponentAdapterError.denied }
+        if name == "queue", response["displayUntil"] != nil {
+            let op = try invocation.resolve(delivered, name: name)
+            let tile = try delivered.bloggerTile(device: device, binding: binding.id,
+                resource: invocation.input["resource"]?.text ?? "", operation: op)
+            guard response["data"] == tile.counts.data, response["displayUntil"] == .int(Int(tile.expires.timeIntervalSince1970))
+            else { throw ComponentAdapterError.denied }
+        }
         return response
     }
 
@@ -975,8 +1049,12 @@ extension AidesService {
             }
             return result
         }
-        let sealed = try SelectionSourceGrant.seal(p,in:state)
+        let sealed = try SelectionSourceGrant.seal(state.sealContact(p, device: device),in:state)
         let result = try await invoke(sealed,from:.page(page),binding:binding,device:device,in:state,delivery:delivery)
+        // Bookmark reads cannot mint a generic model reference, even if a
+        // replacement package adds reference fields to its native layout.
+        if let package = state.installed?[binding.component],
+           KnowledgeFavorites.detail(binding.entry, package: package) != nil { return result }
         return try RecordEvidence.shared.issue(result,payload:p,device:device,page:page,connector:binding,state:state)
     }
 }

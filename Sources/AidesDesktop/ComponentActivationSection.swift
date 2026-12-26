@@ -223,6 +223,11 @@ struct ComponentActivationSection: View {
 
     @ViewBuilder private func summary(_ review: ComponentActivationReview) -> some View {
         let effects = ComponentActivationCopy.effects(rows)
+        if item.serviceEntries.count > 1 {
+            Text(ccText("Set up one source at a time. You can connect the others later. Turning off a source here affects only this Area.",
+                        "可先设置一个来源，稍后再连接其他来源。在这里关闭来源只影响当前领域。"))
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
+        }
         if !effects.isEmpty {
             Text(verbatim: ccText("Requested actions", "请求的操作") + " · " + effects)
                 .desktopUIFont(.body, weight: .medium)
@@ -289,9 +294,36 @@ struct ComponentActivationSection: View {
             if row.text("reason") == "binding" || intent["bindings"]?[row.activationKey] != nil {
                 bindingPicker(row)
             }
+            if row.text("kind") == "connector", item.serviceEntries.count > 1,
+               item.serviceEntries.contains(row.text("entry")) {
+                sourceChoice(row, name: name)
+            }
             if pending, joined, row.text("kind") == "connector",
                ["account","device","resource","file","directory","authorization"].contains(row.text("reason")) {
                 sourceActions(row)
+            }
+        }
+    }
+
+    @ViewBuilder private func sourceChoice(_ row: ComponentJSON, name: String) -> some View {
+        let key = row.activationKey
+        if intent["enabled"]?[key] == .bool(false) {
+            Button(ccText("Undo turning off this source", "撤销关闭此来源")) {
+                edit("enabled", key: key, value: nil)
+            }.accessibilityIdentifier("activation-restore-" + key).accessibilityHint(name)
+        } else if GroupSourceChoice.canSkip(row, entries: item.serviceEntries) {
+            Button(row["binding"] == nil ? ccText("Skip this source", "跳过此来源") :
+                        ccText("Turn off in this Area", "在当前领域关闭")) {
+                edit("enabled", key: key, value: .bool(false))
+            }.accessibilityIdentifier("activation-skip-" + key).accessibilityHint(name)
+        } else if row.text("status") == "disabled", !row.flag("shouldDisable") {
+            if row["binding"] == nil {
+                Button(ccText("Choose permissions…", "选择权限…")) { expanded = true }
+                    .accessibilityHint(name)
+            } else {
+                Text(ccText("To turn this source back on, edit its binding under Connectors.",
+                            "如需重新开启，请在下方「连接器」中编辑此来源的绑定。"))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -336,8 +368,9 @@ struct ComponentActivationSection: View {
         let options = row.items("options")
         let selected = Set(row.strings("selected"))
         let ids = options.map(\.fieldID)
-        let editable = row.flag("shouldDisable") || row["binding"] == nil ||
-            !["disabled","expired","projectRestricted"].contains(row.text("reason"))
+        let editable = (row.text("kind") != "connector" || intent["enabled"]?[row.activationKey] != .bool(false)) &&
+            (row.flag("shouldDisable") || row["binding"] == nil ||
+             !["disabled","expired","projectRestricted"].contains(row.text("reason")))
         if !options.isEmpty {
             Toggle(name + " · " + ccText("Select all", "全选"), isOn: Binding(get: { selected == Set(ids) }, set: { on in
                 edit("operations", key: row.text("entry"), value: .array(on ? ids.map(ComponentJSON.string) : []))

@@ -51,6 +51,8 @@ struct ComponentDataset: Codable, Sendable {
     var ordinaryRecordScope: String?
     // Host-owned, independent of a mutable manager and retained after uninstall.
     var privateLocal: Bool?
+    // Set only on a pristine, host-owned dataset after an approved favorite.
+    var favoriteBinding: UUID?
     static let documents = CJ.object(["id":.string("documents"),"version":.number(1),"collections":.array([])])
 }
 

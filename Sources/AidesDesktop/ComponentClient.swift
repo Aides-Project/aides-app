@@ -36,7 +36,11 @@ final class ComponentClient {
     private(set) var catalog: ComponentJSON?
     private(set) var message: String?
     private(set) var busy = false
-    private(set) var epoch = UUID()
+    var mastoBookmarks = [MastoTileState.Grant:MastoTileState.Event]()
+    @ObservationIgnored private var reconcilesLocalDrafts = false
+    private(set) var epoch = UUID() {
+        didSet { mastoBookmarks.removeAll() }
+    }
     private var refreshID = UUID()
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
     private let transport: @MainActor (Payload, Bool) async throws -> ComponentJSON
@@ -80,6 +84,7 @@ final class ComponentClient {
                UUID(uuidString: id) != expected { throw CancellationError() }
             return result
         }
+        reconcilesLocalDrafts = !workspace.isPreview
     }
 
     var widgetRevision: Int? { catalog?["widgetRevision"]?.intValue }
@@ -177,6 +182,10 @@ final class ComponentClient {
                 return item.updating("locales", old["locales"])
             }
             catalog = next.updating("installations",.array(packages))
+            pruneMastoBookmarks()
+            if reconcilesLocalDrafts && !languagesOnly && project == nil && area != nil {
+                MastoDrafts.shared.reconcile(client: self)
+            }
             message = nil
             watchExpiry()
         } catch {
@@ -236,6 +245,40 @@ final class ComponentClient {
         }
     }
 
+    func signInToNextcloud(_ fields: Payload, session: ComponentOAuthSession, open: (URL) -> Bool,
+                           interval: Duration = .seconds(1)) async throws -> UUID {
+        guard !busy, let expected = revision, fields["revision"]?.intValue == expected,
+              let workspace = catalog?["workspaceID"], fields["workspaceID"] == workspace,
+              let entry = fields["entry"]?.stringValue, let source = ComponentServiceSource.source(entry),
+              source.requiresNextcloudLogin, installations.contains(where: {
+                  $0["id"] == fields["installation"] && $0["manifest"]?.fieldID == source.component && $0.canJoinArea
+              }), fields["confirmed"] == .bool(true), fields["secret"] == nil
+        else { throw NextcloudSignIn.Failure.invalid }
+        busy = true
+        defer { busy = false }
+        let id: UUID
+        do {
+            id = try await NextcloudSignIn.authorize(fields, client: self, session: session, open: open, interval: interval)
+        } catch {
+            // A dropped final reply may follow a committed connection. Never
+            // issue a second login or switch workspaces to reconcile it.
+            if session.current(), !Task.isCancelled { await refresh(force: true) }
+            throw error
+        }
+        try session.check()
+        await refresh(force: true)
+        try session.check()
+        try Task.checkCancellation()
+        guard catalog?["workspaceID"] == workspace, let current = revision, current > expected,
+              connections.contains(where: {
+                  $0.fieldID == id.uuidString && $0["installation"] == fields["installation"] &&
+                  $0.text("entry") == entry && $0.text("declaration") == entry &&
+                  $0.text("origin") == source.origin && $0.text("method") == source.method &&
+                  Set($0.strings("scopes")) == Set(fields["scopes"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+              }) else { throw NextcloudSignIn.Failure.uncertain }
+        return id
+    }
+
     @discardableResult
     func signInToGitHub(_ request: GitHubSignIn.Request, at expected: Int, session: ComponentOAuthSession,
                         present: (GitHubSignIn.Challenge?) -> Void) async throws -> UUID {
@@ -264,6 +307,17 @@ final class ComponentClient {
             guard profile["origin"] == fields["origin"], profile["declaration"] == fields["declaration"],
                   profile["origin"] != nil, profile["declaration"] != nil else { throw ServerError.invalidResponse }
         }
+        let mastodonEndpoint: String?
+        if fields["entry"] == .string("mastodon") || profile?.fieldID == "mastodon" ||
+            fields["origin"] == .string(MastodonSignIn.origin) {
+            guard fields["entry"] == .string("mastodon"), fields["subject"] == .string("oauth"),
+                  fields["privateNetwork"] == .bool(false), let profile, MastodonSignIn.template(profile),
+                  let consent = ReviewedAccountConsent(profile), let scopes = ReviewedAccountConsent.scopes(fields["scopes"]),
+                  scopes.contains("profile"), !scopes.contains("save") || scopes.contains("timeline"),
+                  Set(scopes).isSubset(of:consent.map.keys), let instance = fields["endpoint"]?.stringValue,
+                  MastodonSignIn.accepts(instance) else { throw ComponentAccountAccess.Failure.invalidService }
+            mastodonEndpoint = instance
+        } else { mastodonEndpoint = nil }
         busy = true
         defer { busy = false }
         let kind = try OAuthLoopbackReceiver.Kind.service(profile,entry:fields["entry"]?.stringValue)
@@ -298,13 +352,17 @@ final class ComponentClient {
             }.value
         } onCancel: { listener?.close() }
         guard let flow = response["flow"], UUID(uuidString:flow.stringValue ?? "") != nil else {
+            if mastodonEndpoint != nil, let reason = MastodonSignIn.Failure(rawValue: response.text("mastodonError")) {
+                throw reason
+            }
             throw ServerError.invalidResponse
         }
         let lookup: Payload = ["workspaceID":workspace,"flow":flow]
         do {
             try Task.checkCancellation()
             try session?.check()
-            let url = try ComponentAccountAccess.verifiedAuthorization(response,profile:profile,selected:fields["scopes"])
+            let url = try ComponentAccountAccess.verifiedAuthorization(response,profile:profile,selected:fields["scopes"],
+                                                                       mastodonEndpoint:mastodonEndpoint)
             if let profile, fields["entry"] == .string("onedrive"),
                !OneDriveConsent.verifies(url,profile:profile,response:response,fields:.object(fields)) {
                 throw ComponentAccountAccess.Failure.invalidService
@@ -320,7 +378,10 @@ final class ComponentClient {
             let deadline = ContinuousClock.now + .seconds(300)
             var status: ComponentJSON?
             let target: String?
-            if appLink {
+            if appLink, profile?.fieldID == "xero" {
+                let signIn = try XeroSignIn(url: url, selected: fields["scopes"])
+                target = try await waitForResponse(lookup:lookup,session:session) { try await signIn.receive() }
+            } else if appLink {
                 let signIn = try TraktSignIn(url:url)
                 target = try await waitForResponse(lookup:lookup,session:session) { try await signIn.receive() }
             } else {

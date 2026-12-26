@@ -15,10 +15,10 @@ struct ComponentServiceLinks {
           action: ComponentJSON, result: ComponentJSON, approval: ComponentJSON?) {
         guard !workspace.isPreview, let session = ChatSession(workspace),
               let key = approval?.stringValue, UUID(uuidString: key) != nil,
-              action.fieldID == action.text("operation"),
               let op = client.nativeHostOperation(action, page: binding),
               let connector = client.bindings.first(where: { $0["id"] == binding["connector"] }),
-              let links = ServiceLinks(operation: op, result: result, resources: connector.strings("resources"))
+              let links = ServiceLinks(operation: op, result: result, resources: connector.strings("resources")),
+              action.fieldID == action.text("operation") || (links.source == .group && !ServiceLinks.privateOutput(op))
         else { return nil }
         self.links = links
         self.approval = key
@@ -33,9 +33,9 @@ struct ComponentServiceLinks {
     }
 
     static func pageOutput(_ result: ComponentJSON) -> ComponentJSON {
-        var visible = result.updating("link", nil)
+        var visible = GroupServiceLinks.removingTargets(result)
         if let items = visible["items"]?.arrayValue {
-            visible = visible.updating("items", .array(items.map { $0.updating("link", nil) }))
+            visible = visible.updating("items", .array(items.map(GroupServiceLinks.removingTargets)))
         }
         return visible
     }
@@ -51,6 +51,7 @@ struct ComponentServiceLinks {
         case .books:
             guard column == "link", let link = item["link"]?.stringValue else { return nil }
             return destination(link)
+        case .group: return links.group?.destination(column: column, item: item, index: index)
         case .worldBank: return nil
         }
     }
@@ -95,12 +96,16 @@ struct ServiceLinkButton: View {
         case .zoom: L10n.text("Open Zoom meeting…")
         case .canva: L10n.text("Open in Canva…")
         case .googleOffice: L10n.text("Open selected Google file…")
+        case .group:
+            context.links.group?.resource == nil ? target.url.absoluteString : L10n.text("Open original…") + " " + target.domain
         case .sec, .worldBank, .books: target.url.absoluteString
         }
     }
 
     private var notice: String {
         switch context.links.source {
+        case .group where context.links.group?.resource != nil:
+            L10n.text("Check the destination and your browser account. Your browser may use a different account from Aides.")
         case .toggl:
             L10n.text("This opens the timer for the account signed in to Toggl in your browser. Check that account before making changes.")
         case .googleCalendar, .outlookCalendar:

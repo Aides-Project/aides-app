@@ -32,6 +32,7 @@ struct OAuthRegistration: Codable, Equatable, Sendable {
     let standard: Standard?
     var verifiedSubject: String?
     var refreshExpiresAt: Int?
+    var mastodon: GroupMastodonOAuth.Credential?
 }
 
 /// Public desktop clients only, from adapters or a signed workspace snapshot. Neither
@@ -52,8 +53,10 @@ struct OAuthProvider: Sendable {
     var profileEpoch: Int? { service?.epoch }
     /// These interactive flows can start without a user-supplied identifier.
     var verifiesIdentity: Bool { standard != nil || mcp != nil || identityNamespace != nil }
+    private var onlineShop: Bool { id == "shopify" && ecosystem?.family == .relay }
     private var trakt: Bool { standard?.native == true && id == "trakt" }
     private var nativeRefreshLifetime: Int? {
+        if ecosystem?.family == .xero { return 60 * 86_400 }
         guard standard?.native == true else { return nil }
         switch id {
         case "airtable": return 60 * 86_400
@@ -111,6 +114,14 @@ struct OAuthProvider: Sendable {
                   ecosystem.permits(id:id,origin:origin,declaration:declaration,scopes:scopes)
             else { throw ComponentAdapterError.invalid }
         }
+        if id == "xero" {
+            // Revocation affects every organisation. Only the separate,
+            // explicitly confirmed account retirement may dispatch it.
+            guard ecosystem?.family == .xero, case .registered(let value) = client,
+                  value == XeroAppLink.clientID, authorize == XeroAppLink.authorize,
+                  token == "https://identity.xero.com/connect/token", revoke == nil,
+                  issuer == nil, rotating, parameters.isEmpty else { throw ComponentAdapterError.invalid }
+        }
         self.ecosystem = ecosystem
         self.mcp = mcp
         self.github = github
@@ -167,9 +178,10 @@ struct OAuthProvider: Sendable {
     }
 
     private func permissions(_ account: HostAccount, cleanup: Bool = false) throws -> Set<String> {
-        guard account.origin == origin, account.declaration == declaration, account.method == "oauth",
+        guard cleanup || ecosystem?.current != false,
+              account.origin == origin, account.declaration == declaration, account.method == "oauth",
               account.scopes.isSubset(of:scopes),
-              mcp?.matches(account) ?? (account.endpoint == nil && !account.privateNetwork)
+              mcp?.matches(account) ?? (account.endpoint == ecosystem?.endpoint && !account.privateNetwork)
         else { throw ComponentAdapterError.denied }
         if let purpose = GoogleDrivePurpose(rawValue:id) {
             guard account.entry == id, purpose.origin == origin else { throw ComponentAdapterError.denied }
@@ -252,10 +264,14 @@ struct OAuthProvider: Sendable {
     }
 
     func accepts(_ secret: HostAccountSecret, for account: HostAccount) -> Bool {
+        if isMastodon { return GroupMastodonOAuth.accepts(self,secret:secret,account:account) }
         guard let stored = secret.oauth,
               let actual = try? registration(stored.client,account:account,preserving:stored), actual == stored
         else { return false }
-        if standard?.minimumCapability == 2 || ecosystem != nil {
+        if onlineShop {
+            guard secret.refresh == nil, let expiry = secret.expiresAt,
+                  expiry <= Int(Date.now.timeIntervalSince1970) + 86_400 else { return false }
+        } else if standard?.minimumCapability == 2 || ecosystem != nil {
             guard let refresh = secret.refresh, refresh != secret.access, secret.expiresAt != nil,
                   (try? HostAccount.validate(refresh,limit:32768)) != nil else { return false }
         }
@@ -284,8 +300,12 @@ struct OAuthProvider: Sendable {
                check: @escaping @Sendable () async throws -> Void = {}) async throws -> (URL, OAuthRegistration) {
         try await check()
         try callback.requireProvider(self)
+        if isMastodon {
+            return try await GroupMastodonOAuth.begin(self,account:account,callback:callback,transport:transport,check:check)
+        }
         guard github == nil, (service == nil && mcp == nil && ecosystem == nil) || account.subject == "oauth" else { throw ComponentAdapterError.denied }
         let remote = try permissions(account)
+        if id == "xero" { try callback.pinXeroScopes(remote) }
         let value: String
         var requestedScopes = remote
         var fields = parameters
@@ -367,6 +387,10 @@ struct OAuthProvider: Sendable {
     func exchange(_ grant: Grant, account: HostAccount, registration: OAuthRegistration,
                   transport: ServiceTransport, beforeRefreshWrite: (@Sendable () async throws -> Void)?,
                   check: @escaping @Sendable () async throws -> Void) async throws -> HostAccountSecret {
+        if isMastodon {
+            return try await GroupMastodonOAuth.exchange(self,grant:grant,account:account,registration:registration,
+                                                         transport:transport,check:check)
+        }
         guard try self.registration(registration.client,account:account,preserving:registration) == registration else {
             throw ComponentAdapterError.denied
         }
@@ -400,7 +424,7 @@ struct OAuthProvider: Sendable {
             fields["code_verifier"] = callback.verifier
             fields["redirect_uri"] = callback.redirect
         case .refresh(let old):
-            guard matchesSubject(registration,account:account) else { throw ComponentAdapterError.denied }
+            guard !onlineShop, matchesSubject(registration,account:account) else { throw ComponentAdapterError.denied }
             if nativeRefreshLifetime != nil {
                 guard let expiry = registration.refreshExpiresAt, expiry > Int(Date.now.timeIntervalSince1970)
                 else { throw ComponentAdapterError.denied }
@@ -476,7 +500,9 @@ struct OAuthProvider: Sendable {
             }
             if service != nil || ecosystem != nil, access == old { throw ComponentAdapterError.denied }
         }
-        if service != nil || ecosystem != nil {
+        if onlineShop {
+            guard duration <= 86_400, body["refresh_token"] == nil else { throw ComponentAdapterError.denied }
+        } else if service != nil || ecosystem != nil {
             guard let refresh, refresh != access else { throw ComponentAdapterError.denied }
         }
         guard body["refresh_token"] == nil || refresh != nil else { throw ComponentAdapterError.denied }
@@ -504,6 +530,9 @@ struct OAuthProvider: Sendable {
 
     func withdraw(_ secret: HostAccountSecret, for account: HostAccount,
                   transport: ServiceTransport) async -> String {
+        if isMastodon {
+            return await GroupMastodonOAuth.withdraw(self,secret:secret,account:account,transport:transport)
+        }
         // A login can fail before the verified subject replaces the placeholder.
         // The exact original registration still pins this cleanup destination.
         guard let registration = secret.oauth,

@@ -46,6 +46,7 @@ struct AccountReviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var selection = Set<UUID>()
     @ViewState private var review: AccountActionReview?
+    @ViewState private var xeroRevocationPreview: UUID?
     @ViewState private var working = false
     @ViewState private var failed = false
 
@@ -89,6 +90,19 @@ struct AccountReviewSheet: View {
                         let selected = request.choices.filter { review.scope.connections?.contains($0.id) ?? true }
                         ForEach(selected) { row in
                             Text(verbatim: row.reviewLabel + " · " + row.accessLabel)
+                        }
+                        XeroRetirementNotice(impact: review.impact, confirmedPreview: $xeroRevocationPreview)
+                            .disabled(working)
+                        if let passwords = review.impact.nextcloud, !passwords.isEmpty {
+                            Text(ccText("After disconnecting locally, Aides will ask Nextcloud to revoke these separate app passwords.",
+                                        "在本地断开后，Aides 会请求 Nextcloud 撤销以下独立应用密码。"))
+                            ForEach(passwords, id: \.connection) { password in
+                                Text(verbatim: [NextcloudCopy.title(password.entry), password.name, password.connection.accountTag]
+                                    .joined(separator: " · "))
+                            }
+                            Text(ccText("If Nextcloud cannot confirm revocation, remove the app password in its Security settings.",
+                                        "若 Nextcloud 未确认撤销，请到其安全设置中移除对应的应用密码。"))
+                                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         }
                         Divider()
                         AccountImpactSummary(impact: review.impact, remove: request.remove)
@@ -138,17 +152,31 @@ struct AccountReviewSheet: View {
             guard !Task.isCancelled, client.revision == scope.revision, result.impact.connections == (scope.connections?.count ?? request.choices.count) else {
                 throw ServerError.invalidResponse
             }
+            let selected = request.choices.filter { scope.connections?.contains($0.id) ?? true }
+            let expected = selected.filter { row in
+                row.isNextcloud && client.connections.contains { $0.fieldID == row.id.uuidString }
+            }
+            let affected = result.impact.nextcloud ?? []
+            guard Set(expected.map(\.id)) == Set(affected.map(\.connection)),
+                  affected.allSatisfy({ password in
+                      expected.contains { $0.id == password.connection && $0.entry == password.entry }
+                  }) else { throw ServerError.invalidResponse }
+            guard result.impact.matchesXero(selected, connections: client.connections) else {
+                throw ServerError.invalidResponse
+            }
+            xeroRevocationPreview = nil
             review = result
         } catch { failed = true }
     }
 
     private func confirm(_ reviewed: AccountActionReview) {
         guard !working, !failed else { return }
+        let consent = xeroRevocationPreview
         working = true
         Task {
             defer { working = false }
             do {
-                let result = try await client.confirm(reviewed)
+                let result = try await client.confirm(reviewed, xeroRevocationPreview: consent)
                 completion(result)
                 dismiss()
             } catch {
@@ -203,7 +231,7 @@ struct AccountReceiptView: View {
             Text(receipt.local == .removed ? L10n.text("Removed from Aides.") : L10n.text("Disconnected on the workspace host."))
                 .desktopUIFont(.body, weight: .medium)
             ForEach(receipt.results, id: \.connection) { result in
-                Text(verbatim: result.connection.accountTag + " · " + result.provider.managementLabel)
+                Text(verbatim: result.connection.accountTag + " · " + result.revocationLabel)
                     .desktopUIFont(.callout)
             }
             if receipt.cleanupPending {
@@ -225,5 +253,17 @@ extension AccountActionReceipt.Provider {
         case .notRequested: L10n.text("No revocation request was sent to the provider.")
         case .manual: L10n.text("Revoke manually entered credentials with the provider.")
         }
+    }
+}
+
+extension AccountActionReceipt.Outcome {
+    var revocationLabel: String {
+        if xero == true { return xeroLabel }
+        guard nextcloud == true else { return provider.managementLabel }
+        if provider == .accepted {
+            return ccText("Nextcloud accepted the app password revocation.", "Nextcloud 已接受应用密码撤销请求。")
+        }
+        return ccText("Local access stopped. Remove this app password in Nextcloud Security settings.",
+                      "本地访问已停止。请在 Nextcloud 安全设置中移除此应用密码。")
     }
 }

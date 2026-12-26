@@ -32,11 +32,28 @@ struct ServiceSourceGrant {
                 guard route.action == "read", route.scopes == ["history.read"], route.optionalScopes.isEmpty,
                       route.callers == ["view"] else { throw denied }
             }
-            switch route.endpoint {
-            case .bound: guard source.bound else { throw denied }
-            case .official(let base):
-                guard !source.bound, base == source.origin || base.hasPrefix(source.origin + "/") else { throw denied }
-            default: throw denied
+            if source.isBot {
+                // The Telegram token is part of its request path. Never give
+                // a generic HTTP command the ability to construct that URL.
+                guard case .specialized = route.endpoint, route.methods == ["token"],
+                      route.optionalScopes.isEmpty else { throw denied }
+                if name == "status" {
+                    // Only the local counter projection is available on a Widget.
+                    guard route.action == "read", route.callers == ["widget"], callers == ["widget"],
+                          route.scopes == ["bot.receive"], route.uses == [.display],
+                          route.requiresResource, route.inputs == ["resource"] else { throw denied }
+                } else {
+                    guard route.callers == ["view"],
+                          route.scopes == ["bot.receive"] || route.scopes == ["bot.receive","bot.send"]
+                    else { throw denied }
+                }
+            } else {
+                switch route.endpoint {
+                case .bound: guard source.bound else { throw denied }
+                case .official(let base):
+                    guard !source.bound, base == source.origin || base.hasPrefix(source.origin + "/") else { throw denied }
+                default: throw denied
+                }
             }
             approved[name] = route
         }
@@ -55,10 +72,11 @@ struct ServiceSourceGrant {
     func validate(_ account: HostAccount, operation: CJ? = nil) throws {
         guard account.entry == source.id, account.declaration == source.id, account.method == source.method,
               account.origin == source.origin, source.validSubject(account.subject),
-              account.scopes.isSubset(of:scopes),
+              account.scopes.isSubset(of:scopes), source.missingTokenScopes(account.scopes).isEmpty,
               routes.values.contains(where: { $0.scopes.isSubset(of:account.scopes) })
         else { throw ComponentAdapterError.denied }
         if source.bound {
+            if source.id == "mastodon" { try account.validateMastodonGrant() }
             _ = try ServiceEndpoint.selfHosted(account)
         } else if account.endpoint != nil || account.privateNetwork { throw ComponentAdapterError.denied }
         guard let operation, operation["execution"]?["capability"] != .string("account") else { return }
@@ -89,6 +107,13 @@ extension ServerState {
 }
 
 extension HostAccount {
+    /// Instance and scope diagnostics belong to the interactive browser flow.
+    /// Never reveal them while evaluating an untrusted or restored grant.
+    func validateMastodonGrant() throws {
+        do { try GroupMastodonOAuth.validate(self) }
+        catch is GroupMastodonOAuth.Failure { throw ComponentAdapterError.denied }
+    }
+
     /// Keep ordinary HTTP secrets and alias connectors away from reviewed
     /// native routes, including before the first signed snapshot is received.
     static func reservedService(entry: String, declaration: String, origin: String, endpoint: String? = nil) -> Bool {
@@ -105,7 +130,8 @@ extension HostAccount {
     /// clients on authorities shared with existing integrations. This predicate
     /// alone never authorizes a grant, an installation or a service route.
     static func sharedOAuthOrigin(entry: String, declaration: String, origin: String) -> Bool {
-        (entry == "googlecalendar" && declaration == entry && origin == "https://www.googleapis.com") ||
+        (entry == declaration && origin == "https://www.googleapis.com" &&
+         EcosystemGoogleOAuth.Product.reviewed(entry)?.origin(agent:entry.hasSuffix("agent")) == origin) ||
             EcosystemOAuthReview.acceptsGraph(entry:entry,declaration:declaration,origin:origin)
     }
 
@@ -114,9 +140,9 @@ extension HostAccount {
         guard package.installation == installation, package.generation != nil, entry == declaration,
               !ComponentServiceSource.reserves(endpoint) else { throw ComponentAdapterError.denied }
         if EcosystemOAuthReview.requiresReview(entry) {
-            guard method == "oauth", endpoint == nil, !privateNetwork,
+            guard method == "oauth", !privateNetwork,
                   let provider = OAuthCoordinator.current.profile(origin:origin,declaration:entry),
-                  provider.id == entry, let review = provider.ecosystem,
+                  provider.id == entry, let review = provider.ecosystem, review.endpoint == endpoint,
                   review.permits(id:entry,origin:origin,declaration:declaration,scopes:provider.scopes),
                   review.trusts(provider,package:package,installation:installation)
             else { throw ComponentAdapterError.denied }
@@ -167,7 +193,10 @@ extension ServiceSourceGrant {
               resources.allSatisfy({ (try? HostAccount.validate($0,limit:512)) != nil }) else {
             throw ComponentAdapterError.invalid
         }
-        if profile.hasPrefix("oauth.v2.") {
+        if profile == "polar" || profile == "googlehealth" {
+            guard let metric = HealthActivation.metric(operation, connector: entry), resources.contains(metric)
+            else { throw ComponentAdapterError.denied }
+        } else if profile.hasPrefix("oauth.v2.") {
             guard resources == [entry] else { throw ComponentAdapterError.denied }
         } else if operation["resources"]?.list.isEmpty == false && resources.isEmpty {
             throw ComponentAdapterError.denied
@@ -190,7 +219,8 @@ extension HostAccount {
         guard let live = state.components.connections[id], live["generation"]?.uuid == generation,
               (try? state.requireActiveConnection(id)) != nil, (try? validateOwner(in:state)) != nil,
               (try? validateAuthorization(in:state)) != nil, !expired else { return .object(fields) }
-        let manual = ComponentServiceSource.source(entry).flatMap {
+        let manual = method == "oauth" && EcosystemOAuthReview.requiresReview(entry) ? nil :
+            ComponentServiceSource.source(entry).flatMap {
             try? ServiceSourceGrant(source:$0,component:package.manifest.id,definition:body)
         }
         let standard = Self.referencesStandard(body) ? state.oauthIdentity(entry)?.profile : nil

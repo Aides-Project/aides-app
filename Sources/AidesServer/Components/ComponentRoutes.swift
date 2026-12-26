@@ -332,11 +332,15 @@ extension OperationGateway {
             return try await dropboxChoices(p,device:device,service:service)
         case "googleDriveChoices":
             return try await googleDriveChoices(p,device:device,service:service)
+        case "metImage":
+            return try await metImage(p, device: device, service: service)
         case "appleSelect", "applePoll", "appleCancel", "appleGrants":
             return try await appleSelection(p, device: device, service: service)
         case "googleDrivePickerStart","googleDrivePickerFinish","googleDrivePickerCancel",
              "ecosystemPickerStart","ecosystemPickerFinish","ecosystemPickerCancel":
             return try await GoogleDrivePickerFlows.shared.manage(p,gateway:self,device:device,service:service)
+        case "nextcloudBegin","nextcloudPoll","nextcloudCancel","nextcloudChoices":
+            return try await NextcloudLoginWire.shared.manage(p,gateway:self,device:device,service:service)
         case "oauthProfiles","oauthBegin","oauthPoll","oauthCancel":
             return try await OAuthCoordinator.current.manage(p,gateway:self,device:device,service:service)
         case "googleDriveAgentPickerStart","googleDriveAgentPickerFinish","googleDriveAgentPickerCancel":
@@ -381,12 +385,17 @@ extension OperationGateway {
             try package.requireClient(p)
             try state.requirePageProject(page, payload:p)
             try state.checkPageDependencies(page,definition:definition)
-            if p["comparisonExport"] != nil || p["serviceLink"] != nil {
-                guard page.kind == .view, p["comparisonExport"] == nil || p["serviceLink"] == nil else { throw Abort(.forbidden) }
+            let claims = ["comparisonExport", "serviceLink", "contactInvitation"].filter { p[$0] != nil }
+            if !claims.isEmpty {
+                guard page.kind == .view, claims.count == 1 else { throw Abort(.forbidden) }
+                let peers = p["contactInvitation"] != nil ? await AppleBroker.shared.devices(in: service.store) : []
                 return try await service.store.update { current in
                     guard try policy.page(device, in: current) == principal,
                           try TaskBasis.fingerprint(current.activeBinding(page.id)) == TaskBasis.fingerprint(page) else { throw Abort(.forbidden) }
                     try current.checkPageDependencies(page, definition: definition)
+                    if p["contactInvitation"] != nil {
+                        return try current.authorizeContactInvitation(p, device: device, devices: peers)
+                    }
                     if p["serviceLink"] != nil { return try current.authorizeServiceLink(p, device: device) }
                     return try current.authorizeComparisonExport(p, device: device)
                 }
@@ -404,6 +413,8 @@ extension OperationGateway {
                 assets[path] = .string(try ComponentRead.entry(package,path:path,registry:registry).base64EncodedString())
             }
             return .object(["page":definition,"assets":.object(assets)])
+        case "healthReview": return try await healthReview(p,device:device,service:service)
+        case "websiteComparison": return try await websiteComparison(p,device:device,service:service)
         case "invoke","approve": return try await service.invokePage(p,device:device)
         case "notices","noticeReceipt","openNotice","noticePermission":
             let now = Int(Date().timeIntervalSince1970)

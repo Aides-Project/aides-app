@@ -26,7 +26,17 @@ extension EcoUIQATests {
                 let source = try #require(manifest.items("connectors").first { $0.fieldID == key })
                 let definition = try read(base + source.text("entry"))
                 let metric = ComponentCellMetric.resource(in: definition) != nil
-                try #require(!page.items("dataSources").isEmpty && page.items("actions").isEmpty)
+                try #require(page.items("actions").isEmpty)
+                // These package-level fallbacks are deliberately static. Only the
+                // reviewed native panel can initiate a foreground read.
+                let privateTiles = ["health/polar", "health/googlehealth", "mastodon/mastodon"]
+                if privateTiles.contains(base + entry.fieldID) {
+                    try #require(page["dataSources"] == nil && page["refresh"] == nil)
+                    let lines = page.items("layout")
+                    try #require(!lines.isEmpty && lines.allSatisfy { $0.text("type") == "text" })
+                } else {
+                    try #require(!page.items("dataSources").isEmpty)
+                }
                 for read in page.items("dataSources") {
                     let op = try #require(definition.items("operations").first { $0.fieldID == read.text("operation") })
                     #expect(op.strings("availability").contains("widget"))

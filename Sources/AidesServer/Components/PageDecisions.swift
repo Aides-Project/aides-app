@@ -107,9 +107,12 @@ extension ServerState {
 
     mutating func keepPageResult(_ result: CJ, id: UUID, serviceView: ServiceDisplayUse? = nil) {
         if let serviceView {
+            offerKnowledgeFavorite(result, id: id, display: serviceView)
             offerComparisonExport(result, id: id, display: serviceView)
             if let origin = components.receipts[id]?["device"], origin == components.receipts[id]?["approver"] {
                 offerServiceLinks(result, id: id, display: serviceView, until: serviceView.grant.expiresAt)
+                offerMetImage(result, id: id, display: serviceView, until: serviceView.grant.expiresAt)
+                offerBloggerTile(result, id: id, display: serviceView)
             }
         }
         guard let row = components.receipts[id], row["status"] == .string("ok"),
@@ -119,10 +122,11 @@ extension ServerState {
         context.pageResults = context.pageResults.filter { $0.value.expires > .now }
         guard context.pageResults.count < 16 else { return }
         guard (row["serviceView"] == .bool(true)) == (serviceView != nil) else { return }
-        if let serviceView, !serviceView.valid(in: self) { return }
+        if let serviceView, !serviceView.validResult(result, in: self) { return }
         let ephemeral = serviceView != nil || row["driveView"] == .bool(true) || row["gmailView"] == .bool(true)
         let digest = ephemeral ? CJ.string(LocalImport.digest(bytes)) : nil
-        let expiry = min(Date.now.addingTimeInterval(300), serviceView?.grant.expiresAt ?? .distantFuture)
+        let expiry = min(Date.now.addingTimeInterval(300), serviceView?.pageDeadline(result) ?? .distantFuture)
+        guard expiry > .now else { return }
         context.pageResults[id] = PageDecisionResult(data: result, device: origin, expires: expiry,
                                                      privateDigest: digest, serviceView: serviceView)
     }
@@ -137,18 +141,32 @@ extension AidesService {
             if let reason = receipt["appleFailure"] { return .object(["status":status,"appleFailure":reason]) }
             return .object(["status":status])
         }
-        return try await store.update { state in
+        let response: CJ = try await store.update { state in
             let latest = try state.pageReceipt(key,payload:payload,device:device)
             guard latest == receipt, let actor = latest["approver"]?.uuid else { throw Abort(.conflict) }
             try state.requirePairedDevice(actor)
             guard let result = state.context.pageResults.removeValue(forKey:key),
-                  result.device == device, result.expires > .now, result.serviceView?.valid(in: state) != false,
+                  result.device == device, result.expires > .now, result.serviceView?.validResult(result.data, in: state) != false,
                   try result.matches(latest)
             else { return .object(["status":status]) }
+            if let offer = state.context.contactOffers[key] {
+                guard offer.origin == device else { throw Abort(.forbidden) }
+                try offer.check(in: state)
+                state.context.contactOffers[key]?.delivered = true
+            }
             if let display = result.serviceView {
                 state.offerServiceLinks(result.data, id: key, display: display, until: result.expires)
+                state.offerMetImage(result.data, id: key, display: display, until: result.expires)
+                state.offerBloggerTile(result.data, id: key, display: display)
+            }
+            if let offer = state.context.contactOffers[key], offer.target == nil {
+                return .object(["status":status, "data":result.data, "cardHandoff":.bool(true)])
             }
             return .object(["status":status,"data":result.data])
         }
+        if receipt["operation"] == .string("queue"), response["data"]?["source"] == .string("blogger") {
+            BloggerTile.scheduleExpiry(key, in: store)
+        }
+        return response
     }
 }

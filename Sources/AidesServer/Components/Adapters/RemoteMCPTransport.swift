@@ -19,7 +19,10 @@ extension ServiceSession {
                 throw ComponentAdapterError.denied
             }
         case .official:
-            guard !target.privateNetwork, url.absoluteString.hasPrefix(route.origin + "/") else {
+            guard !target.privateNetwork else { throw ComponentAdapterError.denied }
+            if route.profile == HubSpotReview.id || target.host == "mcp.hubspot.com" {
+                try HubSpotMCP.requireTransport(self,url:url,tool:tool,digest:schemaDigest)
+            } else if !url.absoluteString.hasPrefix(route.origin + "/") {
                 throw ComponentAdapterError.denied
             }
         default: throw ComponentAdapterError.denied

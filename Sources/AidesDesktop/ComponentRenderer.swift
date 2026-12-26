@@ -29,7 +29,7 @@ struct ComponentRenderer: View {
     @Binding var state: ComponentJSON
     var result: ComponentJSON?
     var resultAction: String? = nil
-    var fileReceipt: ComponentJSON? = nil
+    var detachedReceipt: ComponentJSON? = nil
     let perform: (String, ComponentJSON) -> Void
     let navigate: (String) -> Void
     var binding: ComponentJSON? = nil
@@ -66,7 +66,11 @@ struct ComponentRenderer: View {
     var openMeteo: OpenMeteoAttribution?
     var comparison: ComponentComparison?
     var serviceLinks: ComponentServiceLinks?
+    var metSelection: MetSelection?
     var userEdited: ((ComponentJSON) -> Void)?
+    var stripe: StripeNativeControls?
+    var cardAccess: CardDAVAccess?
+    private var cards: CardDAVAccess? { cardAccess ?? (isCardDAV ? .closed : nil) }
     struct Replacement {
         let action: String?
         let row, fields: ComponentJSON
@@ -84,14 +88,16 @@ struct ComponentRenderer: View {
     @ViewState private var submittedRow: ComponentJSON?
     @Environment(\.componentReference) private var reference
 
+    private var isCardDAV: Bool { CardDAVPage.applies(binding, connector: connector) }
+
     var body: some View {
         VStack(alignment:.leading, spacing:16) {
             if let git { GitStatusLine(git:git) }
-            // A committed file change can remove the selected row. Render the
+            // A committed change can remove the selected row. Render the
             // declared receipt once outside that editor after the re-read.
-            if let fileReceipt, let resultAction, let node = page.resultNode(for:resultAction) {
+            if let detachedReceipt, let resultAction, let node = page.resultNode(for:resultAction) {
                 let labels = page.resultLabels(for:node,actionID:resultAction,connector:connector,webDAVOperations:webDAVOperations)
-                PresentationResult(node:node,title:page.localize(node.text("title")),result:fileReceipt,
+                PresentationResult(node:node,title:page.localize(node.text("title")),result:detachedReceipt,
                     columns:node.strings("fields").map { PageColumn($0,in:node,page:page,resultLabels:labels) },
                     query:"",reference:nil)
             }
@@ -100,10 +106,14 @@ struct ComponentRenderer: View {
                     columns:node.strings("fields").map { PageColumn($0,in:node,page:page) },
                     query:"",reference:nil)
             }
-            if let editing {
+            if let cards, !cards.canBrowse && !cards.canCreate {
+                Label(L10n.text("Permission denied."), systemImage: "lock")
+                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+            }
+            if let editing, cards?.canCreate != false {
                 HStack {
                     Button {
-                        if templates != nil { clearReceipt?(); submittedRow = nil }
+                        if templates != nil || isCardDAV { clearReceipt?(); submittedRow = nil }
                         self.editing = nil
                     } label: {
                         Label(L10n.text("Back"),systemImage:"chevron.left")
@@ -115,7 +125,7 @@ struct ComponentRenderer: View {
             } else {
                 controls(openMeteo?.controls ?? page.controls,row:.null)
             }
-            if page.rendersResult, result != nil || fileReceipt != nil, let resultAction,
+            if page.rendersResult, result != nil || detachedReceipt != nil, let resultAction,
                page.resultNode(for:resultAction) == nil {
                 Label(L10n.text("Completed"),systemImage:"checkmark.circle")
                     .foregroundStyle(.secondary)
@@ -133,6 +143,22 @@ struct ComponentRenderer: View {
             Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: { _ in
             Text(verbatim: page.title + "\n" + L10n.text("Only the unsaved changes in this form will be discarded."))
+        }
+        .background {
+            if let metSelection, !metSelection.ended {
+                Color.clear
+                    .onDisappear { metSelection.end() }
+                    .onChange(of: metSelection.active(binding: binding, page: page.content), initial: true) {
+                        if !metSelection.active(binding: binding, page: page.content) { metSelection.end() }
+                    }
+                    .task(id: metSelection.deadline) {
+                        do { try await Task.sleep(until: metSelection.deadline, clock: .continuous) } catch { return }
+                        if !Task.isCancelled { metSelection.end() }
+                    }
+            }
+        }
+        .onChange(of: cards) {
+            if cards?.canCreate == false { editing = nil; submittedRow = nil }
         }
         .onChange(of: binding) { replacement = nil }
         .onChange(of: page.content) { replacement = nil }
@@ -203,8 +229,14 @@ struct ComponentRenderer: View {
 
     private func visible(_ node: ComponentJSON, row: ComponentJSON) -> Bool {
         guard node["visibleWhen"] == nil || state.flag(node.text("visibleWhen")),
+              cards?.shows(node, row: row, result: result) != false,
               github?.shows(node) != false,
               driveActions?.shows(node,page:page,row:row,data:data,fields:state) != false else { return false }
+        if node.text("type") == "button", let files = storage?.nextcloud,
+           let id = page.action(node.text("action"))?.text("operation"),
+           ["download","versions","previewfile"].contains(id) {
+            return files.permits(id,row:row,listing:data["browse"],fields:state)
+        }
         if node.text("type") == "button", let storage, storage.profile == .webdav,
            page.action(node.text("action"))?.text("operation") == "previewfile" {
             return storage.canPreviewWebDAV(row,listing:data["browse"],fields:state)
@@ -326,7 +358,7 @@ struct ComponentRenderer: View {
         }
         if page.content["presentationVersion"]?.intValue == 4 && NativePresentation.inputs.contains(kind) &&
             kind != "toggle" && !(["input","search"].contains(kind) && !action.isEmpty) {
-            return AnyView(PresentationField(node:node,label:title,
+            return AnyView(PresentationField(node:node,label:title,copy:page.copy,
                 choices:options(node),
                 documents:allowedDocuments,state:userInput(node)))
         }
@@ -374,7 +406,7 @@ struct ComponentRenderer: View {
             return AnyView(HStack {
                 Spacer()
                 Button {
-                    if templates != nil { clearReceipt?(); submittedRow = nil }
+                    if templates != nil || isCardDAV { clearReceipt?(); submittedRow = nil }
                     editing = node
                 } label: {
                     Label(title,systemImage:"square.and.pencil")
@@ -401,10 +433,11 @@ struct ComponentRenderer: View {
             // Preserve full instructions in scrolling forms, even when nested
             // groups propose a smaller height. Dashboard cards can compress.
             let widget = binding?.text("kind") == "widget"
+            let wrap = inForm || storage?.nextcloud != nil
             if selectionContext == nil || widget || preview {
-                return AnyView(Text(text).textSelection(.enabled).fixedSize(horizontal:false,vertical:inForm && !widget))
+                return AnyView(Text(text).textSelection(.enabled).fixedSize(horizontal:false,vertical:wrap && !widget))
             }
-            return AnyView(SelectionText(text).fixedSize(horizontal:false,vertical:inForm))
+            return AnyView(SelectionText(text).fixedSize(horizontal:false,vertical:wrap))
         case "icon": return AnyView(Image(systemName:text).accessibilityLabel(page.localize(node.text("accessibility"))))
         case "stat":
             return AnyView(VStack(alignment:.leading,spacing:5) {
@@ -456,7 +489,7 @@ struct ComponentRenderer: View {
             return AnyView(Toggle(title,isOn:Binding(get:{state.flag(key)},set:{state = state.updating(key,.bool($0)); userEdited?(node)})).toggleStyle(.switch))
         case "picker":
             return AnyView(Picker(title,selection:value(node)) {
-                Text(L10n.text("None")).tag("")
+                Text(verbatim: page.copy.emptySelectionLabel).tag("")
                 ForEach(Array(node.strings("options").enumerated()),id:\.offset) { index, value in
                     let labels = node.strings("optionLabels")
                     Text(page.localize(labels.indices.contains(index) ? labels[index] : value)).tag(value)
@@ -482,7 +515,10 @@ struct ComponentRenderer: View {
                 reference:useReference(node), highlightedRecord:highlightedRecord?.source == node.text("source") ? highlightedRecord?.record : nil,
                 openRow:openDay, scroll:scroll, reset:{ item in
                     if node.text("source") == "inbox" { resetReceived?() }
-                    if drive != nil { clearReceipt?() }
+                    if drive != nil || storage?.nextcloud != nil ||
+                        (isCardDAV && CardDAVPage.clearOnSelection(item, detached: detachedReceipt)) {
+                        clearReceipt?()
+                    }
                     if page.editor == nil || submittedRow != .null { submittedRow = nil }
                     state = ComponentPage.reset(children, in:state, defaults:page.content["state"],row:item)
                 }, editor:{ item in
@@ -497,7 +533,48 @@ struct ComponentRenderer: View {
         case "chart":
             return AnyView(PresentationBars(title:title,rows:rows,columns:columns))
         case "result":
+            if !preview, row == .null, node.text("itemsKey") == "items", let metSelection,
+               metSelection.active(binding: binding, page: page.content) {
+                let choices = metSelection.choices
+                let chinese = page.copy.languages.first == "zh-Hans"
+                let department = action == "departments" && fields == ["displayName", "departmentId"]
+                if department && !choices.departments.isEmpty ||
+                    action == choices.searchAction && fields == ["objectID"] && !choices.hits.isEmpty {
+                    return AnyView(MetOptions(selection: metSelection, title: title, department: department,
+                                              chinese: chinese, state: $state))
+                }
+                if action == "object", fields.contains("objectID"), fields.contains("citation") {
+                    let detail = resultAction == action ? result : nil
+                    let candidate = choices.candidate.flatMap { work in
+                        work.id == state.text("objectID") && detail?.text("fetched") == work.fetched &&
+                        detail?.items("items").first?.text("objectID") == work.id ? work : nil
+                    }
+                    if candidate != nil || !choices.works.isEmpty {
+                        return AnyView(VStack(alignment: .leading, spacing: 12) {
+                            MetComparisonPanel(selection: metSelection, candidate: candidate, chinese: chinese)
+                            if let detail {
+                                PresentationResult(node: node, title: title, result: detail, columns: columns,
+                                    query: "", reference: nil, serviceLinks: serviceLinks)
+                            }
+                        })
+                    }
+                }
+            }
             guard let result, resultAction == action, row == .null || row == submittedRow else { return AnyView(EmptyView()) }
+            if let stripe {
+                guard let read = stripe.result, read.operation == action, read.output == result,
+                      read.fields == state, stripe.allowed.contains(action), node == page.resultNode(for:action)
+                else { return AnyView(EmptyView()) }
+                return AnyView(VStack(alignment:.leading,spacing:10) {
+                    if !title.isEmpty { Text(title).desktopUIFont(.headline) }
+                    StripeNativeSummary(result:read,allowed:stripe.allowed,chinese:page.copy.languages.first == "zh-Hans",
+                                        select:stripe.select)
+                    if !read.rows.isEmpty {
+                        PresentationResult(node:node,title:"",result:result,columns:columns,query:"",
+                                           reference:nil,serviceLinks:serviceLinks)
+                    }
+                }.privacySensitive())
+            }
             if let comparison, action == "compare" {
                 let source = comparison.report.source
                 if node.text("itemsKey") == source.key {
@@ -559,11 +636,15 @@ struct ComponentRenderer: View {
     }
 
     private func options(_ node: ComponentJSON) -> [(String,String)] {
-        git?.choices(node,page:page) ?? PageField.options(node,page:page,data:data,documents:allowedDocuments)
+        let options = git?.choices(node,page:page) ?? PageField.options(node,page:page,data:data,documents:allowedDocuments)
+        if let cards, node.fieldID == "mode" { return options.filter { cards.fields.contains($0.0) } }
+        return options
     }
 
     private func buttonLocked(_ action: String, row: ComponentJSON) -> Bool {
         guard let entry = page.action(action) else { return false }
+        if let stripe { return row != .null || !stripe.allowed.contains(action) }
+        if let files = storage?.nextcloud { return !files.accepts(entry,readOnly:false) }
         return serviceDocuments?.allowed.contains(entry.text("operation")) == false ||
             serviceDocuments?.allowsImmichRow(entry.text("operation"),row:row) == false ||
             (serviceDocuments?.service == "paperless" && ["compare","update"].contains(entry.text("operation")) && !row.flag("editable")) ||
@@ -575,6 +656,12 @@ struct ComponentRenderer: View {
 
     private func buttonEnabled(_ action: String, row: ComponentJSON) -> Bool {
         let incoming = inbox != nil ? InboxAttachmentAction(rawValue:action) : nil
+        if action == "save", storage?.nextcloud != nil, let file = result?["file"],
+           !NextcloudStagedFile.canSave(state.text("name"),original:file.text("name")) { return false }
+        if action == "preview", storage?.nextcloud != nil, let file = result?["file"] {
+            guard let limit = FilePreviewSupport.maximumBytes(for:file.text("name")),
+                  let size = file["size"]?.intValue, (0...limit).contains(size) else { return false }
+        }
         let ready = page.action(action).map { entry in
             guard incoming == .save || ComponentActionForm.ready(entry,result:result,data:data) else { return false }
             guard let incoming else { return true }
@@ -592,7 +679,10 @@ struct ComponentRenderer: View {
         let previousRow = submittedRow ?? (action == "send" ? stagedMailRow : nil)
         let repeatable = (serviceDocuments?.service == "paperless" && page.action(action)?.text("operation") == "task") ||
             incoming != nil || (github?.canInspect == true && action == "inspect")
-        return ready && valid(action) && (!review || previousRow == row) &&
+        // The selected Nextcloud row stages a file for controls outside the list.
+        let staged = storage?.nextcloud != nil && row == .null && ["save","preview"].contains(action) &&
+            (resultAction == "download" || resultAction == "preview") && result?["file"] != nil
+        return ready && valid(action) && (!review || previousRow == row || staged) &&
             !(row == .null && action == completedAppleWrite) &&
             !(!repeatable && row != .null && result != nil && resultAction == action && submittedRow == row)
     }

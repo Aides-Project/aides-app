@@ -18,9 +18,9 @@ enum GoogleDriveContract {
     static func validate(_ body: CJ, entry: String, minimum: String) throws {
         let invalid = StorageError("Invalid Google Drive connector.")
         let operations = try body.entries("operations","connector")
-        // Calendar v3 shares www.googleapis.com with Drive. This is a
-        // connector-only exception. Keep the network reservation unchanged.
-        if entry == "googlecalendar" {
+        // These dedicated adapters share an authority with Drive. Keep the
+        // network reservation intact, and separate human and agent clients.
+        if ["googlecalendar","blogger","searchconsole","searchconsoleagent"].contains(entry) {
             guard try !PackageContract.precedes(minimum,"0.8.3"),
                   body["connections"] == .array([.object([
                       "id":.string(entry),"origin":.string("https://www.googleapis.com")
@@ -33,9 +33,14 @@ enum GoogleDriveContract {
                       callers.count == op["availability"]?.arrayValue?.count else { throw invalid }
                 switch execution["capability"]?.stringValue {
                 case "service":
-                    guard Set(callers).isSubset(of:["view","widget"]) else { throw invalid }
+                    if entry == "searchconsoleagent" {
+                        guard callers == ["agent"], execution["action"] == .string("read") else { throw invalid }
+                    } else {
+                        guard Set(callers).isSubset(of:["view","widget"]) else { throw invalid }
+                    }
                 case "sync":
-                    guard callers == ["automation"], execution["action"] == .string("refresh") else { throw invalid }
+                    guard entry == "googlecalendar", callers == ["automation"],
+                          execution["action"] == .string("refresh") else { throw invalid }
                 default: throw invalid
                 }
             }

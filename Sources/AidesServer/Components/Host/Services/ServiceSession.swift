@@ -3,7 +3,8 @@ import Foundation
 import os
 
 /// Per-invocation credentials and DNS pin. A single mutation is allowed after
-/// approval. Read-back may follow, but no automatic replay after uncertainty.
+/// approval, except for a bounded Miro layout whose individual position
+/// patches require a verified predecessor. Never replay an uncertain dispatch.
 struct ServiceSession: Sendable {
     let request: HostRequest
     let route: ServiceRoute
@@ -37,6 +38,7 @@ struct ServiceSession: Sendable {
     }
 
     private enum Mutation { case none, dispatched, conflict, unknown }
+    private let miroSequence: OSAllocatedUnfairLock<MiroSequence>?
     private let mutation = OSAllocatedUnfairLock(initialState: Mutation.none)
 
     init(_ request: HostRequest, route: ServiceRoute, transport: ServiceTransport,
@@ -46,6 +48,8 @@ struct ServiceSession: Sendable {
         self.transport = transport
         self.account = account
         self.target = endpoint
+        miroSequence = route.profile == "miro" && route.operation == "move"
+            ? OSAllocatedUnfairLock(initialState: MiroSequence()) : nil
     }
 
     func principal() throws -> HostAccount {
@@ -75,8 +79,19 @@ struct ServiceSession: Sendable {
 
     func send(_ command: ServiceCommand, path: [String], query: [URLQueryItem] = [],
               headers: [String: String] = [:], limit: Int = 2_097_152,
-              trailingSlash: Bool = false) async throws -> ServiceResponse {
+              trailingSlash: Bool = false, wikipediaLanguage: String? = nil) async throws -> ServiceResponse {
         var endpoint = try endpoint()
+        // The HubSpot grant is restricted to the interactive MCP transport.
+        // Reject before reading credentials, including aliased destinations.
+        guard route.profile != HubSpotReview.id, account?.entry != HubSpotReview.id,
+              account?.declaration != HubSpotReview.id, endpoint.host != "mcp.hubspot.com" else {
+            throw ComponentAdapterError.denied
+        }
+        if let language = wikipediaLanguage {
+            guard route.profile == "wikipedia", case .publicAPI = route.endpoint,
+                  request.input["language"] == .string(language) else { throw ComponentAdapterError.denied }
+            endpoint = try PublicCatalog.wikipedia(language, base: endpoint)
+        }
         if route.profile == "trakt" {
             guard case .official(TraktHTTP.api) = route.endpoint, route.origin == TraktHTTP.api,
                   try principal().method == "oauth", !trailingSlash else { throw ComponentAdapterError.denied }
@@ -102,6 +117,27 @@ struct ServiceSession: Sendable {
                 throw ComponentAdapterError.denied
             }
             endpoint = try ServiceEndpoint(official: "https://content.dropboxapi.com")
+        case .bloggerPublish:
+            guard route.profile == "blogger", route.action == "update", request.caller == "view",
+                  route.origin == "https://www.googleapis.com", case .official(route.origin) = route.endpoint,
+                  route.scopes == ["read", "write"], try principal().method == "oauth", !trailingSlash else {
+                throw ComponentAdapterError.denied
+            }
+            try GroupHTTP.bloggerPublish(operation: route.operation, input: request.input, selector: request.selector,
+                                         path: path, query: query)
+        case .post where route.profile == "blogger", .patch where route.profile == "blogger":
+            guard request.caller == "view", route.scopes == ["read", "write"],
+                  try principal().method == "oauth", !trailingSlash,
+                  path.count >= 5, request.selector == path[3], request.input["resource"] == .string(path[3])
+            else { throw ComponentAdapterError.denied }
+            if case .post = command {
+                guard route.operation == "create", query == [.init(name: "isDraft", value: "true")] else {
+                    throw ComponentAdapterError.denied
+                }
+            } else {
+                guard route.operation == "edit", path.count == 6, request.input["id"] == .string(path[5]),
+                      query == [.init(name: "publish", value: "false")] else { throw ComponentAdapterError.denied }
+            }
         case .wordpressUpload:
             guard case .bound = route.endpoint, route.operation == "upload",
                   route.scopes.contains("media.upload"), request.caller == "view",
@@ -110,9 +146,35 @@ struct ServiceSession: Sendable {
             guard query.isEmpty else { throw ComponentAdapterError.denied }
         default: break
         }
-        let url = try endpoint.url(segments: path, query: query, trailingSlash: trailingSlash)
+        var url = try endpoint.url(segments: path, query: query, trailingSlash: trailingSlash)
         let plan = try command.prepare(on: endpoint, path: path, action: route.action, headers: headers,
                                        profile: route.profile)
+        if route.profile == "xero" {
+            guard try endpoint.url().absoluteString == "https://api.xero.com", !endpoint.privateNetwork,
+                  !trailingSlash, try principal().method == "oauth" else { throw ComponentAdapterError.denied }
+            try GroupHTTP.xeroRead(operation: route.operation, input: request.input, selector: request.selector,
+                                   path: path, query: query, headers: plan.headers)
+        }
+        if route.profile == "googlehealth" {
+            guard route.action == "read", request.caller == "view", !trailingSlash, headers.isEmpty else {
+                throw ComponentAdapterError.denied
+            }
+            url = try GroupHTTP.healthURL(command, endpoint: endpoint, path: path, query: query, scopes: route.scopes)
+        }
+        if ReportRead.profiles.contains(route.profile) {
+            guard query.isEmpty, !trailingSlash else { throw ComponentAdapterError.denied }
+            if ReportRead.gaProfiles.contains(route.profile) {
+                guard path.count == 3 else { throw ComponentAdapterError.denied }
+                let property = String(path[2].dropLast(":runReport".count))
+                try verifyReport(property: property)
+                url = try endpoint.validate(url.absoluteString.replacingOccurrences(of: "%3ArunReport", with: ":runReport"))
+            } else {
+                try verifySearch()
+            }
+        }
+        if route.profile == "miro", route.operation == "move", plan.mutating {
+            throw ComponentAdapterError.denied
+        }
         if route.profile == "immich", plan.mutating {
             guard query.isEmpty, !trailingSlash else { throw ComponentAdapterError.denied }
             try ImmichWrite.authorize(command, route: route, caller: request.caller, selector: request.selector, path: path)
@@ -120,20 +182,59 @@ struct ServiceSession: Sendable {
         return try await deliver(plan, url: url, limit: limit, destinationEndpoint: endpoint)
     }
 
+    /// The only multi-row write. No caller-supplied URL, headers, body,
+    /// retry flag or alternative profile can use this path.
+    func miroPosition(_ patch: MiroPatch) async throws -> ServiceResponse {
+        try requireSelectedPurposes()
+        let endpoint = try endpoint()
+        guard let miroSequence, route.profile == "miro", route.operation == "move", route.action == "update",
+              route.scopes == ["read","write"], request.caller == "view",
+              request.profile == "miro", request.action == "update", request.operation["id"] == .string("move"),
+              request.selector == patch.resource, request.conditional == nil,
+              try endpoint.url().absoluteString == MiroScope.origin,
+              try principal().method == "oauth", try principal().entry == "miro"
+        else { throw ComponentAdapterError.denied }
+        let plan = try ServiceCommand.patch(patch.body).prepare(on: endpoint, path: patch.path,
+            action: route.action, headers: [:], profile: "miro")
+        try miroSequence.withLock { try $0.begin(patch, approved: request.input) }
+        let response = try await deliver(plan, url: endpoint.url(segments: patch.path), limit: 128 << 10, miro: patch)
+        if response.status == 200 {
+            let receipt = try GroupS05.decode(response, wire: .move(patch))
+            try miroSequence.withLock { try $0.acknowledge(patch, id: receipt["id"]) }
+        }
+        return response
+    }
+
+    func confirmMiroPosition(_ patch: MiroPatch, readback: CJ) throws {
+        guard let miroSequence else { throw ComponentAdapterError.denied }
+        try miroSequence.withLock { try $0.confirm(patch, readback: readback) }
+    }
+
     private func deliver(_ plan: ServicePlan, url: URL, limit: Int,
-                         destinationEndpoint: ServiceEndpoint? = nil) async throws -> ServiceResponse {
+                         destinationEndpoint: ServiceEndpoint? = nil, miro: MiroPatch? = nil) async throws -> ServiceResponse {
         guard (0...ServiceTransport.maximum).contains(limit),
               (plan.body?.count ?? 0) <= ServiceTransport.maximum else { throw ComponentAdapterError.limit }
         let endpoint = try destinationEndpoint ?? endpoint()
         if case .publicAPI = route.endpoint {
-            let expected = try route.publicEndpoint(for: request.operation)
+            if PublicCatalog.hosts[endpoint.authority] != nil {
+                try requireSelectedPurposes()
+            }
+            var expected = try route.publicEndpoint(for: request.operation)
+            if route.profile == "wikipedia" {
+                guard let language = request.input["language"]?.stringValue else { throw ComponentAdapterError.denied }
+                expected = try PublicCatalog.wikipedia(language, base: expected)
+            }
             guard account == nil, try expected.url() == endpoint.url() else { throw ComponentAdapterError.denied }
             try PublicServiceAPI.check(plan, endpoint: endpoint, url: url, limit: limit)
             try await check()
-            let result = try await transport.send(endpoint, url: url, method: "GET", headers: plan.headers,
-                                                  limit: limit, timeout: 15, beforeWrite: { try await check() })
+            let result = try await transport.send(endpoint, url: url, method: plan.method, headers: plan.headers,
+                                                  body: plan.body, limit: limit, timeout: 15, beforeWrite: { try await check() })
             try await check()
             return result
+        }
+        if ReportRead.profiles.contains(route.profile) {
+            try requireSelectedPurposes()
+            guard route.action == "read", !plan.mutating, limit <= 4 << 20 else { throw ComponentAdapterError.denied }
         }
         let account = try principal()
         var fields = plan.headers
@@ -143,9 +244,19 @@ struct ServiceSession: Sendable {
         let reviewed = HostCapability.isEcosystemProfile(route.profile)
         if reviewed {
             protectCredential(secret, authorization: fields["Authorization"])
+            if account.declaration == "trello" {
+                let credential = try GroupHTTP.trello(secret)
+                protectCredential(credential.key, authorization: nil)
+                protectCredential(credential.token, authorization: nil)
+            }
+            if ["nextcloud", "caldav", "carddav"].contains(account.declaration) {
+                let credential = try NextcloudCredential.decode(secret, subject: account.subject)
+                protectCredential(credential.password, authorization: fields["Authorization"])
+            }
         }
         let recheck: @Sendable () async throws -> Void = {
             try await check()
+            if route.profile == "miro" { try requireSelectedPurposes() }
             if reviewed {
                 guard let host = request.host else { throw ComponentAdapterError.denied }
                 let live = try HostAccountVault(host: host).read(account)
@@ -162,7 +273,7 @@ struct ServiceSession: Sendable {
         else { try await check() }
         if plan.mutating {
             try mutation.withLock {
-                guard $0 == .none else { throw ComponentAdapterError.denied }
+                guard $0 == .none || (miro != nil && $0 == .dispatched) else { throw ComponentAdapterError.denied }
                 $0 = .dispatched
             }
         }
@@ -174,7 +285,7 @@ struct ServiceSession: Sendable {
                 if route.profile == "googledrive" { try GoogleDriveService.requireView(account) }
             })
             if plan.mutating {
-                if [409, 412].contains(result.status) { mutation.withLock { $0 = .conflict } }
+                if miro == nil, [409, 412].contains(result.status) { mutation.withLock { $0 = .conflict } }
                 if result.status >= 500 || result.status == 408 { throw ComponentAdapterError.unknown }
             }
             try await recheck()
@@ -192,7 +303,9 @@ struct ServiceSession: Sendable {
             return result
         } catch {
             if plan.mutating {
-                mutation.withLock { $0 = .unknown }
+                // An unconfirmed row seals its sequence. Keep .dispatched
+                // so the adapter may return the partial, uncertain receipt.
+                if miro == nil { mutation.withLock { $0 = .unknown } }
                 throw ComponentAdapterError.unknown
             }
             throw error
@@ -220,6 +333,7 @@ extension ServiceSession {
     /// same-path check, require the service to validate the new query scope.
     func next(_ link: String, pages: inout ServicePagination, headers: [String: String] = [:],
               validate: ([URLQueryItem]) -> Bool) async throws -> ServiceResponse {
+        guard !["googlehealth", "xero"].contains(route.profile), !ReportRead.profiles.contains(route.profile) else { throw ComponentAdapterError.denied }
         let endpoint = try endpoint()
         let url = try pages.next(link, on: endpoint)
         guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
@@ -451,5 +565,47 @@ extension ServiceSession {
         try office.validate(response)
         guard try await workspaceFile(id:id,editing:false) == before else { throw ComponentAdapterError.conflict }
         return try await office.save(response.body,session:self)
+    }
+}
+
+extension ServiceSession {
+    private func verifyReport(property: String?) throws {
+        guard ReportRead.gaProfiles.contains(route.profile), route.origin == ReportRead.analytics,
+              route.scopes == ["read"], try principal().method == "oauth",
+              try endpoint().url().absoluteString == ReportRead.analytics else { throw ComponentAdapterError.denied }
+        if let property {
+            guard let selected = request.selector, selected.wholeMatch(of: #/[1-9][0-9]{0,18}/[1-9][0-9]{0,18}/#) != nil,
+                  selected.hasSuffix("/" + property) else { throw ComponentAdapterError.denied }
+        }
+    }
+
+    func analyticsAccounts(query: [URLQueryItem]) async throws -> ServiceResponse {
+        try await analyticsAdmin(property: nil, query: query)
+    }
+
+    func analyticsStreams(propertyID: String, query: [URLQueryItem]) async throws -> ServiceResponse {
+        try await analyticsAdmin(property: propertyID, query: query)
+    }
+
+    private func analyticsAdmin(property: String?, query: [URLQueryItem]) async throws -> ServiceResponse {
+        try verifyReport(property: property)
+        let target = try ServiceEndpoint(official: ReportRead.admin)
+        let url = try ReportRead.accountURL(target, property: property, query: query)
+        let plan = ServicePlan(method: "GET", headers: ["accept": "application/json"], body: nil, mutating: false)
+        return try await deliver(plan, url: url, limit: 2 << 20, destinationEndpoint: target)
+    }
+
+    private func verifySearch() throws {
+        guard ReportRead.searchProfiles.contains(route.profile), route.origin == ReportRead.console,
+              route.scopes == ["read"], try principal().method == "oauth",
+              try endpoint().url().absoluteString == ReportRead.console else { throw ComponentAdapterError.denied }
+    }
+
+    func searchAnalytics(site: String, body: CJ) async throws -> ServiceResponse {
+        try verifySearch()
+        guard request.selector == site else { throw ComponentAdapterError.denied }
+        let (target, url) = try ServiceEndpoint.searchConsole(site: site)
+        return try await deliver(ReportRead.post(body, analytics: false), url: url, limit: 2 << 20,
+                                 destinationEndpoint: target)
     }
 }

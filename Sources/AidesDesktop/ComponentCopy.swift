@@ -52,6 +52,16 @@ struct ComponentCopy {
     }
 
     var languages: [String] { Self.order(preferences ?? Self.preferred).filter { tables[$0] != nil } }
+    /// Built-in form and value labels follow the matched component locale.
+    /// Keep their wording independent of user data and package translations.
+    var controlLanguage: AppLanguage {
+        let language = Locale.Language(identifier: languages.first ?? "en")
+        return language.languageCode?.identifier == "zh" && language.script?.identifier == "Hans"
+            ? .simplifiedChinese : .english
+    }
+
+    var emptySelectionLabel: String { L10n.lookup("None", language: controlLanguage) }
+
     var direction: LayoutDirection {
         Locale.Language(identifier: languages.first ?? "en").characterDirection == .rightToLeft ? .rightToLeft : .leftToRight
     }

@@ -3,9 +3,49 @@ import AidesCore
 import AidesExecution
 import Foundation
 import Testing
+import struct Vapor.Abort
 @testable import AidesServer
 
 struct WebDAVTests {
+    /// Upgraded archives negotiate every declared host capability at install,
+    /// even though this regression only exercises the original manual account.
+    static func install(_ archive: LocalImport, service: AidesService, device: UUID) async throws -> UUID {
+        let token = UUID()
+        try archive.stage(in: service.host.directory, id: token)
+        let registry = ComponentRegistry(workspace: service.host.directory, testImports: true)
+        let before = await service.store.snapshot()
+        let result = try await OperationGateway(registry: registry).manage(.object([
+            "action": .string("install"), "token": .id(token), "revision": .int(before.contextRevision ?? 0),
+            "hostCapabilities": HostCapability.advertisement
+        ]), device: device, service: service)
+        return try result.identifier("installation")
+    }
+
+    /// Exercise every manual surface in the supplied package. Also try its
+    /// independent Nextcloud entries against the same manual binding.
+    static func manualPages(_ entries: [ComponentEntry], source: ComponentBinding, kind: String,
+                            state: ServerState, registry: ComponentRegistry) throws -> [ComponentEntry] {
+        var pages = [ComponentEntry]()
+        for page in entries {
+            if page.requires == ["connector:nextcloud"] {
+                var isolated = state
+                let fields: CJ = .object(["installation": .string(source.component), "area": .id(source.area),
+                    "kind": .string(kind), "entry": .string(page.id), "connector": .id(source.id)])
+                do {
+                    try isolated.saveBinding(fields, registry: registry)
+                    Issue.record("Manual connection unexpectedly bound a Nextcloud \(kind)")
+                } catch let error as Abort {
+                    #expect(error.status.code == 403)
+                }
+            } else {
+                #expect(page.requires?.contains("connector:" + source.entry) == true)
+                pages.append(page)
+            }
+        }
+        #expect(!pages.isEmpty)
+        return pages
+    }
+
     @Test func isolatedWorkspace() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -99,7 +139,7 @@ struct WebDAVTests {
         }
         let entry = path == nil ? "source" : "webdav"
         let registry = ComponentRegistry(workspace:host.directory)
-        let installation = try await service.store.update { state in
+        try await service.store.update { state in
             state.app.devices += [owner,remote]
             var profile = DeviceProfile(owner.id,alias:"Host",enabled:false)
             profile.verifiedHost = true
@@ -107,10 +147,12 @@ struct WebDAVTests {
             state.devices?.host = owner.id
             state.devices?.profiles = [profile]
             state.app.areas += [area, second]
-            try registry.install(archive,state:&state)
-            let id = try #require(state.installed?.values.first?.installation)
-            state.components.areaMembers = [area.id:[id.uuidString],second.id:[id.uuidString]]
-            return id
+            if state.workspaceID == nil { state.workspaceID = UUID() }
+            state.contextRevision = state.contextRevision ?? 0
+        }
+        let installation = try await Self.install(archive, service: service, device: owner.id)
+        try await service.store.update { state in
+            state.components.areaMembers = [area.id:[installation.uuidString],second.id:[installation.uuidString]]
         }
         func manage(_ action: String, _ values: [String:CJ], as actorID:UUID? = nil) async throws -> CJ {
             var fields = values
@@ -153,7 +195,7 @@ struct WebDAVTests {
                 "operations":.array(names.map(CJ.string))]),registry:registry)
             let source = try #require(state.bindings?.last)
             let views = try #require(state.installed?[installation.uuidString]?.manifest.views)
-            return try views.map { panel in
+            return try Self.manualPages(views, source:source, kind:"view", state:state, registry:registry).map { panel in
                 try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),"kind":.string("view"),
                     "entry":.string(panel.id),"connector":.id(source.id)]),registry:registry)
                 return try #require(state.bindings?.last)
@@ -391,7 +433,8 @@ struct WebDAVTests {
         let source = try state.pageConnector(#require(pages.first))
         let widgetPage = try await service.store.update { state in
             let widgets = try #require(state.installed?[installation.uuidString]?.manifest.widgets)
-            let entry = try #require(widgets.first)
+            let eligible = try Self.manualPages(widgets, source:source, kind:"widget", state:state, registry:registry)
+            let entry = try #require(eligible.first)
             try state.saveBinding(.object(["installation":.id(installation),"area":.id(area.id),
                 "kind":.string("widget"),"entry":.string(entry.id),"connector":.id(source.id)]),registry:registry)
             return try #require(state.bindings?.last)
@@ -469,7 +512,7 @@ struct WebDAVTests {
                     "connection":.id(other),"operations":.array(names.map(CJ.string))]),registry:registry)
                 let source = try #require(state.bindings?.last)
                 let views = try #require(state.installed?[installation.uuidString]?.manifest.views)
-                return try views.map { panel in
+                return try Self.manualPages(views, source:source, kind:"view", state:state, registry:registry).map { panel in
                     try state.saveBinding(.object(["installation":.id(installation),"area":.id(second.id),
                         "kind":.string("view"),"entry":.string(panel.id),"connector":.id(source.id)]),registry:registry)
                     return try #require(state.bindings?.last)

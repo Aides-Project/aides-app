@@ -5,7 +5,10 @@ import Foundation
 /// credential-free connection row and pin settings instead of duplicating
 /// configuration, resource paths, provider data, or credential envelopes.
 struct AccountRecovery: Codable, Sendable {
-    static let googleProfiles: Set<String> = ["gmail","gmailagent",DriveUse.view,DriveUse.agent]
+    static let googleProfiles: Set<String> = [
+        "gmail","gmailagent",DriveUse.view,DriveUse.agent,"blogger","ga4","ga4agent",
+        "searchconsole","searchconsoleagent","googlehealth"
+    ]
     static let restrictedProfiles = googleProfiles.union(["fastmail"])
 
     struct Choice: Codable, Sendable, Equatable {
@@ -117,6 +120,8 @@ struct AccountRecovery: Codable, Sendable {
             guard account.origin == JMAPSession.origin, prior.origin == account.origin,
                   account.entry == "fastmail", prior.entry == account.entry else { return false }
             namespace = .fastmail
+        } else if prior.declaration == "googlehealth" {
+            namespace = .googleHealth
         } else {
             namespace = OAuthIdentityNamespace(provider:"Google",domain:"google")
         }

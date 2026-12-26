@@ -29,7 +29,7 @@ enum ServiceCredentials {
         _ = try endpoint.validate(url.absoluteString)
         guard !secret.isEmpty, !account.expired, endpoint.scheme == "https",
               headers.keys.allSatisfy({
-                  !["authorization", "x-api-key", "x-apikey", "zotero-api-key"].contains($0.lowercased())
+                  !["authorization", "x-api-key", "x-apikey", "zotero-api-key", "x-shopify-access-token"].contains($0.lowercased())
               }) else { throw denied }
         func basic(_ user: String, _ password: String) throws -> String {
             guard !user.isEmpty, !user.contains(":") else { throw denied }
@@ -61,6 +61,32 @@ enum ServiceCredentials {
         guard !(parts.queryItems ?? []).contains(where: { reserved.contains($0.name.lowercased()) }) else { throw denied }
         let roots: [String]
         switch source.id {
+        case "nextcloud", "caldav", "carddav":
+            guard parts.query == nil else { throw denied }
+            let scope = try DAVScope(profile: source.id, uid: account.subject)
+            try checkDAV(scope, endpoint: endpoint, target: url, method: method)
+            if let destination = headers["destination"] {
+                guard source.id == "nextcloud", ["MOVE", "COPY"].contains(method) else { throw denied }
+                try checkDAV(scope, endpoint: endpoint, target: endpoint.validate(destination), method: method)
+            }
+            headers["Authorization"] = try NextcloudCredential.decode(secret, subject: account.subject).authorization
+            return
+        case "trello":
+            guard ["GET", "POST", "PUT"].contains(method) else { throw denied }
+            roots = ["/1/members", "/1/boards", "/1/cards", "/1/lists", "/1/actions"]
+        case "stripe":
+            guard method == "GET", GroupHTTP.stripeKey(secret), GroupHTTP.stripeRead(path) else { throw denied }
+            headers["Authorization"] = "Bearer " + secret
+            return
+        case "sentry":
+            guard method == "GET" else { throw denied }
+            roots = ["/api/0/"]
+        case "mastodon": roots = ["/api/v1/", "/api/v2/"]
+        case "shopify":
+            guard method == "POST", GroupHTTP.shop(endpoint), path == GroupHTTP.shopResource,
+                  parts.query == nil, account.subject.hasPrefix(endpoint.host + ":") else { throw denied }
+            headers["X-Shopify-Access-Token"] = secret
+            return
         case "paperless": roots = ["/api/"]
         case "immich":
             if method == "DELETE" {
@@ -106,8 +132,39 @@ enum ServiceCredentials {
             parts.percentEncodedQuery = query + key + "=" + value
             guard let absolute = parts.string else { throw denied }
             url = try endpoint.validate(absolute)
-        case "homehistory", "raindrop", "tmdb": headers["Authorization"] = "Bearer " + secret
+        case "trello": headers["Authorization"] = try GroupHTTP.trello(secret).authorization
+        case "homehistory", "raindrop", "tmdb", "sentry", "mastodon": headers["Authorization"] = "Bearer " + secret
         default: throw denied
+        }
+    }
+}
+
+extension ServiceCredentials {
+    /// Check both the request and COPY/MOVE destination under the verified
+    /// OCS user's exact namespace. A shared host never shares a service root.
+    static func checkDAV(_ scope: DAVScope, endpoint: ServiceEndpoint, target: URL, method: String) throws {
+        let url = try endpoint.validate(target.absoluteString)
+        guard url.query() == nil else { throw ComponentAdapterError.denied }
+        let root = try endpoint.url().path(percentEncoded: false).split(separator: "/")
+        let path = url.path(percentEncoded: false).split(separator: "/").dropFirst(root.count).map(String.init)
+        if method == "PROPFIND" {
+            if path.elementsEqual(scope.home, by: { $0.utf8.elementsEqual($1.utf8) }) { return }
+            let principal = DAVRead.root + ["principals", "users", scope.uid]
+            if scope.profile != "nextcloud", path == DAVRead.root ||
+                path.elementsEqual(principal, by: { $0.utf8.elementsEqual($1.utf8) }) { return }
+            return try scope.check(path, versions: scope.profile == "nextcloud")
+        }
+        switch method {
+        case "REPORT": try scope.check(path, collection: true)
+        case "GET", "HEAD": try scope.check(path, object: true)
+        case "PUT": try scope.checkWritable(path)
+        case "OPTIONS" where scope.profile == "nextcloud": try scope.check(path)
+        case "OPTIONS" where scope.profile == "caldav": try scope.check(path, collection: true)
+        case "DELETE" where scope.profile == "caldav": try scope.check(path, object: true)
+        case "MKCOL", "MOVE", "COPY":
+            guard scope.profile == "nextcloud", path.count > scope.home.count else { throw ComponentAdapterError.denied }
+            try scope.check(path)
+        default: throw ComponentAdapterError.denied
         }
     }
 }

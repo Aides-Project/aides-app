@@ -95,7 +95,23 @@ struct ChatCardRecord: Codable, Sendable {
         // checks. Recheck on issuance and replay. Only the native map receipt
         // can present Apple Maps results, regardless of the declared layout.
         static func allowsGenericCard(execution: CJ, layout: String?) -> Bool {
-            layout != "map" && execution["profile"]?["id"] != .string(MapControl.profile)
+            guard layout != "map", execution["profile"]?["id"] != .string(MapControl.profile) else { return false }
+            if let profile = execution["profile"]?["id"]?.stringValue,
+               let uses = ServiceGroupPurpose.ceiling(for: profile) {
+                // A native-only View must not become an Agent or history
+                // projection through a generic or legacy card declaration.
+                return uses.contains(.display) && !uses.isDisjoint(with: [.localModel, .cloudModel])
+            }
+            return true
+        }
+
+        /// The same connector can have several read operations. An active
+        /// private turn for one of them cannot authorize another one's card.
+        func permitsReceipt(_ receipt: UUID?, lease: MailTurn?) -> Bool {
+            guard operation.managedUse else { return true }
+            guard let use = lease?.serviceUse, use.receipt == receipt,
+                  use.operation == operation.descriptor else { return false }
+            return use.grant.permits(.display, current: use.grant.sources)
         }
 
         /// A temporary Agent-only declaration may live on an unrelated human
@@ -197,6 +213,7 @@ struct ChatCardRecord: Codable, Sendable {
         let lease = state.context.mail[request.taskID]
         if grant.operation.privateTurn {
             guard receipt != nil, lease?.binding == source.id,
+                  grant.permitsReceipt(receipt, lease: lease),
                   lease?.active(request.taskID, in: state) == true else { throw denied }
         } else if lease != nil { throw denied }
         // Native, local-file, service and private results cannot outlive their
@@ -317,7 +334,7 @@ struct ChatCardRecord: Codable, Sendable {
         for reviewer in authorizedBy { try state.requirePairedDevice(reviewer) }
         if grant.operation.privateTurn {
             guard expires != nil, let lease = state.context.mail[task], lease.binding == source.id,
-                  lease.active(task, in: state) else { throw denied }
+                  grant.permitsReceipt(receipt, lease: lease), lease.active(task, in: state) else { throw denied }
         }
         if let receipt {
             guard let row = state.components.receipts[receipt], row["status"] == .string("ok"),

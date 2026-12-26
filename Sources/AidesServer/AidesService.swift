@@ -11,6 +11,7 @@ struct AidesService: Sendable {
     let widgetReads = WidgetReads()
     let center: CenterStore
     let componentUpdates = ComponentUpdateCoordinator()
+    let botPump = BotPump()
     let fileViews = FileViews()
     let fileCopyQueue = FileCopyQueue()
     let chatGPT: ChatGPTConnection
@@ -93,6 +94,9 @@ struct AidesService: Sendable {
     }
 
     func start() async {
+        // A structured child receives cancellation even while JobRunner is
+        // occupied, and joins its sockets before this service stops.
+        async let _ = monitorBotChannels()
         let editMaintenance = Task { await monitorProjectEditRemovals() }
         defer { editMaintenance.cancel() }
         let artifactMaintenance = Task { await monitorArtifactRemovals() }

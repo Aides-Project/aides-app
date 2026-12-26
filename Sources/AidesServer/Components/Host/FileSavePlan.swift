@@ -70,6 +70,14 @@ struct FileSaveStep: Sendable {
                 throw ComponentAdapterError.invalid
             }
             let file = try await vault.resolve(input, scope: scope, action: "read")
+            if request.binding.entry == "nextcloud" {
+                guard file.nextcloudDownload != nil, reference?.objectValue != nil,
+                      let output = try HostFileSelection.grants(request.settings)["output"],
+                      output.pin == pin, output.binding == scope.binding, output.actions == ["create"],
+                      output.area == scope.area, output.target == scope.target, output.entry == "nextcloud",
+                      output.installation == scope.installation, output.resource.utf8.elementsEqual(scope.resource.utf8)
+                else { throw ComponentAdapterError.denied }
+            }
             if reference?.objectValue != nil {
                 guard case .staged(_, let digest) = file.source,
                       reference == file.metadata(input, digest: digest) else { throw ComponentAdapterError.denied }
@@ -124,6 +132,10 @@ struct FileSavePlan {
     static func make(_ request: HostRequest, preview: Bool = false) async throws -> Self {
         let scope = try await HostFiles.scope(request)
         guard request.capability == "file", var fields = request.input.objectValue else { throw ComponentAdapterError.denied }
+        if request.binding.entry == "nextcloud" {
+            guard !preview, request.action == "create", Set(fields.keys) == ["directory", "handle", "name"]
+            else { throw ComponentAdapterError.denied }
+        }
         fields.removeValue(forKey: "resource")
         let action = preview ? fields.removeValue(forKey: "action")?.stringValue ?? "" : request.action
         guard ["create","move","update","delete"].contains(action) else { throw ComponentAdapterError.invalid }

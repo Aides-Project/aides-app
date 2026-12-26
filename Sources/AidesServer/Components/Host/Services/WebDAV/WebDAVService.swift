@@ -58,7 +58,10 @@ enum WebDAVService: ServiceAdapter {
             case "download": output = try await client.download()
             case "upload","replace": output = try await client.upload()
             case "move","copy","mkdir": output = try await client.change()
-            case "refresh","snapshot": output = try await client.snapshot()
+            case "versions": output = try await client.versions()
+            case "refresh","snapshot":
+                if let files = client.nextcloud { output = try await client.nextcloudSnapshot(files) }
+                else { output = try await client.snapshot() }
             default: throw ComponentAdapterError.denied
             }
         } catch let failure as WebDAVFailure where !session.possibleMutation && session.route.action == "read" {
@@ -81,6 +84,9 @@ enum WebDAVService: ServiceAdapter {
                 fields?["status"]?["enum"]?.strings.contains("offline") == true &&
                 fields?["summary"]?["items"]?["properties"]?["status"]?["enum"]?.strings.contains("offline") == true
             output = .object(client.result(canReportOffline && failure == .connection ? "offline" : "unavailable"))
+        }
+        if client.agent, client.nextcloud != nil {
+            return try NextcloudAgentMetadata.project(output)
         }
         guard session.request.caller == "view", var fields = output.objectValue else { return output }
         // Render a status row even when the directory or the result is empty.
@@ -115,15 +121,23 @@ struct WebDAVClient: Sendable {
     let session: ServiceSession
     let source: String
     let path: WebDAVPath
+    let nextcloud: NextcloudFiles?
+    func remote(_ item: WebDAVPath) -> [String] { (nextcloud?.root.parts ?? []) + item.parts }
     var input: CJ { session.request.input }
     var agent: Bool { session.request.caller == "agent" }
 
     init(_ session: ServiceSession) throws {
         let request = session.request
         let account = try session.principal()
-        _ = try WebDAVService.endpoint(account)
-        guard request.selector == "dav", request.settings["resources"] == .array([.string("dav")]) else {
-            throw ComponentAdapterError.denied
+        if session.route.profile == "nextcloud" {
+            nextcloud = try NextcloudFiles(session)
+        } else {
+            guard session.route.profile == "webdav", request.selector == "dav",
+                  request.settings["resources"] == .array([.string("dav")]) else {
+                throw ComponentAdapterError.denied
+            }
+            _ = try WebDAVService.endpoint(account)
+            nextcloud = nil
         }
         if request.caller == "agent" {
             guard let basis = request.mailBasis, basis.agentVersion == 1,
@@ -136,7 +150,7 @@ struct WebDAVClient: Sendable {
             }
         }
         self.session = session
-        source = request.caller == "agent" ? "WebDAV" : account.name
+        source = request.caller == "agent" ? (nextcloud == nil ? "WebDAV" : "Nextcloud") : account.name
         let optional = ["browse","capabilities","snapshot","refresh"].contains(session.route.operation)
         guard let text = (request.input["path"] ?? .string("")).stringValue else { throw ComponentAdapterError.invalid }
         path = try WebDAVPath(text, root: optional)
@@ -148,7 +162,7 @@ struct WebDAVClient: Sendable {
     }
 
     func capabilities() async throws -> CJ {
-        let response = try await session.send(.options, path: [], limit: 65536)
+        let response = try await session.send(.options, path: remote(path), limit: 65536, trailingSlash: nextcloud != nil)
         guard [200,204].contains(response.status) else { throw try WebDAVFailure(response) }
         let allowed = Set((response.headers["allow"] ?? "").split(separator: ",").map {
             $0.trimmingCharacters(in: .whitespaces)
@@ -176,6 +190,7 @@ struct WebDAVClient: Sendable {
     }
 
     private func lookup(_ target: WebDAVPath, depth: Int) async throws -> (selfItem: WebDAVEntry, children: [WebDAVEntry]) {
+        if let nextcloud { return try await nextcloud.checked(target, depth: depth) }
         let response = try await session.send(.propfind(depth:depth), path:target.parts)
         guard response.status == 207 else { throw try WebDAVFailure(response) }
         let endpoint = try session.endpoint()

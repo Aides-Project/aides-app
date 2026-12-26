@@ -137,12 +137,18 @@ struct HostAccount: Codable, Equatable, Sendable {
             guard method == "oauth",
                   ComponentOAuthService.matches(entry:entry,declaration:declaration,origin:origin)
             else { throw ComponentAdapterError.denied }
-            // Only a reviewed Assist instance can have an endpoint. Its
-            // resource, private-network consent and installer must still
-            // match current host pins, including after an account restore.
+            // Instance-bound grants must still match their reviewed source
+            // and installer after an account restore.
             if ComponentOAuthService.mcpOrigins[entry] != nil {
                 guard let mcp = OAuthCoordinator.current.profile(origin:origin,declaration:entry)?.mcp,
                       mcp.matches(self), mcp.trusts(package,installation:installation)
+                else { throw ComponentAdapterError.denied }
+            } else if entry == "mastodon" {
+                guard GroupMastodonOAuth.trusts(package,installation:installation) else { throw ComponentAdapterError.denied }
+                try validateMastodonGrant()
+            } else if entry == "shopify" {
+                guard !privateNetwork, let endpoint,
+                      OAuthCoordinator.current.profile(origin:origin,declaration:entry)?.ecosystem?.endpoint == endpoint
                 else { throw ComponentAdapterError.denied }
             } else if endpoint != nil || privateNetwork { throw ComponentAdapterError.denied }
         }

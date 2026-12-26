@@ -1,0 +1,124 @@
+import AidesCore
+import SwiftUI
+
+struct StripeNativeControls {
+    enum Intent {
+        case turn(Int)
+        case prefill(String)
+    }
+    let allowed: Set<String>
+    let result: StripeNativeResult?
+    let select: (Intent) -> Void
+}
+
+/// The generic row table cannot tell a failed scan from an empty one. Keep
+/// status, coverage and whole-invoice amounts adjacent to the relevant form.
+struct StripeNativeSummary: View {
+    let result: StripeNativeResult
+    let allowed: Set<String>
+    let chinese: Bool
+    let select: (StripeNativeControls.Intent) -> Void
+
+    private func copy(_ english: String, _ simplified: String) -> String { chinese ? simplified : english }
+
+    var status: String {
+        switch result.status {
+        case "ok": copy("Read complete", "已读取")
+        case "empty": copy("No matching records on this page", "本页没有匹配记录")
+        case "partial":
+            copy("Incomplete scan. Some records may be missing.", "扫描不完整，可能缺少记录。")
+        case "offline": copy("Offline. Reconnect and try again.", "当前离线。请联网后重试。")
+        case "rateLimited": copy("Stripe temporarily limited requests.", "Stripe 已暂时限制请求。")
+        case "forbidden":
+            copy("Access denied. Check the sandbox key’s read permissions.", "访问被拒。请检查沙箱密钥的读取权限。")
+        default: copy("Stripe is unavailable. Try again later.", "Stripe 暂时不可用，请稍后重试。")
+        }
+    }
+
+    private var value: ComponentJSON { result.output }
+
+    @ViewBuilder private func amount(_ title: String, _ key: String) -> some View {
+        if let minor = value[key]?.intValue {
+            HStack(alignment:.firstTextBaseline) {
+                Text(verbatim:title).foregroundStyle(.secondary)
+                Spacer(minLength:8)
+                Text(verbatim:String(minor)).monospacedDigit().textSelection(.enabled)
+            }
+        }
+    }
+
+    @ViewBuilder private var reconciliation: some View {
+        if result.operation == "allocations", let code = value["currency"]?.stringValue {
+            Divider()
+            Text(verbatim:copy("Invoice · " + code + " minor units", "发票核对 · " + code + " 最小货币单位"))
+                .desktopUIFont(.headline)
+            amount(copy("Paid on invoice","发票已付"),"invoicePaid")
+            amount(copy("Outstanding","未付余额"),"remaining")
+            amount(copy("Paid allocations · all pages","全部页面的已付分摊合计"),"allocated")
+            if let matched = value["matched"]?.boolValue {
+                if matched {
+                    Label(copy("Allocations match the paid amount","分摊合计与发票已付金额一致"),systemImage:"checkmark.circle")
+                } else {
+                    Label(copy("Paid amounts differ. Check the original invoice.","金额不一致，请核对发票原件。"),
+                          systemImage:"exclamationmark.triangle").foregroundStyle(DesktopWarning())
+                }
+            } else {
+                Text(verbatim:copy("Allocation total and match are unknown.","分摊合计与核对结果未知。"))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var controls: some View {
+        if let page = result.page, result.completeScan || result.status == "partial" {
+            HStack {
+                if page > 1 {
+                    Button(copy("Previous","上一页")) { select(.turn(page - 1)) }
+                        .accessibilityIdentifier("stripe-previous")
+                }
+                Text(verbatim:copy("Page \(page)", "第 \(page) 页")).monospacedDigit()
+                if let next = result.next {
+                    Button(copy("Next · \(next)", "下一页 · \(next)")) { select(.turn(next)) }
+                        .accessibilityIdentifier("stripe-next")
+                }
+            }
+            .buttonStyle(.desktopFlat)
+        }
+        if let first = result.rows.first, result.selecting(first.fieldID,allowed:allowed) != nil {
+            let invoice = result.operation == "invoices"
+            let label = invoice ? copy("Fill invoice ID for allocations","为分摊核对填入发票 ID")
+                                : copy("Fill payment ID for charge attempts","为扣款尝试填入支付 ID")
+            Menu(label) {
+                ForEach(result.rows,id:\.fieldID) { row in
+                    Button(row.fieldID) { select(.prefill(row.fieldID)) }
+                }
+            }
+            .accessibilityIdentifier("stripe-prefill")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            if result.completeScan {
+                Label(status,systemImage:result.rows.isEmpty ? "magnifyingglass" : "checkmark.circle")
+            } else {
+                Label(status,systemImage:"exclamationmark.triangle").foregroundStyle(DesktopWarning())
+            }
+            if let seconds = value["retryAfter"]?.intValue {
+                Text(verbatim:copy("Retry after \(seconds) seconds.", "请在 \(seconds) 秒后重试。"))
+            }
+            if let start = value["from"]?.stringValue, let end = value["to"]?.stringValue {
+                Text(verbatim:copy("Created · UTC ", "创建时间 · UTC ") + start + " – " + end)
+            }
+            Text(verbatim:copy("Stripe sandbox · Checked ", "Stripe 沙箱 · 查询于 ") + value.text("fetched"))
+                .desktopUIFont(.callout).foregroundStyle(.secondary)
+            reconciliation
+            controls
+        }
+        .fixedSize(horizontal:false,vertical:true)
+        .frame(maxWidth:.infinity,alignment:.leading)
+        .privacySensitive()
+        .accessibilityElement(children:.contain)
+        .accessibilityIdentifier("stripe-result-" + result.operation)
+    }
+}

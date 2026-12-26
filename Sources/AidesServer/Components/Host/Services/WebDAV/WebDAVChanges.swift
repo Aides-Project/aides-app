@@ -5,7 +5,7 @@ extension WebDAVClient {
     func destination() throws -> WebDAVPath {
         let planned = try WebDAVPath(input.field("destination"))
         guard planned != path else { throw ComponentAdapterError.conflict }
-        _ = try session.endpoint().url(segments:planned.parts)
+        _ = try session.endpoint().url(segments:remote(planned))
         return planned
     }
 
@@ -25,15 +25,24 @@ extension WebDAVClient {
         if operation == "mkdir" {
             target = path
             original = nil
+            try await nextcloud?.requireParent(target)
             try await vacant(target)
-            response = try await session.send(.mkcol,path:path.parts,headers:["If-None-Match":"*"])
+            response = try await session.send(.mkcol,path:remote(path),headers:["If-None-Match":"*"])
         } else {
             target = try destination()
             let item = try await existing(path)
             original = item
+            if let nextcloud {
+                try await nextcloud.requireParent(target)
+                if operation == "move" { try await nextcloud.requireParent(path, movingFrom: true) }
+                _ = try await nextcloud.selected(path, etag: item.etag)
+                let mismatch = "\"aides-\(UUID().uuidString)\""
+                let probe = try await session.send(.head, path: remote(path), headers: ["If-Match":mismatch], limit: 0)
+                guard probe.status == 412 else { throw ComponentAdapterError.conflict }
+            }
             try await vacant(target)
-            let command: ServiceCommand = operation == "copy" ? .copy(to:target.parts) : .move(to:target.parts)
-            response = try await session.send(command,path:path.parts,headers:["If-Match":item.etag])
+            let command: ServiceCommand = operation == "copy" ? .copy(to:remote(target)) : .move(to:remote(target))
+            response = try await session.send(command,path:remote(path),headers:["If-Match":item.etag])
         }
         // A partial write cannot be treated as a completed move. Never retry
         // either side, even when the server returns one or more success rows.

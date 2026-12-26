@@ -49,9 +49,26 @@ package enum HostCapability: String, CaseIterable, Sendable {
         "googledocs", "googlesheets", "googleslides", "immich", "toggl"
     ]
 
+    // Grouped sources need independent grants, response projections and
+    // cancellation. A client that implements only the v2 service wire cannot
+    // safely open those pages. Older packages keep their original requirements.
+    package static let serviceGroups = "serviceGroups"
+    private static let groupProfiles: Set<String> = [
+        "wikipedia", "wikidata", "met", "asana", "trello", "jira", "confluence", "miro",
+        "feishu", "lark", "discord", "telegram", "blogger", "mastodon", "polar", "googlehealth",
+        "stripe", "shopify", "hubspot", "xero", "ga4", "searchconsole", "sentry", "anilist",
+        "nextcloud", "caldav", "carddav"
+    ]
+
+    package static func isGroupProfile(_ profile: String?) -> Bool {
+        guard let profile else { return false }
+        if groupProfiles.contains(profile) { return true }
+        return profile.hasSuffix("agent") && groupProfiles.contains(String(profile.dropLast("agent".count)))
+    }
+
     package static func isEcosystemProfile(_ profile: String?) -> Bool {
         guard let profile else { return false }
-        if profile.hasPrefix("oauth.v2.") || ecosystemProfiles.contains(profile) { return true }
+        if profile.hasPrefix("oauth.v2.") || ecosystemProfiles.contains(profile) || isGroupProfile(profile) { return true }
         return profile.hasSuffix("agent") && ecosystemProfiles.contains(String(profile.dropLast("agent".count)))
     }
 
@@ -71,6 +88,7 @@ package enum HostCapability: String, CaseIterable, Sendable {
         }
         if supportsHost(release, minimum: ecosystemFloor) {
             result[ecosystemServices] = .number(Double(ecosystemVersion))
+            result[serviceGroups] = .number(Double(version))
         }
         return .object(result)
     }
@@ -83,6 +101,10 @@ package enum HostCapability: String, CaseIterable, Sendable {
     package static func accepts(_ requirements: ComponentJSON, advertised: ComponentJSON?) -> Bool {
         guard let fields = requirements.objectValue else { return false }
         return fields.allSatisfy { key, value in
+            if key == serviceGroups {
+                return value.intValue == version && advertised?[key] == value &&
+                    fields[ecosystemServices]?.intValue == ecosystemVersion
+            }
             if key == ecosystemServices {
                 return value.intValue == ecosystemVersion && advertised?[key] == value
             }

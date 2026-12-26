@@ -17,6 +17,9 @@ enum ServiceCommand: Sendable {
     case paperlessUpload(name: String, mime: String, data: Data, tag: Int)
     case dropboxDownload(CJ), dropboxUpload(CJ, data: Data)
     case post(CJ), patch(CJ), put(Data), delete, mkcol
+    case aniListSearch(keyword: String, page: Int, perPage: Int), aniListMedia(id: Int)
+    case nextcloudDAV(DAVRead)
+    case bloggerPublish
     case googleBooksVolume
     case oneNoteCreate(title: String, text: String), oneNotePatch(target: String, text: String)
     case wordpressUpload(name: String, mime: String, data: Data, alt: String)
@@ -27,6 +30,44 @@ enum ServiceCommand: Sendable {
     func prepare(on endpoint: ServiceEndpoint, path: [String], action: String,
                  headers: [String: String], profile: String = "") throws -> ServicePlan {
         let denied = ComponentAdapterError.denied
+        if ReportRead.profiles.contains(profile) {
+            return try ReportRead.prepare(self, profile: profile, endpoint: endpoint, path: path, action: action, headers: headers)
+        }
+        if let catalog = PublicCatalog.hosts[endpoint.authority] {
+            guard profile == catalog, endpoint.scheme == "https", !endpoint.privateNetwork,
+                  action == "read", headers.isEmpty else { throw denied }
+            if catalog == "anilist" {
+                guard path.isEmpty, try endpoint.url().path.isEmpty else { throw denied }
+                return try AniListRead.plan(self)
+            }
+            guard case .get = self else { throw denied }
+            return ServicePlan(method: "GET", headers: PublicCatalog.headers, body: nil, mutating: false)
+        }
+        guard !PublicCatalog.hosts.values.contains(profile) else { throw denied }
+        if profile == "blogger" {
+            guard try endpoint.url().absoluteString == "https://www.googleapis.com", !endpoint.privateNetwork else {
+                throw denied
+            }
+            switch self {
+            case .get: break
+            case .bloggerPublish:
+                guard GroupHTTP.bloggerPath(path, for: .publish), headers.keys.allSatisfy({ $0.lowercased() == "if-match" }) else {
+                    throw denied
+                }
+            case .post:
+                guard action == "create", GroupHTTP.bloggerPath(path, for: .create) else { throw denied }
+            case .patch:
+                guard action == "update", GroupHTTP.bloggerPath(path, for: .edit) else { throw denied }
+            default: throw denied
+            }
+        }
+        if profile == "shopify" {
+            guard case .graphql = self, action == "read", GroupHTTP.shop(endpoint),
+                  path == GroupHTTP.shopPath, headers.isEmpty else { throw denied }
+        }
+        if ["stripe", "sentry", "xero"].contains(profile) {
+            guard case .get = self, action == "read" else { throw denied }
+        }
         if profile == "immich" {
             guard endpoint.scheme == "https" else { throw denied }
             switch self {
@@ -41,6 +82,10 @@ enum ServiceCommand: Sendable {
         switch self {
         case .get:
             allowed.formUnion(["range", "if-range"])
+            if profile == "xero", endpoint.authority == "api.xero.com", !endpoint.privateNetwork,
+               try endpoint.url(segments: path).path.hasPrefix("/api.xro/2.0/") {
+                allowed.insert("xero-tenant-id")
+            }
             if ["data.sec.gov", "www.sec.gov"].contains(endpoint.authority) { allowed.insert("user-agent") }
             if endpoint.authority == "openlibrary.org", profile == "openlibrary", action == "read" {
                 allowed.insert("user-agent")
@@ -95,6 +140,9 @@ enum ServiceCommand: Sendable {
             return try JSONEncoder().encode(value)
         }
         switch self {
+        case .nextcloudDAV(let read):
+            return try read.plan(on: endpoint, path: path, action: action, headers: headers, profile: profile)
+        case .aniListSearch, .aniListMedia: throw denied
         case .get: return try plan("GET")
         case .head: return try plan("HEAD")
         case .options: return try plan("OPTIONS")
@@ -133,6 +181,9 @@ enum ServiceCommand: Sendable {
             default: throw denied
             }
             return try plan("POST", body: json(value))
+        case .bloggerPublish:
+            guard profile == "blogger" else { throw denied }
+            return try plan("POST", body: Data(), writes: ["update"])
         case .googleBooksVolume:
             // Books mutations carry a single volumeId query item and no body.
             guard profile == "googlebookslibrary", action == "update", headers.isEmpty,
@@ -161,8 +212,9 @@ enum ServiceCommand: Sendable {
                 guard ImmichWrite.membership(path), let id = value["ids"]?.list.first?.stringValue,
                       ImmichWrite.validID(id), value == .object(["ids": .array([.string(id)])]) else { throw denied }
             }
-            guard ["toggl", "youtubepublic", "youtube", "immich", "zotero", "raindrop"].contains(profile)
-            else { throw denied }
+            if !["toggl", "youtubepublic", "youtube", "immich", "zotero", "raindrop"].contains(profile) {
+                guard try GroupHTTP.replacing(profile: profile, on: endpoint, path: path) else { throw denied }
+            }
             return try plan("PUT", body: json(value), writes: ["update"])
         case .postBatch(let entries):
             guard profile == "zotero", endpoint.authority == "api.zotero.org",
@@ -212,7 +264,8 @@ enum ServiceCommand: Sendable {
                 guard query.firstMatch(of: /^query\b/) != nil,
                       query.firstMatch(of: /\b(mutation|subscription|fragment)\b/) == nil else { throw denied }
             }
-            guard path.last == "graphql", variables.objectValue != nil, query.last == "}",
+            guard (profile == "shopify" ? path == GroupHTTP.shopPath : path.last == "graphql"),
+                  variables.objectValue != nil, query.last == "}",
                   !query.contains("#"), !query.contains("\"") else { throw denied }
             var depth = 0
             for index in query.indices {

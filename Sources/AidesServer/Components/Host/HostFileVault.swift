@@ -33,6 +33,7 @@ struct HostFile: Sendable {
     // Host-only provenance. Never accept this list from a save operation.
     var dependencies: [String] = []
     var original: String?
+    var nextcloudDownload: NextcloudDownload?
     var kind: String {
         switch source {
         case .external(let pin): pin.name == nil ? "directory" : "external"

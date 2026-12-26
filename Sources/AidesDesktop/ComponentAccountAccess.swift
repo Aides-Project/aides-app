@@ -65,6 +65,7 @@ struct ComponentAccountAccess {
             guard pairedCallbacks, availability == "available", purpose.validProfile(profile) else { return nil }
         }
         let reviewed = ReviewedAccountConsent.applies(profile)
+        if ["xero","mastodon","hubspot"].contains(entry) && !reviewed { return nil }
         if reviewed {
             guard pairedCallbacks, availability == "available", profile.fieldID == entry,
                   choice.fieldID == entry, ReviewedAccountConsent(profile) != nil else { return nil }
@@ -99,14 +100,23 @@ struct ComponentAccountAccess {
     }
 
     static func verifiedAuthorization(_ response: ComponentJSON, profile: ComponentJSON?,
-                                      selected: ComponentJSON? = nil) throws -> URL {
+                                      selected: ComponentJSON? = nil, mastodonEndpoint: String? = nil) throws -> URL {
         guard let url = URL(string:response.text("authorization"),encodingInvalidCharacters:false),
               url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
               url.fragment == nil else { throw Failure.invalidService }
-        if url.host?.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:".")) == "auth.trakt.tv" ||
-            response["appLink"] != nil || profile?.fieldID == "trakt" {
+        let host = url.host?.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:"."))
+        if host == "login.xero.com" || profile?.fieldID == "xero" || response.fieldID == "xero" {
+            guard let profile, XeroSignIn.accepts(profile), response.flag("appLink")
+            else { throw Failure.invalidService }
+            _ = try XeroSignIn(url: url, selected: selected)
+        } else if host == "auth.trakt.tv" || response["appLink"] != nil || profile?.fieldID == "trakt" {
             guard let profile, TraktSignIn.accepts(profile), response.flag("appLink")
             else { throw Failure.invalidService }
+        }
+        let mastodon = profile?.fieldID == "mastodon"
+        if mastodon || mastodonEndpoint != nil || response.fieldID == "mastodon" || response["mastodon"] != nil {
+            guard mastodon, let mastodonEndpoint, MastodonSignIn.accepts(mastodonEndpoint),
+                  profile?.flag("mastodon") == true else { throw Failure.invalidService }
         }
         guard let profile else { return url } // Local pre-callback server.
         var endpoint = URLComponents(url:url,resolvingAgainstBaseURL:false)
@@ -128,8 +138,9 @@ struct ComponentAccountAccess {
             throw Failure.invalidService
         }
         endpoint?.query = nil
-        guard profile["authorizationURL"] == response["authorizationURL"],
-              endpoint?.string == profile.text("authorizationURL"),
+        let destination = mastodonEndpoint.map { $0 + "/oauth/authorize" } ?? profile.text("authorizationURL")
+        guard response["authorizationURL"] == .string(destination),
+              endpoint?.string == destination,
               profile["callbackPath"] == response["callbackPath"],
               profile.text("callbackPath").wholeMatch(of: /\/oauth\/[a-z][a-z0-9-]{0,62}/) != nil,
               profile.flag("verifiesIdentity") == response.flag("verifiesIdentity"),

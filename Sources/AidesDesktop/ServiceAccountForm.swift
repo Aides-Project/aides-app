@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 
 extension ComponentServiceSource {
-    var needsLogin: Bool { ["wordpress","zotero","toggl"].contains(id) }
+    var needsLogin: Bool { isBot || requiresNextcloudLogin || ["wordpress","zotero","toggl","stripe","trello","sentry"].contains(id) }
 
     static func validInstance(_ address: String) -> Bool {
         guard address.utf8.count <= 2048, ReviewedAccountConsent.https(address),
@@ -31,12 +31,26 @@ extension ComponentAccountDraft {
         guard !scopes.isEmpty else { return [] }
         let required: Set<String>
         switch entry {
+        case "discord", "telegram", "stripe", "trello":
+            guard let source = ComponentServiceSource.source(entry) else { return [] }
+            return source.missingTokenScopes(Set(scopes)).sorted()
+        case "asana":
+            required = Set(["users.read", "workspaces.read", "projects.read", "tasks.read"])
+                .union(scopes.contains("stories.write") ? ["stories.read"] : [])
         case "airtable": required = scopes.contains("write") ? ["schema","read"] : ["schema"]
         case "airtableagent": required = ["schema","read"]
         case "zoom":
             required = Set(scopes).isDisjoint(with:["create","update","cancel"]) ? ["identity"] : ["identity","read"]
         case "zoomagent": required = ["search"]
-        case "todoist","linear": required = ["read"]
+        case "todoist","linear","miro","blogger","jira","hubspot": required = ["read"]
+        case "mastodon": required = scopes.contains("save") ? ["profile","timeline"] : ["profile"]
+        case "confluence": required = ["read","tree","space"]
+        case "feishu", "lark":
+            var prerequisites: Set<String> = ["folder.read"]
+            if scopes.contains("docs.write") { prerequisites.insert("docs.read") }
+            if !Set(scopes).isDisjoint(with:["base.create","base.update"]) { prerequisites.insert("base.read") }
+            required = prerequisites
+        case "xero": required = ["invoices.read"]
         case "immich": required = ["albums.read"]
         case "dropbox": required = ["account_info.read","files.metadata.read"]
         case "raindrop": required = ["bookmarks.read"]
@@ -56,11 +70,12 @@ extension ComponentAccountDraft {
         guard let choice = choices.first, choices.count == 1, choice.fieldID == entry,
               !scopes.isEmpty, Set(scopes).count == scopes.count, missingServiceScopes(entry).isEmpty
         else { return nil }
+        guard !GroupSourceConsent.isHealth(entry) || (healthDisplayConsent && method == "oauth") else { return nil }
         let source = ComponentServiceSource.source(entry)
         let address = endpoint.trimmed
         var payload: [String:ComponentJSON] = ["scopes":.array(scopes.map(ComponentJSON.string))]
         if let source {
-            guard method == source.method, choice.text("origin") == source.origin else { return nil }
+            guard !source.requiresNextcloudLogin, method == source.method, choice.text("origin") == source.origin else { return nil }
         }
         if method == "oauth" {
             guard replacing == nil, subject.isEmpty, !limited, let profile,
@@ -86,7 +101,16 @@ extension ComponentAccountDraft {
             guard source.validSubject(subject.trimmed) else { return nil }
         }
         guard declaration == entry, !name.trimmed.isEmpty, name.trimmed.utf8.count <= 160 else { return nil }
-        if source?.bound == true {
+        if entry == "shopify" {
+            guard method == "oauth", let shop = profile?["endpoint"]?.stringValue, address.isEmpty,
+                  !privateNetwork else { return nil }
+            payload["endpoint"] = .string(shop)
+            payload["privateNetwork"] = .bool(false)
+        } else if entry == "mastodon" {
+            guard method == "oauth", endpoint == address, MastodonSignIn.accepts(address), !privateNetwork else { return nil }
+            payload["endpoint"] = .string(address)
+            payload["privateNetwork"] = .bool(false)
+        } else if source?.bound == true {
             guard ComponentServiceSource.validInstance(address) else { return nil }
             payload["endpoint"] = .string(address)
             payload["privateNetwork"] = .bool(privateNetwork)
@@ -112,9 +136,20 @@ struct ServiceAccountForm: View {
 
     private var consent: ReviewedAccountConsent? { profile.flatMap(ReviewedAccountConsent.init) }
     private var accountLabel: String {
-        source?.id == "wordpress" ? L10n.text("WordPress username") : L10n.text("Numeric user ID")
+        if source?.isBot == true { return ccText("Numeric bot user ID", "机器人的数字用户 ID") }
+        return switch source?.id {
+        case "wordpress": L10n.text("WordPress username")
+        case "trello": ccText("Trello member ID", "Trello 成员 ID")
+        case "sentry": ccText("Numeric Sentry organization ID", "Sentry 组织数字 ID")
+        case "stripe": ccText("Stripe sandbox account ID", "Stripe 沙箱账户 ID")
+        default: L10n.text("Numeric user ID")
+        }
     }
     private var credentialLabel: String {
+        if source?.isBot == true { return ccText("Bot token", "机器人令牌") }
+        if source?.id == "trello" { return ccText("API key and token", "API 密钥和令牌") }
+        if source?.id == "stripe" { return ccText("Restricted sandbox key", "沙箱受限密钥") }
+        if source?.id == "sentry" { return ccText("Internal integration token", "内部集成令牌") }
         if source?.method == "appPassword" { return L10n.text("App-specific password") }
         if ["zotero","openalex","pubmed","usda","aeroapi","googlebooks","youtubepublic","immich"].contains(source?.id ?? "") {
             return L10n.text("Service API key")
@@ -123,6 +158,7 @@ struct ServiceAccountForm: View {
     }
 
     private func label(_ scope: String) -> String? {
+        if let label = GroupSourceConsent.label(scope, entry: draft.declaration) { return label }
         if source?.id == "immich" { return ImmichSelection.label(scope) }
         if source?.id == "paperless" {
             switch scope {
@@ -170,11 +206,31 @@ struct ServiceAccountForm: View {
                         .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 }
             }
-            if source?.bound == true { instance }
+            if profile?.fieldID == "shopify", let endpoint = profile?["endpoint"]?.stringValue {
+                Text(verbatim: ccText("Approved store", "获准店铺") + " · " + endpoint)
+                    .desktopUIFont(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            } else if source?.id == "mastodon" {
+                TextField("", text:$draft.endpoint, prompt:Text(verbatim:"https://social.example.org"))
+                    .desktopInput(label:ccText("Mastodon instance", "Mastodon 实例地址"))
+                    .onChange(of:draft.endpoint) { _,_ in draft.privateNetwork = false }
+                Text(ccText("Enter the public HTTPS address of your instance in lowercase, without a port, path or trailing slash. Aides registers a new client there for each sign-in.",
+                            "输入实例的公共 HTTPS 地址，使用小写，不含端口、路径和末尾斜线。每次登录时，Aides 都会在该实例注册新的客户端。"))
+                    .desktopUIFont(.caption).fixedSize(horizontal:false,vertical:true)
+                if !draft.endpoint.isEmpty && !MastodonSignIn.accepts(draft.endpoint) {
+                    Text(MastodonSignIn.Failure.instance.message).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                }
+            } else if source?.bound == true { instance }
             if let profile {
-                let issuer = profile["issuer"]?.stringValue ?? URL(string:profile.text("authorizationURL"))?.host ?? ""
-                Text(L10n.text("Sign in at \(issuer). Aides uses the account name only as a label."))
-                    .desktopUIFont(.callout)
+                if profile.fieldID != "mastodon" {
+                    let issuer = profile["issuer"]?.stringValue ?? URL(string:profile.text("authorizationURL"))?.host ?? ""
+                    Text(L10n.text("Sign in at \(issuer). Aides uses the account name only as a label."))
+                        .desktopUIFont(.callout)
+                }
+                if profile.fieldID == "xero" {
+                    Text(XeroConsent.purpose).desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
+                    Text(XeroConsent.revocation).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                        .fixedSize(horizontal:false,vertical:true)
+                }
                 if profile.fieldID == "airtable" {
                     Text(L10n.text("To revoke access later, open your Airtable profile menu, choose Integrations → Third-party integrations, select this integration and choose Revoke access."))
                         .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
@@ -202,7 +258,27 @@ struct ServiceAccountForm: View {
                 Text(L10n.text("A personal Raindrop token can access your entire account. Use your own token only in a trusted personal workspace."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
-            if source?.method == "appPassword" {
+            if source?.isBot == true {
+                Text(ccText("Use a dedicated bot. Enter its user ID and bot token, never a personal account token. Each chat must be linked and confirmed separately before messages can be exchanged.",
+                            "请使用专用机器人，填写机器人的用户 ID 和令牌，切勿输入个人账户令牌。每个会话均需单独绑定并确认后方可收发消息。"))
+                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if source?.id == "trello" {
+                Text(ccText("Use the 24-character lowercase member ID. Enter the API key and token together as APIKEY:TOKEN.",
+                            "使用 24 位小写成员 ID。将 API 密钥与令牌按 APIKEY:TOKEN 格式一并输入。"))
+                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if source?.id == "stripe" {
+                Text(ccText("Use an acct_ ID and a read-only rk_test_ key from the same sandbox. Never enter a live or unrestricted key.",
+                            "请使用同一沙箱中的 acct_ 账户 ID 和只读的 rk_test_ 密钥。切勿输入生产密钥或全权限密钥。"))
+                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if source?.id == "sentry" {
+                Text(ccText("Use the organization’s numeric ID and its read-only internal integration token.",
+                            "请使用组织的数字 ID 和该组织内部集成的只读令牌。"))
+                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if source?.id == "wordpress" {
                 Text(L10n.text("Self-hosted WordPress only. WordPress.com needs a separate sign-in service that is unavailable. Create a 24-character application password in your site profile. Never enter your login password."))
                     .desktopUIFont(.callout)
             }
@@ -221,11 +297,26 @@ struct ServiceAccountForm: View {
                         }
                     }
                 }.toggleStyle(.switch)
+                    .accessibilityIdentifier("service-permission-" + draft.declaration + "-" + scope)
+            }
+            if draft.declaration == "shopify" {
+                Text(ccText("For the low-stock report, select both products and inventory. Inventory includes location names. Orders require separate permission.",
+                            "低库存报表需要同时勾选商品和库存。库存权限已包含库位名称，订单需要单独授权。"))
+                    .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             let missing = draft.missingServiceScopes(draft.declaration)
             if !missing.isEmpty {
-                Text(L10n.text("Also select these permissions to continue") + " · " + missing.joined(separator:", "))
+                let descriptions = missing.map { scope in
+                    label(scope).map { $0 + " (" + scope + ")" } ?? scope
+                }
+                let message = draft.declaration == "stripe"
+                    ? ccText("To see payments applied to invoices, also select invoice access (invoices.read).",
+                             "查看收款分配明细还需勾选发票读取权限（invoices.read）。")
+                    : L10n.text("Also select these permissions to continue") + " · " + descriptions.joined(separator:", ")
+                Text(verbatim:message)
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    .fixedSize(horizontal:false,vertical:true)
+                    .accessibilityIdentifier("service-missing-permissions-" + draft.declaration)
             }
         } header: {
             DesktopSectionHeader(L10n.text("Service permissions"))

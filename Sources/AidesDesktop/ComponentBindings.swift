@@ -30,7 +30,7 @@ struct ComponentEntrySettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text(verbatim: item.displayName(kind, entry)).desktopUIFont(.body, weight: .semibold)
+            Text(verbatim: kind == "connector" ? item.sourceTitle(entry) : item.displayName(kind, entry)).desktopUIFont(.body, weight: .semibold)
                 .fixedSize(horizontal: false, vertical: true)
             if !entry.text("description").isEmpty {
                 Text(verbatim: item.componentCopy.message(kind + "." + entry.fieldID + ".description") ?? entry.text("description"))
@@ -48,6 +48,23 @@ struct ComponentEntrySettings: View {
             }
             if client.areaEnabled && client.project == nil {
                 if connector?.items("connections").isEmpty == false {
+                    if bound.isEmpty, item.serviceEntries.contains(entry.fieldID) {
+                        let rows = client.connections.filter {
+                            $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID
+                        }
+                        if rows.isEmpty {
+                            Text(ccText("No account connected for this source.", "此来源尚未连接账户。"))
+                                .desktopUIFont(.callout).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(rows, id: \.fieldID) { row in
+                                let status = client.accountStatus(row.fieldID).label(issue: client.credentialIssue(row.fieldID))
+                                Text(verbatim: [row.fieldName, String(row.fieldID.prefix(8)), status,
+                                                ccText("Not linked in this Area", "未绑定到当前领域")].joined(separator: " · "))
+                                    .desktopUIFont(.callout).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
                     if let connected, let id = workspace.currentWorkspaceID,
                        let row = ComponentSettingsEntry.connection(connected, in: client.connections, installation: item.fieldID,
                                                                    entry: entry.fieldID) {
@@ -244,6 +261,10 @@ struct ComponentBindingEditor: View {
     @ViewState private var sourceReview: ComponentConfirmation?
     @ViewState private var reviewingSource = false
     @ViewState private var switchedOff = Set<String>()
+    @ViewState private var mastodonChoice: MastodonResourceChoice?
+    private var mastodonResource: String? {
+        mastodonChoice?.current(client:client,selected:selectedAccount)
+    }
     @ViewState private var original: ComponentJSON?
     @ViewState private var confirmDiscard = false
 
@@ -297,6 +318,7 @@ struct ComponentBindingEditor: View {
     @ViewState private var gitHubDirectory: GitHubRepositoryDirectory?
     @ViewState private var driveSelection: GoogleDriveSelection?
     @ViewState private var choosingDrive = false
+    @ViewState private var nextcloudReadOnly = false
     @ViewState private var verifyingDrive = false
     private var driveScope: GoogleDriveChoiceScope? {
         guard storage == .googledrive, workspace.componentAccountChannel != nil else { return nil }
@@ -316,6 +338,9 @@ struct ComponentBindingEditor: View {
         return prior.text("resource") == file.id
     }
     private var storageRoles: Set<String>? {
+        if serviceResources?.entry == "nextcloud" {
+            return NextcloudFileAccess.roles(selectedAccount, root: draft.value.strings("resources").first)
+        }
         if officeOutput {
             return draft.ecosystemFile?.operations.contains("export") == true ? ["output"] : []
         }
@@ -453,6 +478,16 @@ struct ComponentBindingEditor: View {
         if let standard { return selectedAccount == nil ? [] : [standard.operation] }
         if let serviceResources {
             let all = serviceResources.permitted(selectedAccount)
+            if serviceResources.entry == "nextcloud" {
+                return NextcloudFileAccess.permitted(all, binding: draft.value, files: fileChoices, roles: storageRoles ?? [])
+            }
+            if serviceResources.entry == "carddav",
+               nextcloudReadOnly || NextcloudChoice.systemBook(draft.value.strings("resources").first ?? "") {
+                return all.subtracting(["create","update"])
+            }
+            if serviceResources.entry == "caldav", nextcloudReadOnly {
+                return all.subtracting(["create","move","cancel","reply"])
+            }
             if serviceResources.profile == "immich" {
                 return ImmichSelection.available(draft.value,allowed:all,files:fileChoices)
             }
@@ -506,6 +541,13 @@ struct ComponentBindingEditor: View {
         }
         if let standard { return !standard.valid(draft.value,account:selectedAccount) }
         if let serviceResources {
+            if ComponentServiceSource.source(serviceResources.entry)?.requiresNextcloudLogin == true {
+                let ids = draft.value.strings("resources")
+                guard selectedAccount != nil, ids.count == 1,
+                      NextcloudChoice.valid(ids[0], entry: serviceResources.entry),
+                      Set(draft.value.strings("operations")).isSubset(of: permitted ?? []),
+                      fileChoices.roles.isSubset(of: storageRoles ?? []) else { return true }
+            }
             if serviceResources.uploadSource {
                 guard ServiceUploadSelection.validFiles(draft.value,files:fileChoices,allowed:serviceResources.permitted(selectedAccount)),
                       let permitted, Set(draft.value.strings("operations")).isSubset(of:permitted) else { return true }
@@ -517,7 +559,7 @@ struct ComponentBindingEditor: View {
             }
             if EcosystemFilePicker.handles(entry.fieldID),
                !EcosystemFilePicker.valid(draft,account:selectedAccount) { return true }
-            return !serviceResources.valid(fileBinding,account:selectedAccount)
+            return !serviceResources.valid(fileBinding,account:selectedAccount,mastodonResource:mastodonResource)
         }
         if cloudflare {
             let selected = Set(draft.value.strings("operations"))
@@ -564,7 +606,7 @@ struct ComponentBindingEditor: View {
                                                       remote: remoteDirectory) }
         if kind == "connector", RSSBinding.matches(connector), draft.value.flag("enabled"),
            RSSBinding.source(draft.value) == nil { return true }
-        if (storage != nil || serviceResources?.uploadSource == true) && !fileChoices.roles.isEmpty { return invalidAccountSelection }
+        if (storage != nil || serviceResources?.uploadSource == true || serviceResources?.entry == "nextcloud") && !fileChoices.roles.isEmpty { return invalidAccountSelection }
         return draft.value.flag("enabled") && (missing || invalidAccountSelection)
     }
     private var requiresConnector: Bool { entry.strings("requires").contains { $0.hasPrefix("connector:") } }
@@ -619,7 +661,9 @@ struct ComponentBindingEditor: View {
                 if kind == "connector", let connector {
                     if WeatherSetup.usesOpenMeteo(connector) { OpenMeteoTerms() }
                     access(connector)
-                    ComponentDataPurposeSection(connector: connector, draft: $draft.value, selectingSource: activation != nil)
+                    if entry.fieldID != "mastodon" || mastodonResource.map({ draft.value.strings("resources") == [$0] }) == true {
+                        ComponentDataPurposeSection(connector: connector, draft: $draft.value, selectingSource: activation != nil)
+                    }
                 }
                 if let profile = appleProfile, let connector {
                     AppleSourcePicker(workspace: workspace, client: client, revision: revision,
@@ -672,6 +716,12 @@ struct ComponentBindingEditor: View {
                 let current = draft.value.items("operations")
                 let retained = current.filter { !["list","export"].contains($0.stringValue ?? "") }
                 if current != retained { put("operations",.array(retained)) }
+            }
+            if let serviceResources, ComponentServiceSource.source(serviceResources.entry)?.requiresNextcloudLogin == true,
+               let allowed, activation == nil {
+                let original = draft.value.items("operations")
+                let retained = original.filter { allowed.contains($0.stringValue ?? "") }
+                if original != retained { put("operations", .array(retained)) }
             }
             if let serviceResources, serviceResources.uploadSource, let allowed, activation == nil {
                 let selected = draft.value.items("operations")
@@ -902,7 +952,20 @@ struct ComponentBindingEditor: View {
                     CloudflareResource(account:selectedAccount,draft:$draft).id(selectedAccount.fieldID)
                 }
             } else if let serviceResources {
-                if EcosystemFilePicker.handles(entry.fieldID) {
+                if ComponentServiceSource.source(entry.fieldID)?.requiresNextcloudLogin == true {
+                    if let selectedAccount {
+                        NextcloudResourcePicker(client: client, revision: revision, service: serviceResources,
+                            account: selectedAccount, selected: draft.value.strings("resources").first) { choice in
+                            selectNextcloud(choice, account: selectedAccount)
+                        }.id(selectedAccount.fieldID + client.epoch.uuidString)
+                    }
+                } else if entry.fieldID == "mastodon" {
+                    if let selectedAccount, !scopeChanged {
+                        MastodonResourcePicker(client:client,revision:revision,service:serviceResources,account:selectedAccount,
+                                               choice:$mastodonChoice,draft:$draft.value)
+                            .id(selectedAccount.fieldID + client.epoch.uuidString)
+                    }
+                } else if EcosystemFilePicker.handles(entry.fieldID) {
                     if let selectedAccount {
                         EcosystemFilePicker(workspace:workspace, client:client, revision:revision, account:selectedAccount,
                                             draft:$draft, choosing:$choosingDrive)
@@ -910,6 +973,35 @@ struct ComponentBindingEditor: View {
                     }
                 } else if !serviceResources.resourceOperations.isEmpty &&
                     (selectedAccount != nil || !serviceResources.resourceOperations.isDisjoint(with:serviceResources.permitted(nil))) {
+                    if let list = serviceResources.discoveryOnly(draft.value, account: selectedAccount) {
+                        let title = switch list {
+                        case "organisations": ccText("Enable only the organisation list", "仅启用组织列表")
+                        case "blogs": ccText("Enable only the blog list", "仅启用博客列表")
+                        case "sites": ccText("Enable only the site list", "仅启用站点列表")
+                        default: ccText("Enable only the property list", "仅启用属性列表")
+                        }
+                        Button(title) {
+                            guard serviceResources.discoveryOnly(draft.value, account: selectedAccount) == list else { return }
+                            switchedOff.formUnion(draft.value.strings("operations").filter { $0 != list })
+                            put("operations", .array([.string(list)]))
+                            put("eligible", .bool(false))
+                        }
+                        .accessibilityIdentifier("service-list-only-" + entry.fieldID)
+                        let guidance = switch list {
+                        case "organisations":
+                            ccText("Save, open Organisations, then return here to allow invoices or reports for the selected tenant.",
+                                   "保存后打开组织列表，再回到这里为选定租户授权发票或报表。")
+                        case "blogs":
+                            ccText("Save and open the blog list to find the ID. Return here to choose a blog and its permitted actions.",
+                                   "保存后打开博客列表查找 ID，再回到这里选择博客和允许的操作。")
+                        default:
+                            ccText("Save and open the list to find the identifier. Return here to allow reports for that resource.",
+                                   "保存后打开列表查找标识，再回到这里授权该资源的报表。")
+                        }
+                        Text(guidance)
+                            .desktopUIFont(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     ServiceResourceEditor(service:serviceResources,
                         hint:item.componentCopy.message("connector." + entry.fieldID + ".resourceHint"),
                         value:Binding(get:{ draft.value }, set:{ next in
@@ -1031,6 +1123,21 @@ struct ComponentBindingEditor: View {
                 "dataset": client.datasets, "resource": resources]
     }
 
+    private func selectNextcloud(_ choice: NextcloudChoice?, account: ComponentJSON) {
+        guard !scopeChanged, self.selectedAccount == account, !savingOrChecking else { return }
+        nextcloudReadOnly = choice?.writable == false && entry.fieldID != "nextcloud"
+        let resources = choice.map { [$0.id] } ?? []
+        guard draft.value.strings("resources") != resources else { return }
+        ServiceUploadSelection.clearFiles(draft.value, files: &fileChoices)
+        put("resources", .array(resources.map(ComponentJSON.string)))
+        put("eligible", .bool(false))
+        if entry.fieldID == "nextcloud" {
+            put("operations", .array(draft.value.items("operations").filter {
+                !NextcloudFileAccess.transfers.contains($0.stringValue ?? "")
+            }))
+        }
+    }
+
     private func link(_ key: String, _ title: String, _ choices: [ComponentJSON]) -> some View {
         func titleForRow(_ row: ComponentJSON) -> String {
             key == "connector" ? client.entryTitle(row) : (key == "connection" ? client.accountLabel(row) : row.fieldName)
@@ -1086,6 +1193,8 @@ struct ComponentBindingEditor: View {
                 fileChoices = ComponentFileChoices()
                 fileChoices.removed = Set(draft.value["fileSelections"]?.objectValue?.keys.map { $0 } ?? [])
                 draft.ecosystemFile = nil
+                nextcloudReadOnly = false
+                mastodonChoice = nil
                 draft.value = serviceResources.switching(draft.value,to:value)
                 return
             }
@@ -1284,6 +1393,9 @@ extension ComponentClient {
             }
             if NotionConnection.matches(account), let target = NotionTarget(resources: row.strings("resources")) {
                 return [target.label, identity, target.item].joined(separator: " · ")
+            }
+            if ComponentServiceSource.source(account.text("entry"))?.requiresNextcloudLogin == true {
+                return ([identity, NextcloudCopy.title(account.text("entry"))] + row.strings("resources")).joined(separator: " · ")
             }
             if account["serviceOperations"] != nil && ComponentStorageProfile.account(account) == nil {
                 return identity + " · " + account.text("declaration")

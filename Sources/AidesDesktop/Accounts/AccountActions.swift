@@ -25,6 +25,13 @@ struct AccountActionScope: Equatable {
 }
 
 struct AccountImpact: Decodable {
+    struct NextcloudPassword: Decodable {
+        let connection: UUID
+        let entry, name: String
+    }
+    var nextcloud: [NextcloudPassword]?
+    var xero: [XeroGrant]?
+    var xeroCanRevokeAll: Bool?
     let preview: UUID
     let connections: Int
     let components, areas: [String]
@@ -32,7 +39,13 @@ struct AccountImpact: Decodable {
     let bindings, plans, drafts, remoteReferences, submissions, checkpoints, reviews, oauth, manual: Int
 
     func validate(_ scope: AccountActionScope) throws {
-        guard connections >= 0, scope.connections.map({ $0.count == connections }) ?? true,
+        try validateXero(scope)
+        let passwords = nextcloud ?? []
+        guard passwords.count <= connections, Set(passwords.map(\.connection)).count == passwords.count,
+              passwords.allSatisfy({ row in
+                  ComponentServiceSource.source(row.entry)?.requiresNextcloudLogin == true &&
+                      (scope.connections?.contains(row.connection) ?? true)
+              }), connections >= 0, scope.connections.map({ $0.count == connections }) ?? true,
               [bindings, plans, drafts, remoteReferences, submissions, checkpoints, reviews, oauth, manual, resourceSelections ?? 0]
                 .allSatisfy({ $0 >= 0 }) else { throw ServerError.invalidResponse }
     }
@@ -50,12 +63,14 @@ struct AccountActionReceipt: Decodable, Identifiable, Equatable {
     struct Outcome: Decodable, Equatable {
         let connection: UUID
         let provider: Provider
+        var nextcloud: Bool?
+        var xero: Bool?
     }
 
     let id: UUID
     let local: Local
     let cleanupPending: Bool
-    let results: [Outcome]
+    var results: [Outcome]
 }
 
 extension ComponentClient {
@@ -89,19 +104,31 @@ extension ComponentClient {
         return AccountActionReview(scope: scope, remove: remove, impact: impact)
     }
 
-    func confirm(_ review: AccountActionReview) async throws -> AccountActionReceipt {
+    func confirm(_ review: AccountActionReview, xeroRevocationPreview: UUID? = nil) async throws -> AccountActionReceipt {
         let scope = review.scope
         try requireAccountCatalog(scope.workspace, at: scope.revision)
         try review.impact.validate(scope)
         var fields = try scope.fields()
         fields["preview"] = .string(review.impact.preview.uuidString)
+        if let xeroRevocationPreview {
+            guard review.impact.canRevokeXero, xeroRevocationPreview == review.impact.preview
+            else { throw ServerError.invalidResponse }
+            fields["xeroRevokeAll"] = .bool(true)
+        }
         let response = try await change(review.remove ? "accountRemove" : "accountDisconnect", fields, at: scope.revision)
-        let receipt = try JSONDecoder().decode(AccountActionReceipt.self, from: JSONEncoder().encode(response))
+        var receipt = try JSONDecoder().decode(AccountActionReceipt.self, from: JSONEncoder().encode(response))
         guard receipt.id == review.impact.preview, receipt.local == (review.remove ? .removed : .disconnected),
               receipt.results.count == review.impact.connections,
               Set(receipt.results.map(\.connection)).count == receipt.results.count,
               scope.connections.map({ Set($0) == Set(receipt.results.map(\.connection)) }) ?? true
         else { throw ServerError.invalidResponse }
+        try review.impact.verifyXeroReceipt(receipt.results, requested: xeroRevocationPreview != nil)
+        for password in review.impact.nextcloud ?? [] {
+            guard let index = receipt.results.firstIndex(where: { $0.connection == password.connection }) else {
+                throw ServerError.invalidResponse
+            }
+            receipt.results[index].nextcloud = true
+        }
         return receipt
     }
 

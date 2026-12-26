@@ -9,6 +9,13 @@ struct AreaDashboard: View {
     let show: (WorkspacePage) -> Void
     let openChat: (UUID) -> Void
     let openSettings: () -> Void
+    @ViewState private var stripeFocus = StripeTileFocus()
+    @ViewState private var analyticsFocus = AnalyticsTileFocus()
+    @ViewState private var xeroFocus = XeroTileFocus()
+    @ViewState private var miroFocus = MiroWidgetFocus()
+    @ViewState private var projectFocus = ProjectWidgetFocus()
+    @ViewState private var shopFocus = ShopTileFocus()
+    @ViewState private var hubSpotFocus = HubSpotTileFocus()
     @ViewState private var daySelection: WidgetDaySelection?
     @ViewState private var editor: WidgetLayoutDraft?
     @ViewState private var setup: Setup?
@@ -41,6 +48,9 @@ struct AreaDashboard: View {
                       let issue = client.accountIssue(for:page) {
                 Text(verbatim:client.entryTitle(page)).desktopUIFont(.title2,weight:.semibold)
                 AccountAccessNotice(workspace:workspace,issue:issue)
+                BotChannelRecovery(client: client, binding: page,
+                    online: workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition,
+                    unavailableAccount: true)
             } else if case let .component(id) = selection,
                       let selected = client.pages("view").first(where: { $0.fieldID == id }),
                       let page = client.filesPage(selected) {
@@ -61,6 +71,12 @@ struct AreaDashboard: View {
                                 RSSGroups(client:client,current:selected) { show(.component($0)) }.id(client.epoch)
                             }
                             if workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition {
+                                HealthReview(workspace: workspace, client: client, selected: selected,
+                                             configure: { configure(selected.text("installation")) })
+                                    .id(client.epoch)
+                                AnalyticsComparison(client: client, selected: selected,
+                                                    configure: { configure(selected.text("installation")) })
+                                    .id(client.epoch)
                                 AgendaPicker(client: client, selected: selected,
                                              configure: { configure(selected.text("installation")) },
                                              open: { show(.component($0)) })
@@ -86,11 +102,32 @@ struct AreaDashboard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("area-dashboard")
+        .environment(\.stripeTileFocus,stripeFocus)
+        .environment(\.analyticsTileFocus,analyticsFocus)
+        .environment(\.xeroTileFocus,xeroFocus)
+        .environment(\.miroFocus,miroFocus)
+        .environment(\.projectWidgetFocus,projectFocus)
+        .environment(\.shopTileFocus,shopFocus)
+        .environment(\.hubSpotTileFocus,hubSpotFocus)
         .onChange(of:selection) {
+            stripeFocus.keepOnly(selection)
+            analyticsFocus.keepOnly(selection)
+            xeroFocus.keepOnly(selection)
+            projectFocus.keepOnly(selection)
+            shopFocus.keepOnly(selection)
+            hubSpotFocus.keepOnly(selection)
             if let daySelection, selection != .component(daySelection.view.fieldID) { self.daySelection = nil }
         }
-        .onChange(of:client.epoch) { daySelection = nil }
+        .onChange(of:client.epoch) {
+            daySelection = nil
+            stripeFocus.keepOnly(nil)
+            analyticsFocus.keepOnly(nil)
+            projectFocus.keepOnly(nil)
+            shopFocus.keepOnly(nil)
+            hubSpotFocus.keepOnly(nil)
+        }
         .managementFocusRestore(coveredBy: editor != nil || nextSetup != nil || setup != nil)
+        .onChange(of:client.epoch) { xeroFocus.keepOnly(nil) }
         .onChange(of: workspace.workspaceResetRevision) { editor = nil; setup = nil; nextSetup = nil }
         .sheet(item: $editor, onDismiss: {
             if let nextSetup { setup = nextSetup; self.nextSetup = nil }
@@ -222,6 +259,7 @@ struct AreaDashboard: View {
 /// The dashboard and a user-opened chat destination share the same native
 /// panels and checks. A chat result never supplies their page data or actions.
 struct BoundComponentPanel: View {
+    @Environment(\.miroFocus) private var miroFocus
     let workspace: Workspace
     let client: ComponentClient
     let item: ComponentJSON
@@ -234,17 +272,36 @@ struct BoundComponentPanel: View {
         let title = client.destinations(item.text("kind")).first { $0.id == item.fieldID }?.name ?? item.fieldName
         let navigate: (String) -> Bool = { target in
             guard let id = client.pageDestination(target, from:item) else { return false }
+            miroFocus?.stage(item,target:id,client:client,device:workspace.deviceID)
             show(.component(id))
             return true
         }
-        if let issue = client.accountIssue(for:item) {
+        if AnalyticsTileFocus.applies(item,client:client) {
+            AnalyticsTile(workspace:workspace,client:client,binding:item,title:client.entryTitle(item),navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+        } else if let issue = client.accountIssue(for:item) {
             VStack(alignment:.leading,spacing:10) {
                 Text(verbatim:title).desktopUIFont(.title3,weight:.semibold)
                 AccountAccessNotice(workspace:workspace,issue:issue)
+                BotChannelRecovery(client: client, binding: item,
+                    online: workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition,
+                    unavailableAccount: true)
             }
+        } else if AnalyticsNativePanel.applies(item,client:client) {
+            AnalyticsNativePanel(workspace:workspace,client:client,binding:item,title:title)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if client.noteSource(for: item) != nil {
             ComponentNotesPanel(workspace: workspace, client: client, binding: item, alias: title)
                 .environment(\.selectionSource, item)
+                .id(client.epoch.uuidString + item.fieldID)
+        } else if SentryNativePanel.applies(item,client:client) {
+            SentryNativePanel(workspace:workspace,client:client,binding:item,title:title)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+        } else if SentryTileFocus.applies(item,client:client) {
+            SentryTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+        } else if client.miroView(item) {
+            MiroPanel(workspace:workspace,client:client,binding:item,title:title,focus:miroFocus)
                 .id(client.epoch.uuidString + item.fieldID)
         } else if client.mapConnector(for: item) != nil {
             ComponentMapPanel(workspace:workspace,client:client,binding:item,title:title)
@@ -257,8 +314,27 @@ struct BoundComponentPanel: View {
         } else if client.usesAppleWeather(item) {
             ComponentWeatherPanel(workspace:workspace, client:client, binding:item, alias:title, navigate:navigate)
                 .id(client.epoch.uuidString + item.fieldID)
+        } else if StripeTileFocus.applies(item,client:client) {
+            StripeTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+        } else if XeroTileFocus.applies(item,client:client) {
+            XeroTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if client.usesLogs(item) {
             ComponentLogPanel(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
+                .id(client.epoch.uuidString + item.fieldID)
+        } else if item.text("kind") == "view", item.text("entry") == "mastodon",
+                  client.installations.contains(where:{ $0["id"] == item["installation"] && $0["manifest"]?.fieldID == "mastodon" }) {
+            MastoNativePanel(workspace:workspace,client:client,binding:item,title:title)
+                .id(client.epoch.uuidString + item.fieldID)
+        } else if client.isMastoTile(item) {
+            MastoTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID)
+        } else if let package = client.healthTilePackage(item) {
+            HealthTile(workspace: workspace, client: client, binding: item, item: package, title: title, navigate: navigate)
+                .id(client.epoch.uuidString + item.fieldID)
+        } else if client.botPackage(for: item) != nil {
+            BotChannelPanel(workspace: workspace, client: client, binding: item, alias: title, show: show)
                 .id(client.epoch.uuidString + item.fieldID)
         } else if client.musicSource(for: item) != nil {
             ComponentMusicPanel(workspace: workspace, client: client, binding: item, alias: title)
@@ -271,12 +347,22 @@ struct BoundComponentPanel: View {
             ComponentSystemMonitor(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .environment(\.selectionSource,item)
                 .id(client.epoch.uuidString + item.fieldID)
+        } else if HubSpotTileFocus.applies(item,client:client) {
+            HubSpotTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+        } else if ShopTileFocus.applies(item,client:client) {
+            ShopTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+        } else if client.serviceWidgetKind(item) != nil {
+            ServiceWidgetPanel(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
+                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else {
+            let lease = client.isArtWidget(item) ? String(workspace.connectionRevision) : ""
             ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
                            label: client.pagePresentation(item).label, inbox: inbox, scroll: scroll, navigate: navigate, daySelection:$daySelection)
                 // InboxGroup already remounts the collection on a new lease.
                 // Changing both identities can launch a second read on revocation.
-                .id(inbox == nil ? client.epoch.uuidString + item.fieldID : item.fieldID)
+                .id(inbox == nil ? client.epoch.uuidString + item.fieldID + lease : item.fieldID)
         }
     }
 }
@@ -394,6 +480,11 @@ struct PageReadBatch {
 
 struct ComponentPanel: View {
     let workspace: Workspace
+    @Environment(\.stripeTileFocus) private var stripeFocus
+    @Environment(\.xeroTileFocus) private var xeroFocus
+    @Environment(\.projectWidgetFocus) private var projectFocus
+    @Environment(\.shopTileFocus) private var shopFocus
+    @Environment(\.hubSpotTileFocus) private var hubSpotFocus
     @ViewState private var review: InboxReview?
     @ViewState private var received: InboxAttachments?
     @ViewState private var saveReceipt: ComponentJSON?
@@ -401,6 +492,10 @@ struct ComponentPanel: View {
     @ViewState private var fileCopy: ComponentFileCopy?
     @ViewState private var contentPreview: ComponentContentPreview?
     @ViewState private var rss: RSSSnapshot?
+    private var isHealthReview: Bool {
+        binding.text("kind") == "view" && ["polar", "googlehealth"].contains(binding.text("entry")) &&
+            client.members.contains { $0["id"] == binding["installation"] && $0["manifest"]?.fieldID == "health" }
+    }
     private var isRSS: Bool { client.rssConnector(for:binding) != nil }
     private var online: Bool { workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition }
 
@@ -417,15 +512,27 @@ struct ComponentPanel: View {
     let navigate: (String) -> Bool
     @Binding var daySelection: WidgetDaySelection?
     var continuedMail: MailReplyDraft? = nil
+    @ViewState private var blogger = BloggerEditor()
+    private var isBlogger: Bool { binding.text("kind") == "view" && binding.text("entry") == "blogger" }
     var requestedDay: String? = nil
     @ViewState private var page: ComponentPage?
     @ViewState private var form = ComponentActionForm()
     @ViewState private var serviceDraft: ComponentServiceDraft?
+    @ViewState private var confluenceBook = ConfluenceNotebook()
+    private var confluenceView: Bool { !isWidget && binding.text("entry") == "confluence" }
+    private var isHubSpotView: Bool {
+        !isWidget && (binding.text("entry") == "hubspot" || client.bindings.contains {
+            $0["id"] == binding["connector"] && $0.text("entry") == "hubspot"
+        })
+    }
     private var draftExpired: Bool {
         guard let serviceDraft, let page else { return false }
+        if isHubSpotView, let name = form.actionID,
+           HubSpotNativeAccess(client,binding:binding,page:page)?.allowed.contains(name) != true { return true }
         return !serviceDraft.current(client,binding:binding,page:page,online:online)
     }
 
+    @ViewState private var metPreview: MetPreview?
     @ViewState private var comparisonApproval: ComponentJSON?
 
     private var comparison: ComponentComparison? {
@@ -436,6 +543,13 @@ struct ComponentPanel: View {
     }
 
     @ViewState private var serviceLinks: ComponentServiceLinks?
+    @ViewState private var metSelection: MetSelection?
+    private var cardAccess: CardDAVAccess? {
+        guard binding.text("entry") == "carddav", !isWidget else { return nil }
+        return online ? CardDAVAccess.resolve(client, binding: binding) : .closed
+    }
+    @ViewState private var cardOffer: CardDAVOffer?
+    @ViewState private var cardReceipt: CardDAVPage.Receipt?
     @ViewState private var drivePaging = ComponentDrivePaging()
     @ViewState private var data = [String: ComponentJSON]()
     @ViewState private var offers = [String: [ComponentJSON]]()
@@ -451,6 +565,10 @@ struct ComponentPanel: View {
     @ViewState private var pendingReads = Set<String>()
     @ViewState private var selectionRead: Task<Void, Never>?
     @ViewState private var fileReceipt: ComponentJSON?
+    @ViewState private var nextcloudStage: NextcloudStagedFile?
+    private var nextcloudStorage: ComponentStorageContext? {
+        client.isNextcloudFiles(binding) ? client.storageContext(binding) : nil
+    }
     @Environment(\.scenePhase) private var phase
 
     @ViewState private var highlight: (source:String, record:String)?
@@ -470,8 +588,15 @@ struct ComponentPanel: View {
     }
 
     private var isWidget: Bool { binding.text("kind") == "widget" }
+    private var isShopView: Bool {
+        !isWidget && (binding.text("entry") == "shopify" || client.bindings.contains {
+            $0["id"] == binding["connector"] && $0.text("entry") == "shopify"
+        })
+    }
     private var isMetric: Bool { isWidget && client.usesCellMetric(binding) }
+    private var isArtWidget: Bool { client.isArtWidget(binding) }
     private var canRead: Bool {
+        if isArtWidget { return client.canShowArtWidget(binding, online: online, visible: inViewport) }
         if isRSS { return online && (!isWidget || inViewport) }
         guard isMetric else { return !isWidget || inViewport }
         return inViewport && phase == .active && workspace.isConnected &&
@@ -506,6 +631,82 @@ struct ComponentPanel: View {
         return alias
     }
 
+    private var isStripeView: Bool {
+        !isWidget && (binding.text("entry") == "stripe" || client.bindings.contains {
+            $0["id"] == binding["connector"] && $0.text("entry") == "stripe"
+        })
+    }
+
+    private func stripeAccess(_ page: ComponentPage) -> StripeNativeAccess? {
+        guard let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+              let access = StripeNativeAccess(client,binding:binding,page:page),
+              form.fields.text("resource") == access.account else { return nil }
+        return access
+    }
+
+    @ViewBuilder private func stripePanel(_ page: ComponentPage) -> some View {
+        if let access = stripeAccess(page), let lease = serviceDraft {
+            let read = StripeNativeResult(form,account:access.account)
+            let controls = StripeNativeControls(allowed:access.allowed,result:read) { intent in
+                guard !busy, work == nil, !uncertain, waiting == nil, lease == serviceDraft,
+                      access == stripeAccess(page), let read, access.allowed.contains(read.operation),
+                      read == StripeNativeResult(form,account:access.account) else { return }
+                switch intent {
+                case let .turn(target):
+                    guard let fields = read.turning(to:target) else { return }
+                    form.fields = fields
+                    form.clearSubmission()
+                    serviceLinks = nil
+                    perform(read.operation,row:.null)
+                case let .prefill(id):
+                    guard let fields = read.selecting(id,allowed:access.allowed) else { return }
+                    updateFields(fields)
+                }
+            }
+            ComponentRenderer(page:page,data:[:],state:Binding(get:{form.fields},set:updateFields),
+                              result:read?.output,resultAction:read?.operation,perform:perform,navigate:{ _ in },
+                              binding:binding,connector:client.bindings.first { $0["id"] == binding["connector"] },
+                              serviceLinks:serviceLinks,userEdited:{ form.userEdited($0) },stripe:controls)
+                .disabled(busy || waiting != nil || work != nil || uncertain)
+                .privacySensitive()
+        } else if !busy {
+            Text(page.copy.languages.first == "zh-Hans"
+                 ? "请检查沙箱连接，以及领域设置中的账户和读取权限，然后重新载入。"
+                 : "Check the sandbox connection, account and read access in Area settings, then reload.")
+        }
+    }
+
+    private var isXeroView: Bool {
+        !isWidget && (binding.text("entry") == "xero" || client.bindings.contains {
+            $0["id"] == binding["connector"] && $0.text("entry") == "xero"
+        })
+    }
+
+    @ViewBuilder private func xeroPanel(_ page: ComponentPage) -> some View {
+        if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+           let access = XeroNativeAccess(client,binding:binding,page:page), !access.allowed.isEmpty {
+            let snapshot = form
+            XeroNativePanel(workspace:workspace,client:client,binding:binding,page:page,lease:lease,access:access,form:$form) { read in
+                guard online, !busy, !uncertain, waiting == nil,
+                      let (id, fields) = read.prepare(snapshot,allowed:access.allowed,tenants:access.tenants),
+                      let action = page.action(id) else { return }
+                launch {
+                    guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                          access == XeroNativeAccess(client,binding:binding,page:page),
+                          snapshot.actionID == form.actionID, snapshot.fields == form.fields,
+                          snapshot.submittedFields == form.submittedFields, snapshot.result == form.result else { return }
+                    form.fields = fields
+                    await apply { try await invoke(action,row:.null,readOnly:false) }
+                }
+            }
+            .disabled(busy || waiting != nil || work != nil || uncertain)
+        } else if !busy {
+            Text(page.copy.languages.first == "zh-Hans"
+                 ? "请重新连接 Xero，在领域设置中允许组织列表与展示用途，然后重新载入。"
+                 : "Reconnect Xero, allow Organisations and display in Area settings, then reload.")
+        }
+    }
+
     private var heading: some View {
         Text(title).desktopUIFont(isWidget ? .title3 : .title2, weight: .semibold)
             .fixedSize(horizontal: false, vertical: true)
@@ -524,7 +725,7 @@ struct ComponentPanel: View {
                 ComponentSourceButton(workspace: workspace, client: client, binding: binding)
                 Button { launch { form.result = nil; await refresh() } } label: {
                     Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || (isMetric && !canRead))
+                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(review != nil || busy || waiting != nil || ((isMetric || isArtWidget) && !canRead))
             }.buttonStyle(.plain)
             if !isWidget && online && page != nil {
                 ComponentCollaborationPanel(workspace:workspace,client:client,binding:binding)
@@ -562,10 +763,27 @@ struct ComponentPanel: View {
                     folders:mailReads.data["folders"]?.items("items") ?? [],
                     pending:busy || waiting != nil,submit:submitReviewed,close:closeReview)
                     .disabled(busy || waiting != nil)
+            } else if let page, isStripeView {
+                stripePanel(page)
+            } else if let page, isXeroView {
+                xeroPanel(page)
             } else if let page, let mail = client.mailWidget(binding) {
                 if let connector = client.bindings.first(where:{ $0["id"] == binding["connector"] }),
                    let account = mail.account(for:connector,client:client) {
                     MailWidgetContent(counter:mail.counter,account:account,page:page,response:data[mail.counter.rawValue])
+                }
+            } else if isArtWidget {
+                if !online {
+                    Text(L10n.text("Offline")).foregroundStyle(.secondary)
+                } else if inViewport && !canRead {
+                    Label(L10n.text("Permission denied."), systemImage: "lock").foregroundStyle(.secondary)
+                } else if canRead, let page, let saved = data["saved"] {
+                    let rows = saved.items("items")
+                    if rows.isEmpty {
+                        Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
+                    } else {
+                        ArtWidgetContent(page: page, rows: rows).id(saved["revision"]?.intValue)
+                    }
                 }
             } else if let page, !isMetric || canRead {
                 let driveActions = client.driveActions(binding)
@@ -583,7 +801,7 @@ struct ComponentPanel: View {
                     }
                 }
                 let allowsEmptyMessage = documents?.notice(on:binding) == nil && issues.isEmpty && (driveActions == nil || ["ok","empty"].contains(data["browse"]?.text("status") ?? ""))
-                if allowsEmptyMessage && inbox == nil && standaloneWriter == nil && !page.sources.isEmpty && !busy && message == nil &&
+                if !isHealthReview && allowsEmptyMessage && inbox == nil && standaloneWriter == nil && !page.sources.isEmpty && !busy && message == nil &&
                     data.values.allSatisfy({ ComponentPage.rows($0).isEmpty }) {
                     Text(page.emptyMessage ?? L10n.text("No results")).foregroundStyle(.secondary)
                 }
@@ -603,6 +821,10 @@ struct ComponentPanel: View {
                         launch { await refresh() }
                     }.disabled(busy || waiting != nil || uncertain)
                 }
+                if let stage = nextcloudStage, stage.storage == storage, stage.epoch == client.epoch {
+                    Label(L10n.text("Temporary copy") + " · " + stage.name,systemImage:"doc")
+                        .desktopUIFont(.callout).privacySensitive()
+                }
                 if form.actionID == "details", page.action("details")?.text("operation") == "get",
                    let row = form.submittedRow, let detail = form.result,
                    let selection = CalendarReminderSelection(detail: detail, row: row) {
@@ -610,10 +832,40 @@ struct ComponentPanel: View {
                         .disabled(!online || busy || waiting != nil || uncertain)
                 }
                 let shown = displayData
+                if isHubSpotView { hubSpotPanel(page) }
+                if confluenceView { confluencePanel(page) }
+                if isShopView { shopPanel(page) }
+                if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil {
+                    larkPanel(page)
+                }
+                if !isWidget, online, let serviceDraft,
+                   serviceDraft.current(client,binding:binding,page:page,online:online),
+                   ProjectRowSelection.lists[binding.text("entry")] != nil {
+                    let current = form
+                    let submit: (String,ComponentJSON) -> Void = { performProjectAction($0,row:$1,from:current) }
+                    Group {
+                        ProjectSelectionPanel(client:client,binding:binding,page:page,form:$form,lease:serviceDraft)
+                        if binding.text("entry") == "trello" {
+                            ProjectTrelloBoard(client:client,binding:binding,page:page,form:current,
+                                               working:busy || waiting != nil || work != nil,
+                                               perform:submit,reload:{ perform("cards",row:.null) })
+                        } else if binding.text("entry") == "jira" {
+                            JiraFieldsPanel(client:client,binding:binding,page:page,form:current,perform:submit)
+                        }
+                    }.disabled(busy || waiting != nil || uncertain)
+                }
+                if isBlogger { bloggerPanel(page) }
                 let credit = OpenMeteoAttribution(client: client, binding: binding, page: page, data: shown)
+                if let metPreview, form.actionID == "object", let result = form.result,
+                   metPreview.detail == MetPreviewDetail(result), metPreview.active() {
+                    MetPreviewPanel(preview: metPreview, chinese: page.copy.languages.first == "zh-Hans")
+                        .id(metPreview.scope)
+                        .onAppear { scroll?.scrollTo(metPreview.scope, anchor: .top) }
+                }
                 ComponentRenderer(page: page, data: shown, state: Binding(get:{form.fields},set:{ updated in updateFields(updated) }),
-                                  result: form.actionID == "thread" ? inbox?.labeled(form.result) ?? form.result : form.result,
-                                  resultAction: form.actionID, fileReceipt:fileReceipt, perform: perform, navigate: open, binding: binding,
+                                  result: displayedResult(page),
+                                  resultAction: cardReceipt?.action ?? form.actionID,
+                                  detachedReceipt: cardReceipt?.value ?? fileReceipt, perform: perform, navigate: open, binding: binding,
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
                                   appleDevice: { id in
                                       workspace.state.devices.contains(where: { $0.id == id }) ? workspace.deviceLabel(id) : nil
@@ -632,11 +884,17 @@ struct ComponentPanel: View {
                                   vercelOperations:client.vercelOperations(binding),
                                   stagedMailRow:ComponentMailProfile(rawValue:binding.text("entry"))?.sending == true
                                     ? form.stagedMailRow(page) : nil, locationContext:locationContext, openMeteo:credit,
-                                  comparison: comparison, serviceLinks: serviceLinks,
-                                  userEdited: serviceDraft == nil ? nil : { form.userEdited($0) })
+                                  comparison: comparison, serviceLinks: serviceLinks, metSelection: metSelection,
+                                  userEdited: serviceDraft == nil ? nil : { form.userEdited($0) }, cardAccess: cardAccess)
                     .disabled(busy || waiting != nil || uncertain)
+                if let cardOffer, cardOffer.read.expires != nil, form.actionID == "emails",
+                   form.result != nil, form.submittedFields == form.fields, cardOffer.read.source.page == binding {
+                    CardDAVHandoff(workspace: workspace, client: client, offer: cardOffer)
+                        .id(cardOffer.read.approval.stringValue)
+                        .disabled(busy || waiting != nil || uncertain)
+                }
                 if let credit { credit }
-                if let output = form.result, !page.rendersResult {
+                if let output = displayedResult(page), !page.rendersResult {
                     ComponentResult(output: output)
                 }
 
@@ -644,7 +902,7 @@ struct ComponentPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            if let destination {
+            if let destination, !ProjectWidgetFocus.applies(binding,client:client) {
                 Button { open(destination) } label: {
                     Color.clear.contentShape(.rect)
                 }.buttonStyle(.plain).accessibilityHidden(true)
@@ -674,6 +932,12 @@ struct ComponentPanel: View {
                             message = notice
                             if result.text("status") == "ok" { rememberAppleWrite() }
                             uncertain = result.text("status") == "unknown"
+                            if isBlogger {
+                                if result.text("status") == "ok", let name = form.actionID,
+                                   BloggerAccess.writes.contains(name) { uncertain = true }
+                                blogger.invalidate()
+                                form.clearSubmission()
+                            }
                         } else {
                             launch { await apply(approval: approval["approval"]) { result } }
                         }
@@ -718,6 +982,14 @@ struct ComponentPanel: View {
             templateChoice.invalidate(before.field, form: &form)
             waiting = nil
         }
+        .onChange(of:nextcloudStorage) { before, after in
+            if before != nil && before != after { clearDriveAccess() }
+        }
+        .task(id:nextcloudStage?.id) {
+            guard let stage = nextcloudStage else { return }
+            do { try await Task.sleep(until:stage.deadline,clock:.continuous) } catch { return }
+            if nextcloudStage?.id == stage.id { clearReceipt() }
+        }
         .onChange(of:client.serviceDocuments(binding)) { previous, current in
             if previous != nil && previous != current { clearDriveAccess() }
         }
@@ -736,7 +1008,7 @@ struct ComponentPanel: View {
         .onChange(of:workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition) {
             clearReceived(revoke:true)
             fileCopy = nil
-            if !online && (driveListing != nil || client.serviceDocuments(binding) != nil) { clearDriveAccess() }
+            if !online && (driveListing != nil || nextcloudStorage != nil || client.serviceDocuments(binding) != nil) { clearDriveAccess() }
         }
         .onChange(of:draftExpired) {
             if draftExpired { work?.cancel(); discardPage() }
@@ -756,6 +1028,7 @@ struct ComponentPanel: View {
             contentPreview = nil
         }
         .onChange(of:workspace.files.board.host) {
+            if nextcloudStorage != nil { clearDriveAccess() }
             clearLocationPicks()
             clearReceived(revoke:true)
             filePreview = nil
@@ -764,6 +1037,7 @@ struct ComponentPanel: View {
             if isMetric { clearMetric() }
         }
         .onChange(of:client.epoch) {
+            if nextcloudStorage != nil { clearDriveAccess() }
             clearLocationPicks()
             clearReceived(revoke:true)
             filePreview = nil
@@ -779,6 +1053,7 @@ struct ComponentPanel: View {
         }
         .onChange(of:canRead) {
             if isMetric && !canRead { work?.cancel(); clearMetric() }
+            if isArtWidget && !canRead { work?.cancel(); data = [:] }
             if isRSS && !canRead { work?.cancel(); rss = nil; contentPreview = nil; waiting = nil }
         }
         .task(id: metricLease) {
@@ -811,11 +1086,21 @@ struct ComponentPanel: View {
             }
         }
         .onDisappear {
+            if isHubSpotView { work?.cancel(); discardPage() }
+            if confluenceView {
+                work?.cancel()
+                confluenceBook = ConfluenceNotebook()
+                discardPage()
+            }
+            if isShopView || nextcloudStorage != nil || (!isWidget && LarkNativeAccess.origins[binding.text("entry")] != nil) { discardPage() }
+            if isXeroView || isStripeView { work?.cancel(); discardPage() }
             clearReceived(revoke:true)
             filePreview = nil
             fileCopy = nil
             contentPreview = nil
+            if isBlogger { discardPage() }
             if isMetric { clearMetric() }
+            if isArtWidget { data = [:] }
             stopReading()
             work?.cancel()
             work = nil
@@ -938,6 +1223,8 @@ struct ComponentPanel: View {
     private func launch(_ operation: @escaping @MainActor () async -> Void) {
         // Claim the launch synchronously, before SwiftUI can deliver a second click.
         guard !busy, work == nil else { return }
+        metPreview?.end()
+        metPreview = nil
         work = Task {
             defer { work = nil }
             guard !Task.isCancelled else { return }
@@ -946,7 +1233,15 @@ struct ComponentPanel: View {
     }
 
     private func open(_ target: String) {
-        if client.mailWidget(binding) != nil {
+        if ProjectWidgetFocus.applies(binding,client:client) {
+            guard online, let projectFocus, let page, page.content.text("target") == target,
+                  projectFocus.stage(binding,page:page,client:client,device:workspace.deviceID),
+                  navigate(target) else {
+                projectFocus?.keepOnly(nil)
+                message = L10n.text("Choose a compatible view in Area Settings.")
+                return
+            }
+        } else if client.mailWidget(binding) != nil {
             launch {
                 guard await client.confirmMailDestination(target,from:binding), navigate(target) else {
                     data = [:]
@@ -1034,9 +1329,15 @@ struct ComponentPanel: View {
     }
 
     private func clearReceipt() {
+        if binding.text("entry") == "carddav" {
+            cardOffer = nil
+            cardReceipt = nil
+            form.clearSubmission()
+        }
         fileReceipt = nil
         form.result = nil
-        if driveListing != nil {
+        if driveListing != nil || nextcloudStorage != nil {
+            nextcloudStage = nil
             form.clearSubmission()
             filePreview = nil
             fileCopy = nil
@@ -1045,6 +1346,7 @@ struct ComponentPanel: View {
     }
 
     private func clearDriveAccess() {
+        nextcloudStage = nil
         serviceDraft = nil
         comparisonApproval = nil
         serviceLinks = nil
@@ -1098,6 +1400,12 @@ struct ComponentPanel: View {
 
     private func updateFields(_ proposed: ComponentJSON) {
         let previous = form.fields
+        if isBlogger, proposed != previous {
+            blogger.invalidate()
+            form.clearSubmission()
+            serviceLinks = nil
+        }
+        if proposed != previous { metPreview?.end(); metPreview = nil }
         var fields = inbox == nil ? proposed : InboxAccount.fields(proposed, after:previous)
         if inbox != nil && (InboxAccount.filters + ["cursor"]).contains(where:{ fields[$0] != previous[$0] }) {
             data["inbox"] = nil
@@ -1126,8 +1434,42 @@ struct ComponentPanel: View {
                 fields = folders.resetSelection(in:fields)
             }
         }
+        if let cardAccess, let page {
+            fields = cardAccess.editing(fields, previous: previous)
+            if CardDAVPage.changesSearch(fields, from: previous) {
+                data["search"] = nil
+                offers["search"] = nil
+                fields = cardAccess.editing(CardDAVPage.resetRow(fields, page: page), previous: previous)
+                clearReceipt()
+            } else if fields != previous {
+                clearReceipt()
+            }
+        }
+        metSelection?.edited(from: previous, to: fields)
         if fields != previous, appleWrite?.blockedAction != nil { appleWrite = nil }
+        if fields != previous, isStripeView {
+            form.clearSubmission()
+            serviceLinks = nil
+            fields = StripeNativeAccess.edit(fields,previous:previous)
+        }
+        let stagedResult = form.result
+        if fields != previous, confluenceView {
+            if previous["resource"] != fields["resource"] { confluenceBook = ConfluenceNotebook() }
+            fields = ConfluenceAccess.edit(fields,previous:previous)
+            form.clearSubmission()
+            serviceLinks = nil
+        }
+        if fields != previous, !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil {
+            form.clearSubmission()
+            serviceLinks = nil
+        }
+        fields = ProjectRowSelection.edit(fields,previous:previous,binding:binding)
         form.fields = fields
+        if nextcloudStage != nil {
+            if fields.updating("name",previous["name"]).updating("page",previous["page"]) == previous {
+                form.result = stagedResult
+            } else { nextcloudStage = nil }
+        }
         guard mailSources == nil, let page, let fileSources else { return }
         let changed = fileSources.changed(from:previous,to:fields)
         guard !changed.isEmpty else { return }
@@ -1169,10 +1511,32 @@ struct ComponentPanel: View {
         }
     }
 
-    private func refresh() async {
-        guard !busy, !(isMetric || isRSS) || canRead else { return }
+    private func refresh(cardSave: CardDAVPage.Receipt? = nil) async {
+        guard !busy, !(isMetric || isRSS || isArtWidget) || canRead else { return }
+        let stripeLocation = stripeFocus?.take(binding)
+        let xeroLocation = xeroFocus?.take(binding)
+        let projectLocation = projectFocus?.take(binding)
+        let shopLocation = shopFocus?.take(binding)
+        let hubSpotLocation = hubSpotFocus?.take(binding)
+        let requests = [projectLocation != nil, shopLocation != nil, xeroLocation != nil,
+                        stripeLocation != nil, hubSpotLocation != nil].filter { $0 }.count
+        guard requests <= 1 else { return }
+        if requests == 1 {
+            // A late navigation must not reset an existing form or its approval.
+            guard page == nil, form.fields == .object([:]), form.edited.isEmpty,
+                  form.actionID == nil, form.result == nil, waiting == nil, !uncertain else { return }
+        }
+        if isBlogger { blogger.invalidate(); form.clearSubmission() }
+        if confluenceView || isShopView || isXeroView || isStripeView || isHubSpotView { form.clearSubmission(); serviceLinks = nil }
+        ProjectRowSelection.reset(&form,binding:binding)
+        if !isWidget, LarkNativeAccess.origins[binding.text("entry")] != nil { form.clearSubmission() }
+        if binding.text("entry") == "carddav" {
+            clearReceipt()
+            cardReceipt = cardSave
+        }
         if isMetric { clearMetric() }
-        if client.mailWidget(binding) != nil { data = [:] }
+        if nextcloudStorage != nil, nextcloudStage != nil { clearReceipt() }
+        if isArtWidget || client.mailWidget(binding) != nil { data = [:] }
         clearReceived()
         stopReading()
         busy = true
@@ -1189,7 +1553,22 @@ struct ComponentPanel: View {
             let loaded = try ComponentPage(result["page"] ?? .null, assets: result["assets"]?.objectValue ?? [:],
                                            tables: item?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
             try Task.checkCancellation()
+            if isStripeView, !StripeNativeAccess.accepts(loaded) {
+                throw ComponentPage.Invalid.unsupported
+            }
+            if isShopView, !ShopNativeAccess.accepts(loaded) {
+                throw ComponentPage.Invalid.unsupported
+            }
+            if isHubSpotView, !HubSpotNativeAccess.accepts(loaded) { throw ComponentPage.Invalid.unsupported }
             guard inbox == nil || InboxAccount.accepts(loaded) else { throw ComponentPage.Invalid.unsupported }
+            if confluenceView, !loaded.sources.isEmpty || loaded.editor != nil || !loaded.rendersResult {
+                throw ComponentPage.Invalid.unsupported
+            }
+            if isArtWidget {
+                guard canRead else { throw CancellationError() }
+                guard ArtWidget.accepts(loaded.content) else { throw ComponentPage.Invalid.unsupported }
+            }
+            if isXeroView, !XeroNativeAccess.accepts(loaded) { throw ComponentPage.Invalid.unsupported }
             let files = PageFileSources(loaded) { client.nativeDocumentExecution($0,page:binding) }
             if let editor = loaded.editor {
                 guard (editor.keys + [editor.show]).allSatisfy({ binding["configuration"]?[$0] == nil })
@@ -1205,7 +1584,49 @@ struct ComponentPanel: View {
                     throw ComponentPage.Invalid.unsupported
                 }
             }
-            if page == nil {
+            if let hubSpotLocation {
+                var initial = ComponentActionForm()
+                initial.fields = loaded.content["state"] ?? .object([:])
+                guard projectLocation == nil, shopLocation == nil,
+                      hubSpotLocation.prefill(&initial,view:binding,page:loaded,client:client,device:workspace.deviceID,
+                                              connection:workspace.connectionRevision,online:online) else {
+                    message = L10n.text("Choose a compatible view in Area Settings.")
+                    return
+                }
+                form = initial
+            } else if let shopLocation {
+                var initial = ComponentActionForm()
+                initial.fields = loaded.content["state"] ?? .object([:])
+                guard isShopView, projectLocation == nil,
+                      shopLocation.prefill(&initial,view:binding,page:loaded,client:client,device:workspace.deviceID,
+                                           connection:workspace.connectionRevision,online:online) else {
+                    message = L10n.text("Choose a compatible view in Area Settings.")
+                    return
+                }
+                form = initial
+            } else if let stripeLocation {
+                guard isStripeView, stripeLocation.prefill(&form,view:binding,page:loaded,client:client,
+                      device:workspace.deviceID,connection:workspace.connectionRevision,online:online) else {
+                    message = L10n.text("Choose a compatible view in Area Settings.")
+                    return
+                }
+            } else if let xeroLocation {
+                guard isXeroView, xeroLocation.prefill(&form,view:binding,page:loaded,client:client,
+                    device:workspace.deviceID,connection:workspace.connectionRevision,online:online) else {
+                    message = L10n.text("Choose a compatible view in Area Settings.")
+                    return
+                }
+            } else if let projectLocation {
+                var initial = ComponentActionForm()
+                initial.fields = loaded.content["state"] ?? .object([:])
+                guard binding["configuration"]?.objectValue?.isEmpty != false,
+                      projectLocation.prefill(&initial,view:binding,page:loaded,client:client,
+                                              device:workspace.deviceID,online:online) else {
+                    message = L10n.text("Choose a compatible view in Area Settings.")
+                    return
+                }
+                form = initial
+            } else if page == nil {
                 form.fields = loaded.content["state"] ?? .object([:])
                 for (key, value) in binding["configuration"]?.objectValue ?? [:] {
                     form.fields = form.fields.updating(key, value)
@@ -1215,8 +1636,16 @@ struct ComponentPanel: View {
                 for id in files.changed(from:form.fields,to:cleared) { data[id] = nil; offers[id] = nil }
                 form.fields = cleared
             }
+            if isXeroView, page == nil, xeroLocation == nil {
+                form.fields = XeroNativePeriod.month(loaded.content["state"] ?? .object([:]))
+            }
+            let cards = cardAccess
+            if let cards { form.fields = cards.editing(form.fields, previous: form.fields) }
             let initialLoad = page == nil
             page = loaded
+            // Health dataSources authorize the explicit native review only.
+            // Render the package instructions without ever autoloading records.
+            if isHealthReview { data = [:]; message = nil; return }
             if initialLoad, let source = templateSource {
                 // Neither package defaults nor binding configuration can supply an ID.
                 templateChoice.invalidate(source.field, form: &form)
@@ -1247,11 +1676,15 @@ struct ComponentPanel: View {
             // editor before any dependent reads are scheduled.
             let listing = driveListing
             let actions = client.driveActions(binding)
+            if client.isNextcloudFiles(binding), nextcloudStorage == nil {
+                throw ServerError.response(status:403,message:L10n.text("Permission denied."))
+            }
             if actions?.canBrowse == false { throw ServerError.response(status:403,message:L10n.text("Permission denied.")) }
             let generation = drivePaging.generation
             let draft = ComponentServiceDraft(client,binding:binding,page:loaded)
             var batch = try await PageReadBatch.load(loaded, fields: form.fields, files:files,
-                only:sources?.initial(on:loaded,fields:form.fields,continuing:opening != nil) ?? client.storageSources(loaded,binding:binding),
+                only:cards?.sources ?? sources?.initial(on:loaded,fields:form.fields,continuing:opening != nil)
+                    ?? client.storageSources(loaded,binding:binding),
                 drive:listing, driveActions:actions, accountBound:accountBound, invoke: { source in
                 let first = try await invoke(source,row:.null,readOnly:true)
                 if account != nil, source.fieldID == "inbox", first["data"]?.text("status") == "restricted" {
@@ -1287,6 +1720,12 @@ struct ComponentPanel: View {
                     if batch.data[listing.remote]?.text("status") == "restricted" {
                         form.fields = drivePaging.reset(listing,fields:form.fields)
                     }
+                }
+            }
+            if isArtWidget {
+                guard canRead else { return }
+                if let snapshot = batch.data["saved"], !ArtWidget.acceptsSnapshot(snapshot) {
+                    throw ServerError.invalidResponse
                 }
             }
             if isMetric {
@@ -1325,7 +1764,7 @@ struct ComponentPanel: View {
                 mailSources = sources
                 updateMailReads()
             }
-            offers = account == nil ? batch.offers : [:]
+            offers = account == nil && !isArtWidget ? batch.offers : [:]
             highlight = nil
             if let notice, pendingSelection == notice {
                 if let target, let result = data[target], notice.matches(result) {
@@ -1354,7 +1793,7 @@ struct ComponentPanel: View {
             if error is CancellationError { return }
             if isRSS { rss = nil; contentPreview = nil }
             if driveListing != nil { data = [:]; offers = [:]; clearReceipt() }
-            if client.serviceDocuments(binding) != nil { clearDriveAccess() }
+            if client.serviceDocuments(binding) != nil || nextcloudStorage != nil { clearDriveAccess() }
             if inbox != nil {
                 data = [:]
                 form.result = nil
@@ -1371,7 +1810,11 @@ struct ComponentPanel: View {
     }
 
     private func discardPage() {
+        if isBlogger { blogger = BloggerEditor() }
+        nextcloudStage = nil
         serviceDraft = nil
+        cardOffer = nil
+        cardReceipt = nil
         serviceLinks = nil
         comparisonApproval = nil
         fileSources = nil
@@ -1402,6 +1845,7 @@ struct ComponentPanel: View {
         guard let page, let serviceDraft,
               serviceDraft.rejecting(response,client:client,binding:binding,page:page,online:online,
                                      form:&form,data:&data) else { return false }
+        if isBlogger { blogger.invalidate() }
         stopReading()
         clearReceived(revoke:true)
         comparisonApproval = nil
@@ -1420,6 +1864,22 @@ struct ComponentPanel: View {
 
     private func invoke(_ action: ComponentJSON, row: ComponentJSON, readOnly: Bool,
                         readInput: ComponentJSON? = nil) async throws -> ComponentJSON {
+        if isStripeView || client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID == "stripe" {
+            guard isStripeView, !readOnly, row == .null, let page, page.action(action.fieldID) == action,
+                  stripeAccess(page)?.allowed.contains(action.fieldID) == true else { throw ComponentPage.Invalid.unsupported }
+        }
+        // Website reports require an explicit native read, including when a
+        // presentation declares a dataSource for the paired report sheet.
+        if let profile = client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID,
+           AnalyticsNativeSource(rawValue:profile) != nil { throw ComponentPage.Invalid.unsupported }
+        if readOnly, !isWidget,
+           client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID == "confluence" {
+            throw ComponentPage.Invalid.unsupported
+        }
+        // A generic layout may never obtain Mastodon previews, populate a
+        // composer from remote data, or submit a post on another surface.
+        guard client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID != "mastodon"
+        else { throw ComponentPage.Invalid.unsupported }
         var values = actionData
         if !readOnly, let page, let pulls = githubPulls(page) {
             guard online, pulls.allows(action.fieldID), action == page.action(action.fieldID),
@@ -1447,6 +1907,13 @@ struct ComponentPanel: View {
                 values["filelist"] = .object(["directory":.string(directory)])
             }
         }
+        let cloud = nextcloudStorage
+        if client.isNextcloudFiles(binding) {
+            guard online, let files = cloud?.nextcloud, files.accepts(action,readOnly:readOnly),
+                  files.permits(action.fieldID,row:row,listing:values["browse"],fields:form.fields),
+                  readOnly || action == page?.action(action.fieldID)
+            else { throw ComponentPage.Invalid.unsupported }
+        }
         if client.privateBitmap(action,page:binding) != nil {
             guard !readOnly, online, action == page?.action(action.fieldID),
                   client.storageRead(action,page:binding) else { throw ComponentPage.Invalid.unsupported }
@@ -1457,6 +1924,7 @@ struct ComponentPanel: View {
                 throw ComponentPage.Invalid.missingValue
             }
         }
+        let previousCardResult = binding.text("entry") == "carddav" ? form.result : nil
         var input: ComponentJSON
         let driveActions = client.driveActions(binding)
         let documents = client.serviceDocuments(binding)
@@ -1477,6 +1945,25 @@ struct ComponentPanel: View {
             input = try driveActions.request(action,row:row,data:values,page:page,form:&form)
         } else {
             input = try form.begin(action,row:row,data:values,page:page)
+        }
+        if let cards = cardAccess {
+            guard let page, readOnly ? page.sources.contains(action) : page.action(action.fieldID) == action,
+                  readOnly || serviceDraft?.current(client, binding: binding, page: page, online: online) == true,
+                  cards.permits(action, input: input, readOnly: readOnly, row: row,
+                                listing: values["search"], prior: previousCardResult)
+            else { throw ComponentPage.Invalid.unsupported }
+        }
+        if let cloud {
+            switch action.fieldID {
+            case "download","versions","previewfile":
+                guard input.text("path").utf8.elementsEqual(row.text("path").utf8), input["etag"] == row["etag"]
+                else { throw ComponentPage.Invalid.missingValue }
+            case "preview","save":
+                guard let stage = nextcloudStage, row == .null else { throw ComponentPage.Invalid.missingValue }
+                input = try stage.request(action,input:input,storage:cloud,epoch:client.epoch,fields:form.fields,data:values)
+                if action.fieldID == "save" { nextcloudStage = nil }
+            default: break
+            }
         }
         if let route = InboxAttachmentAction(rawValue:action.text("operation")),
            inbox != nil || client.nativeHostOperation(action,page:binding)?["execution"]?["capability"] == .string("service") {
@@ -1516,11 +2003,23 @@ struct ComponentPanel: View {
             }
             guard selected?["handle"] == input["handle"], host != nil, device != nil else { throw ComponentPage.Invalid.missingValue }
         } else { selected = nil }
+        let requestID = UUID()
         let response = try await client.pageRequest("invoke", binding: binding, fields: [
             "operation": .string(action.text("operation")),
             "input": input, "source": .string(action.fieldID),
-            "requestID": .string(UUID().uuidString), "readOnly": .bool(readOnly)
+            "requestID": .string(requestID.uuidString), "readOnly": .bool(readOnly)
         ])
+        if let cloud, let files = cloud.nextcloud {
+            guard online, client.epoch == epoch, nextcloudStorage == cloud else { throw CancellationError() }
+            if readOnly, let value = response["data"] {
+                guard value["preview"] == nil, value["file"] == nil else { throw ServerError.invalidResponse }
+                return response.updating("data",files.projection(value,source:action.fieldID))
+            }
+        }
+        if !readOnly, binding.text("entry") == "carddav" {
+            cardOffer = CardDAVOffer(workspace: workspace, client: client, binding: binding, action: action,
+                                     row: row, input: input, request: requestID, pending: response)
+        }
         if let documents {
             guard online, client.serviceDocuments(binding) == documents else { throw CancellationError() }
             if response["data"]?["preview"] != nil && !client.isDrivePreview(action,page:binding) {
@@ -1559,21 +2058,280 @@ struct ComponentPanel: View {
         appleWrite = AppleWriteReceipt(form,operation:operation,confirmed:true)
     }
 
+    private func hubSpotReceipt(_ page: ComponentPage) -> HubSpotNativeSelection? {
+        HubSpotNativeSelection.current(form,client:client,binding:binding,page:page,lease:serviceDraft,online:online)
+    }
+
+    @ViewBuilder private func hubSpotPanel(_ page: ComponentPage) -> some View {
+        let chinese = page.copy.languages.first == "zh-Hans"
+        if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+           let access = HubSpotNativeAccess(client,binding:binding,page:page) {
+            let previous = form
+            let selection = hubSpotReceipt(page)
+            HubSpotNativePanel(access:access,selection:selection,chinese:chinese) { read in
+                guard !uncertain, !busy, waiting == nil, online, access.allowed.contains(read.name),
+                      read.portal == access.portal, let action = page.action(read.name),
+                      let prepared = read.prepare(action) else { return }
+                launch {
+                    guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                          access == HubSpotNativeAccess(client,binding:binding,page:page),
+                          previous.fields == form.fields, previous.submittedRow == form.submittedRow,
+                          previous.result == form.result, previous.result == nil || hubSpotReceipt(page) != nil
+                    else { return }
+                    serviceLinks = nil
+                    await apply { try await invoke(prepared.action,row:prepared.row,readOnly:false) }
+                }
+            }
+            .disabled(busy || waiting != nil || work != nil || uncertain)
+            .id(previous.submittedRow?.text("_selection"))
+            .task(id:previous.result?.text("asOf")) {
+                guard previous.result != nil else { return }
+                if let deadline = selection?.deadline {
+                    do { try await Task.sleep(for:.seconds(max(0,deadline.timeIntervalSinceNow))) } catch { return }
+                }
+                guard !Task.isCancelled, previous.submittedRow == form.submittedRow, previous.result == form.result else { return }
+                form.clearSubmission()
+                serviceLinks = nil
+                message = chinese ? "结果已过期。请重新查询。" : "Results expired. Run a new query."
+            }
+        } else if !busy {
+            Text(chinese ? "请检查管理员批准状态，在领域设置中重新连接 HubSpot 并选择一个已授权门户。"
+                : "Check administrator approval, reconnect HubSpot and choose one authorized portal in Area Settings.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func displayedResult(_ page: ComponentPage) -> ComponentJSON? {
+        if isHubSpotView { return hubSpotReceipt(page)?.result }
+        if confluenceView {
+            guard let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                  let response = ConfluenceSelection(form),
+                  ConfluenceAccess(client,binding:binding,page:page,fields:form.fields)?.allowed.contains(response.operation) == true
+            else { return nil }
+            return response.displayed
+        }
+        return form.actionID == "thread" ? inbox?.labeled(form.result) ?? form.result : form.result
+    }
+
+    @ViewBuilder private func confluencePanel(_ page: ComponentPage) -> some View {
+        if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+           let access = ConfluenceAccess(client,binding:binding,page:page,fields:form.fields) {
+            if uncertain {
+                let chinese = page.copy.languages.first == "zh-Hans"
+                Text(chinese ? "请先在 Confluence 核对草稿、版本和发布状态。恢复后需重新预览。" :
+                    "Check drafts, versions and publication status in Confluence. Review again after resuming.")
+                Button(chinese ? "已核对，恢复编辑" : "I checked Confluence. Resume editing") {
+                    guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                          !busy, work == nil, waiting == nil else { return }
+                    form.clearSubmission()
+                    serviceLinks = nil
+                    message = nil
+                    uncertain = false
+                }
+            }
+            let previous = form
+            let book = Binding<ConfluenceNotebook>(get:{
+                confluenceBook.access == access ? confluenceBook : ConfluenceNotebook(access:access)
+            },set:{ updated in
+                guard updated.access == access, !busy, waiting == nil, !uncertain, work == nil,
+                      lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                      ConfluenceSelection(form)?.deadline == nil,
+                      access == ConfluenceAccess(client,binding:binding,page:page,fields:form.fields) else { return }
+                confluenceBook = updated
+            })
+            ConfluencePanel(access:access,selection:ConfluenceSelection(form),chinese:page.copy.languages.first == "zh-Hans",
+                            book:book,perform:{ request in
+                performConfluence(request,from:previous,lease:lease,access:access)
+            },dismiss:{
+                if previous.submittedRow == form.submittedRow, form.actionID == "review" {
+                    form.clearSubmission()
+                    serviceLinks = nil
+                }
+            })
+            .id(access.resource)
+            .disabled(busy || waiting != nil || work != nil || uncertain)
+        } else if !form.fields.text("resource").isEmpty {
+            Text(page.copy.languages.first == "zh-Hans" ? "请核对此账号的根页面授权和连接。" :
+                    "Check the connection and the root authorized for this account.").foregroundStyle(.secondary)
+        }
+    }
+
+    private func performConfluence(_ request: ConfluenceRequest, from previous: ComponentActionForm,
+                                    lease: ComponentServiceDraft, access: ConfluenceAccess) {
+        guard !uncertain, !busy, waiting == nil, online, let page, access.allowed.contains(request.operation),
+              let action = page.action(request.operation), let prepared = request.prepare(action,fields:previous.fields)
+        else { return }
+        launch {
+            guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                  access == ConfluenceAccess(client,binding:binding,page:page,fields:form.fields),
+                  previous.actionID == form.actionID, previous.fields == form.fields,
+                  previous.submittedRow == form.submittedRow, previous.result == form.result else { return }
+            if !ConfluenceAccess.reads.contains(request.operation) {
+                let book = confluenceBook
+                guard book.access == access, access.allowed.contains("review"), access.allowed.contains(book.mode),
+                      book.target == request.input.text("id"), book.draft.ready(book.mode) else { return }
+                if request.operation == "review" {
+                    guard request.input.text("mode") == book.mode else { return }
+                } else {
+                    guard book.mode == request.operation, let reviewed = ConfluenceSelection(form),
+                          reviewed.write(book.draft) == request else { return }
+                }
+            }
+            serviceLinks = nil
+            await apply { try await invoke(prepared.action,row:prepared.row,readOnly:false) }
+        }
+    }
+
+    @ViewBuilder private func shopPanel(_ page: ComponentPage) -> some View {
+        let chinese = page.copy.languages.first == "zh-Hans"
+        if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+           let access = ShopNativeAccess(client,binding:binding,page:page) {
+            let previous = form
+            let selection = ShopNativeSelection(previous,shop:access.shop)
+            ShopNativePanel(access:access,selection:selection,fields:previous.fields,chinese:chinese) { read in
+                guard !uncertain, !busy, waiting == nil, online, access.allowed.contains(read.name),
+                      read.input.text("resource") == access.shop, let action = page.action(read.name),
+                      let prepared = read.prepare(action) else { return }
+                launch {
+                    guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                          access == ShopNativeAccess(client,binding:binding,page:page),
+                          previous.actionID == form.actionID, previous.fields == form.fields,
+                          previous.submittedRow == form.submittedRow, previous.result == form.result else { return }
+                    await apply { try await invoke(prepared.action,row:prepared.row,readOnly:false) }
+                }
+            }
+            .disabled(busy || waiting != nil || work != nil || uncertain)
+        } else if !busy {
+            Text(chinese ? "请在领域设置中重新连接店铺并启用读取权限，然后重新加载。"
+                         : "Reconnect the shop and enable reads in Area Settings, then reload.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func larkPanel(_ page: ComponentPage) -> some View {
+        if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+           let access = LarkNativeAccess(client,binding:binding,page:page,fields:form.fields),
+           let selection = LarkSelection(form,source:access.source), access.allowed.contains(selection.operation) {
+            let previous = form
+            LarkNativePanel(access:access,selection:selection,chinese:page.copy.languages.first == "zh-Hans") { request in
+                performLarkAction(request,from:previous,lease:lease,access:access)
+            }
+            .id(selection.input.text("_selection") + selection.result.text("asOf"))
+            .disabled(busy || waiting != nil || work != nil || uncertain)
+        }
+    }
+
+    private func performLarkAction(_ request: LarkRequest, from previous: ComponentActionForm,
+                                   lease: ComponentServiceDraft, access: LarkNativeAccess) {
+        guard !uncertain, !busy, waiting == nil, online, let page,
+              access.allowed.contains(request.operation), request.input.text("resource") == access.resource,
+              let action = page.action(request.operation), let prepared = request.prepare(action,fields:previous.fields)
+        else { return }
+        launch {
+            guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                  access == LarkNativeAccess(client,binding:binding,page:page,fields:form.fields),
+                  previous.actionID == form.actionID, previous.fields == form.fields,
+                  previous.submittedRow == form.submittedRow, previous.result == form.result,
+                  let old = form.actionID, access.allowed.contains(old) else { return }
+            await apply { try await invoke(prepared.action,row:prepared.row,readOnly:false) }
+        }
+    }
+
+    /// Native project controls supply a typed selection. Pin the displayed
+    /// result through launch and reuse the standard approval and pickup path.
+    private func performProjectAction(_ id: String, row: ComponentJSON, from previous: ComponentActionForm) {
+        guard !uncertain, !busy, waiting == nil, online, let page, let lease = serviceDraft,
+              let action = page.action(id), let selected = ProjectNativeAction.selected(action,row:row,fields:previous.fields),
+              ProjectNativeAction.reserved(profile:binding.text("entry"),operation:id) ||
+                (binding.text("entry") == "trello" && ["sections","detail"].contains(id)) else { return }
+        launch {
+            guard lease.current(client,binding:binding,page:page,online:online),
+                  client.projectGrant(action,binding:binding,resource:row.text("resource")),
+                  previous.actionID == form.actionID, previous.fields == form.fields,
+                  previous.submittedRow == form.submittedRow, previous.result == form.result else { return }
+            await apply { try await invoke(selected,row:row,readOnly:false) }
+        }
+    }
+
+    @ViewBuilder private func bloggerPanel(_ page: ComponentPage) -> some View {
+        if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+           let access = BloggerAccess(client,binding:binding,page:page,fields:form.fields) {
+            let revision = blogger.revision
+            BloggerPanel(access:access,form:form,editor:$blogger,chinese:page.copy.languages.first == "zh-Hans") { selection in
+                guard !busy, work == nil, waiting == nil, !uncertain, lease == serviceDraft,
+                      lease.current(client,binding:binding,page:page,online:online),
+                      let next = BloggerEditor.Target(selection), access.blogs.contains(next.blog) else { return }
+                blogger.invalidate()
+                serviceLinks = nil
+                BloggerEditor.select(next,form:&form)
+            } perform: { name in
+                guard !busy, waiting == nil, !uncertain, let action = page.action(name),
+                      access.allowed.contains(name), !BloggerAccess.reads.contains(name) else { return }
+                launch {
+                    guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                          access == BloggerAccess(client,binding:binding,page:page,fields:form.fields),
+                          revision == blogger.revision, let input = blogger.claim(name,fields:form.fields),
+                          let native = ProjectNativeAction.selected(action,row:input,fields:form.fields) else { return }
+                    await apply { try await invoke(native,row:input,readOnly:false) }
+                }
+            }
+            .disabled(busy || work != nil || waiting != nil || uncertain)
+        }
+    }
+
     private func perform(_ id: String, row: ComponentJSON) {
+        guard !isXeroView else { return }
+        guard !isHubSpotView else { return }
         guard !uncertain, !busy, waiting == nil, row != .null || completedAppleWrite != id,
               let action = page?.action(id),
               client.cloudflareOperations(binding)?.contains(action.text("operation")) != false,
               client.vercelOperations(binding)?.contains(action.text("operation")) != false,
               (inbox ?? standaloneWriter)?.operations.contains(action.text("operation")) != false else { return }
+        guard !isShopView else { return }
+        if isBlogger || client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID == "blogger" {
+            guard isBlogger, row == .null, BloggerAccess.reads.contains(id), let page, let lease = serviceDraft,
+                  lease.current(client,binding:binding,page:page,online:online),
+                  BloggerAccess(client,binding:binding,page:page,fields:form.fields)?.allowed.contains(id) == true
+            else { message = L10n.text("Permission denied."); return }
+            blogger.invalidate()
+        }
+        if let operation = client.nativeHostOperation(action,page:binding),
+           let profile = operation["execution"]?["profile"]?.fieldID,
+           ProjectNativeAction.reserved(profile:profile,operation:operation.fieldID) { return }
+        if confluenceView || client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID == "confluence" {
+            guard confluenceView, row == .null, let page, let lease = serviceDraft,
+                  let access = ConfluenceAccess(client,binding:binding,page:page,fields:form.fields),
+                  let read = ConfluenceAccess.read(action,fields:form.fields), access.allowed.contains(id)
+            else { message = L10n.text("Permission denied."); return }
+            if id == "diff", !ConfluenceAccess.numeric(read.input.text("version")) {
+                message = page.copy.languages.first == "zh-Hans" ? "请填写旧版本号以便比较。" : "Enter an earlier version to compare."
+                return
+            }
+            performConfluence(read,from:form,lease:lease,access:access)
+            return
+        }
+        // Only folder search accepts declarative input. Even a renamed
+        // action may not supply a row, document version or Base digest.
+        if let profile = client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID,
+           LarkNativeAccess.origins[profile] != nil {
+            guard let page, id == "search", action.text("operation") == id, row == .null,
+                  profile == binding.text("entry"), let lease = serviceDraft,
+                  lease.current(client,binding:binding,page:page,online:online),
+                  LarkNativeAccess(client,binding:binding,page:page,fields:form.fields)?.allowed.contains(id) == true
+            else { message = L10n.text("Permission denied."); return }
+        }
+        guard ProjectRowSelection.permits(id,binding:binding,form:&form) else { return }
         let fields = form.fields, epoch = client.epoch
         launch {
             guard client.epoch == epoch, fields == form.fields else { return }
+            if id != "save" && id != "preview" { nextcloudStage = nil }
             if inbox != nil {
                 let route = InboxAttachmentAction(rawValue:id)
                 if route != .preview && route != .save { clearReceived() }
                 if route == .save { saveReceipt = nil }
             }
             fileReceipt = nil
+            cardReceipt = nil
             appleWrite = nil
             await apply { try await invoke(action, row: row, readOnly: false) }
         }
@@ -1619,6 +2377,7 @@ struct ComponentPanel: View {
         let submitted = form.fields
         let epoch = client.epoch
         let originalTemplates = templateSource
+        let cloud = nextcloudStorage
         let documents = client.serviceDocuments(binding)
         message = nil
         do {
@@ -1626,6 +2385,14 @@ struct ComponentPanel: View {
             try Task.checkCancellation()
             busy = false
             if let originalTemplates, originalTemplates != templateSource { return }
+            if let cloud {
+                guard online, cloud == nextcloudStorage, submitted == form.fields, epoch == client.epoch,
+                      let id = form.actionID, cloud.nextcloud?.allowed.contains(id) == true,
+                      response["data"]?["preview"] == nil || id == "preview" || id == "previewfile",
+                      response["data"]?["file"] == nil || id == "preview" ||
+                        (id == "download" && response["data"]?.text("status") == "ok")
+                else { clearDriveAccess(); return }
+            }
             if let documents {
                 guard online, documents == client.serviceDocuments(binding),
                       let id = form.actionID, let action = page?.action(id),
@@ -1663,18 +2430,42 @@ struct ComponentPanel: View {
                     return
                 }
                 let action = form.actionID.flatMap { page?.action($0) }
+                if let cloud, let action, action.fieldID == "download", let output = response["data"],
+                   output.text("status") == "ok" {
+                    guard let row = form.submittedRow, submitted == form.submittedFields,
+                          cloud.nextcloud?.permits("download",row:row,listing:data["browse"],fields:submitted) == true
+                    else { throw ServerError.invalidResponse }
+                    let stage = try NextcloudStagedFile(output:output,row:row,storage:cloud,epoch:epoch)
+                    nextcloudStage = stage
+                    if submitted.text("name").isEmpty { form.fields = submitted.updating("name",.string(stage.name)) }
+                    form.result = stage.visible.updating("summary",output["summary"])
+                    return
+                }
                 if let action, client.nativeFileAction(action,page:binding) == "preview" || client.isDrivePreview(action,page:binding) {
                     guard submitted == form.fields, form.submittedFields == submitted, var output = response["data"],
                           workspace.isConnected, workspace.connectionError == nil, !workspace.hasPendingTransition
                     else { throw CancellationError() }
                     do {
+                        if cloud != nil {
+                            if action.fieldID == "preview" {
+                                guard nextcloudStage?.matches(output) == true else { throw ServerError.invalidResponse }
+                            } else {
+                                guard let row = form.submittedRow, output["size"] == row["size"],
+                                      output.text("name").utf8.elementsEqual(row.text("name").utf8)
+                                else { throw ServerError.invalidResponse }
+                            }
+                        }
                         filePreview = try client.consumeFilePreview(&output,action:action,page:binding,submittedEpoch:epoch)
                     } catch is CancellationError { throw CancellationError() }
                     catch {
+                        if cloud != nil { nextcloudStage = nil }
                         message = L10n.text("File preview unavailable. Reload and try again.")
                         return
                     }
-                    if documents == nil, output != .null { form.result = output }
+                    if cloud != nil, let preview = filePreview {
+                        form.result = (nextcloudStage?.visible ?? .object([:]))
+                            .updating("name",.string(preview.name)).updating("size",.number(Double(preview.size)))
+                    } else if documents == nil, output != .null { form.result = output }
                     return
                 }
                 // A late bitmap whose triggering action disappeared must not
@@ -1702,8 +2493,20 @@ struct ComponentPanel: View {
                         form.result = result
                         return
                     }
+                    if isXeroView {
+                        guard let page, let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                              let access = XeroNativeAccess(client,binding:binding,page:page),
+                              let id = form.actionID, access.allowed.contains(id),
+                              id == "organisations" || access.tenants.contains(submitted.text("resource")),
+                              form.submittedFields == submitted else { discardPage(); return }
+                        form.result = response["data"]
+                        guard XeroNativeResult(form) != nil else { throw ServerError.invalidResponse }
+                        return
+                    }
                     var visible = response["data"]
                     if let action, let output = visible {
+                        metPreview = MetPreview.approved(workspace: workspace, client: client, binding: binding,
+                                                         action: action, result: output, approval: approval)
                         serviceLinks = ComponentServiceLinks(workspace: workspace, client: client, binding: binding,
                                                              action: action, result: output, approval: approval)
                         if let op = client.nativeHostOperation(action, page: binding), ServiceLinks.privateOutput(op) {
@@ -1717,11 +2520,102 @@ struct ComponentPanel: View {
                     if let page, let action, let output = visible, let git = gitPage(page,data:data) {
                         form.fields = git.clearSelections(after:action,output:output,page:page,fields:form.fields)
                     }
+                    if isBlogger {
+                        guard let page, let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                              let access = BloggerAccess(client,binding:binding,page:page,fields:form.fields),
+                              let name = form.actionID, access.allowed.contains(name) else { discardPage(); return }
+                        switch blogger.receive(visible ?? .null,form:&form,approved:approval != nil) {
+                        case .ready: break
+                        case .readOnly:
+                            message = page.copy.languages.first == "zh-Hans"
+                                ? "预览已过期或文章只读。请重新比较或在 Blogger 中查看。"
+                                : "Preview expired or post is read only. Compare again or check Blogger."
+                        case .unknown:
+                            uncertain = BloggerAccess.writes.contains(name)
+                            message = uncertain ? unconfirmedMessage : L10n.text("Operation unavailable.")
+                        }
+                        return
+                    }
+                    if isHubSpotView {
+                        form.result = visible
+                        guard let page, hubSpotReceipt(page) != nil else {
+                            serviceLinks = nil
+                            form.clearSubmission()
+                            if draftExpired { discardPage() }
+                            else {
+                                message = self.page?.copy.languages.first == "zh-Hans"
+                                    ? "结果已过期或无法验证，请重新查询。" : "Result expired or could not be verified. Run a new query."
+                            }
+                            return
+                        }
+                        return
+                    }
+                    ProjectRowSelection.received(&form,binding:binding)
                     form.result = visible
+                    if confluenceView {
+                        guard let page, let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                              let access = ConfluenceAccess(client,binding:binding,page:page,fields:form.fields),
+                              let response = ConfluenceSelection(form), access.allowed.contains(response.operation)
+                        else { discardPage(); return }
+                        if ConfluenceAccess.writes.contains(response.operation), !response.verified {
+                            form.clearSubmission()
+                            message = unconfirmedMessage
+                            uncertain = true
+                        }
+                        return
+                    }
+                    // Local, paired and approved reads all arrive here. A
+                    // receipt cannot revive a selection from an older grant.
+                    if isStripeView {
+                        guard let page, let access = stripeAccess(page),
+                              let read = StripeNativeResult(form,account:access.account),
+                              access.allowed.contains(read.operation) else { discardPage(); return }
+                        return
+                    }
+                    if isShopView {
+                        guard let page, let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                              let access = ShopNativeAccess(client,binding:binding,page:page),
+                              let selection = ShopNativeSelection(form,shop:access.shop),
+                              access.allowed.contains(selection.read.name) else { discardPage(); return }
+                        return
+                    }
+                    if binding.text("entry") == "met", let page, let action,
+                       ["departments", "search", "next", "object"].contains(action.fieldID) {
+                        metSelection = MetSelection.approved(previous: metSelection, workspace: workspace, client: client,
+                            binding: binding, page: page, form: form, approval: approval)
+                        if metSelection != nil { return }
+                    }
+                    if let action, let profile = client.nativeHostOperation(action,page:binding)?["execution"]?["profile"]?.fieldID,
+                       LarkNativeAccess.origins[profile] != nil {
+                        guard let page, let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
+                              let access = LarkNativeAccess(client,binding:binding,page:page,fields:form.fields),
+                              access.source == profile, access.allowed.contains(action.fieldID),
+                              LarkSelection(form,source:profile) != nil else { discardPage(); return }
+                        // Explicit navigation replaces the previous response. A write
+                        // leaves only its receipt, never a reusable approval or draft.
+                        return
+                    }
                     comparisonApproval = form.actionID == "compare" ? approval : nil
+                    if ProjectRowSelection.preservesResult(form,binding:binding,client:client,page:page) { return }
                     // A new list request can replace the selected row and its
                     // one-shot button. Keep it after a read, refresh after a write.
-                    if comparison != nil || serviceLinks?.links.readOnly == true { return }
+                    if binding.text("entry") == "carddav", let page, let action,
+                       let operation = client.nativeHostOperation(action, page: binding),
+                       let effect = CardDAVPage.received(&form, page: page, operation: operation) {
+                        switch effect {
+                        case .keepRead:
+                            if action.fieldID != "emails" ||
+                                cardOffer?.accept(response, approval: approval, workspace: workspace) != true {
+                                cardOffer = nil
+                            }
+                        case .refresh(let receipt):
+                            data["search"] = nil
+                            offers["search"] = nil
+                            await refresh(cardSave: receipt)
+                        }
+                        return
+                    }
+                    if metPreview != nil || comparison != nil || serviceLinks?.links.readOnly == true { return }
                     rememberAppleWrite()
                 }
                 // Loading an editor or staging an attachment changes only its
@@ -1755,6 +2649,7 @@ struct ComponentPanel: View {
         } catch {
             defer { busy = false }
             clearReceived()
+            if cloud != nil { nextcloudStage = nil }
             form.result = nil
             guard !Task.isCancelled else { return }
             if serviceDraft != nil && (rejected || draftExpired) {
@@ -1765,7 +2660,23 @@ struct ComponentPanel: View {
                 await revoke()
                 return
             }
+            let bloggerWrite = isBlogger && form.actionID.map(BloggerAccess.writes.contains) == true
+            if isBlogger { blogger.invalidate(); form.clearSubmission() }
+            if isBlogger, case ServerError.response(409,_) = error {
+                message = page?.copy.languages.first == "zh-Hans"
+                    ? "版本冲突或预览过期，本地文字已保留。请重新比较并核对两版。"
+                    : "The post changed or the preview expired. Your local text is intact. Compare both versions again."
+                return
+            }
             if case ServerError.response(409,_) = error {
+                if confluenceView {
+                    form.clearSubmission()
+                    serviceLinks = nil
+                    message = page?.copy.languages.first == "zh-Hans" ?
+                        "版本、权限或草稿已变化，或预览已过期。本地文字仍在本页。请核对原件后重新预览。" :
+                        "The page, permissions or draft changed, or the review expired. Your local writing is still here. Check the original and review again."
+                    return
+                }
                 let conflict = isRSS ? page?.copy.message("ui.status.conflict") : nil
                 message = conflict ?? L10n.text("Reload before saving.")
                 return
@@ -1773,6 +2684,11 @@ struct ComponentPanel: View {
             if let approval {
                 client.activityChanged()
                 let status = await client.confirmedStatus(of: approval, for: binding)
+                if status == "ok", bloggerWrite {
+                    uncertain = true
+                    message = unconfirmedMessage
+                    return
+                }
                 if status == "ok", inbox == nil || form.actionID.flatMap(InboxAttachmentAction.init(rawValue:)) == nil {
                     if epoch == client.epoch, client.bindings.contains(binding) { rememberAppleWrite() }
                     if appleWrite == nil { message = L10n.text("Completed") }

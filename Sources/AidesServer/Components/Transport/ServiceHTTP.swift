@@ -7,15 +7,35 @@ struct ServiceResponse: Sendable {
     let headers: [String: String]
     let body: Data
 
-    var retryAfter: Int? {
+    var retryAfter: Int? { retryAfter(at: .now) }
+
+    private func retryAfter(at now: Date) -> Int? {
         guard let value = headers["retry-after"] else { return nil }
-        if let seconds = Int(value), seconds >= 0 { return seconds }
+        if !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }) {
+            return Int(value) ?? Int.max
+        }
+        guard value.utf8.count == 29 else { return nil }
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.timeZone = TimeZone(secondsFromGMT: 0)
         format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
-        guard let date = format.date(from: value) else { return nil }
-        return max(0, Int(date.timeIntervalSinceNow.rounded(.up)))
+        guard let date = format.date(from: value), format.string(from: date) == value else { return nil }
+        return max(0, Int(date.timeIntervalSince(now).rounded(.up)))
+    }
+
+    /// A successful final request still exhausts the shared quota. Convert
+    /// absolute reset times to a delay once, then wait on the monotonic clock.
+    func aniListDelay(now: Date = .now) -> Int? {
+        let remaining = headers["x-ratelimit-remaining"] ?? ""
+        let exhausted = !remaining.isEmpty && remaining.utf8.allSatisfy { $0 == 48 }
+        guard exhausted || status == 429 || status == 503 else { return nil }
+        var delay = retryAfter(at: now) ?? 0
+        if let raw = headers["x-ratelimit-reset"], !raw.isEmpty,
+           raw.utf8.allSatisfy({ (48...57).contains($0) }), let epoch = Int(raw), epoch <= 253_402_300_799 {
+            let reset = Date(timeIntervalSince1970: Double(epoch))
+            delay = max(delay, Int(reset.timeIntervalSince(now).rounded(.up)))
+        }
+        return delay > 0 ? min(253_402_300_799, max(5, delay)) : 60
     }
 
     fileprivate var redirected: Bool { (300...399).contains(status) && status != 304 }
@@ -26,9 +46,46 @@ extension ServiceTransport {
               body: Data? = nil, limit: Int = 2_097_152, timeout: Int = 30,
               drivePermit: WorkspaceMCPClient.DrivePermit? = nil,
               beforeWrite: (@Sendable () async throws -> Void)? = nil) async throws -> ServiceResponse {
-        let result = try await exchange(endpoint, url, method, headers, body, limit, timeout, beforeWrite, drivePermit:drivePermit)
+        let result: ServiceResponse
+        if let pool = ServiceReadBudget.Pool(host: endpoint.host, path: url.path(percentEncoded: true)) {
+            result = try await ServiceReadBudget.shared.perform(pool) {
+                try await exchange(endpoint, url, method, headers, body, limit, timeout, beforeWrite, drivePermit: drivePermit)
+            }
+        } else {
+            result = try await exchange(endpoint, url, method, headers, body, limit, timeout, beforeWrite, drivePermit: drivePermit)
+        }
         guard !result.redirected else { throw ServiceTransportError.redirect }
         return result
+    }
+
+    /// A verified Met JPEG sometimes redirects once to its exact mirror.
+    /// Construct the second target from the reviewed object, never Location.
+    func metJPEG(_ preview: MetRights.Preview,
+                 check: @Sendable @escaping () async throws -> Void) async throws -> ServiceResponse {
+        let origin = try ServiceEndpoint(official: "https://images.metmuseum.org/CRDImages")
+        let url = try origin.validate(preview.url.absoluteString)
+        try await check()
+        let result = try await ServiceReadBudget.shared.perform(.met) {
+            try await exchange(origin, url, "GET", MetImageFetch.headers, nil, MetImageFetch.limit, 12, check)
+        }
+        guard result.redirected else { return result }
+        let mirror = try ServiceEndpoint(official: "https://images2.metmuseum.org/CRDImages")
+        let expected = "https://images2.metmuseum.org" + url.path(percentEncoded: true)
+        guard result.status == 302, result.headers["location"]?.utf8.elementsEqual(expected.utf8) == true
+        else { throw ServiceTransportError.redirect }
+        try await check()
+        return try await send(mirror, url: mirror.validate(expected), method: "GET", headers: MetImageFetch.headers,
+                              limit: MetImageFetch.limit, timeout: 12, beforeWrite: check)
+    }
+
+    /// Return the raw well-known result to the DAV verifier only. Do not
+    /// follow Location or inherit the connection's credentials.
+    func davLookup(_ origin: ServiceEndpoint, service: String,
+                   beforeWrite: @Sendable @escaping () async throws -> Void) async throws -> ServiceResponse {
+        guard origin.scheme == "https", ["", "/"].contains(try origin.url().path(percentEncoded: true)),
+              ["caldav", "carddav"].contains(service) else { throw ServiceTransportError.request }
+        let url = try origin.url(segments: [".well-known", service])
+        return try await exchange(origin, url, "GET", [:], nil, 32 << 10, 15, beforeWrite)
     }
 
     func download(_ endpoint: ServiceEndpoint, url: URL, headers: [String: String] = [:],
@@ -73,6 +130,10 @@ extension ServiceTransport {
         guard WorkspaceMCPClient.reserves(host:endpoint.host) == (drivePermit != nil)
         else { throw ServiceTransportError.request }
         let checked = try endpoint.validate(url.absoluteString)
+        if PublicCatalog.hosts[endpoint.authority] != nil {
+            let plan = ServicePlan(method: method, headers: headers, body: body, mutating: false)
+            try PublicCatalog.check(plan, endpoint: endpoint, url: checked, limit: limit)
+        }
         let path = checked.path(percentEncoded: true)
         let uri = (path.isEmpty ? "/" : path) + (checked.query(percentEncoded: true).map { "?" + $0 } ?? "")
         let fields = try Self.fields(endpoint, url: checked, method: method, headers: headers, size: body?.count)
@@ -96,6 +157,7 @@ extension ServiceTransport {
                 try await Self.writeRequest(head, body: body) { try await output.write(contentsOf: $0) }
                 return try await Self.receive(input, mcp: mcp, options: method == "OPTIONS",
                                               trakt: endpoint.authority == "api.trakt.tv",
+                                              aniList: endpoint.authority == "graphql.anilist.co",
                                               limit: min(limit, grant?.bytes ?? limit))
             }
         } catch let error as ComponentAdapterError { throw error }
@@ -132,12 +194,50 @@ extension ServiceTransport {
 
     static func fields(_ endpoint: ServiceEndpoint, url: URL, method: String, headers: [String: String],
                                size: Int?) throws -> HTTPHeaders {
-        let methods = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE", "PROPFIND", "MKCOL", "COPY", "MOVE"]
+        var methods = ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE", "PROPFIND", "MKCOL", "COPY", "MOVE"]
+        let path = url.path(percentEncoded: true)
+        if method == "REPORT", endpoint.scheme == "https", url.query() == nil,
+           path.contains("/remote.php/dav/"), headers["content-type"] == "application/xml; charset=utf-8",
+           ["0", "1"].contains(headers["depth"]), size != nil {
+            methods.append("REPORT")
+        }
         var allowed: Set<String> = [
             "authorization", "accept", "content-type", "if-none-match", "if-match", "if-modified-since", "if-range",
             "range", "content-range", "prefer", "consistencylevel", "notion-version", "depth", "destination",
             "overwrite", "mcp-protocol-version", "mcp-session-id", "idempotency-key"
         ]
+        if endpoint.scheme == "https", url.query() == nil,
+           (method == "GET" && path.hasSuffix("/ocs/v1.php/cloud/user")) ||
+            (method == "DELETE" && path.hasSuffix("/ocs/v2.php/core/apppassword")),
+           headers["OCS-APIRequest"] == "true", headers["Authorization"]?.hasPrefix("Basic ") == true {
+            allowed.insert("ocs-apirequest")
+        }
+        if let profile = PublicCatalog.hosts[endpoint.authority] {
+            guard endpoint.scheme == "https", !endpoint.privateNetwork else { throw ServiceTransportError.request }
+            if profile == "anilist" {
+                guard method == "POST", headers == AniListRead.headers, size != nil else { throw ServiceTransportError.request }
+            } else {
+                guard method == "GET", headers == PublicCatalog.headers, size == nil else { throw ServiceTransportError.request }
+                allowed.insert("user-agent")
+            }
+        }
+        if ["images.metmuseum.org", "images2.metmuseum.org"].contains(endpoint.host) {
+            let canonical = "https://images.metmuseum.org" + path
+            guard method == "GET", size == nil, !endpoint.privateNetwork, endpoint.scheme == "https",
+                  url.absoluteString == "https://" + endpoint.host + path, headers == MetImageFetch.headers,
+                  MetRights.approvedURL(canonical, variant: "web-large") != nil ||
+                    MetRights.approvedURL(canonical, variant: "original") != nil
+            else { throw ServiceTransportError.request }
+            allowed.insert("user-agent")
+        }
+        if GroupHTTP.shop(endpoint), method == "POST", path == GroupHTTP.shopResource, url.query() == nil,
+           headers["Authorization"] == nil {
+            allowed.insert("x-shopify-access-token")
+        }
+        if endpoint.authority == "api.xero.com", !endpoint.privateNetwork, method == "GET",
+           path.hasPrefix("/api.xro/2.0/"), let tenant = headers["xero-tenant-id"], UUID(uuidString: tenant) != nil {
+            allowed.insert("xero-tenant-id")
+        }
         if endpoint.authority == "content.dropboxapi.com", method == "POST", !endpoint.privateNetwork,
            ["/2/files/download", "/2/files/upload"].contains(url.path) { allowed.insert("dropbox-api-arg") }
         allowed.insert("x-api-key") // Immich instance or USDA, injected only by the host.
@@ -175,8 +275,24 @@ extension ServiceTransport {
         guard methods.contains(method), size == nil || !["GET", "HEAD"].contains(method),
               headers.values.reduce(0, { $0 + $1.utf8.count }) <= 32_768 else { throw ServiceTransportError.request }
         var fields: HTTPHeaders = ["Host": endpoint.authority, "Accept-Encoding": "identity", "Connection": "close"]
+        if endpoint.host == "api.stripe.com" {
+            guard endpoint.authority == endpoint.host, endpoint.scheme == "https", !endpoint.privateNetwork,
+                  method == "GET", size == nil, GroupHTTP.stripeRead(path),
+                  headers.keys.allSatisfy({ ["authorization", "accept"].contains($0.lowercased()) }),
+                  let bearer = headers["Authorization"], bearer.hasPrefix("Bearer "),
+                  GroupHTTP.stripeKey(String(bearer.dropFirst(7))) else { throw ServiceTransportError.request }
+            fields.add(name: "Stripe-Version", value: GroupHTTP.stripeVersion)
+        }
         // The two Trakt OAuth POSTs share the reviewed client headers, but
         // never the API's bearer grant or pagination.
+        if method == "POST", endpoint.scheme == "https", path.hasSuffix("/index.php/login/v2"),
+           url.query() == nil, headers["Authorization"] == nil {
+            fields.add(name: "User-Agent", value: "Aides")
+        }
+        if endpoint.authority == "discord.com", endpoint.scheme == "https", !endpoint.privateNetwork,
+           path.hasPrefix("/api/v10/") {
+            fields.add(name: "User-Agent", value: GroupHTTP.discordAgent)
+        }
         if ["api.trakt.tv", "auth.trakt.tv"].contains(endpoint.authority) {
             guard !endpoint.privateNetwork, endpoint.scheme == "https",
                   TraktHTTP.permits(authority: endpoint.authority, url: url, method: method,
@@ -209,7 +325,7 @@ extension ServiceTransport {
     }
 
     private static func receive(_ input: NIOAsyncChannelInboundStream<HTTPClientResponsePart>,
-                                mcp: Bool, options: Bool, trakt: Bool, limit: Int) async throws -> ServiceResponse {
+                                mcp: Bool, options: Bool, trakt: Bool, aniList: Bool, limit: Int) async throws -> ServiceResponse {
         var status: Int?
         var fields = [String: String]()
         var bytes = Data()
@@ -222,9 +338,10 @@ extension ServiceTransport {
                 status = Int(head.status.code)
                 for (name, value) in head.headers {
                     let key = name.lowercased()
-                    if options && key == "allow" {
+                    if (options && (key == "allow" || key == "dav")) || key == "link" {
                         fields[key] = [fields[key], value].compactMap { $0 }.joined(separator: ",")
-                    } else if (trakt && TraktHTTP.pagination.contains(key)) ||
+                    } else if (aniList && key == "x-ratelimit-reset") ||
+                        (trakt && TraktHTTP.pagination.contains(key)) ||
                         ["location", "etag", "retry-after", "content-encoding", "content-length", "content-range",
                         "transfer-encoding", "content-type", "mcp-session-id", "www-authenticate"].contains(key) ||
                         ["last-modified-version", "backoff", "total-results", "x-ratelimit-remaining",

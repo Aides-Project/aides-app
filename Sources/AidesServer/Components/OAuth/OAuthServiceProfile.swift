@@ -210,10 +210,20 @@ struct OAuthServiceProfile: Equatable, Sendable {
     }
 
     private static func validID(_ id: String) -> Bool {
+        // Reserve both human and Agent names even without an installed client.
+        // Neither a legacy GET nor an action table can claim a grouped service.
         id.wholeMatch(of: /[a-z][a-z0-9-]{0,57}/) != nil &&
+        !HostCapability.isGroupProfile(id) && !EcosystemOAuthReview.requiresReview(id) &&
         !["fastmail", "outlook", "onedrive", "gmail", "gmailagent", "googledrive", "googledriveagent", "vercel", "cloudflare",
           "github", "githubapp", "notion", "imap", "smtp", "icloud", "icloudsmtp", "webdav", "rss", "chatgpt"].contains(id)
     }
+
+    // Exact hosts only. Legacy v2-only sources keep their separate restrictions.
+    // A different profile name must not reopen these API or issuer endpoints.
+    private static let groupedHosts: Set<String> = [
+        "api.trello.com", "api.stripe.com", "sentry.io", "discord.com", "api.telegram.org",
+        "api.xero.com", "identity.xero.com", "login.xero.com", "mcp.hubspot.com"
+    ]
 
     private static func validOrigin(_ origin: String) -> Bool {
         guard origin.hasPrefix("https://"), origin.utf8.count <= 261 else { return false }
@@ -226,6 +236,8 @@ struct OAuthServiceProfile: Equatable, Sendable {
         let reserved = ["fastmail.com", "fastmailusercontent.com", "microsoft.com", "microsoftonline.com",
                         "live.com", "google.com", "gmail.com", "googlemail.com", "googleapis.com", "vercel.com", "cloudflare.com",
                         "github.com", "notion.com", "icloud.com", "me.com", "openai.com", "chatgpt.com"]
+        guard !groupedHosts.contains(host), !ReviewedRelay.Product.allCases.contains(where:{ $0.origin == origin }),
+              host != "myshopify.com", !host.hasSuffix(".myshopify.com") else { return false }
         return !ComponentServiceSource.isWordPressCom(host) && !reserved.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 

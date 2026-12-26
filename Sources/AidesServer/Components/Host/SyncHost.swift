@@ -12,7 +12,7 @@ enum SyncHost {
         guard request.caller == "automation", request.action == "refresh", request.capability == "sync",
               let key = state.components.rules.first(where: { $0.value["current"]?.uuid == request.id })?.key,
               let rule = try? state.ownedRule(key, event: request.id), rule.isSync(in: state),
-              rule.binding == request.binding.id, rule.input == request.input,
+              rule.binding == request.binding.id, try SyncCheckpoint.sameInput(rule.input, request.input),
               rule.executionDevice == request.device, rule.executor == nil || request.target == rule.executor,
               request.operation["id"] == .string(rule.operation)
         else { throw ComponentAdapterError.denied }
@@ -26,8 +26,8 @@ enum SyncHost {
             return result
         } catch {
             let reflected = error is SyncCredentialReflection
-            if !reflected { try Task.checkCancellation() }
             let issue = reflected ? SyncIssue.invalid : SyncIssue(error)
+            if !reflected, !(error is SyncFailure), issue != .unknown { try Task.checkCancellation() }
             let previous = EncodedSyncCheckpoint(storedIn: state.components, for: key)
             try await request.store.update { current in
                 var active = try current.ownedRule(key, event: request.id)
@@ -95,7 +95,7 @@ extension ServiceSession {
             try await budget.check()
             let page = try await fetch(work.cursor, work.cursor.baseline == nil ? [:] : work.committed?.rows ?? [:])
             try await budget.check()
-            try work.accept(page)
+            try work.accept(page, profile: route.profile)
             // The output can be just a count. Check every persisted key and
             // string, including tombstones and cursors, after JSON unescaping.
             let encoded = try EncodedSyncCheckpoint(work)
@@ -141,13 +141,13 @@ extension ServiceSession {
                       ($1.value["lastRefresh"]?.intValue ?? 0, $1.key.uuidString) }
         for (id, raw) in candidates {
             guard let rule = try? state.automation(raw), rule.id == id,
-                  rule.input == input, rule.operation == operation, rule.isSync(in: state),
+                  rule.operation == operation, try SyncCheckpoint.sameInput(rule.input, input), rule.isSync(in: state),
                   let result = rule.visibleResult(in: state, to: request.device), let time = rule.lastRefresh,
                   let saved = try? state.components.checkpoint(id), saved.lock == rule.lock,
                   saved.queryVersion == queryVersion, let committed = saved.committed,
                   SyncCheckpoint.sameSelector(saved.selector, request.selector), time > 0 else { continue }
             let lease = SyncLease(rule:id, reader:request.device, version:rule.version, lastRefresh:time,
-                                  lock:rule.lock, result:result, committedDigest:try TaskBasis.fingerprint(committed))
+                                  lock:rule.lock, result:result, publicationDigest:try saved.publicationDigest())
             syncLeases.withLock { $0[lease.rule] = lease }
             let value = try project(result, committed.rows, rule.purposeGrant)
             try await check()

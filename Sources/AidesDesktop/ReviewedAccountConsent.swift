@@ -11,7 +11,7 @@ struct ReviewedAccountConsent {
     let separator: String
 
     static func applies(_ profile: ComponentJSON) -> Bool {
-        ["scopeMap", "minimumCapability", "mcp", "ecosystem"].contains { profile[$0] != nil }
+        ["scopeMap", "minimumCapability", "mcp", "ecosystem", "mastodon"].contains { profile[$0] != nil }
     }
 
     static func scopes(_ value: ComponentJSON?) -> [String]? {
@@ -55,11 +55,16 @@ struct ReviewedAccountConsent {
         }
         if id == "trakt" {
             guard TraktSignIn.accepts(profile) else { return nil }
+        } else if id == "xero" {
+            guard XeroSignIn.accepts(profile) else { return nil }
         } else if profile["appLink"] != nil { return nil }
         let mapping = declared.compactMapValues(\.stringValue)
-        guard mapping.count == keys.count else { return nil }
+        guard mapping.count == keys.count, id == "mastodon" || profile["mastodon"] == nil,
+              id != "hubspot" || profile.flag("mcp") && profile["standard"] == nil else { return nil }
         let separator = profile["scopeSeparator"]?.stringValue ?? " "
-        if profile.flag("standard") {
+        if id == "mastodon" {
+            guard MastodonSignIn.template(profile), mapping == MastodonSignIn.permissions else { return nil }
+        } else if profile.flag("standard") {
             guard profile["minimumCapability"] == .number(2), profile["native"]?.boolValue != nil,
                   profile["mcp"] == nil, profile["ecosystem"] == nil,
                   separator == " " || (id == "linear" && separator == ",") else { return nil }
@@ -68,7 +73,14 @@ struct ReviewedAccountConsent {
             if profile.flag("mcp") {
                 guard profile["ecosystem"] == nil, Self.https(profile.text("resource")),
                       profile["issuer"] != nil else { return nil }
-                if id == "homeassistant" {
+                if id == "hubspot" {
+                    let issuer = profile.text("issuer")
+                    guard mapping == ["read":"read"], profile.text("resource") == "https://mcp.hubspot.com",
+                          profile.text("origin") == profile.text("resource"),
+                          issuer.wholeMatch(of: #/https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}/oauth/v1/(?:testing|production)/hubspot/[1-9][0-9]{0,18}/#) != nil,
+                          let host = URLComponents(string:issuer)?.host, !host.hasSuffix(".hubspot.com"), host != "hubspot.com",
+                          profile.text("authorizationURL") == issuer + "/authorize" else { return nil }
+                } else if id == "homeassistant" {
                     let base = profile.text("issuer")
                     guard profile.text("authorizationURL") == base + "/auth/authorize",
                           profile.text("resource") == base + "/api/mcp/assist" else { return nil }
@@ -80,9 +92,21 @@ struct ReviewedAccountConsent {
             }
         }
         guard profile.flag("mcp") || profile["resource"] == nil,
-              profile["ecosystem"] != nil || profile["requiredScopes"] == nil,
+              id == "mastodon" || profile["ecosystem"] != nil || profile["requiredScopes"] == nil,
               let extra = Self.scopes(profile["requiredScopes"] ?? .array([])),
               Set(mapping.values).union(extra) == Set(all) else { return nil }
+        if GroupSourceConsent.google(id) != nil {
+            guard GroupSourceConsent.acceptsGoogle(profile, map: mapping, required: Set(extra)) else { return nil }
+        }
+        if let product = ReviewedRelay.Product(rawValue: id) {
+            guard profile.text("ecosystem") == "relay",
+                  let relay = ReviewedRelay.installed.first(where: { $0.product == product }),
+                  relay.current(), relay.product.origin == profile.text("origin"),
+                  relay.clientID == profile.text("clientID"), relay.issuer == profile.text("issuer"),
+                  relay.issuer + "/authorize" == profile.text("authorizationURL"),
+                  relay.endpoint.map(ComponentJSON.string) == profile["endpoint"],
+                  relay.scopeMap == mapping, relay.requiredScopes == Set(extra) else { return nil }
+        }
         self.map = mapping
         self.separator = separator
         self.required = Set(extra)
@@ -90,10 +114,13 @@ struct ReviewedAccountConsent {
     }
 
     static func family(_ id: String) -> String? {
+        if GroupSourceConsent.google(id) != nil { return "google" }
+        if ReviewedRelay.Product(rawValue: id) != nil { return "relay" }
         switch id {
         case "googlecalendar","googletasks","googledocs","googlesheets","googleslides","youtube","googlebookslibrary",
              "googlecalendaragent","googletasksagent","googledocsagent","googlesheetsagent","googleslidesagent":
             return "google"
+        case "xero": return "xero"
         case "outlookcalendar","mstodo","onenote": return "microsoft"
         default: return nil
         }
@@ -102,10 +129,26 @@ struct ReviewedAccountConsent {
     func verifies(profile: ComponentJSON, response: ComponentJSON, selected: ComponentJSON?,
                   query: [URLQueryItem]) -> Bool {
         let pins = ["id","scopeMap","scopeSeparator","requiredScopes","minimumCapability","native",
-                    "ecosystem","mcp","resource","appLink"]
+                    "ecosystem","mcp","resource","appLink","mastodon"]
         guard pins.allSatisfy({ profile[$0] == response[$0] }),
               let selection = Self.scopes(selected), !selection.isEmpty, Set(selection).isSubset(of:map.keys),
               let receipt = Self.scopes(response["externalScopes"]) else { return false }
+        if GroupSourceConsent.google(profile.fieldID) != nil, !GroupSourceConsent.googleQuery(query) { return false }
+        if profile.fieldID == "mastodon" {
+            guard selection.contains("profile"), !selection.contains("save") || selection.contains("timeline"),
+                  MastodonSignIn.markers(response), MastodonSignIn.validQuery(query) else { return false }
+        }
+        if profile.fieldID == "xero" {
+            guard selection.contains("invoices.read"), response["clientID"] == profile["clientID"],
+                  XeroSignIn.excludesOverrides(response) else { return false }
+        }
+        if profile.text("ecosystem") == "relay" {
+            let clients = query.filter { $0.name == "client_id" }
+            guard let relay = ReviewedRelay.installed.first(where: { $0.product.rawValue == profile.fieldID }),
+                  relay.permits(Set(selection)), relay.scopeMap == map,
+                  clients.count == 1, clients.first?.value == profile.text("clientID"),
+                  profile["clientID"] == response["clientID"], profile["endpoint"] == response["endpoint"] else { return false }
+        }
         let expected = required.union(selection.compactMap { map[$0] })
         let scopes = query.filter { $0.name == "scope" }
         let resources = query.filter { $0.name == "resource" }

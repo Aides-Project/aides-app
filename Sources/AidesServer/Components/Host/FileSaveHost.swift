@@ -54,8 +54,9 @@ enum FileSaveHost {
                   row["status"] == .string("dispatching"), row["device"]?.uuid == request.device,
                   row["binding"]?.uuid == request.binding.id, row["generation"]?.uuid == request.binding.generation,
                   row["version"]?.intValue == request.binding.version else { throw ComponentAdapterError.denied }
-            if request.binding.entry == DriveUse.view || GoogleOfficeFile(rawValue:request.binding.entry) != nil {
-                // No Drive operation can reopen a local write. A per-step
+            if [DriveUse.view, "nextcloud"].contains(request.binding.entry) ||
+                GoogleOfficeFile(rawValue:request.binding.entry) != nil {
+                // No provider operation can reopen a local write. A per-step
                 // status suffices for interruption handling. Never journal a
                 // provider-derived filename, digest or filesystem stamp.
                 row["fileJournal"] = DriveUse.saveJournal(items)
