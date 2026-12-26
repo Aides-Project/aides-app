@@ -5,7 +5,7 @@ import Foundation
 /// an online catalog entry establishes access to an installation.
 @MainActor
 enum CenterAreaStatus: Equatable {
-    case unknown, notAdded, paused, unconfigured, account, resource, pending, review, available, unavailable, disabled
+    case unknown, notAdded, paused, unconfigured, account, resource, missingStorage, pending, review, available, unavailable, disabled
 
     var label: String {
         switch self {
@@ -15,6 +15,7 @@ enum CenterAreaStatus: Equatable {
         case .unconfigured: ccText("Added · Set up required", "已加入 · 尚未配置")
         case .account: ccText("Check account access", "需检查账户授权")
         case .resource: ccText("Check resource access", "需检查资源授权")
+        case .missingStorage: ccText("Workspace data not linked · Repair setup", "工作区数据未绑定，请修复设置")
         case .pending: ccText("Awaiting approval", "待审批")
         case .review: L10n.text("Review required")
         case .available: ccText("Available", "可使用")
@@ -57,7 +58,7 @@ enum CenterAreaStatus: Equatable {
         guard !grants.isEmpty else { return .unconfigured }
         let statuses = grants.map { bindingStatus($0, package: row, client: client, pending: pending) }
         // A working connector is no evidence that a dependent view is ready.
-        for state in [Self.pending, .account, .resource, .review, .unknown, .unavailable, .available] {
+        for state in [Self.pending, .account, .resource, .missingStorage, .review, .unknown, .unavailable, .available] {
             if statuses.contains(state) { return state }
         }
         return .disabled
@@ -87,29 +88,13 @@ enum CenterAreaStatus: Equatable {
             let connector = package["connectors"]?[row.text("entry")]
             let operations = connector?.items("operations") ?? []
             if !operations.isEmpty && selected.isEmpty { return .review }
-            // An enabled legacy connector and widget can both exist with
-            // no usable data. Only inspect slots actually needed by a grant.
-            for operation in operations where selected.contains(operation.fieldID) {
-                guard let execution = operation["execution"], execution.text("adapter") == "storage",
-                      execution.text("action") != "documents" else { continue }
-                let datasets = connector?.items("datasets") ?? []
-                let key = execution["slot"]?.stringValue ?? (datasets.count == 1 ? datasets.first?.fieldID : nil)
-                guard let key else { return .review }
-                let grant = row["slots"]?[key]
-                guard let id = grant?["dataset"] ?? row["dataset"],
-                      let set = client.datasets.first(where: { $0["id"] == id && !$0.flag("quarantined") })
-                else { return .resource }
-                if ["commit","delete"].contains(execution.text("action")),
-                   set["manager"] != package["id"] || (grant != nil && grant?.strings("permissions").contains("manage") != true) {
-                    return .review
-                }
-            }
             if row["connection"]?.stringValue == nil &&
                operations.contains(where: { selected.contains($0.fieldID) && !$0.text("connection").isEmpty }) {
                 return .account
             }
             if let allowed = row["availableOperations"]?.arrayValue,
                !selected.isSubset(of: Set(allowed.compactMap(\.stringValue))) { return .review }
+            if let issue = storageIssue(row, package: package, client: client) { return issue }
         }
         guard row.flag("enabled") else { return .unavailable }
         guard row["version"]?.intValue != nil, UUID(uuidString: row.fieldID) != nil else { return .unknown }
@@ -122,6 +107,40 @@ enum CenterAreaStatus: Equatable {
         }) { return .pending }
         if receipts.contains(where: { $0.text("status") == "unknown" }) { return .review }
         return .available
+    }
+
+    /// An unconfigured workspace slot is repairable. A previously selected
+    /// source that is missing or revoked must go through access review instead.
+    static func storageIssue(_ row: ComponentJSON, package: ComponentJSON, client: ComponentClient) -> Self? {
+        guard row.text("kind") == "connector", row.flag("enabled"), row["configuredEnabled"] != .bool(false),
+              let definition = package["connectors"]?[row.text("entry")] else { return nil }
+        let selected = Set(row.strings("operations"))
+        let slots = row["slots"]
+        var missing = false
+        for operation in definition.items("operations") where selected.contains(operation.fieldID) {
+            guard let execution = operation["execution"], execution.text("adapter") == "storage" else { continue }
+            let documents = execution.text("action") == "documents"
+            let sources = documents ? definition.items("resources").filter { $0.text("type") == "documents" }
+                                    : definition.items("datasets")
+            guard let key = execution["slot"]?.stringValue ?? (sources.count == 1 ? sources.first?.fieldID : nil)
+            else { return .review }
+            // An empty slot map is an explicit revocation in the old editor.
+            // A top-level dataset is only authoritative for pre-slot bindings.
+            if let slots, slots.objectValue?.isEmpty != false { return .resource }
+            let grant = slots?[key]
+            guard let id = slots == nil ? row["dataset"] : grant?["dataset"] else {
+                if grant != nil { return .resource }
+                missing = true
+                continue
+            }
+            guard let set = client.datasets.first(where: { $0["id"] == id && !$0.flag("quarantined") })
+            else { return .resource }
+            if ["commit","delete"].contains(execution.text("action")),
+               set["manager"] != package["id"] || (grant != nil && grant?.strings("permissions").contains("manage") != true) {
+                return .review
+            }
+        }
+        return missing ? .missingStorage : nil
     }
 
     static func datasets(_ grant: ComponentJSON) -> Set<String> {

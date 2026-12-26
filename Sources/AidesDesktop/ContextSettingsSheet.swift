@@ -478,7 +478,7 @@ struct ComponentStatusRow: View {
         return selected.filter(allowed.contains)
     }
 
-    private var summary: String {
+    var summary: String {
         if !item.canJoinArea { return item.componentSummary }
         if client.project != nil {
             guard client.areaEnabled else { return L10n.text("Components are paused in this Area.") }
@@ -492,9 +492,6 @@ struct ComponentStatusRow: View {
                 return operations.isEmpty ? name : name + " · " + operations.formatted(.list(type: .and).locale(L10n.locale))
             }.joined(separator: "\n")
         }
-        if client.areaEnabled, client.bindings.contains(where: {
-            $0.text("installation") == item.fieldID && DashboardWidgetAccess.missingStorage($0, package: item, client: client)
-        }) { return CenterAreaStatus.resource.label }
         return CenterAreaStatus.resolve(item, client: client).label
     }
 

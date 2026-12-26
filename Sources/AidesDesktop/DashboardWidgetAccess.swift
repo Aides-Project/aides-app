@@ -28,22 +28,7 @@ enum DashboardWidgetAccess {
         guard let connector = client.bindings.first(where: {
             $0["id"] == item["connector"] && $0["installation"] == item["installation"] && $0.text("kind") == "connector"
         }), let package = client.members.first(where: { $0["id"] == item["installation"] }) else { return false }
-        return missingStorage(connector, package: package, client: client)
-    }
-
-    static func missingStorage(_ connector: ComponentJSON, package: ComponentJSON, client: ComponentClient) -> Bool {
-        guard let definition = package["connectors"]?[connector.text("entry")],
-              connector.flag("enabled"), connector.text("kind") == "connector" else { return false }
-        let selected = Set(connector.strings("operations"))
-        let active = definition.items("operations").filter { selected.contains($0.fieldID) }
-        let slots = active.compactMap { operation -> String? in
-            guard let execution = operation["execution"], execution.text("adapter") == "storage" else { return nil }
-            return execution["slot"]?.stringValue
-        }
-        guard !slots.isEmpty else { return false }
-        return slots.contains { slot in
-            let id = connector["slots"]?[slot]?["dataset"]?.stringValue ?? connector["dataset"]?.stringValue
-            return !client.datasets.contains { $0.fieldID == id && !$0.flag("quarantined") }
-        }
+        let issue = CenterAreaStatus.storageIssue(connector, package: package, client: client)
+        return issue == .missingStorage || issue == .resource
     }
 }

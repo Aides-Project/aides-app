@@ -217,12 +217,75 @@ extension ComponentActivationClientTests {
         ])])
         let item = host.item.updating("connectors", .object(["calendar": .object(["operations": .array([read])])]))
         let legacy = host.connector.updating("slots", nil)
-        #expect(CenterAreaStatus.bindingStatus(legacy, package: item, client: client, pending: []) == .resource)
+        #expect(CenterAreaStatus.bindingStatus(legacy, package: item, client: client, pending: []) == .missingStorage)
         #expect(CenterAreaStatus.bindingStatus(legacy.updating("configuredEnabled", .bool(false)),
                                                package: item, client: client, pending: []) == .disabled)
         let empty = legacy.updating("operations", .array([]))
         #expect(CenterAreaStatus.bindingStatus(empty, package: item, client: client, pending: []) == .review)
     }
+
+    #if DEBUG
+    @Test func calendarRepairIsDistinctFromRevokedResourcesAcrossAreaAndCenter() async throws {
+        let host = Host()
+        let read = JSON.object(["id": .string("list"), "execution": .object([
+            "adapter": .string("storage"), "slot": .string("calendar"), "action": .string("list")
+        ])])
+        let definition = JSON.object(["operations": .array([read])])
+        let item = host.item.updating("memberAreas", .array([.string(host.area.uuidString)]))
+            .updating("connectors", .object(["calendar": definition]))
+        let legacy = host.connector.updating("slots", nil)
+        let widget = JSON.object([
+            "id": .string(UUID().uuidString), "kind": .string("widget"), "entry": .string("agenda"),
+            "connector": .string(host.binding.uuidString), "connectorVersion": .number(1),
+            "area": .string(host.area.uuidString), "installation": .string(host.installation.uuidString),
+            "version": .number(1), "enabled": .bool(true)
+        ])
+        var grants = [legacy, widget]
+        var datasets = [JSON]()
+        let client = ComponentClient(area: host.area) { fields in
+            #expect(fields["action"] == .string("catalog"))
+            return .object(["workspaceID": .string(host.workspace.uuidString), "revision": .number(1),
+                            "memberships": .bool(true), "areaEnabled": .bool(true), "installations": .array([item]),
+                            "bindings": .array(grants), "datasets": .array(datasets), "fileTargets": .object([:])])
+        }
+        await client.refresh()
+        let suite = UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let local = DesktopLocalization(preferences: preferences)
+        let row = ComponentStatusRow(item: item, client: client)
+        DesktopLocalization.$shared.withValue(local) {
+            local.language = .simplifiedChinese
+            #expect(row.summary == "工作区数据未绑定，请修复设置")
+            #expect(CenterAreaStatus.resolve(item, client: client).label == row.summary)
+            local.language = .english
+            #expect(row.summary == "Workspace data not linked · Repair setup")
+            #expect(CenterAreaStatus.resolve(item, client: client).label == row.summary)
+        }
+        #expect(DashboardWidgetAccess.needsRepair(widget, in: client))
+        let revoked = legacy.updating("slots", .object([:]))
+        let account = legacy.updating("connection", .string(UUID().uuidString))
+        let file = legacy.updating("fileSelections", .object(["source": .object([:])]))
+        let cases: [([JSON], CenterAreaStatus)] = [
+            ([revoked, widget], .resource), ([account], .account), ([file], .resource),
+            ([host.connector, widget], .resource),
+            ([legacy, widget, account.updating("id", .string(UUID().uuidString))], .account),
+            ([legacy, widget, file.updating("id", .string(UUID().uuidString))], .resource)
+        ]
+        for (bindings, expected) in cases {
+            grants = bindings
+            await client.refresh(force: true)
+            #expect(CenterAreaStatus.resolve(item, client: client) == expected)
+            #expect(row.summary == expected.label)
+        }
+        grants = [host.connector, widget]
+        datasets = [.object(["id": .string(host.dataset.uuidString), "area": .string(host.area.uuidString)])]
+        await client.refresh(force: true)
+        #expect(CenterAreaStatus.resolve(item, client: client) == .available)
+        #expect(row.summary == CenterAreaStatus.available.label)
+        #expect(!DashboardWidgetAccess.needsRepair(widget, in: client))
+    }
+    #endif
 
     @Test func settingsProjectionRequiresOwnerScopeAndNeverClaimsAnotherManager() throws {
         let host = Host()

@@ -208,7 +208,8 @@ struct CenterAreas: View {
             if joined {
                 if target != nil, status != nil, status != .notAdded {
                     let label = status == .unconfigured ? ccText("Finish setup", "完成设置") :
-                        status == .review || status == .resource ? ccText("Repair…", "修复…") : ccText("Configure…", "配置…")
+                        status == .review || status == .resource || status == .missingStorage
+                            ? ccText("Repair…", "修复…") : ccText("Configure…", "配置…")
                     Button(label) { configuring = area }
                         .accessibilityIdentifier("center-configure-" + area.id.uuidString)
                 }
