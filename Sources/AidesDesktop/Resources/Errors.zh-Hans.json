@@ -75,7 +75,6 @@
   "The original workspace volume could not be verified. Check the disk containing the workspace before retrying.": "无法确认原工作区所在的卷。请检查工作区所在磁盘后重试。",
   "Confirm permanent deletion of the local workspace before switching.": "切换前请确认永久删除本机工作区。",
   "Enter a pairing code from a device already connected to this workspace.": "请输入已连接此工作区的设备生成的配对码。",
-  "This Mac is no longer authorized. Choose Retry to reconnect to the local workspace.": "这台 Mac 的授权已失效。请点按「重试」重新连接本地工作区。",
   "This device is no longer authorized. Create a new pairing code in Settings → Devices on another connected device, then pair here in Settings → Server.": "这台设备的授权已失效。请在另一台已连接的设备上前往「设置 → 设备」创建新配对码，然后在本机的「设置 → 服务器」中重新配对。",
   "Enter the HTTPS address of another device.": "请输入另一台设备的 HTTPS 地址。",
   "The local App Server did not become ready. Try again.": "本机 App Server 尚未就绪，请重试。",

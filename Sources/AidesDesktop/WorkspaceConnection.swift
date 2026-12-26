@@ -346,7 +346,7 @@ enum ConnectionChangeError: LocalizedError, Equatable {
         case .volumeChanged: "The original workspace volume could not be verified. Check the disk containing the workspace before retrying."
         case .confirmationRequired: "Review the selected workspace before switching."
         case .enterPairingCode: "Enter a pairing code from a device already connected to this workspace."
-        case .authorizationRevoked(true): "This Mac is no longer authorized. Choose Retry to reconnect to the local workspace."
+        case .authorizationRevoked(true): "This Mac has no valid pairing. Retry only checks the saved identity. The local workspace owner can choose Recover access."
         case .authorizationRevoked(false):
             "This device is no longer authorized. Create a new pairing code in Settings → Devices on another connected device, then pair here in Settings → Server."
         case .enterRemoteAddress: "Enter the HTTPS address of another device."

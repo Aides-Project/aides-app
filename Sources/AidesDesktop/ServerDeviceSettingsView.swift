@@ -46,6 +46,8 @@ struct ServerDeviceSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 SettingsActions {
+                    LocalPairingRecoveryButton(workspace: workspace)
+                        .disabled(checkingWorkspace || showsPairing)
                     if !workspace.isConnected || workspace.connectionError != nil || workspace.hasPendingTransition {
                         Button(L10n.text("Retry")) { Task { await workspace.retryConnection() } }
                             .disabled(isBusy)

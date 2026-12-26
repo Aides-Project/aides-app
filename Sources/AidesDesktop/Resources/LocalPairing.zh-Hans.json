@@ -1,0 +1,9 @@
+{
+  "Pairing required": "需要配对",
+  "Recover access…": "恢复访问…",
+  "Pair this Mac as a new device?": "将这台 Mac 作为新设备配对？",
+  "Authorize this Mac": "授权这台 Mac",
+  "Only the owner of this local workspace should continue. This grants full workspace access with a new device identity. Previous device permissions and pending actions won’t transfer.": "仅限此本地工作区的所有者继续。授权后，这台 Mac 将以新设备身份获得工作区的完整访问权限。原设备的权限与待执行操作不会转移。",
+  "This will switch from the current server to the saved workspace.": "将从当前服务器切换到保留的工作区。",
+  "This Mac has no valid pairing. Retry only checks the saved identity. The local workspace owner can choose Recover access.": "这台 Mac 没有有效配对。「重试」仅检查已保存的身份。本地工作区所有者可选择「恢复访问」。"
+}
