@@ -251,3 +251,53 @@ extension GroupShopNativeTests {
         #expect(host.calls.isEmpty)
     }
 }
+
+extension GroupShopNativeTests {
+    @Test func orderLinksAreBoundBeforeRedactingTheNativeSelection() async throws {
+        let host = Host()
+        await host.client.refresh(force:true)
+        let page = try host.page()
+        let action = try #require(page.action("orders"))
+        let operation = try #require(host.client.nativeHostOperation(action,page:host.binding))
+        try #require(ServiceLinks.privateOutput(operation))
+
+        // ShopOrderPage uses the order GID suffix, never the display number.
+        let base = "https://" + shop + "/admin/orders/"
+        let first = "9007199254740992", second = "9007199254740993"
+        let order = J.object(["id":.string(first),"number":.number(42),"currency":.string("USD"),
+                              "amount":.string("12.30"),"payment":.string("PAID"),"fulfillment":.string("FULFILLED"),
+                              "createdAt":.string("2026-12-01T08:00:00Z"),"updatedAt":.string("2026-12-02T12:00:00Z"),
+                              "url":.string(base + first)])
+        let sibling = order.updating("id",.string(second)).updating("url",.string(base + second)).updating("payment",nil)
+        var form = try submit(.first("orders",shop:shop),[order,sibling],[
+            "status":.string("partial"),"from":.string("2026-10-27T12:00:00Z"),"to":.string("2026-12-26T12:00:00Z")
+        ])
+        let raw = try #require(form.result)
+        #expect(ShopNativeSelection(form,shop:shop) == nil)
+
+        // ComponentDashboard consumes URLs for host buttons before updating the form.
+        let links = try #require(ServiceLinks(operation:operation,result:raw,resources:[shop]))
+        let group = try #require(links.group)
+        #expect(group.matches(subject:shop + ":123",endpoint:"https://" + shop))
+        #expect(!group.matches(subject:other + ":123",endpoint:"https://" + shop))
+        #expect(!group.matches(subject:shop + ":123",endpoint:"https://" + other))
+        form.result = ComponentServiceLinks.pageOutput(raw)
+        let visible = try #require(ShopNativeSelection(form,shop:shop))
+        #expect(visible.rows == [order.updating("url",nil),sibling.updating("url",nil)])
+        for (index,row) in visible.rows.enumerated() {
+            let target = try #require(group.destination(column:"url",item:row,index:index))
+            #expect(target.url.absoluteString == base + row.fieldID)
+            #expect(group.destination(column:"url",item:row,index:1-index) == nil)
+            #expect(group.destination(column:"amount",item:row,index:index) == nil)
+        }
+        #expect(ShopNativeSelection(form,shop:other) == nil)
+        #expect(ServiceLinks(operation:operation,result:raw,resources:[other]) == nil)
+        for wrong in ["https://" + other + "/admin/orders/" + first,base + second,base + "42",base + first + "?view=all"] {
+            let bad = raw.updating("items",.array([order.updating("url",.string(wrong)),sibling]))
+            #expect(ServiceLinks(operation:operation,result:bad,resources:[shop]) == nil)
+        }
+        form.result = ComponentServiceLinks.pageOutput(raw.updating("items",.array([order.updating("customer",.string("hidden"))])))
+        #expect(ShopNativeSelection(form,shop:shop) == nil)
+        #expect(host.calls.isEmpty)
+    }
+}
