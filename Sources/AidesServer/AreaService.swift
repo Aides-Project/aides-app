@@ -94,6 +94,11 @@ extension AidesService {
 
 extension ServerState {
     func requirePairedDevice(_ deviceID: UUID) throws {
+        // Check an incoming caller's original credential at the existing
+        // transaction boundary. Other participants keep their own identity.
+        if let caller = WorkspaceSession.current, caller.device == deviceID {
+            return try caller.validate(in: self)
+        }
         guard app.devices.contains(where: { $0.id == deviceID }) else { throw Abort(.unauthorized) }
     }
 

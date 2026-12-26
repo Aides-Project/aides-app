@@ -2,20 +2,66 @@ import AidesCore
 import Foundation
 import Vapor
 
+/// Only a bearer can establish this identity. Its digest also pins the
+/// credential generation across an await, even if the device ID is retained.
+struct WorkspaceSession: Sendable, Equatable {
+    @TaskLocal static var current: WorkspaceSession?
+    let workspace: UUID
+    let device: UUID
+    let credential: String
+
+    func validate(in state: ServerState) throws {
+        guard workspace == state.workspaceID, state.tokenOwners[credential] == device,
+              state.app.devices.contains(where: { $0.id == device }) else {
+            throw Abort(.unauthorized, reason: "Pair this device to continue.")
+        }
+    }
+}
+
+extension AidesService {
+    func authenticatedSession(_ request: Request) async throws -> WorkspaceSession {
+        guard let token = request.headers.bearerAuthorization?.token, token.utf8.count == 64 else {
+            throw Abort(.unauthorized, reason: "Pair this device to continue.")
+        }
+        let credential = Host.digest(token)
+        let state = await store.snapshot()
+        guard let workspace = state.workspaceID, let device = state.tokenOwners[credential] else {
+            throw Abort(.unauthorized, reason: "Pair this device to continue.")
+        }
+        let session = WorkspaceSession(workspace: workspace, device: device, credential: credential)
+        try session.validate(in: state)
+        if let pinned = WorkspaceSession.current, pinned != session { throw Abort(.unauthorized) }
+        return session
+    }
+}
+
+private struct SelfRevoked: StorageKey { typealias Value = Bool }
+
 /// Clients discard the whole pairing on 401. A membership check deep in
 /// an operation may have failed for its origin, executor or approver instead.
 private struct PairingFailureMiddleware: AsyncMiddleware {
     let service: AidesService
 
     func respond(to request: Request, chainingTo next: AsyncResponder) async throws -> Response {
+        let session = try await service.authenticatedSession(request)
+        let response: Response
         do {
-            return try await ChatProjection.withRequest(request) { try await next.respond(to: request) }
-        } catch let error as Abort where error.status == .unauthorized {
-            // Check the actual bearer against the latest state, including
-            // revocations committed while this request was in flight.
-            _ = try await service.authenticatedDevice(request)
-            throw Abort(.conflict, reason: "A participating device was revoked.")
+            response = try await WorkspaceSession.$current.withValue(session) {
+                try await ChatProjection.withRequest(request) { try await next.respond(to: request) }
+            }
+        } catch {
+            try await session.validate(in: service.store.snapshot())
+            if let failure = error as? Abort, failure.status == .unauthorized {
+                throw Abort(.conflict, reason: "A participating device was revoked.")
+            }
+            throw error
         }
+        // The server sets this flag only after committing a self-revocation.
+        // A client cannot opt out by passing a target ID or a header.
+        if request.storage[SelfRevoked.self] != true {
+            try await session.validate(in: service.store.snapshot())
+        }
+        return response
     }
 }
 
@@ -74,7 +120,13 @@ func configureRoutes(_ app: Application, service: AidesService) {
     }
     api.delete("devices", ":id") { request in
         let device = try await service.authenticatedDevice(request)
-        return try await json(service.revoke(id(request), deviceID: device))
+        let target = try id(request)
+        let result = try await service.revoke(target, deviceID: device)
+        if target == device {
+            request.storage[SelfRevoked.self] = true
+            return try json(AppState())
+        }
+        return try json(result)
     }
     registerChatRoutes(api.grouped("chats"), service: service)
     // Older desktop clients still use the original endpoint names.

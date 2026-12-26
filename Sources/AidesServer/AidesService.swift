@@ -101,13 +101,7 @@ struct AidesService: Sendable {
     }
 
     func authenticatedDevice(_ request: Request) async throws -> UUID {
-        let state = await store.snapshot()
-        guard let token = request.headers.bearerAuthorization?.token, token.utf8.count == 64,
-              let id = state.tokenOwners[Host.digest(token)],
-              state.app.devices.contains(where: { $0.id == id }) else {
-            throw Abort(.unauthorized, reason: "Pair this device to continue.")
-        }
-        return id
+        try await authenticatedSession(request).device
     }
 
     func createInvite(deviceID: UUID) async throws -> InviteResult {
