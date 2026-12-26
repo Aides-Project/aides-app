@@ -1,0 +1,147 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+@MainActor
+struct DesktopWorkspaceLookupTests {
+    private let workspace = UUID()
+    private let work = Area(name: "Work", icon: .briefcase, sortOrder: 0)
+    private let travel = Area(name: "Travel", icon: .folder, sortOrder: 1)
+    private let options = ContextOptions(revision: 5, items: [], supportsWorkspaceSearch: true)
+
+    /// Syntactically valid test locator. Only the host can establish authenticity.
+    private func locator(kind: WorkspaceSourceKind = .record, project: UUID? = nil,
+                         chat: UUID? = nil, localOnly: Bool = false) -> WorkspaceSource {
+        var result = WorkspaceSource(workspace: workspace, area: work.id, project: project,
+            chat: chat, kind: kind, id: UUID(), version: 3, fingerprint: "synthetic", localOnly: localOnly)
+        result.signature = Data(repeating: 0x19, count: 32).base64EncodedString()
+        return result
+    }
+
+    @Test func absentCapabilityLeavesChatSearchAndExistingSelectionsIntact() throws {
+        var selection = TurnSelection(revision: 5)
+        selection.skill = UUID()
+        let source = locator()
+        let chat = Chat(title: "Travel expense", role: .task, areaID: travel.id)
+        var archived = chat
+        archived.archivedAt = Date()
+        #expect(matchingChats([chat, archived], query: "EXPENSE").map(\.id) == [chat.id])
+        for flag in [Bool?.none, false] {
+            let legacy = ContextOptions(revision: 5, items: [], supportsWorkspaceSearch: flag)
+            #expect(WorkspaceLookup.accepts(selection, in: legacy, workspace: nil, local: true))
+            var next = selection
+            next.workspaceSources = [source]
+            #expect(!WorkspaceLookup.accepts(next, in: legacy, workspace: workspace, local: true))
+        }
+        #expect(selection.workspaceSources == nil && selection.skill != nil)
+    }
+
+    @Test func workspaceAndModelChangesCannotReuseSelections() {
+        var selection = TurnSelection(revision: 5)
+        selection.workspaceSources = [locator(localOnly: true)]
+        #expect(WorkspaceLookup.accepts(selection, in: options, workspace: workspace, local: true))
+        #expect(!WorkspaceLookup.accepts(selection, in: options, workspace: workspace, local: false))
+        #expect(!WorkspaceLookup.accepts(selection, in: options, workspace: UUID(), local: true))
+        #expect(!WorkspaceLookup.accepts(selection, in: options, workspace: nil, local: true))
+        selection.workspaceSources = [locator()]
+        #expect(WorkspaceLookup.accepts(selection, in: options, workspace: workspace, local: false))
+        selection.record = UUID()
+        #expect(!WorkspaceLookup.accepts(selection, in: options, workspace: workspace, local: true))
+        selection.record = nil
+        selection.analysisDocuments = [UUID(), UUID()]
+        #expect(!WorkspaceLookup.accepts(selection, in: options, workspace: workspace, local: true))
+    }
+
+    @Test func malformedAndDuplicateAddressesFailClosed() {
+        var selection = TurnSelection(revision: 5)
+        var unsigned = locator()
+        unsigned.signature = ""
+        let valid = locator()
+        for sources in [[], [unsigned], [valid, valid], (1...9).map { _ in locator() }] {
+            selection.workspaceSources = sources
+            #expect(!WorkspaceLookup.accepts(selection, in: options, workspace: workspace, local: true))
+        }
+        selection.workspaceSources = nil
+        selection.handoffChatID = UUID()
+        #expect(!WorkspaceLookup.accepts(selection, in: options, workspace: workspace, local: true))
+    }
+
+    @Test func onlyTheNamedTaskChatInTheOwningProjectCanReceiveARequest() throws {
+        let project = Project(name: "Project", areaID: work.id)
+        let other = Project(name: "Project", areaID: travel.id)
+        var state = AppState()
+        state.areas = [travel, work]
+        state.projects = [project, other]
+        let source = locator(project: project.id)
+        let chat = Chat(title: "Budget", role: .task, projectID: project.id, areaID: work.id)
+        let sameName = Chat(title: "Budget", role: .task, projectID: project.id)
+        state.chats = [chat, sameName, Chat(title: "Budget", role: .task, areaID: work.id),
+                       Chat(title: "Budget", role: .project, projectID: project.id),
+                       Chat(title: "Budget", role: .task, projectID: other.id, areaID: travel.id)]
+        #expect(WorkspaceLookup.destinations(for: source, from: travel.id, in: state).map(\.id) == [chat.id, sameName.id])
+        #expect(WorkspaceLookup.destinations(for: source, from: work.id, in: state).isEmpty)
+        #expect(!WorkspaceLookup.canRequest(locator(kind: .message), from: nil))
+
+        var base = TurnSelection(revision: 5)
+        base.skill = UUID()
+        let implicit = try #require(WorkspaceLookup.attaching(source, to: base, destination: nil, from: nil, in: state))
+        #expect(implicit.handoffChatID == nil && implicit.workspaceSources == [source])
+        let explicit = try #require(WorkspaceLookup.attaching(source, to: base, destination: chat.id,
+                                                              from: travel.id, in: state))
+        #expect(explicit.skill == base.skill && explicit.handoffChatID == chat.id)
+        #expect(base.workspaceSources == nil && base.handoffChatID == nil)
+        state.chats[0].archivedAt = .now
+        #expect(!WorkspaceLookup.available(explicit, from: travel.id, in: state))
+        #expect(WorkspaceLookup.attaching(source, to: explicit, destination: nil, from: travel.id, in: state) == nil)
+        #expect(WorkspaceLookup.attaching(source, to: explicit, destination: sameName.id, from: travel.id, in: state) == nil)
+        #expect(WorkspaceLookup.available(implicit, from: travel.id, in: state))
+        state.projects[0].areaID = travel.id
+        #expect(!WorkspaceLookup.available(implicit, from: travel.id, in: state))
+    }
+
+    @Test func clearRemovesTheAddressAndDestinationTogetherWithoutGrantingLookup() throws {
+        var state = AppState()
+        state.areas = [travel, work]
+        let chat = Chat(title: "Meetings", role: .task, areaID: work.id)
+        state.chats = [chat]
+        let source = locator()
+        var selected = try #require(WorkspaceLookup.attaching(source, to: TurnSelection(revision: 5),
+                                                              destination: chat.id, from: travel.id, in: state))
+        #expect(selected.hasChoices && !selected.lookup && selected.approved.isEmpty)
+        let encoded = try JSONEncoder().encode(selected)
+        let decoded = try JSONDecoder().decode(TurnSelection.self, from: encoded)
+        #expect(decoded.workspaceSources == [source] && decoded.handoffChatID == chat.id)
+        #expect(!String(decoding: encoded, as: UTF8.self).contains(chat.title))
+        selected.removeWorkspaceSource(source)
+        #expect(!selected.hasChoices && selected.handoffChatID == nil && selected.workspaceSources == nil)
+    }
+
+    #if DEBUG
+    @Test func composerRechecksHostOptionsBeforeEnablingSend() throws {
+        let client = Workspace(preview: true)
+        let peer = ServerClient(endpoint: try ServerEndpoint("http://127.0.0.1:53209"),
+                                credential: .init(token: "synthetic", deviceID: UUID()),
+                                requests: ConnectionRequests(revoked: {}))
+        client.previewPeer(peer, cursor: .init(workspaceID: workspace, generation: UUID(), position: 0))
+        let model = try #require(client.state.chatModels.first { $0.kind.isLocal })
+        let chat = Chat(title: "", role: .task, areaID: travel.id)
+        let target = try #require(ChatTurnTarget(client, chat: chat, model: model))
+        var state = client.state
+        state.areas = [travel, work]
+        var turn = target.initialSelection(options.revision)
+        turn.workspaceSources = [locator()]
+        let sources = ChatTurnSources()
+        sources.loaded = target
+        sources.options = options
+        #expect(sources.checked(turn, for: target, in: state))
+        sources.options = ContextOptions(revision: 5, items: [])
+        #expect(!sources.checked(turn, for: target, in: state))
+        sources.options = ContextOptions(revision: 6, items: [], supportsWorkspaceSearch: true)
+        #expect(!sources.checked(turn, for: target, in: state))
+        sources.options = options
+        state.areas = [travel]
+        #expect(!sources.checked(turn, for: target, in: state))
+    }
+    #endif
+}
