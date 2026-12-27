@@ -218,6 +218,91 @@ struct FollowUpInteractionTests {
         return false
     }
 
+    enum TextScope: Sendable { case local, cloud, oldHost, missingRoute }
+
+    @Test(arguments: [TextScope.local, .cloud, .oldHost, .missingRoute])
+    func thisMessageOnlyPickerAndSubmission(_ scope: TextScope) async throws {
+        struct Submission: Decodable {
+            var text: String
+            var approveCloud: Bool
+            var cloudPreferenceRevision: Int?
+            var selection: TurnSelection
+        }
+        let peer = try FollowWindowPeer(cloud: scope == .cloud)
+        defer { peer.close() }
+        peer.state.tasks = []
+        peer.state.settings.preference = "Style marker XF21"
+        peer.state.settings.preferenceRevision = 9
+        peer.contextOptions = ContextOptions(revision: 8, items: [], supportsMessageOnly: scope == .oldHost ? nil : true)
+        peer.missingMessageOnlyRoute = scope == .missingRoute
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
+        defer { workspace.stopTestPeer() }
+        try await ServerClient.$testSession.withValue(peer.session) {
+            try workspace.activateTestPeer(.init(state: peer.state, cursor: peer.cursor, progress: []), device: peer.device)
+            workspace.files.stop()
+            let chat = peer.chat
+            let target = try #require(ChatTurnTarget(workspace, chat: chat, model: peer.model))
+            if scope == .cloud {
+                var old = target.initialSelection(8)
+                old.lookup = true
+                old.approvePreference = true
+                workspace.turnSelections[chat.id] = old
+            }
+            let view = ChatTimelineFixture(workspace: workspace, chat: chat)
+            defer { view.window.close() }
+            try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-attachments" }
+            let text = "What is the capital of France?"
+            let editor = try await type(text, in: view)
+            let picker = ChatContextPicker(workspace: workspace, chat: chat, model: peer.model,
+                target: target, consume: { _ in })
+            let panel = NSHostingView(rootView: picker.frame(width: 648, height: 696).desktopWindowStyle())
+            panel.frame = CGRect(x: 0, y: 0, width: 648, height: 696)
+            view.host.addSubview(panel)
+            func find(_ id: String, press: Bool) async throws {
+                try await view.settle {
+                    _ = panel.accessibilityHitTest(view.window.convertPoint(toScreen: .init(x: 20, y: 20)))
+                    return element(in: panel) {
+                        $0.accessibilityIdentifier?() == id && (!press || $0.accessibilityPerformPress?() == true)
+                    }
+                }
+            }
+            if scope == .oldHost {
+                try await find("chat-message-only-unavailable", press: false)
+                #expect(!element(in: panel) { $0.accessibilityIdentifier?() == "chat-message-only" })
+                panel.removeFromSuperview()
+                // A retained choice after reconnect must not silently become a normal send.
+                workspace.turnSelections[chat.id] = target.messageOnlySelection(8)
+                try await view.waitForElement { labels($0).contains(L10n.text("This host cannot guarantee a reply limited to this message.")) }
+                try pressReturn(editor)
+                try await view.settle()
+                #expect(peer.initialPaths.isEmpty && editor.string == text)
+                return
+            }
+            try await find("chat-message-only", press: true)
+            try await find("chat-context-use-once", press: true)
+            panel.removeFromSuperview()
+            try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-message-only-review" }
+            let staged = try #require(workspace.turnSelections[chat.id])
+            #expect(staged.messageOnly == true && staged.compatibleWithMessageOnly)
+            try pressReturn(editor)
+            try await view.settle { !workspace.isWorking && !peer.initialPaths.isEmpty }
+            #expect(peer.initialPaths == ["/api/v1/chats/" + chat.id.uuidString + "/message-only"])
+            let body = try #require(peer.initialBodies.first)
+            let sent = try AppJSON.decoder().decode(Submission.self, from: body)
+            #expect(sent.text == text && sent.approveCloud == (scope == .cloud))
+            #expect(sent.cloudPreferenceRevision == nil && sent.selection.preferenceRevision == 9)
+            #expect(ChatReviewBaseline(target.messageOnlySelection(8)).matches(sent.selection))
+            #expect(!String(decoding: body, as: UTF8.self).contains("XF21"))
+            if scope == .missingRoute {
+                #expect(editor.string == text && workspace.turnSelections[chat.id]?.messageOnly == true)
+                #expect(workspace.error == L10n.text("This host cannot guarantee a reply limited to this message."))
+            } else {
+                try await view.settle { workspace.turnSelections[chat.id] == nil && editor.string.isEmpty }
+            }
+        }
+    }
+
     @Test func uncertainReceiptCannotBecomeANewTurnAfterRemount() async throws {
         try #require(ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_LIVE"] != "1")
         for action in ["check","discard","retry"] {
@@ -774,6 +859,9 @@ struct FollowUpInteractionTests {
     var attempts = [ChatFollowUpRequest]()
     var initialSubmissions = [UUID]()
     var initialBodies = [Data]()
+    var initialPaths = [String]()
+    var contextOptions: ContextOptions?
+    var missingMessageOnlyRoute = false
     var cancellations = [UUID]()
     var withdrawals = [UUID]()
     var rejectOnce = false
@@ -939,13 +1027,20 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
         else { throw ServerError.invalidAddress }
         let decoder = AppJSON.decoder()
         var status = 200
+        var payload: Data?
         switch (request.httpMethod,url.lastPathComponent) {
-        case ("POST","messages") where url.deletingLastPathComponent().lastPathComponent == peer.chat.id.uuidString:
+        case ("POST","options") where url.path == "/api/v1/context/options":
+            guard let options = peer.contextOptions else { throw ServerError.invalidResponse }
+            payload = try AppJSON.encoder().encode(options)
+        case ("POST", let action) where ["messages", "message-only", "attachment-messages", "selected-messages"].contains(action)
+            && url.deletingLastPathComponent().lastPathComponent == peer.chat.id.uuidString:
             struct Submission: Decodable { let text: String; let requestID: UUID }
             let data = try body()
             let input = try decoder.decode(Submission.self, from:data)
             peer.initialSubmissions.append(input.requestID)
             peer.initialBodies.append(data)
+            peer.initialPaths.append(url.path)
+            if action == "message-only", peer.missingMessageOnlyRoute { status = 404; break }
             let message = ChatSubmission.messageID(device: peer.device, chat: peer.chat.id, request: input.requestID)
             peer.beginNext(input.text, messageID: message)
             peer.state.revision += 1
@@ -976,7 +1071,7 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
                        ProjectEditProtocol.header:ProjectEditProtocol.version]
         guard let response = HTTPURLResponse(url:url,statusCode:status,httpVersion:nil,headerFields:headers)
         else { throw ServerError.invalidResponse }
-        let data = status == 200 ? try AppJSON.encoder().encode(peer.state) :
+        let data = status == 200 ? try (payload ?? AppJSON.encoder().encode(peer.state)) :
             try JSONSerialization.data(withJSONObject:["error":true,"reason":peer.conflictReason])
         client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
         client?.urlProtocol(self,didLoad:data)
