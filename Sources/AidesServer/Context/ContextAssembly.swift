@@ -15,6 +15,7 @@ extension TurnSession {
         var dependencies = PlanDependencies(local: local, scopeRevision: request.scope.revision,
             taskID: request.taskID, attemptID: request.attemptID, explicitReference: request.selection?.reference,
             inherited: history.restrictedIDs, lookup: consulted)
+        if !lookup { dependencies.localPairs = history.localPairs }
         dependencies.mail = !mailSources.isEmpty
         dependencies.serviceReceipt = serviceReceipt
         // A selected file may contain more sections than the six short planning previews.

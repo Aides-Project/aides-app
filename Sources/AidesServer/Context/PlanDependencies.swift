@@ -43,6 +43,8 @@ struct PlanDependencies: Sendable {
     var attemptID: UUID?
     var explicitReference: UUID?
     var inherited = Set<UUID>()
+    var localPairs = [UUID: ChatHistory.LocalPair]()
+    private(set) var replayParents: [UUID: String]?
     var standing = Set<String>()
     var lookup = Set<SourceUse>()
     var mandatory = Set<SourceUse>()
@@ -81,12 +83,46 @@ struct PlanDependencies: Sendable {
         let evidence = deviceOperation ? keys : keys.subtracting([DeviceTurn.citation])
         trace.restricted = oneTurn || !evidence.isEmpty || inheritedRestriction
         let onlyStanding = !evidence.isEmpty && evidence.isSubset(of: standing)
-        trace.localReplayRevision = local && !oneTurn && onlyStanding ? scopeRevision : nil
+        let derived = messages.contains { localPairs[$0]?.derived == true }
+        trace.localReplayRevision = local && !oneTurn && onlyStanding && !derived ? scopeRevision : nil
+        replayParents = nil
+        let other = evidence.subtracting(standing)
+        if local && !oneTurn && !mail && !deviceOperation && (derived || !other.isEmpty) {
+            replayParents = parents(for: other, messages: messages)
+        }
+        trace.localHistory = replayParents
         if trace.sources.contains(where: { !keys.contains($0.id) }) {
             trace.omissions.append("Optional context trimmed to fit.")
             trace.sources.removeAll { !keys.contains($0.id) }
         }
         trace.estimatedBytes = try input.inputBytes()
+    }
+
+    /// Only retained same-chat history blocks can join ordinary recent
+    /// pairs here. One unknown dependency closes this route for the turn.
+    private func parents(for keys: Set<String>, messages: Set<UUID>) -> [UUID: String]? {
+        // A retained child already requires its parents to pass replay.
+        // Keep only the uncovered children plus directly cited originals.
+        // Ordinary recent messages continue under their existing policy.
+        var ids = Set<UUID>()
+        var covered = Set<UUID>()
+        for id in messages {
+            guard let pair = localPairs[id], pair.reply == id, let links = pair.parents else { continue }
+            ids.insert(id)
+            covered.formUnion(links.keys)
+        }
+        ids.subtract(covered)
+        for key in keys {
+            guard let uses = blocks[key], uses.count == 1,
+                  case let .history(id, _, _)? = uses.first else { return nil }
+            ids.insert(id)
+        }
+        var result = [UUID: String]()
+        for id in ids {
+            guard let pair = localPairs[id] else { return nil }
+            result[pair.reply] = pair.stamp
+        }
+        return result.isEmpty ? nil : result
     }
 
     /// Validate from each actual dependency to the latest authorized object.
@@ -112,6 +148,11 @@ struct PlanDependencies: Sendable {
         let access = try TurnAccess(request, state: state, registry: registry, local: local,
                                     validating: needed)
         try access.validate(needed, verifyFiles: verifyFiles, in: state)
+        if let replayParents {
+            for (reply, stamp) in replayParents where access.history?.localPairs[reply]?.stamp != stamp {
+                throw StorageError("A previous exchange changed. Review the message and send it again.")
+            }
+        }
     }
 }
 

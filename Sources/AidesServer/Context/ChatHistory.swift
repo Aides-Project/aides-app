@@ -5,6 +5,43 @@ struct ChatHistory {
     let recent: [Message]
     let earlier: [Message]
     let restrictedIDs: Set<UUID>
+    let localPairs: [UUID: LocalPair]
+
+    /// One entry per eligible pair, addressable by either original message.
+    /// A single forward pass verifies parents before children. Never walk
+    /// recursively from each candidate or copy its transitive ancestry.
+    struct LocalPair: Sendable {
+        let reply: UUID
+        let revision: Int
+        let stamp: String
+        let parents: [UUID: String]?
+        var derived: Bool { parents != nil }
+
+        init?(_ task: Run, user: Message, answer: Message, state: ServerState, request: ContextRequest) {
+            guard let pin = state.context.requests[task.id], let basis = pin.basis,
+                  pin.basisVersion == 1, pin.taskID == task.id, pin.modelID == task.modelID,
+                  task.authority == .frozen(cutoff: pin.cutoff), task.handoffID == nil,
+                  !task.approvedCloud, !basis.approvedCloud, basis.target.provider.isLocal,
+                  basis.target == request.basis?.target, pin.connectionID == nil,
+                  basis.target.id == task.modelID, basis.attachmentDigest == nil,
+                  basis.reference == nil, task.operationSeal == nil, task.editSeal == nil,
+                  pin.selection == nil, pin.projectWork == nil, pin.editIntent == nil,
+                  pin.sensitiveReply == nil, pin.handoffDigest == nil, (pin.lookupCount ?? 0) == 0,
+                  pin.deviceTurn?.action == nil, pin.deviceTurn?.target == nil, pin.deviceTurn?.clarify != true,
+                  state.app.devices.contains(where: { $0.id == pin.deviceID }),
+                  state.context.mail[task.id] == nil, state.pendingChatAttachments?[task.id] == nil,
+                  answer.attachments?.isEmpty != false,
+                  user.notificationKind == nil, answer.notificationKind == nil,
+                  user.privateReplyExpiry == nil, answer.privateReplyExpiry == nil,
+                  state.context.forgotten[user.id] == nil, state.context.forgotten[answer.id] == nil,
+                  let trace = state.context.traces[task.id], !trace.approved, trace.calls == 1,
+                  let end = trace.completedAtRevision, end > pin.cutoff else { return nil }
+            reply = task.id
+            revision = end
+            parents = trace.localHistory
+            stamp = LocalImport.digest(Data("\(user.id):\(task.inputDigest):\(end):\(answer.text)".utf8))
+        }
+    }
 
     init(_ state: ServerState, chat: Chat, before index: Int, work: Run, local: Bool) {
         let request = state.context.requests[work.id]
@@ -17,20 +54,39 @@ struct ChatHistory {
         let knownOrigins = Set(state.runs.map(\.inputMessageID)).union(state.legacy.blockedIDs)
         let taskIDs = Set(state.runs.map(\.id))
         var restricted = Set<UUID>()
+        var pairs = [UUID: LocalPair]()
+        let localRequest = request.flatMap { pin in
+            local && chat.archivedAt == nil && pin.scope.workspaceID == state.workspaceID &&
+                pin.basisVersion == 1 && pin.basis?.target.provider.isLocal == true &&
+                pin.sensitiveReply == nil && pin.projectWork == nil && pin.handoffDigest == nil &&
+                pin.editIntent == nil && pin.selection == nil && pin.basis?.attachmentDigest == nil &&
+                pin.deviceTurn?.action == nil && pin.deviceTurn?.target == nil && pin.deviceTurn?.clarify != true &&
+                state.app.devices.contains(where: { $0.id == pin.deviceID }) &&
+                (try? state.resolve(chat))?.path == pin.scope.path ? pin : nil
+        }
         var turns = [[Message]]()
         var legacy: [Message] = []
         for i in messages.indices where messages[i].role == .user {
             let user = messages[i]
             let next = i + 1 < index ? messages[i + 1] : nil
             // Exclude both sides of the exchange before ranking or truncation.
-            guard (try? CloudBoundary.validate(user.text, local: local)) != nil else { continue }
-            if let next, next.role == .assistant,
-               (try? CloudBoundary.validate(next.text, local: local)) == nil { continue }
+            let userLevel = CloudBoundary.classify(user.text)
+            let answerLevel = next.map { $0.role == .assistant ? CloudBoundary.classify($0.text) : .ordinary } ?? .ordinary
+            let level = max(userLevel, answerLevel)
+            guard level != .credential, local || level == .ordinary else { continue }
             if let task = byUser[user.id] {
                 guard task.status == .completed, let next, next.role == .assistant, next.id == task.id else { continue }
                 guard user.attachments?.isEmpty != false, task.matches(user) else { continue }
                 if let request {
-                    guard state.canReplay(task, for: request, local: local) else { continue }
+                    let pair = level == .ordinary ? localRequest.flatMap {
+                        LocalPair(task, user: user, answer: next, state: state, request: $0)
+                    } : nil
+                    guard state.canReplay(task, for: request, local: local, parents: pairs,
+                                          candidate: pair) else { continue }
+                    if let pair {
+                        pairs[task.id] = pair
+                        pairs[user.id] = pair
+                    }
                 } else {
                     // Pre-context pending work cannot acquire restricted history.
                     guard state.context.traces[task.id]?.restricted != true,
@@ -60,8 +116,14 @@ struct ChatHistory {
             cost += size
         }
         restrictedIDs = restricted
+        localPairs = pairs
         recent = turns.suffix(count).flatMap { $0 }
-        earlier = local ? legacy + turns.dropLast(count).flatMap { $0 } : []
+        // The exception is for the recent window alone. Do not offer
+        // derived replies to search_history, read_history or new excerpts.
+        earlier = local ? legacy + turns.dropLast(count).filter { pair in
+            guard let answer = pair.last else { return false }
+            return pairs[answer.id]?.derived != true
+        }.flatMap { $0 } : []
     }
 
     func search(_ query: String) -> [Message] {
@@ -105,7 +167,8 @@ struct TurnSummary: Codable, Sendable {
 extension ServerState {
     /// Consult the *completed* turn's dependencies. A local standing default
     /// cannot make an exchange replayable in the cloud or after replacement.
-    func canReplay(_ task: Run, for request: ContextRequest, local: Bool) -> Bool {
+    func canReplay(_ task: Run, for request: ContextRequest, local: Bool,
+                   parents: [UUID: ChatHistory.LocalPair] = [:], candidate: ChatHistory.LocalPair? = nil) -> Bool {
         guard task.chatID == request.scope.chatID, task.status == .completed else { return false }
         let prior = context.requests[task.id]
         let trace = context.traces[task.id]
@@ -126,10 +189,27 @@ extension ServerState {
                       basis.method == request.basis?.method else { return false }
             }
         }
+        if trace?.localHistory != nil && trace?.restricted != true { return false }
         guard let trace, trace.restricted else { return true }
-        guard local, let prior, trace.localReplayRevision == prior.scope.revision else { return false }
-        guard let previous = prior.basis, let current = request.basis else { return prior.scope == request.scope }
-        return !trace.sources.isEmpty && trace.sources.allSatisfy { source in
+        guard local, let prior else { return false }
+        if let links = trace.localHistory {
+            guard candidate?.reply == task.id, trace.localReplayRevision == nil,
+                  !links.isEmpty, links.count <= 511 + 8,
+                  links.allSatisfy({ id, stamp in
+                      guard let pair = parents[id] else { return false }
+                      return pair.reply == id && pair.revision <= prior.cutoff && pair.stamp == stamp
+                  }) else { return false }
+        } else {
+            guard trace.localReplayRevision == prior.scope.revision else { return false }
+        }
+        guard let previous = prior.basis, let current = request.basis else {
+            return trace.localHistory == nil && prior.scope == request.scope
+        }
+        guard trace.localHistory != nil || !trace.sources.isEmpty else { return false }
+        return trace.sources.allSatisfy { source in
+            if source.kind == .history, let links = trace.localHistory, let pair = parents[source.location.id] {
+                return links[pair.reply] == pair.stamp
+            }
             guard source.kind == .instruction, let note = context.notes[source.location.id],
                   note.type == .instruction, note.expires == nil, note.version == source.location.version,
                   request.scope.path.contains(note.scope) else { return false }
@@ -139,7 +219,8 @@ extension ServerState {
 
     mutating func indexCompletedTurn(_ work: Run) {
         let (chatID, id) = (work.chatID, work.inputMessageID)
-        guard (context.traces[work.id]?.restricted != true || context.traces[work.id]?.localReplayRevision != nil),
+        guard context.traces[work.id]?.localHistory == nil,
+              (context.traces[work.id]?.restricted != true || context.traces[work.id]?.localReplayRevision != nil),
               context.summaries[work.id] == nil,
               runs.contains(where: { $0.id == work.id && $0.status == .completed }),
               let message = app.chats.first(where: { $0.id == chatID })?.messages.first(where: { $0.id == id }),

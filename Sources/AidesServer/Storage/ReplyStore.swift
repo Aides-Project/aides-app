@@ -202,6 +202,7 @@ extension ServerState {
         if context.requests[id]?.sensitiveReply != nil || CloudBoundary.classify(app.chats[chat].messages[message].text) != .ordinary {
             saved.restricted = true
             saved.localReplayRevision = nil
+            saved.localHistory = nil
         }
         var text: String
         let presentation: MessagePresentation?
@@ -241,11 +242,16 @@ extension ServerState {
             }
             saved.restricted = true
             saved.localReplayRevision = nil
+            saved.localHistory = nil
         }
         app.chats[chat].messages.insert(Message(text, role: .assistant, id: id, presentation: presentation),
                                         at: message + 1)
         saved.completedAtRevision = app.revision + 1
-        saved.restricted = saved.restricted || pendingChatAttachments?[id] != nil
+        if pendingChatAttachments?[id] != nil {
+            saved.restricted = true
+            saved.localReplayRevision = nil
+            saved.localHistory = nil
+        }
         context.traces[id] = saved
         indexCompletedTurn(claim.run)
         maintainMemory(claim.run)

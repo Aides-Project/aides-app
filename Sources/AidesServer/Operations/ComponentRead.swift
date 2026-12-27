@@ -265,6 +265,7 @@ extension OperationGateway {
         let subject = try policy.page(device, in: state)
         return try observed("page_trace", scope: subject, target: task, key: "trace") {
             var trace = state.context.traces[task] ?? ContextTrace()
+            trace.localHistory = nil
             trace.sources.removeAll { (try? resolveCitation(task, key: $0.id, device: device, in: state)) == nil }
             return trace
         }
