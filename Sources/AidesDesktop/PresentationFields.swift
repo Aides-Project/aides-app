@@ -144,7 +144,13 @@ struct PresentationContinuation {
               (page.sources + page.content.items("actions")).reduce(0, {
                   $0 + occurrences($1["input"] ?? .null)
               }) == 1 else { return nil }
-        return source.fieldID
+        func collection(_ nodes: [ComponentJSON]) -> Bool {
+            nodes.contains {
+                (["list","table"].contains($0.text("type")) && $0["source"] == source["id"]) ||
+                    collection($0.items("children"))
+            }
+        }
+        return collection(page.controls) ? source.fieldID : nil
     }
 
     private static func eligible(_ node: ComponentJSON) -> Bool {
@@ -152,15 +158,36 @@ struct PresentationContinuation {
             node["initialField"] == nil && !node.flag("required")
     }
 
+    /// Changing a filter must return to the first page of the same source.
+    /// Never rewrite a field shared by an action or another query.
+    static func resetCursor(on page: ComponentPage, from old: ComponentJSON, to new: ComponentJSON) -> ComponentJSON {
+        guard old != new else { return new }
+        var result = new
+        for source in page.sources {
+            guard let path = source["input"]?["cursor"]?.stringValue, path.hasPrefix("$state.") else { continue }
+            let key = String(path.dropFirst(7))
+            guard !old.text(key).isEmpty, old[key] == new[key],
+                  Self.source(for:key, page:page) == source.fieldID,
+                  hasInput(key, in:page.controls),
+                  PageReadBatch.current([source.fieldID],page:page,from:old,to:new).isEmpty else { continue }
+            result = result.updating(key, .string(""))
+        }
+        return result
+    }
+
+    private static func hasInput(_ key: String, in controls: [ComponentJSON]) -> Bool {
+        controls.contains {
+            (eligible($0) && $0.fieldID == key) || hasInput(key,in:$0.items("children"))
+        }
+    }
+
     static func showsCursor(_ node: ComponentJSON, page: ComponentPage) -> Bool {
         guard node.text("type") == "text", [["next"], ["nextCursor"]].contains(node.strings("fields")),
-              let name = node["source"]?.stringValue else { return false }
-        func hasInput(_ controls: [ComponentJSON]) -> Bool {
-            controls.contains {
-                eligible($0) && source(for:$0.fieldID, page:page) == name || hasInput($0.items("children"))
-            }
-        }
-        return hasInput(page.controls)
+              let name = node["source"]?.stringValue,
+              let path = page.sources.first(where:{ $0.fieldID == name })?["input"]?["cursor"]?.stringValue,
+              path.hasPrefix("$state.") else { return false }
+        let key = String(path.dropFirst(7))
+        return source(for:key,page:page) == name && hasInput(key,in:page.controls)
     }
 
     init?(node: ComponentJSON, page: ComponentPage, data: [String:ComponentJSON],
@@ -274,10 +301,10 @@ struct PresentationField: View {
             }.buttonStyle(.desktopFlat)
         }
         DisclosureGroup(ccText("Page cursor", "分页游标")) {
-            field.onChange(of:value) { if value != lastEdit { previous = [] } }
+            field
             Button(L10n.text("Reload")) { previous = []; page.refresh() }.buttonStyle(.desktopFlat)
         }.onChange(of:state) { old, new in
-            if old.updating(key,nil) != new.updating(key,nil) { previous = [] }
+            if value != lastEdit || old.updating(key,nil) != new.updating(key,nil) { previous = [] }
         }
     }
 

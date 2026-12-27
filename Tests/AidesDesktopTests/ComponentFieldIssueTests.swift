@@ -52,8 +52,9 @@ struct ComponentFieldIssueTests {
         let field = JSON.object(["type":.string("input"), "id":.string("cursor")])
         let next = JSON.object(["type":.string("text"), "source":.string("rows"), "fields":.array([.string("next")])])
         let source = JSON.object(["id":.string("rows"), "operation":.string("records"),
-                                  "input":.object(["cursor":.string("$state.cursor")])])
-        let content = JSON.object(["title":.string("Demo"), "layout":.array([field, next]), "dataSources":.array([source])])
+                                  "input":.object(["cursor":.string("$state.cursor"), "sort":.string("$state.sort")])])
+        let list = JSON.object(["type":.string("list"), "source":.string("rows"), "fields":.array([.string("title")])])
+        let content = JSON.object(["title":.string("Demo"), "layout":.array([field, next, list]), "dataSources":.array([source])])
         let page = try ComponentPage(content)
         let repeated = try ComponentPage(content.updating("actions", .array([source.updating("id",.string("change"))])))
         func pager(_ value: String, current: Bool = true, kind: String = "view",
@@ -64,6 +65,12 @@ struct ComponentFieldIssueTests {
                 binding:.object(["kind":.string(kind),"enabled":.bool(true)]),
                 refresh:{},currentSources:current ? ["rows"] : [])
         }
+        let old = JSON.object(["cursor":.string("prior"),"sort":.string("title")])
+        let changed = old.updating("sort",.string("date"))
+        #expect(PresentationContinuation.resetCursor(on:page,from:old,to:changed).text("cursor") == "")
+        #expect(PresentationContinuation.resetCursor(on:repeated,from:old,to:changed) == changed)
+        let unrelated = old.updating("draft",.string("new"))
+        #expect(PresentationContinuation.resetCursor(on:page,from:old,to:unrelated) == unrelated)
         #expect(PresentationContinuation.showsCursor(next,page:page))
         #expect(!PresentationContinuation.showsCursor(next,page:repeated))
         #expect(pager("opaque")?.next == "opaque")
