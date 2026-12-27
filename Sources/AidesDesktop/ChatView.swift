@@ -743,7 +743,7 @@ private struct ChatTimelineScrolling: ViewModifier {
             .scrollPosition($scrollPosition)
             .chatReadingAnchor(chat: chat, position: $scrollPosition,
                                enabled: !followsLatestReply && !isScrollingManually && scrubHeight == nil,
-                               headerHeight: headerHeight)
+                               headerHeight: headerHeight, stopFollowing: { followsLatestReply = false })
             .environment(\.chatMarkdownJump, { location in
                 followsLatestReply = false
                 scroll.scrollTo(location, anchor: .center)

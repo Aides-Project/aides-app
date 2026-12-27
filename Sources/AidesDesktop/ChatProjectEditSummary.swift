@@ -139,6 +139,7 @@ private struct EditSummaryCard: View {
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var type
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.holdReadingPosition) private var holdPosition
     private var scale: CGFloat { ChatReadingMetrics(type).scale }
     private var border: CGFloat { 1 / max(1, displayScale) }
     private var gutter: CGFloat { 14 * scale }
@@ -203,6 +204,7 @@ private struct EditSummaryCard: View {
             EditHeaderLayout(gap: 9 * scale, compact: true) {
                 actions(nil)
                 Button {
+                    holdPosition?()
                     disclosure.toggleAll(reading)
                 } label: {
                     Text(all ? ccText("Collapse changes", "收起更改") : ccText("View changes", "查看更改"))
@@ -241,6 +243,7 @@ private struct EditSummaryCard: View {
         let status = EditReading.status(file)
         return VStack(alignment: .leading, spacing: 0) {
             Button {
+                holdPosition?()
                 disclosure.toggle(file.id)
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 11 * scale) {
@@ -315,6 +318,7 @@ private struct EditSummaryCard: View {
                 ccText(count == 1 ? "Show 1 more file" : "Show \(count) more files", "展开其余 \(count) 个文件")
         }
         return Button {
+            holdPosition?()
             disclosure.toggleMore(reading)
         } label: {
             HStack(spacing: 5 * scale) {

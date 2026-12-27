@@ -200,6 +200,10 @@ struct ChatProjectEditSummaryTests {
             defer { view.window.close() }
             try await view.waitForElement { $0.accessibilityIdentifier?() == "edit-more" }
             try view.capture(to: folder.appending(path: "\(label)-three.png"))
+            let scroll = try #require(view.find(NSScrollView.self).max {
+                ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0)
+            })
+            let initial = scroll.contentView.bounds.minY
             try await view.press("edit-more")
             try await view.waitForElement { $0.accessibilityIdentifier?() == "edit-file-\(Peer.result.files[6].id)" }
             try view.capture(to: folder.appending(path: "\(label)-seven.png"))
@@ -214,7 +218,9 @@ struct ChatProjectEditSummaryTests {
             try await view.waitForElement { $0.accessibilityIdentifier?() == "edit-wide" }
             try await view.press("edit-view-all")
             try await view.settle()
+            try await Task.sleep(for: .milliseconds(280))
             try view.capture(to: folder.appending(path: "\(label)-all.png"))
+            #expect(abs(scroll.contentView.bounds.minY - initial) < 2)
             try await view.press("edit-view-all")
             try await view.settle()
         }

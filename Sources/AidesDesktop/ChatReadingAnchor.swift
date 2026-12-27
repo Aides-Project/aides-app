@@ -53,6 +53,17 @@ private struct ChatReadingMarker: ViewModifier {
     }
 }
 
+private struct HoldReadingPosition: EnvironmentKey {
+    static let defaultValue: (@MainActor () -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var holdReadingPosition: (@MainActor () -> Void)? {
+        get { self[HoldReadingPosition.self] }
+        set { self[HoldReadingPosition.self] = newValue }
+    }
+}
+
 private struct ChatReadingScroll: ViewModifier {
     final class StateBox {
         var anchor = ChatTimelineReadingAnchor()
@@ -61,10 +72,17 @@ private struct ChatReadingScroll: ViewModifier {
     @Binding var position: ScrollPosition
     let enabled: Bool
     let headerHeight: CGFloat
+    let stopFollowing: @MainActor () -> Void
     @ViewState private var state = StateBox()
 
     func body(content: Content) -> some View {
         content
+            .environment(\.holdReadingPosition, {
+                // Detach a previously pinned bottom edge *before* expanding.
+                // The layout preference arrives after the first size change.
+                stopFollowing()
+                position.scrollTo(y: max(0, state.anchor.offset))
+            })
             .onChange(of: chat) { state.anchor = ChatTimelineReadingAnchor() }
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + headerHeight }
                 action: { _, y in state.anchor.offset = y }
@@ -77,8 +95,10 @@ private struct ChatReadingScroll: ViewModifier {
 }
 
 extension View {
-    func chatReadingAnchor(chat: UUID, position: Binding<ScrollPosition>, enabled: Bool, headerHeight: CGFloat) -> some View {
-        modifier(ChatReadingScroll(chat: chat, position: position, enabled: enabled, headerHeight: headerHeight))
+    func chatReadingAnchor(chat: UUID, position: Binding<ScrollPosition>, enabled: Bool, headerHeight: CGFloat,
+                           stopFollowing: @escaping @MainActor () -> Void = {}) -> some View {
+        modifier(ChatReadingScroll(chat: chat, position: position, enabled: enabled, headerHeight: headerHeight,
+                                   stopFollowing: stopFollowing))
     }
 
     func chatReadingSection(_ index: Int) -> some View {
