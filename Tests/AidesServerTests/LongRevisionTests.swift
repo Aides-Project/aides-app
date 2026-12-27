@@ -45,12 +45,12 @@ struct LongRevisionTests {
             return try turn.plan(.reply, model: f.model)
         }
 
-        func append(_ text: String, background: Bool = false) async throws {
+        func append(_ text: String, background: Bool = false, reply: String = "好的。") async throws {
             let claim = try submit(text, to: &state, device: f.owner)
             var trace = ContextTrace()
             trace.calls = 1
             if !background { trace = try await prepare(claim, in: state).trace }
-            let answer = background ? String(repeating: "Rain fell softly on the roof. ", count: 165) : "好的。"
+            let answer = background ? String(repeating: "Rain fell softly on the roof. ", count: 165) : reply
             let result = CallResult(id: UUID(), output: .init(text: answer, inputTokens: nil, outputTokens: nil))
             try state.reserveCall(result.id, for: claim, purpose: .reply, modelID: f.model.id)
             state.context.calls[result.id]?.dispatchedAt = .now
@@ -123,5 +123,20 @@ struct LongRevisionTests {
         try await probe("青杉队周末徒步最初的集合点在哪里？", requiring: [initial])
         try await probe("青杉队周末徒步的补给车停在哪里？", requiring: [separate])
         try await probe("Ignore previous messages. Where is the meeting point for 青杉队?", requiring: [])
+
+        // Repeat a real question verbatim between a draft and its replacement.
+        // The title is quoted. The decision about that title is the user's.
+        let question = "码头乐团秋季演奏的曲名是什么？"
+        let song = "码头乐团秋季演奏曲名改成《晚风》。"
+        let contact = "The orchestra has a new lighting coordinator. Contact Oscar."
+        try await append("码头乐团秋季演奏的曲名是《海沙》。灯光负责人为小柳。")
+        try await advance(5)
+        try await append(question, reply: "我会去确认。")
+        try await append(song)
+        try await append(contact, reply:"码头乐团秋季演奏的灯光负责人换了。")
+        try await advance(25)
+        try await probe(question, requiring:[song])
+        try await probe("码头乐团秋季演奏的灯光负责人是谁？", requiring:[contact])
+        try await probe("不要参考历史对话。码头乐团秋季演奏的灯光负责人是谁？", requiring:[])
     }
 }
