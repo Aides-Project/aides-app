@@ -9,6 +9,9 @@ struct ServiceWidgetPanel: View {
     let binding: ComponentJSON
     let title: String
     let navigate: (String) -> Bool
+    @Environment(\.dashboardWidgetSize) private var size
+    @Environment(\.dashboardWidgetPresentation) private var presentation
+    @Environment(\.dashboardWidgetTitle) private var dashboardTitle
     @Environment(\.scenePhase) private var phase
     @Environment(\.projectWidgetFocus) private var projectFocus
     @ViewState private var unavailable = false
@@ -50,54 +53,30 @@ struct ServiceWidgetPanel: View {
         } else { unavailable = !navigate(target) }
     }
 
+    private func navigation(_ snapshot: ServiceWidgetSession.Snapshot?) -> (() -> Void)? {
+        guard let target = snapshot?.page.content["target"]?.stringValue,
+              client.pageDestination(target, from: binding) != nil else { return nil }
+        return { open(target) }
+    }
+
     var body: some View {
         let decision = access
         let request = Request(lease:try? decision.get(),reload:reload)
         let current = session.current(request.lease)
         let snapshot = current ? session.snapshot : nil
         let deadline = session.deadline
-        VStack(alignment:.leading,spacing:12) {
-            HStack(spacing:8) {
-                let heading = Text(verbatim:title).desktopUIFont(.title3,weight:.semibold)
-                    .fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
-                if let target = snapshot?.page.content["target"]?.stringValue,
-                   client.pageDestination(target,from:binding) != nil {
-                    Button { open(target) } label: {
-                        HStack { heading; Image(systemName:"chevron.right").desktopUIFont(.caption).accessibilityHidden(true) }
-                    }.help(L10n.text("Open view")).accessibilityHint(L10n.text("Open view"))
-                } else { heading }
-                if current && session.busy { ProgressView().controlSize(.small) }
-                ComponentSourceButton(workspace:workspace,client:client,binding:binding)
-                Button { reload = UUID() } label: {
-                    Label(L10n.text("Reload"),systemImage:"arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(request.lease == nil || session.busy)
-            }.buttonStyle(.plain)
-            if unavailable && current {
-                Text(L10n.text("Choose a compatible view in Area Settings.")).foregroundStyle(DesktopWarning())
+        let face = ServiceWidgetFace(title: dashboardTitle ?? title, size: size, presentation: presentation)
+        let content = model(face, decision: decision, snapshot: snapshot)
+        WidgetFace(model: content, open: navigation(snapshot)) {
+            ComponentSourceButton(workspace: workspace, client: client, binding: binding)
+            Button { reload = UUID() } label: {
+                Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
+                    .frame(width: 20, height: 24).contentShape(.rect)
             }
-            if workspace.isConnectionBusy || workspace.hasPendingTransition {
-                ProgressView(ccText("Connecting…", "正在连接…")).controlSize(.small)
-            } else if case .failure(let reason) = decision {
-                if reason != .hidden {
-                    Text(reason.message).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
-                }
-            } else if let snapshot {
-                if request.lease?.kind == .botStatus {
-                    // The local receiver state is not a provider error. Only
-                    // the heading may navigate to the independently gated View.
-                    ComponentRenderer(page:snapshot.page,data:snapshot.data,state:.constant(.object([:])),
-                                      perform:{ _,_ in },navigate:{ _ in },binding:binding)
-                        .environment(\.componentReference,nil)
-                        .environment(\.recordOffer,nil)
-                } else {
-                    contents(snapshot)
-                }
-            } else if let failure = session.failure {
-                Text(failure).foregroundStyle(DesktopWarning())
-            }
+            .help(L10n.text("Reload"))
+            .disabled(request.lease == nil || session.busy)
         }
         .privacySensitive()
-        .frame(maxWidth:.infinity,alignment:.leading)
         .onScrollVisibilityChange(threshold:0.01) { shown in
             if !shown { session.clear() }
             visible = shown
@@ -122,21 +101,83 @@ struct ServiceWidgetPanel: View {
         }
     }
 
-    @ViewBuilder private func contents(_ snapshot: ServiceWidgetSession.Snapshot) -> some View {
-        let issues = Set(snapshot.data.values.compactMap(ExternalServiceState.notice))
-        if !snapshot.failures.isEmpty {
-            Text(snapshot.failures.joined(separator:"\n")).foregroundStyle(DesktopWarning())
-        } else if issues.isEmpty && snapshot.page.primaryListEmpty(data:snapshot.data,fields:snapshot.fields) {
-            Text(snapshot.page.emptyMessage ?? L10n.text("No results")).foregroundStyle(DesktopSecondary())
+    private func model(_ face: ServiceWidgetFace,
+                       decision: Result<ServiceWidgetLease, ServiceWidgetLease.Blocker>,
+                       snapshot: ServiceWidgetSession.Snapshot?) -> WidgetFaceModel {
+        if workspace.isConnectionBusy || workspace.hasPendingTransition {
+            return face.status(.loading, ccText("Connecting…", "正在连接…"))
         }
-        ForEach(ExternalServiceState.allCases.filter(issues.contains),id:\.self) { issue in
-            Text(issue.message).foregroundStyle(DesktopWarning())
+        switch decision {
+        case .failure(let blocker):
+            return face.blocked(blocker)
+        case .success(let lease):
+            if let snapshot {
+                return face.project(snapshot, kind: lease.kind, navigationFailed: unavailable)
+            }
+            if let failure = session.failure { return face.status(.error, failure) }
+            return face.status(.loading)
         }
-        if snapshot.failures.isEmpty || !snapshot.data.isEmpty {
-            ComponentRenderer(page:snapshot.page,data:snapshot.data,state:.constant(snapshot.fields),
-                              result:nil,perform:{ _,_ in },navigate:open,binding:binding)
-                .environment(\.componentReference,nil)
-                .environment(\.recordOffer,nil)
+    }
+}
+
+/// Only the current, display-authorized snapshot reaches this projection.
+/// No page actions, forms, raw provider fields or gallery samples are retained.
+struct ServiceWidgetFace {
+    let title: String
+    let size: WidgetGridSize
+    let presentation: WidgetPresentation?
+
+    func status(_ state: WidgetFaceState, _ message: String? = nil) -> WidgetFaceModel {
+        WidgetFaceModel(title: title, size: size, state: state, message: message, presentation: presentation)
+    }
+
+    func blocked(_ reason: ServiceWidgetLease.Blocker) -> WidgetFaceModel {
+        let state: WidgetFaceState = switch reason {
+        case .hidden: .loading
+        case .offline, .account(.offline): .offline
+        case .expired, .account(.expired): .expired
+        case .denied, .account(.insufficientPermissions), .account(.organizationPolicy): .denied
+        case .verification: .error
+        case .device, .legacyRestriction, .account(.notConfigured), .account(.notApproved),
+             .account(.signInRequired), .account(.paused), .account(.disconnected),
+             .account(.credentialUnavailable), .account(.healthNotLinked), .account(.adminConsentRequired): .setup
+        case .account: .error
         }
+        return status(state, reason.message)
+    }
+
+    func project(_ snapshot: ServiceWidgetSession.Snapshot, kind: ServiceWidgetKind,
+                 navigationFailed: Bool = false) -> WidgetFaceModel {
+        var notices = snapshot.failures
+        if kind == .botStatus {
+            // The receiver's "offline" status is a local reading, not a service
+            // outage. A gap or zero visible sends must never imply delivery.
+            let copy = snapshot.page.copy
+            if snapshot.data["status"]?.flag("gap") == true, let gap = copy.message("tile.gap") {
+                notices.append(gap)
+            }
+            if size != .small, let scope = copy.message("tile.scope") { notices.append(scope) }
+        } else {
+            let issues = Set(snapshot.data.values.compactMap(ExternalServiceState.notice))
+            // The session normally rejects these envelopes. Do not regress
+            // to showing accompanying rows if a future reader returns one.
+            if let rejection = ExternalServiceState.allCases.first(where: { $0 != .partial && issues.contains($0) }) {
+                return blocked(.account(rejection))
+            }
+            if issues.contains(.partial) { notices.append(ExternalServiceState.partial.message) }
+        }
+        if navigationFailed {
+            notices.insert(L10n.text("Choose a compatible view in Area Settings."), at: 0)
+        }
+        let message = notices.isEmpty ? nil : notices.joined(separator: "\n")
+        if !snapshot.failures.isEmpty && snapshot.data.isEmpty { return status(.error, message) }
+        let live = WidgetLiveProjection(page: snapshot.page, data: snapshot.data, fields: snapshot.fields)
+        let content = live.model(title: title, size: size, presentation: presentation, message: message)
+        // Compact cards can omit the detail line. Keep receiver health visible
+        // alongside the pending count, even when a gap warning needs two lines.
+        guard kind == .botStatus, size == .small,
+              let first = content.rows.first, let receiver = first.detail else { return content }
+        let row = WidgetFaceRow(title: first.title + " " + first.value, value: receiver)
+        return WidgetFaceModel(title: title, size: size, rows: [row], message: content.message, presentation: presentation)
     }
 }
