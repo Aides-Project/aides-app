@@ -245,6 +245,7 @@ struct ReadingIntegratedTests {
         for file in changes {
             #expect(try Data(contentsOf: f.folder.appending(path: file.path)) == Data(file.after.utf8), "\(file.path)")
         }
+        try await verifyReversals(reopened, f: f, edits: edits, changes: changes)
         try await verifyRevocation(reopened, turn: turn, sender: sender, viewer: viewer, document: docs[0].id, revision: export)
     }
 }
