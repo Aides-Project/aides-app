@@ -90,8 +90,14 @@ import Testing
     var labels: [String] {
         nodes.flatMap { node in
             [node.accessibilityLabel?(), node.accessibilityTitle?(), node.accessibilityHelp?(),
-             (node as? NSAccessibilityProtocol)?.accessibilityValue() as? String].compactMap { $0 }
+             (node.accessibilityValue?() as Any?) as? String].compactMap { $0 }
         }
+    }
+
+    var switchIDs: [String] {
+        nodes.filter { $0.accessibilityRole?() == .checkBox }.sorted {
+            ($0.accessibilityFrame?().midY ?? 0) > ($1.accessibilityFrame?().midY ?? 0)
+        }.compactMap { $0.accessibilityIdentifier?() }
     }
 
     var groups: [String] {
@@ -185,9 +191,18 @@ extension ComponentFeatureJourneyTests {
         if AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows) != .success {
             app.finishLaunching()
         }
+        // SwiftUI can update a hosted view on AppKit's run loop without
+        // inheriting the test's task locals. Override just this process's
+        // volatile domain and restore it even if a window assertion throws.
+        let domain = UserDefaults.argumentDomain
+        let original = UserDefaults.standard.volatileDomain(forName: domain)
+        defer { UserDefaults.standard.setVolatileDomain(original, forName: domain) }
         try await DesktopLocalization.$shared.withValue(localization) {
             for dark in [false, true] {
                 localization.language = dark ? .simplifiedChinese : .english
+                var arguments = original
+                arguments["aides.language"] = localization.language.rawValue
+                UserDefaults.standard.setVolatileDomain(arguments, forName: domain)
                 try await action(folder, preferences, dark)
             }
         }
@@ -320,13 +335,13 @@ extension ComponentFeatureJourneyTests {
                     ["subscriptions", "uploads", "playlists", "items", "preview", "create", "add", "move", "remove"]
                         .map { "connector:youtube-" + $0 } +
                     ["skill:youtube", "view:search", "view:subscriptions", "view:library", "widget:uploads"]
-                #expect(screen.switches.map { $0.accessibilityIdentifier() } == expected.map { "activation-" + $0 })
+                #expect(screen.switchIDs == expected.map { "activation-" + $0 })
                 #expect(screen.labels.contains(ccText("Waiting for service approval", "等待服务方批准")))
                 #expect(screen.switches.allSatisfy { $0.state == .on })
-                #expect(screen.switches.filter(\.isEnabled).map { $0.accessibilityIdentifier() } == ["activation-skill:youtube"])
+                #expect(zip(screen.switches, screen.switchIDs).filter { $0.0.isEnabled }.map { $0.1 } == ["activation-skill:youtube"])
                 try await screen.filter("Browse my subscriptions", count: 1, groups: ["connector"])
                 #expect(screen.labels.contains { $0.contains(ccText("YouTube channel", "YouTube 频道")) })
-                #expect(screen.switches.first?.accessibilityIdentifier() == "activation-connector:youtube-subscriptions")
+                #expect(screen.switchIDs.first == "activation-connector:youtube-subscriptions")
                 try screen.capture("youtube-filter-" + suffix)
                 try await screen.clear(count: 15)
                 #expect(peer.writes.isEmpty)

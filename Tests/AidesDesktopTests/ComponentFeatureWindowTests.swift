@@ -55,7 +55,7 @@ struct ComponentFeatureWindowTests {
             if let label = node.accessibilityLabel?() { texts.insert(label) }
             if let title = node.accessibilityTitle?() { texts.insert(title) }
             if let help = node.accessibilityHelp?() { texts.insert(help) }
-            if let value = (node as? NSAccessibilityProtocol)?.accessibilityValue() as? String { texts.insert(value) }
+            if let value = (node.accessibilityValue?() as Any?) as? String { texts.insert(value) }
             nodes += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
         }
         return texts
