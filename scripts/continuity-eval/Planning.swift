@@ -179,8 +179,17 @@ struct OfflinePlanningProbe {
             var step = Step(input: try plan.input.reviewableText(), bytes: plan.trace.estimatedBytes)
             step.loaded = turn.items.contains { $0.kind == .skill }
             let before = Set((await latest()).components.receipts.keys)
-            let menu = plan.input.blocks.filter { $0.kind == .progress && $0.label.hasSuffix(" · catalog") }
-                .map(\.text).joined(separator:"\n")
+            // A prior receipt may repeat an expired handle. Only the offers
+            // on this step count. Retain the pre-offer layout for old exports.
+            let menu = try plan.input.blocks.filter { $0.kind == .progress && $0.label.hasSuffix(" · catalog") }
+                .map { block -> String in
+                    let encoded = try JSONEncoder().encode(block)
+                    let fields = try JSONSerialization.jsonObject(with:encoded) as? [String:Any]
+                    if let offered = fields?["offers"] as? [[String:Any]] {
+                        return offered.compactMap { $0["handle"] as? String }.joined(separator:"\n")
+                    }
+                    return block.text
+                }.joined(separator:"\n")
             for operation in turn.catalog.operations {
                 guard let name = account(operation.binding.id) else { continue }
                 let pattern = #"\b"# + NSRegularExpression.escapedPattern(for:operation.handle) + #"-[0-9a-fA-F]{8}\b"#
