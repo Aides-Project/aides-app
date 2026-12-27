@@ -84,14 +84,22 @@ private struct ReadConditions: Sendable {
         let body = text.lowercased().trimmingCharacters(in: .whitespaces)
             .replacingOccurrences(of: correction, with: "", options: .regularExpression)
         let direct = #"^(?:(?:(?:i|we) )?(?:choose|chose|pick|picked|selected|prefer|switch to|use|take|(?:only )?inspect) |(?:我(?:们)?)?(?:现在|最后|最终|就)?(?:选(?:择|定)?|改[成为用]|换成|用|采用|(?:约定|决定)(?:的)?是))\S"#
-        guard body.range(of: direct, options: .regularExpression) != nil else { return false }
+        if let lead = body.range(of: nominal, options: .regularExpression) {
+            // Require an affirmative value in a single statement. The
+            // decision's subject is checked separately against the request.
+            let value = body[lead.upperBound...].trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
+            guard value.range(of: #"^(?:the \S|to (?:use|choose|take|select) \S|(?:把.{1,24})?(?:用|采用|选|改[成为用到])\S)"#,
+                              options: .regularExpression) != nil,
+                  value.range(of: #"[.!。！;；]"#, options: .regularExpression) == nil else { return false }
+        } else if body.range(of: direct, options: .regularExpression) == nil { return false }
         // A trailing numeric comparison ("use 4, not 2") does not
         // negate the preceding choice. Leave other mixed cases unresolved.
         let assertion = body.replacingOccurrences(of: #",\s*not\s+\d+[.!]?$"#, with: "", options: .regularExpression)
-        return assertion.range(of: #"\b(?:not|if|unless|undecided|example|quote)\b|n't|未|没|不|如果|举例|引用"#,
+        return assertion.range(of: #"\b(?:not|if|unless|undecided|example|quote|or|maybe|perhaps|instead of)\b|n't|未|没|不|如果|举例|引用|或|可能|也许"#,
                                options: .regularExpression) == nil
     }
 
+    static let nominal = #"^(?:(?:my|our) (?:(?:final|actual|current) )?(?:decision|choice) is |我(?:们)?的(?:最终)?(?:决定|选择)是)"#
     static let correction = #"^(?:更正|更新|修改|correction|update)\s*[:：,，]\s*"#
 }
 
@@ -461,9 +469,14 @@ struct TurnSession: Sendable {
             // The requested method and the user's decision can be in
             // different languages. Link the two adjacent user originals
             // to each other, projecting only the last one, never a target.
-            if conditions?.prior == true, Set(catalog.operations.map(\.binding.id)).count == 1,
+            // A shared choice label can bridge unlike scripts (including
+            // one repeated ideographic noun ending in two short clauses).
+            let changedScript = text.contains { $0.unicodeScalars.first?.properties.isIdeographic == true } !=
+                guide.text.contains { $0.unicodeScalars.first?.properties.isIdeographic == true }
+            if conditions?.prior == true, changedScript, Set(catalog.operations.map(\.binding.id)).count == 1,
                let earlier = pairs.dropLast().last?.first, earlier.text.utf8.count <= 256,
-               terms.score(earlier.text) >= 2, ServerState.safeNote(earlier.text),
+               terms.score(earlier.text) >= 2 || Self.sharesChoiceEnding(earlier.text, text),
+               ServerState.safeNote(earlier.text),
                let revision = history.planningRevision(earlier.id),
                history.planningMessage(earlier.id, revision: revision) != nil {
                 uses.insert(.recentChoice(earlier.id, revision, earlier.role, earlier.text))
@@ -480,7 +493,9 @@ struct TurnSession: Sendable {
             let choice = TaskContext.hasChoice(user.text)
             let update = user.text.range(of: ReadConditions.correction,
                                           options: [.regularExpression, .caseInsensitive]) != nil
-            guard (refers && (choice || update)) || (clues.isEmpty && linked(user.text)) else { break }
+            let value = user.text.lowercased().replacingOccurrences(of: ReadConditions.correction, with: "", options: .regularExpression)
+            let nominal = value.range(of: ReadConditions.nominal, options: .regularExpression) != nil
+            guard (refers && (choice || update) && !nominal) || (clues.isEmpty && linked(user.text)) else { break }
             clues.append(user)
             needsList = choice
         }
@@ -495,6 +510,12 @@ struct TurnSession: Sendable {
         }
         displayed.formUnion(uses)
         return lines
+    }
+
+    private static func sharesChoiceEnding(_ first: String, _ next: String) -> Bool {
+        let clause = first.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        guard let head = clause.last, head.unicodeScalars.first?.properties.isIdeographic == true else { return false }
+        return next.split(whereSeparator: { $0.isPunctuation }).contains { $0.last == head }
     }
 
     private var requestedMethod: TurnCatalog.Skill? {
