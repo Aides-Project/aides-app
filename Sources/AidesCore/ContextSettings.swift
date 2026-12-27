@@ -102,6 +102,9 @@ public struct TurnSelection: Codable, Sendable {
     /// Restrict evidence to this submission's selected copies and files.
     /// An absent value preserves existing requests and their encoded digests.
     public var selectedOnly: Bool?
+    /// Restrict this submission to its text and host rules. Older hosts
+    /// cannot accept the dedicated route used when this flag is true.
+    public var messageOnly: Bool?
     public var approvePreference: Bool?
     public var preferenceRevision: Int?
     public var modelID: UUID?
@@ -111,8 +114,15 @@ public struct TurnSelection: Codable, Sendable {
 }
 
 extension TurnSelection {
+    public var compatibleWithMessageOnly: Bool {
+        !lookup && approved.isEmpty && documents.isEmpty && selectedOnly != true &&
+            approvePreference != true && skill == nil && reference == nil && workspaceSources == nil &&
+            handoffChatID == nil && record == nil && approveRecord != true && canvasSummary == nil &&
+            canvasRevision == nil && reportCanvas == nil && analysisConnector == nil && analysisDocuments == nil
+    }
+
     public var compatibleWithSelectedOnly: Bool {
-        reference == nil && record == nil && approveRecord != true && handoffChatID == nil &&
+        messageOnly != true && reference == nil && record == nil && approveRecord != true && handoffChatID == nil &&
             analysisDocuments == nil && analysisConnector == nil && canvasRevision == nil &&
             canvasSummary == nil && reportCanvas == nil &&
             (workspaceSources ?? []).allSatisfy { $0.kind == .document || $0.kind == .file }
@@ -246,14 +256,16 @@ public struct ContextOptions: Codable, Sendable {
     public let analysisWorkerLimit: Int?
     public let supportsWorkspaceSearch: Bool?
     public let supportsSelectedOnly: Bool?
+    public let supportsMessageOnly: Bool?
     public let supportsReportCanvas: Bool?
     /// Distinct from agent tools, even if one connector supports both uses.
     public let analysisWidgets: [TurnOption]?
     public init(revision: Int, items: [TurnOption], unavailableAccounts: [AccountAccessIssue]? = nil,
                 supportsDocumentAnalysis: Bool? = nil, supportsWorkspaceSearch: Bool? = nil,
                 supportsReportCanvas: Bool? = nil, analysisWidgets: [TurnOption]? = nil,
-                analysisWorkerLimit: Int? = nil, supportsSelectedOnly: Bool? = nil) {
+                analysisWorkerLimit: Int? = nil, supportsSelectedOnly: Bool? = nil, supportsMessageOnly: Bool? = nil) {
         self.supportsSelectedOnly = supportsSelectedOnly
+        self.supportsMessageOnly = supportsMessageOnly
         self.analysisWorkerLimit = analysisWorkerLimit
         self.supportsReportCanvas = supportsReportCanvas
         self.analysisWidgets = analysisWidgets
