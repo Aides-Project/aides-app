@@ -29,6 +29,23 @@ struct ServerState: Codable, Sendable {
     var oauthDelivery = OAuthDelivery()
     var devices: DeviceBoard? {
         didSet {
+            // Turning off device file actions, removing a peer or reverting
+            // to an older client invalidates its outstanding selections too.
+            // A later registration must never revive the old edit authority.
+            if let previous = oldValue {
+                let active = Set((devices?.profiles ?? []).filter { $0.enabled && $0.access?.managed == true }.map(\.id))
+                let lost = Set(previous.profiles.filter { $0.enabled && $0.access?.managed == true }.map(\.id))
+                    .subtracting(active).subtracting([previous.host].compactMap { $0 })
+                if !lost.isEmpty {
+                    for (id, grant) in editFolders ?? [:] where lost.contains(grant.grantor) && grant.remoteSelection != nil {
+                        editRevisions?[id] = UUID()
+                        editFolders?[id] = nil
+                    }
+                    context.resourceChoices = context.resourceChoices.filter {
+                        $0.value.purpose != "projectEditFolder" || !lost.contains($0.value.target)
+                    }
+                }
+            }
             // A previous host can still be paired and even become host again.
             // Its unfinished picker requests must not revive on that switch.
             if let prior = oldValue?.host, prior != devices?.host {

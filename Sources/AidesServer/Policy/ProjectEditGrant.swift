@@ -14,17 +14,37 @@ struct ProjectEditGrant: Codable, Equatable, Sendable {
 }
 
 extension ProjectEditGrant {
+    var remoteSelection: UUID? {
+        guard !root.root.isFileURL, let id = UUID(uuidString: root.root.path),
+              root == .remoteSelection(id) else { return nil }
+        return id
+    }
+
     func validate(in state: ServerState, workspace directory: URL) throws {
         guard workspace == state.workspaceID, grantor == binding.target,
               binding.version == ProjectEditBinding.currentVersion,
-              state.app.projects.contains(where: { $0.id == project && $0.areaID == area }),
-              root.name == nil, root.version == nil, root.size == 0,
+              state.app.projects.contains(where: { $0.id == project && $0.areaID == area })
+        else { throw ProjectIO.changed }
+        try state.requireArea(area)
+        if remoteSelection != nil {
+            try state.requireRemoteEditor(grantor)
+            try binding.access.validate()
+            guard try ProjectRelativePath(binding.folder).components.count == 1 else { throw ProjectIO.changed }
+            return
+        }
+        try ResourceChoice.host(grantor, in: state)
+        try validateLocalRoot(workspace: directory)
+    }
+
+    /// Only called where the actual folder is held. Device identity and
+    /// picker custody are checked separately by the authenticated receiver.
+    func validateLocalRoot(workspace directory: URL) throws {
+        guard grantor == binding.target, binding.version == ProjectEditBinding.currentVersion,
+              root.root.isFileURL, root.name == nil, root.version == nil, root.size == 0,
               root.root.pathComponents.count > 2, root.root.path.utf8.count < 4096,
               root.root.lastPathComponent.utf8.elementsEqual(binding.folder.utf8) else {
             throw ProjectIO.changed
         }
-        try state.requireArea(area)
-        try ResourceChoice.host(grantor, in: state)
         try binding.access.validate()
         _ = try ProjectRelativePath(binding.folder)
         // Neither the workspace itself, its descendants, nor a parent whose
@@ -35,12 +55,21 @@ extension ProjectEditGrant {
 }
 
 extension ServerState {
+    func requireRemoteEditor(_ target: UUID) throws {
+        try requirePairedDevice(target)
+        guard let board = devices, let host = board.host, host != target,
+              board.profiles.contains(where: {
+                  $0.id == target && $0.available && $0.access?.managed == true && $0.verifiedHost != true
+              }) else { throw ProjectIO.changed }
+        try ResourceChoice.host(host, in: self)
+    }
+
     /// Called in the same store transaction as the authenticated, one-use
     /// folder selection. A downgrade or unbind never reuses the old revision.
     @discardableResult
     mutating func setProjectEditAccess(project: UUID, device: UUID, target: UUID, previous: UUID?,
                                        root: ComponentFilePin?, access: ProjectEditAccess?,
-                                       workspace directory: URL) throws -> ProjectEditBinding? {
+                                       workspace directory: URL, selectedLeaf: String? = nil) throws -> ProjectEditBinding? {
         let scope = try Policy().page(device, in: self)
         let old = editFolders?[project]
         guard let area = app.projects.first(where: { $0.id == project })?.areaID,
@@ -53,8 +82,18 @@ extension ServerState {
         if let access {
             guard let chosen = root ?? old?.root,
                   root != nil || old?.grantor == target else { throw ProjectIO.changed }
-            let binding = ProjectEditBinding(revision: revision, target: target,
-                                             folder: chosen.root.lastPathComponent, access: access)
+            let folder: String
+            if chosen.root.isFileURL {
+                guard selectedLeaf == nil else { throw ProjectIO.changed }
+                folder = chosen.root.lastPathComponent
+            } else if root != nil, let selectedLeaf {
+                folder = selectedLeaf
+            } else {
+                guard root == nil, let old, old.remoteSelection != nil, old.binding.access.permits(access)
+                else { throw ProjectIO.changed }
+                folder = old.binding.folder
+            }
+            let binding = ProjectEditBinding(revision: revision, target: target, folder: folder, access: access)
             let grant = ProjectEditGrant(workspace: scope.workspace, area: area, project: project,
                                          grantor: target, requester: device, root: chosen, binding: binding)
             try grant.validate(in: self, workspace: directory)

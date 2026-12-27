@@ -31,6 +31,8 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
     let version: String
     let workspace, area, project, chat, task, origin: UUID
     let revision, target, device, submission: UUID
+    // Nil for host-held folders, including pre-remote requests.
+    private let remoteHost: UUID?
     let setting: ApprovalSetting?
     private let submitDigest, grantDigest: String
     private let directive: ProjectEditDirective
@@ -57,6 +59,7 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
         origin = request.origin
         revision = grant.binding.revision
         target = grant.grantor
+        remoteHost = grant.remoteSelection == nil ? nil : request.deviceTurn?.host
         device = request.deviceID
         self.submission = submission
         setting = chat.approval
@@ -73,7 +76,7 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
               run.submissionID == submission, run.submissionDigest == submitDigest,
               origin == ChatSubmission.messageID(device: device, chat: chat, request: submission),
               let turn = request.deviceTurn, !turn.clarify, turn.target == nil || turn.target == target,
-              turn.host == target, turn.origin == device, request.selection?.canvasRevision == nil,
+              turn.host == (remoteHost ?? target), turn.origin == device, request.selection?.canvasRevision == nil,
               !run.approvedCloud || (request.selection?.lookup == true && !needsDiscovery && !directive.followsProposal &&
                                      directive.changes.allSatisfy { $0.kind == .create || $0.kind == .modify })
         else { throw ProjectIO.changed }
@@ -100,6 +103,7 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
         let grant = try Policy().editGrant(project: project, device: device, state: state,
                                            workspace: directory, revision: revision)
         guard grant.grantor == target, grant.area == area, grant.workspace == workspace,
+              remoteHost == (grant.remoteSelection == nil ? nil : state.devices?.host),
               try TaskBasis.fingerprint(grant) == grantDigest else { throw ProjectIO.changed }
         return grant
     }
@@ -148,7 +152,8 @@ extension ContextRequest {
             editBlock = .followup
             return
         }
-        guard let turn = deviceTurn, !turn.clarify, turn.host == previous.grantor,
+        guard let turn = deviceTurn, !turn.clarify, turn.host != nil,
+              turn.host == (previous.remoteSelection == nil ? previous.grantor : state.devices?.host),
               turn.target == nil || turn.target == previous.grantor,
               let grant = try? Policy().editGrant(project: project, device: deviceID, state: state, workspace: workspace),
               grant.workspace == scope.workspaceID, grant.area == area else {
