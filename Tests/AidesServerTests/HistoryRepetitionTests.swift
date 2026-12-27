@@ -256,3 +256,39 @@ extension HistoryRepetitionTests {
         }
     }
 }
+
+extension HistoryRepetitionTests {
+    @Test(arguments: [false, true], [false, true])
+    func naturalPhrasesKeepTheLastProposalAndItsActualResponse(_ english: Bool, _ adopt: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let decision = english ? "The print workshop will meet at Copper Hall." : "我把插画课讲义封面定为深蓝色。"
+        let echo = english ? "The print workshop meets at the old boathouse" : "插画课讲义封面是松石绿色"
+        let prompts = english ? ["Does the park have shade?", "Should I bring an umbrella?", "How early can I arrive?"] :
+                                ["需要打印几份？", "纸张克重怎么选？", "要加目录吗？"]
+        let answers = english ? ["\(echo). Bring a hat.", "From my summary, \(echo). Take one.", "My suggestion: \(echo). Arrive early."] :
+                                ["\(echo)，可以先试印。", "交接记录显示，\(echo)。建议厚一点。", "我的建议是，\(echo)，目录可以加。"]
+        let action = english ? (adopt ? "I accept your last suggestion for the print workshop." : "Do not use your suggestion. My original venue stands.") :
+            (adopt ? "我现在正式采纳你最新的封面建议。" : "我不采纳建议，还是照我自己的决定。")
+        let request = english ? "Give me the final venue of the print workshop." : "请告诉我插画课讲义封面的最终颜色。"
+        try await chat.reply(decision, answer: "OK.")
+        var ids = [UUID]()
+        for (question, answer) in zip(prompts, answers) {
+            let sent = try await chat.reply(question, answer: answer)
+            ids.append(sent.claim.run.id)
+        }
+        let choice = try await chat.reply(action, answer: "收到。")
+        let claim = try await chat.submit(request, peer: true)
+        let original = try await chat.plan(claim)
+        for plan in [original, try fit(original, model: f.model)] {
+            let delivered = plan.input.history.compactMap(\.sourceMessageID)
+            #expect(delivered.filter(ids.contains) == Array(ids.suffix(1)))
+            #expect(delivered.suffix(3).first == ids.last)
+            #expect(delivered.contains(choice.claim.origin))
+            let text = try plan.input.reviewableText()
+            #expect(text.contains(decision) && text.contains(action) && text.contains(answers[2]))
+            #expect(text.components(separatedBy: echo).count == 2)
+        }
+    }
+}
