@@ -235,7 +235,7 @@ struct FollowUpInteractionTests {
         defer { workspace.stopTestPeer() }
         try await ServerClient.$testSession.withValue(peer.session) {
             let chat = peer.chat
-            try workspace.activateTestPeer(.init(state: peer.state, cursor: peer.cursor, progress: []), device: peer.device)
+            try peer.activateWindow(workspace)
             let target = try #require(ChatTurnTarget(workspace, chat: chat, model: peer.model))
             workspace.turnSelections[chat.id] = target.messageOnlySelection(8)
             let view = ChatTimelineFixture(workspace: workspace, chat: chat)
@@ -277,7 +277,7 @@ struct FollowUpInteractionTests {
         workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
         defer { workspace.stopTestPeer() }
         try await ServerClient.$testSession.withValue(peer.session) {
-            try workspace.activateTestPeer(.init(state: peer.state, cursor: peer.cursor, progress: []), device: peer.device)
+            try peer.activateWindow(workspace)
             let old = workspace.connectionRevision
             let target = try #require(ChatTurnTarget(workspace, chat: chat, model: peer.model))
             let choice = target.messageOnlySelection(8)
@@ -326,7 +326,7 @@ struct FollowUpInteractionTests {
         workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
         defer { workspace.stopTestPeer() }
         try await ServerClient.$testSession.withValue(peer.session) {
-            try workspace.activateTestPeer(.init(state: peer.state, cursor: peer.cursor, progress: []), device: peer.device)
+            try peer.activateWindow(workspace)
             workspace.files.stop()
             let chat = peer.chat
             let target = try #require(ChatTurnTarget(workspace, chat: chat, model: peer.model))
@@ -345,9 +345,12 @@ struct FollowUpInteractionTests {
                 target: target, consume: { _ in })
             let panel = NSHostingView(rootView: picker.frame(width: 648, height: 696).desktopWindowStyle())
             panel.frame = CGRect(x: 0, y: 0, width: 648, height: 696)
+            let earlierRequests = peer.contextRequests
             view.host.addSubview(panel)
+            try await view.settle { peer.contextRequests > earlierRequests }
             @MainActor func find(_ id: String, press: Bool, at location: Testing.SourceLocation = #_sourceLocation) async throws {
                 try await view.settle(sourceLocation: location) {
+                    panel.layoutSubtreeIfNeeded()
                     _ = panel.accessibilityHitTest(view.window.convertPoint(toScreen: .init(x: 20, y: 20)))
                     return element(in: panel) {
                         $0.accessibilityIdentifier?() == id && (!press || $0.accessibilityPerformPress?() == true)
@@ -949,6 +952,7 @@ struct FollowUpInteractionTests {
     var initialBodies = [Data]()
     var initialPaths = [String]()
     var contextOptions: ContextOptions?
+    var contextRequests = 0
     var restart: SyncBootstrap?
     var waitForRestart = false
     var resumeChanges: (@MainActor () throws -> Void)?
@@ -991,6 +995,15 @@ struct FollowUpInteractionTests {
         state.tasks = [parent]
         workspace.state = state
         FollowWindowTransport.peer = self
+    }
+
+    // The picker and source bar load from SwiftUI tasks, which need not
+    // inherit testSession. The loopback fixture retains the URLProtocol
+    // session for those tasks, with no socket or device service.
+    func activateWindow(_ target: Workspace) throws {
+        let client = try ServerClient(endpoint: ServerEndpoint("https://127.0.0.1:51439"),
+            credential: .init(token: "synthetic", deviceID: device))
+        try target.activateLoopbackPeer(.init(state: state, cursor: cursor, progress: []), using: client, local: false)
     }
 
     func publish() {
@@ -1126,11 +1139,14 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
             return
         case ("GET", "changes") where peer.restart != nil:
             status = 404
+        case ("GET", "changes"):
+            return
         case ("GET", "bootstrap") where peer.restart != nil:
             payload = try AppJSON.encoder().encode(peer.restart)
             peer.restart = nil
         case ("POST","options") where url.path == "/api/v1/context/options":
             guard let options = peer.contextOptions else { throw ServerError.invalidResponse }
+            peer.contextRequests += 1
             payload = try AppJSON.encoder().encode(options)
         case ("POST", let action) where ["messages", "message-only", "attachment-messages", "selected-messages"].contains(action)
             && url.deletingLastPathComponent().lastPathComponent == peer.chat.id.uuidString:
