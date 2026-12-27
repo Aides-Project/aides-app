@@ -79,6 +79,7 @@ struct ChatDataTable: View {
     @ViewState private var detailOpen = false
     @ViewState private var projection: Projection?
     @ViewState private var pending: Task<Void, Never>?
+    @ViewState private var panelOwner = WorkspacePresentation()
     @ViewState private var panel: NSSavePanel?
     @ViewState private var failure: String?
     @ViewState private var success: String?
@@ -203,6 +204,7 @@ struct ChatDataTable: View {
             } catch { /* A superseded projection is never displayed. */ }
         }
         .onDisappear { cancel() }
+        .background { WorkspaceWindowAnchor(owner: panelOwner).allowsHitTesting(false).accessibilityHidden(true) }
         .accessibilityIdentifier("chat-data-table")
     }
 
@@ -442,7 +444,7 @@ struct ChatDataTable: View {
 
     private func export(_ indices: [Int], scope: String) {
         guard !busy, !indices.isEmpty, indices.allSatisfy(table.rows.indices.contains),
-              context.isCurrent, let parent = NSApp.keyWindow, parent.isVisible, parent.attachedSheet == nil else { return }
+              context.isCurrent, let parent = panelOwner.window, parent.isVisible, parent.attachedSheet == nil else { return }
         failure = nil
         success = nil
         let count = label("Exporting \(indices.count) of \(table.totalRows) rows to CSV.",
@@ -456,7 +458,7 @@ struct ChatDataTable: View {
         picker.beginSheetModal(for: parent) { response in
             guard panel === picker else { return }
             panel = nil
-            guard response == .OK, let destination = picker.url else { return }
+            guard response == .OK, panelOwner.window === parent, context.isCurrent, let destination = picker.url else { return }
             guard parent.isVisible, choice.accepts(destination) else {
                 failure = label("Could not save the CSV. Choose a new filename and try again.",
                                 "无法保存 CSV，请换一个文件名后重试。")

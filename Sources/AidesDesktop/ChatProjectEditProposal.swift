@@ -48,6 +48,7 @@ struct ChatProjectEditProposal: View {
     @ViewState private var files: [ProposedFile] = []
     @ViewState private var invalidFolder = false
     @ViewState private var replacementFolder: URL?
+    @ViewState private var panelOwner = WorkspacePresentation()
     @ViewState private var choosing = false
 
     private var host: UUID? { workspace.files.board.host }
@@ -152,6 +153,7 @@ struct ChatProjectEditProposal: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .background { WorkspaceWindowAnchor(owner: panelOwner).allowsHitTesting(false).accessibilityHidden(true) }
         .disabled(choosing)
         .alert(ccText("Change project folder?", "更换项目文件夹？"), isPresented: Binding(
             get: { replacementFolder != nil }, set: { if !$0 { replacementFolder = nil } }
@@ -261,7 +263,8 @@ struct ChatProjectEditProposal: View {
         panel.resolvesAliases = false
         panel.allowsMultipleSelection = !directory
         panel.directoryURL = folder
-        guard await SourcePanel.present(panel), let first = panel.url else { return }
+        guard let parent = panelOwner.window, await SourcePanel.present(panel, in: parent),
+              panelOwner.window === parent, let first = panel.url else { return }
         invalidFolder = false
         if directory {
             if folder != first, files.contains(where: { $0.kind != .create }) {

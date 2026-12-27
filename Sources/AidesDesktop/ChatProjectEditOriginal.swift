@@ -11,6 +11,7 @@ struct ChatProjectEditOriginal: View {
     let file: ProjectEditFile
     let refresh: () -> Void
     @ViewState private var pending: Task<Void, Never>?
+    @ViewState private var panelOwner = WorkspacePresentation()
     @ViewState private var saved = false
     @ViewState private var failed = false
 
@@ -40,6 +41,7 @@ struct ChatProjectEditOriginal: View {
                 }
             }
             .desktopUIFont(.callout).padding(.horizontal, 14).padding(.bottom, 5)
+            .background { WorkspaceWindowAnchor(owner: panelOwner).allowsHitTesting(false).accessibilityHidden(true) }
             .preference(key: SettingsBusyKey.self, value: pending != nil)
             .onDisappear { pending?.cancel(); pending = nil }
         }
@@ -64,7 +66,8 @@ struct ChatProjectEditOriginal: View {
                 picker.allowsOtherFileTypes = false
                 picker.message = ccText("Save a new text copy on this Mac. This won’t change the project or resolve the unknown result.",
                                         "在本机另存新的文本副本。此操作不会修改项目，原操作结果仍待核实。")
-                guard await SourcePanel.present(picker), let url = picker.url, current() else { return }
+                guard let parent = panelOwner.window, await SourcePanel.present(picker, in: parent),
+                      panelOwner.window === parent, let url = picker.url, current() else { return }
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 let destination = try ArtifactFileDestination(url, format: .text)
