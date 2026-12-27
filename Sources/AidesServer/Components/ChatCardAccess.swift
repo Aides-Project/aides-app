@@ -39,8 +39,17 @@ extension ServerState {
         guard ChatProjection.available else { return [] }
         let locations = trace.sources.filter { $0.kind == .reference && $0.location.position.hasPrefix("operation/") }
             .map(\.location)
-        guard !locations.isEmpty, let request = context.requests[task], request.taskID == task,
+        guard !locations.isEmpty || context.requests[task]?.selection?.analysisConnector != nil,
+              let request = context.requests[task], request.taskID == task,
               (try? Policy().scope(for: request, in: self)) != nil else { return [] }
+        // The human selected this display independently of the model trace.
+        // Persist only an opaque locator. Even a later replay must re-read
+        // the authorized widget through its original native operation.
+        let live: [MessageBlock]
+        if let locator = readingLocator(task: task), (try? selectedAnalysisWidget(request)) != nil {
+            live = [.componentChat(locator)]
+        } else { live = [] }
+        guard !locations.isEmpty else { return live }
         let sources = Set(locations)
         var candidates = context.pendingChatCards[task] ?? []
         for (id,row) in agentReceipts(task) where row["status"] == .string("ok") {
@@ -50,15 +59,15 @@ extension ServerState {
         }
         var accepted = [ChatCardRecord]()
         for location in locations {
-            guard accepted.count < 8, !accepted.contains(where: { $0.source == location }),
+            guard accepted.count + live.count < 8, !accepted.contains(where: { $0.source == location }),
                   let record = candidates.last(where: { $0.source == location && $0.attempt == request.attemptID }),
                   (context.mail[task] == nil || record.expires != nil && record.receipt != nil),
                   (try? record.verify(in: self, request: request, device: request.deviceID)) != nil else { continue }
             accepted.append(record)
         }
-        guard !accepted.isEmpty else { return [] }
+        guard !accepted.isEmpty else { return live }
         context.chatCards[task] = accepted
-        return accepted.compactMap { $0.expires == nil ? .componentChat($0.card.id) : nil }
+        return live + accepted.compactMap { $0.expires == nil ? MessageBlock.componentChat($0.card.id) : nil }
     }
 
     func checkedChatCard(task: UUID, id: UUID, device: UUID) throws -> ChatCardRecord {
@@ -102,8 +111,16 @@ extension ServerState {
         var seen = Set<UUID>()
         for block in original {
             guard block.kind == "component" else { blocks.append(block); continue }
-            guard let id = block.componentChatID, seen.insert(id).inserted,
-                  (try? checkedChatCard(task: message.id, id: id, device: device)) != nil else { continue }
+            guard let id = block.componentChatID, seen.insert(id).inserted else { continue }
+            if id == readingLocator(task: message.id) {
+                guard ChatProjection.turnEnabled else { continue }
+                guard (try? readingAuthority(task: message.id, id: id, device: device)) != nil else {
+                    let zh = context.requests[message.id]?.componentLocale?.hasPrefix("zh") == true
+                    blocks.append(.init(id: "unavailable-widget", kind: "fallback",
+                                        fallback: zh ? "在读记录或访问权限已变更。" : "The reading record or its access changed."))
+                    continue
+                }
+            } else if (try? checkedChatCard(task: message.id, id: id, device: device)) == nil { continue }
             blocks.append(.componentChat(id))
         }
         if context.mail[message.id] == nil {

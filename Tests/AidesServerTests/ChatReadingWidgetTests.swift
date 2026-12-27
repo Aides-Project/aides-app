@@ -91,3 +91,101 @@ struct ChatReadingWidgetTests {
     }
 }
 #endif
+
+#if DEBUG
+extension ChatReadingWidgetTests {
+    @Test(arguments: [false, true])
+    func realProgressDoesNotEnterTheModelOrSummary(duplicate: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let setup = try await Self.install(f, duplicate: duplicate)
+        let service = f.service
+        let latest: @Sendable () async -> ServerState = { await service.store.snapshot() }
+        var choice = TurnSelection(revision: await latest().contextRevision ?? 0)
+        choice.modelID = f.model.id
+        choice.analysisConnector = setup.connector
+        let input = NewMessage(text: "Show my reading widget", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice)
+        _ = try await ChatProjection.$turnEnabled.withValue(true) {
+            try await service.message(in: f.chat.id, input: input, deviceID: f.peer)
+        }
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let task = claim.run.id
+        let initial = await latest()
+        let request = try #require(initial.context.requests[task])
+        let registry = ComponentRegistry(workspace: service.host.directory)
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)
+        var turn = try await TurnSession(request, latest: latest, work: claim.run, model: f.model, registry: registry,
+                                        base: base, componentStore: service.store, componentHost: service.host)
+        let plan = try turn.plan(.reply, model: f.model)
+        let prompt = try plan.input.reviewableText()
+        #expect(!prompt.contains("灯塔以南"))
+        #expect(!prompt.contains("hidden review"))
+        #expect(!prompt.contains("Reading shelf"))
+        #expect(turn.catalog.operations.isEmpty)
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: registry)
+        let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: ModelClient())
+        let answer = try await gateway.invoke(policy)
+        try await service.store.update { state in
+            try state.completeReply(policy.claim, model: f.model, result: answer, trace: plan.trace)
+        }
+        let state = await latest()
+        let original = try #require(state.app.chats.first?.messages.first { $0.id == task })
+        let id = try #require(original.presentation?.blocks.compactMap(\.componentChatID).first)
+        let text = String(decoding: try AppJSON.encoder().encode(original), as: UTF8.self)
+        #expect(!text.contains("灯塔以南") && !text.contains("reading-test-01") && !text.contains("hidden review"))
+        #expect(state.context.chatCards[task] == nil)
+        #expect(state.projectChatCards(original, device: f.owner).presentation?.blocks.contains(.componentChat(id)) != true)
+        let runner = Bundle(for: ReadingRunnerBundle.self).bundleURL.deletingLastPathComponent()
+            .appending(path: "AidesComponentRunner")
+        try #require(FileManager.default.isExecutableFile(atPath: runner.path))
+        let io = ComponentDelivery(testRunnerURL: runner)
+        try await ChatProjection.$turnEnabled.withValue(true) {
+            let origin = try await service.visibleChatCard(task: task, id: id, device: f.peer, delivery: io)
+            let owner = try await service.visibleChatCard(task: task, id: id, device: f.owner, delivery: io)
+            #expect(owner.rows == origin.rows)
+            #expect(owner.rows.first?["items.title"] == .string("灯塔以南"))
+            #expect(owner.rows.first?["items.progress"] == .int(43))
+            #expect(owner.page == setup.view && owner.action == nil && owner.expires != nil)
+            let encoded = String(decoding: try AppJSON.encoder().encode(owner), as: UTF8.self)
+            #expect(!encoded.contains("reading-test-01") && !encoded.contains("hidden review"))
+            if duplicate {
+                #expect(owner.reading?.pins.compactMap { $0 }.isEmpty == true)
+                await #expect(throws: (any Error).self) {
+                    try await service.visibleChatCardDestination(task: task, id: id, device: f.owner, index: 0, delivery: io)
+                }
+            } else {
+                #expect(owner.reading?.pins != origin.reading?.pins)
+                let selection = try await service.visibleChatCardDestination(task: task, id: id, device: f.owner,
+                                                                              index: 0, delivery: io)
+                #expect(selection["record"] == .string("reading-test-01"))
+                #expect(selection["recordVersion"] == .int(7))
+                #expect(selection["operation"] == .string("browse"))
+                #expect(selection["readingPin"]?.stringValue == owner.reading?.pins[0])
+            }
+            let unchanged = await latest()
+            #expect(unchanged.components.datasets[setup.dataset]?.revision == state.components.datasets[setup.dataset]?.revision)
+            #expect(unchanged.components.receipts == state.components.receipts)
+            #expect(throws: (any Error).self) { try state.readingAuthority(task: task, id: id, device: UUID()) }
+            #expect(throws: (any Error).self) { try state.readingAuthority(task: task, id: UUID(), device: f.owner) }
+            for reason in ["scope", "dataset", "disabled", "connector", "epoch", "viewer", "account"] {
+                var copy = state
+                switch reason {
+                case "scope": copy.app.projects[0].areaID = UUID()
+                case "dataset": copy.components.datasets[setup.dataset]?.revision += 1
+                case "disabled": copy.components.widgetLayout = [setup.widget: .object(["hidden": .bool(true)])]
+                case "connector": copy.bindings?.removeAll { $0.id == setup.connector }
+                case "epoch": copy.components.areaEpochs = [try #require(f.chat.areaID): UUID()]
+                case "viewer": copy.app.devices.removeAll { $0.id == f.owner }
+                default: copy.components.settings[setup.connector] = .object(["connection": .id(UUID())])
+                }
+                #expect(throws: (any Error).self) { try copy.readingAuthority(task: task, id: id, device: f.owner) }
+                let projected = copy.projectChatCards(original, device: f.owner)
+                #expect(projected.presentation?.blocks.contains(.componentChat(id)) != true)
+            }
+        }
+    }
+}
+#endif

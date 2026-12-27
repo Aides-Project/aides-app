@@ -53,7 +53,7 @@ func registerChatContentRoutes(_ api: RoutesBuilder, service: AidesService) {
         guard ChatProjection.enabled, let task = request.parameters.get("task", as: UUID.self) else {
             throw Abort(.badRequest)
         }
-        let result = try await service.store.snapshot().chatCard(task: task, id: id(request), device: device)
+        let result = try await service.visibleChatCard(task: task, id: id(request), device: device)
         _ = try await service.authenticatedDevice(request)
         return try json(result)
     }

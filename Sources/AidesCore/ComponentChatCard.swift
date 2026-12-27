@@ -21,11 +21,27 @@ package struct ComponentChatCard: Codable, Equatable, Identifiable, Sendable {
     package let createdAt: Date
     package let expires: Date?
     package let action: String?
+    /// Only present in a negotiated live read, never in a stored summary.
+    /// Opaque per-viewer pins let a gesture verify the same row without
+    /// retaining its ID, contents or a reusable data fingerprint.
+    package struct Reading: Codable, Equatable, Sendable {
+        package let labels: ComponentJSON
+        package let operation: String?
+        package let pins: [String?]
+
+        package init(labels: ComponentJSON, operation: String?, pins: [String?]) {
+            self.labels = labels
+            self.operation = operation
+            self.pins = pins
+        }
+    }
+    package let reading: Reading?
 
     package init(id: UUID, task: UUID, installation: UUID, binding: UUID, page: UUID?,
                  component: String, operation: String, source: String, layout: String,
                  fields: [String], rows: [[String: ComponentJSON]], partial: Bool,
-                 createdAt: Date, expires: Date?, action: String?, serviceStatus: String? = nil) {
+                 createdAt: Date, expires: Date?, action: String?, serviceStatus: String? = nil,
+                 reading: Reading? = nil) {
         self.id = id
         self.task = task
         self.installation = installation
@@ -42,6 +58,7 @@ package struct ComponentChatCard: Codable, Equatable, Identifiable, Sendable {
         self.createdAt = createdAt
         self.expires = expires
         self.action = action
+        self.reading = reading
     }
 }
 

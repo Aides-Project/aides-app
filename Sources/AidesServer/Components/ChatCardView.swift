@@ -8,7 +8,7 @@ func registerChatCardViewRoutes(_ api: RoutesBuilder, service: AidesService) {
         let device = try await service.authenticatedDevice(request)
         guard ChatProjection.enabled, let task = request.parameters.get("task", as: UUID.self),
               let index = request.parameters.get("index", as: Int.self) else { throw Abort(.badRequest) }
-        let result = try await service.store.snapshot().chatCardDestination(
+        let result = try await service.visibleChatCardDestination(
             task: task, id: id(request), device: device, index: index)
         _ = try await service.authenticatedDevice(request)
         return try json(result)
