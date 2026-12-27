@@ -72,6 +72,76 @@ struct AgentScaleTests {
         return try #require(try await service.store.claimQueuedReply())
     }
 
+    @Test(arguments: ["Read Catalog 10 only.", "只读 Catalog 10。"], [true, false])
+    func namedBindingBoundary(_ request: String, _ appended: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(2, enabled: 2, perPackage: 1, on: f)
+        let store = f.service.store
+        try await store.update { state in
+            let package = try #require(state.installed?.values.first { $0.manifest.id == "synthetic0" })
+            let binding = try #require(state.bindings?.first { $0.component == package.storageKey })
+            var config = try #require(state.components.settings[binding.id]?.objectValue)
+            config["name"] = .string("Catalog 10")
+            state.components.settings[binding.id] = .object(config)
+            state.revise()
+        }
+        let chat = ContinuityConversation(fixture: f)
+        let claim = try await chat.submit(appended ? "Check Catalog?" : request)
+        let initial = await store.snapshot()
+        let pin = try #require(initial.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)
+        var turn = try await TurnSession(pin, latest: fixedState(initial), work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        if appended { try await f.sendFollowUp(to: claim, mode: .steer, request) }
+        let live = await store.snapshot()
+        _ = try turn.syncSteering(in: live)
+        let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        let allowed = try #require(turn.offers.first { $0.name.hasPrefix("Catalog 10 ·") }?.handle)
+        let other = try #require(turn.catalog.operations.first { $0.component == "Catalog 1" })
+        let excluded = other.handle + String(allowed.suffix(9))
+        #expect(!turn.offers.contains { $0.handle == excluded })
+        #expect(!prompt.contains(#""handle":"\#(excluded)""#))
+        let wrong = #"{"requests":[{"op":"read_operation","handle":"\#(excluded)","input":{}}]}"#
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(wrong, latest: fixedState(live)) }
+        #expect(turn.reads == 0 && turn.verifiedCount == 0)
+        let right = #"{"requests":[{"op":"read_operation","handle":"\#(allowed)","input":{}}]}"#
+        _ = try await turn.evaluate(right, latest: fixedState(live))
+        #expect(turn.reads == 1 && turn.verifiedCount == 1)
+    }
+
+    @Test func duplicateBindingIdentity() {
+        let area = UUID()
+        let first = ComponentBinding(area: area, component: UUID().uuidString, kind: .connector, entry: "ledger")
+        let other = ComponentBinding(area: area, component: UUID().uuidString, kind: .connector, entry: "ledger")
+        func read(_ binding: ComponentBinding, _ name: String, chosen: Bool = false, op: String = "read") -> ComponentContextRead {
+            .init(binding: binding, id: op, handle: UUID().uuidString, title: name, parameters: "",
+                  revision: nil, choiceTitle: name, component: name, searchable: name, effects: "read",
+                  descriptor: .object(["effects": .array([.string("read")])]), explicit: chosen)
+        }
+        let one = read(first, "Catalog 1"), ten = read(other, "Catalog 10")
+        let text = "Read Catalog 1 only."
+        for operations in [[one, ten], [ten, one, read(first, one.component, op: "describe")]] {
+            let limit = ReadConditions(text, operations: operations)
+            #expect(!limit.forbidden && limit.scope == [first.id])
+        }
+        let same = read(other, "CATALOG 1")
+        let selected = read(first, "Catalog 1", chosen: true)
+        let limited = ReadConditions(text, operations: [same, selected])
+        #expect(!limited.forbidden && limited.scope == [first.id] && limited.blocks(same))
+        var replaced = first
+        replaced.component = other.component
+        for operations in [[one, same], [one, read(replaced, "Catalog 2")],
+                           [selected, read(other, "Catalog 1", chosen: true)]] {
+            let unresolved = ReadConditions(text, operations: operations)
+            #expect(unresolved.forbidden && !unresolved.permitsSource(.read_operation, one.location))
+        }
+        for name in ["Catalog 10", "Catalog 1-X", "MyCatalog 1"] {
+            let limit = ReadConditions("Read \(name) only.", operations: [one])
+            #expect(limit.forbidden || limit.blocks(one))
+        }
+    }
+
     @Test func afterFirstPageAndLastOperation() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
