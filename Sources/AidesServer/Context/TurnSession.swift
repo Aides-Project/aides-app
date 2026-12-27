@@ -854,7 +854,9 @@ struct TurnSession: Sendable {
         case .supplement:
             lines.append(#"To open the supplement use {"requests":[{"op":"read_resource","handle":"<copy>"}]}."#)
         case .ready:
-            if !loaded.isEmpty { lines.append("Use loaded guidance within user limits. Do not reload it.") }
+            if !loaded.isEmpty {
+                lines.append("Match loaded guidance to the requested target and latest user choice. Stay within user limits. Stop if unsure. Do not reload.")
+            }
             let last = checked.last
             let received = last?.automatic == false && last?.operation == .read_operation &&
                 last?.outcome == .hit && gaps.isEmpty
