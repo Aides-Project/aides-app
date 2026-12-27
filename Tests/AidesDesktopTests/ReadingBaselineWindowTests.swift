@@ -15,16 +15,24 @@ struct ReadingBaselineWindowTests {
         let output = URL(fileURLWithPath: path, isDirectory: true)
         let contents = try FileManager.default.contentsOfDirectory(atPath: output.path)
         try #require(contents.isEmpty, "Use a fresh, empty evidence directory")
-        let suite = "test.reading." + UUID().uuidString
-        let prefs = try #require(UserDefaults(suiteName: suite))
-        defer { prefs.removePersistentDomain(forName: suite) }
-        let locale = DesktopLocalization(preferences: prefs)
-        try await DesktopLocalization.$shared.withValue(locale) {
-            for narrow in [false, true] {
-                locale.language = narrow ? .english : .simplifiedChinese
+        for narrow in [false, true] {
+            try await Self.withLanguage(narrow ? .english : .simplifiedChinese) {
                 try await capturePages(in: output, narrow: narrow)
             }
         }
+    }
+
+    /// AppKit resolves labels outside Swift Testing's task-local context.
+    /// Run these opt-in capture suites serially in a dedicated test process.
+    static func withLanguage(_ language: AppLanguage, body: () async throws -> Void) async throws {
+        let defaults = UserDefaults.standard
+        let domain = UserDefaults.argumentDomain
+        let original = defaults.volatileDomain(forName: domain)
+        defer { defaults.setVolatileDomain(original, forName: domain) }
+        var arguments = original
+        arguments["aides.language"] = language.rawValue
+        defaults.setVolatileDomain(arguments, forName: domain)
+        try await body()
     }
 
     private func capturePages(in output: URL, narrow: Bool) async throws {
@@ -74,14 +82,14 @@ struct ReadingBaselineWindowTests {
         }
     }
 
-    private struct Page {
+    struct Page {
         let name: String
         let question: String
         let anchor: String
         let blocks: [MessageBlock]
     }
 
-    private static func pages(english: Bool) -> [Page] {
+    static func pages(english: Bool) -> [Page] {
         func block(_ id: String, _ kind: String, _ text: String) -> MessageBlock {
             .init(id: id, kind: kind, fallback: text, text: text)
         }

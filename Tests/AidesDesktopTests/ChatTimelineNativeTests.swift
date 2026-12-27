@@ -26,30 +26,44 @@ import Testing
 
     init(workspace: Workspace, chat: Chat, width: CGFloat = 860, height: CGFloat = 740,
          dark: Bool = false, type: DesktopTypography = .init(), accent: Color = .blue,
-         selection: SelectionContext? = nil, draftAttachments: [ChatFileAttachment] = []) {
+         selection: SelectionContext? = nil, draftAttachments: [ChatFileAttachment] = [],
+         windowPreferences: UserDefaults? = nil) {
         _ = NSApplication.shared
         let size = NSSize(width: width, height: height)
         let scheme: ColorScheme = dark ? .dark : .light
-        let root = Timeline(workspace: workspace, id: chat.id, files: draftAttachments)
-            .buttonStyle(.desktopFlat)
-            .menuStyle(.borderlessButton)
-            .frame(width: width, height: height)
-            .background(DesktopSurface.chat(in: scheme))
-            .environment(\.selectionContext, selection)
-            .environment(\.desktopTypography, type)
-            .environment(\.desktopAccent, DesktopAccent(accent))
-            .environment(\.colorScheme, scheme)
-            .environment(\.locale, L10n.locale)
-            .font(type.uiFont(.body))
-            .tint(accent)
-        host = NSHostingView(rootView: root)
+        let timeline = Timeline(workspace: workspace, id: chat.id, files: draftAttachments)
+        if let windowPreferences {
+            let root = timeline
+                .menuStyle(.borderlessButton)
+                .frame(width: width, height: height)
+                .environment(\.selectionContext, selection)
+                .desktopWindowStyle()
+                .defaultAppStorage(windowPreferences)
+            host = NSHostingView(rootView: root)
+        } else {
+            let root = timeline
+                .buttonStyle(.desktopFlat)
+                .menuStyle(.borderlessButton)
+                .frame(width: width, height: height)
+                .background(DesktopSurface.chat(in: scheme))
+                .environment(\.selectionContext, selection)
+                .environment(\.desktopTypography, type)
+                .environment(\.desktopAccent, DesktopAccent(accent))
+                .environment(\.colorScheme, scheme)
+                .environment(\.locale, L10n.locale)
+                .font(type.uiFont(.body))
+                .tint(accent)
+            host = NSHostingView(rootView: root)
+        }
         let shell = TimelineWindow(contentRect: .init(origin: .zero, size: size), styleMask: [.titled, .closable],
                                    backing: .buffered, defer: false)
         let live = ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_LIVE"] == "1"
         shell.simulated = live ? nil : true
         window = shell
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        if windowPreferences == nil {
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        }
         window.ignoresMouseEvents = true
         window.alphaValue = live ? 0.1 : 0
         window.hasShadow = false
