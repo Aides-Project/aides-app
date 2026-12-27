@@ -1,4 +1,9 @@
 {
+  "Review the active task and send again.": "请核对当前任务后重新发送。",
+  "Follow-ups require a local model and ordinary text.": "跟进消息仅支持本地模型和普通文本。",
+  "This queued message has already started.": "这条排队消息已开始处理。",
+  "This follow-up request changed. Review the message and send again.": "跟进请求已更改。请核对消息后重新发送。",
+  "The follow-up limit was reached. Wait for this task to finish.": "已达到跟进消息上限。请等待当前任务完成。",
   "Follow-up behavior": "跟进消息行为",
   "Queue": "排队",
   "Steer": "追加",

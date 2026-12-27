@@ -95,6 +95,7 @@ final class Workspace {
     var turnSelections: [UUID: TurnSelection] = [:]
     var chatRoutesSeen: [UUID: ChatModelRoute] = [:]
     @ObservationIgnored private var pendingSends: [UUID: ChatSubmissionAttempt] = [:]
+    @ObservationIgnored private var pendingFollowUps: [UUID: ChatSubmissionAttempt] = [:]
     var cloudError: String?
     var error: String?
     var connectionError: String?
@@ -707,6 +708,7 @@ final class Workspace {
     private func pairingRevoked() {
         disconnect()
         pendingSends.removeAll()
+        pendingFollowUps.removeAll()
         workspaceResetRevision += 1
         if isLocalMode, let item = connection.active { localRecovery = LocalPairingRecovery(identity: item.identity) }
         connectionError = ConnectionChangeError.authorizationRevoked(local: isLocalMode).localizedDescription
@@ -1244,6 +1246,79 @@ final class Workspace {
             try requireCurrentSession(session)
             // Read through the same lease. There is no automatic second POST.
             guard try await reconcile(attempt) else { throw error }
+        }
+    }
+
+    private struct FollowUpIdentity: Encodable {
+        let target: ChatFollowUpTarget
+        let mode: ChatFollowUpMode
+        let text: String
+    }
+
+    /// No fallback to /messages, and no retry on a lost acknowledgement.
+    /// A subsequent explicit retry reuses the same request ID after readback.
+    func sendFollowUp(_ text: String, to target: ChatFollowUpTarget, mode: ChatFollowUpMode) async -> Bool {
+        var sent = false
+        await perform {
+            let session = try authenticated()
+            let id = target.chatID
+            let message = text.trimmed
+            let changed = ServerError.response(status:409, message:L10n.text("Review the active task and send again."))
+            guard !message.isEmpty, let device = session.credential?.deviceID,
+                  let chat = state.chats.first(where: { $0.id == id }),
+                  turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
+                  target.current(in:state,workspace:currentWorkspaceID) else { throw changed }
+            var attempt = try ChatSubmissionAttempt(workspace:target.workspaceID, device:device, chat:chat,
+                body:FollowUpIdentity(target:target, mode:mode, text:message))
+            func readback() async throws -> AppState {
+                let latest: AppState = try await session.get(["state"])
+                try requireCurrentSession(session)
+                guard currentWorkspaceID == target.workspaceID else { throw changed }
+                apply(latest)
+                return state
+            }
+            if let previous = pendingFollowUps[id], previous.workspace == target.workspaceID, previous.device == device {
+                let current = try await readback()
+                if previous.matches(attempt) {
+                    attempt = previous
+                    if target.request(attempt.requestID, mode:mode, text:message).accepted(in:current, device:device) {
+                        pendingFollowUps[id] = nil
+                        sent = true
+                        return
+                    }
+                } else {
+                    let prior = ChatSubmission.messageID(device:device,chat:id,request:previous.requestID)
+                    if current.chatFollowUps.contains(where: { $0.id == prior && $0.text == message }) {
+                        pendingFollowUps[id] = nil
+                        throw ServerError.response(status:409, message:L10n.text("A similar message appeared. Check the conversation before sending again."))
+                    }
+                }
+                guard target.current(in:current, workspace:currentWorkspaceID) else { throw changed }
+            }
+            let body = target.request(attempt.requestID, mode:mode, text:message)
+            pendingFollowUps[id] = attempt
+            do {
+                try await update(chatRoutes.path(.followUp,in:id),body)
+            } catch let ServerError.response(status, message) where (400..<500).contains(status) {
+                pendingFollowUps[id] = nil
+                throw ServerError.response(status:status, message:message)
+            } catch {
+                try requireCurrentSession(session)
+                guard body.accepted(in:try await readback(),device:device) else { throw error }
+            }
+            guard body.accepted(in:state,device:device) else { throw ServerError.invalidResponse }
+            pendingFollowUps[id] = nil
+            sent = true
+        }
+        return sent
+    }
+
+    func withdrawFollowUp(_ item: ChatFollowUp) async {
+        await perform {
+            guard let request = item.withdrawal(in:state,workspace:currentWorkspaceID) else {
+                throw ServerError.response(status:409, message:L10n.text("This queued message has already started."))
+            }
+            try await update(chatRoutes.path(.withdrawFollowUp,in:item.chatID),request)
         }
     }
 
