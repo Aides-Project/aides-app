@@ -279,6 +279,9 @@ public actor MLXRuntime {
                 }
             }
             try await beforeInference()
+            #if DEBUG
+            MLXCompetitionEvent.report?(.prefill(promptTokens))
+            #endif
             let iterator = try TokenIterator(input: input, model: context.model, parameters: parameters)
             let (events, worker) = generateTask(
                 promptTokenCount: promptTokens, modelConfiguration: configuration,

@@ -7,6 +7,7 @@ package enum MLXCompetitionEvent: Sendable {
     case acquired
     case weights(Int64, Int64)
     case loaded
+    case prefill(Int)
     case generated(Int)
     case visible
     case completion(Int, Int, cancelled: Bool)

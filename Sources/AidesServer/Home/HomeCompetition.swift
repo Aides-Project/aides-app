@@ -26,6 +26,7 @@ enum HomeCompetition {
         var reportedWeightBytes: Int64?
         var totalWeightBytes: Int64?
         var loadedMS: Double?
+        var prefillMS: Double?
         var generationMS: Double?
         var firstTextMS: Double?
         var inputTokens: Int?
@@ -63,6 +64,9 @@ enum HomeCompetition {
                         return arm == .cold
                     }
                 case .loaded: value.loadedMS = now
+                case .prefill(let input):
+                    value.prefillMS = now
+                    value.inputTokens = input
                 case .generated(let input):
                     value.generationMS = now
                     value.inputTokens = input
@@ -81,7 +85,7 @@ enum HomeCompetition {
             var value = state.withLock { $0 }
             value.elapsedMS = elapsed
             value.error = error
-            if value.firstReadMS != nil, value.generationMS == nil, error == "cancelled" {
+            if value.firstReadMS != nil, value.inputTokens == nil, error == "cancelled" {
                 value.inputTokens = 0
                 value.outputTokens = 0
             }
