@@ -6,13 +6,17 @@ struct ComponentWorkspace: Codable, Sendable {
     var areaMembers: [UUID:[String]]?
     var pausedAreas: Set<UUID>?
     var areaEpochs: [UUID:UUID]?
-    // Retain the epoch on resume. A previously frozen request must never
-    // regain authority just because the user turns this member back on.
+    // Legacy switches are decoded until bootstrap has frozen their scope.
     struct MemberPause: Codable, Sendable {
         var paused: Bool
         let epoch: UUID
     }
     var memberPauses: [UUID:[String:MemberPause]]?
+    // An epoch is a revocation fence, including while a member has no
+    // bindings or is absent from an Area. It grants no component access.
+    var memberEpochs: [UUID:[String:UUID]]?
+    var pauseMigrationVersion: Int?
+    var pauseMigrationNotices: [UUID:[String:UUID]]?
     var widgetRevision: Int?
     var widgetLayout: [UUID:CJ]?
     // Old stores have no record of a deliberate refusal. A missing field
@@ -84,8 +88,11 @@ extension ServerState {
         let revoked = suspendComponentWork(ids)
         purgeConnectionContent(connections.union(recoveries))
         for id in connections.union(recoveries) { accounts.links[id] = nil }
-        let memberAreas = Set(components.areaMembers?.keys ?? [:].keys)
-        for area in memberAreas.union(components.memberPauses?.keys ?? [:].keys) {
+        var memberAreas = Set(components.areaMembers?.keys ?? [:].keys)
+        memberAreas.formUnion(components.memberPauses?.keys ?? [:].keys)
+        memberAreas.formUnion(components.memberEpochs?.keys ?? [:].keys)
+        memberAreas.formUnion(components.pauseMigrationNotices?.keys ?? [:].keys)
+        for area in memberAreas {
             removeMember(key, from: area)
         }
         detachResources(ids)
