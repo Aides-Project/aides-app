@@ -49,9 +49,8 @@ extension RunFollowUp {
         guard let plain = rest.range(of: simple, options: options) else {
             return (question, rest.isEmpty ? nil : tail)
         }
-        let change = rest[plain.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines
-            .union(CharacterSet(charactersIn: "，,。.!！;；")))
-        return (question, change.isEmpty ? nil : change)
+        let change = rest[plain.upperBound...].drop { $0.isWhitespace || "，,。.!！;；".contains($0) }
+        return (question, change.isEmpty ? nil : String(change))
     }
 }
 
