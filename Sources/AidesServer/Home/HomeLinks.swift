@@ -49,7 +49,8 @@ struct HomeEventLink: Codable, Sendable {
 
     init(_ source: WorkspaceSource, target: HomeEventReference, actor: UUID,
          state: ServerState, now: Date = .now) throws {
-        guard source.kind == .record, source.workspace == target.workspace, let binding = source.binding,
+        guard state.homeAgent?.settings.enabled != false,
+              source.kind == .record, source.workspace == target.workspace, let binding = source.binding,
               let generation = source.generation, let offset = source.position.split(separator: ":").last.flatMap({ Int($0) }),
               let attempt = state.context.requests[target.task]?.attemptID,
               let timestamp = state.components.receipts[target.receipt]?["timestamp"]?.intValue
@@ -105,7 +106,7 @@ struct HomeEventLink: Codable, Sendable {
         let calendar = try state.homeCalendar(binding, now: now)
         let set = calendar.dataset
         guard calendar.installationGeneration == installationGeneration, calendar.binding.generation == generation,
-              state.componentEpoch(calendar.binding) == epoch, set.id == dataset, set.revision >= revision,
+              state.componentEpoch(calendar.binding) == epoch, set.id == dataset, revision >= 0, set.revision >= revision,
               let rows = set.records["events"] else { throw RecordDatasetSearch.stale }
         // A permission change need not edit any rows. This stamp includes
         // the complete set of managers, current grants and dataset revision.
@@ -122,7 +123,11 @@ struct HomeEventLink: Codable, Sendable {
         let row = rows[current.offset]
         try projection.requireLinkedCalendarRow(row, at: current.offset, manager: binding, localOnly: localOnly)
         let start = try Self.instant(row, in: set)
-        guard start > now, let v = row["version"]?.intValue,
+        // A row starts at version 1. A deletion, re-creation with the same
+        // ID, then edits up to v would need at least v + 1 commits. After a
+        // disabled interval, retire the link if that history is possible.
+        guard start > now, version > 0, let v = row["version"]?.intValue, v >= version,
+              set.revision - revision <= v, v - version <= set.revision - revision,
               (v == version && start == date) || (v > version && set.revision > revision)
         else { throw RecordDatasetSearch.stale }
         current.revision = set.revision
@@ -157,9 +162,16 @@ extension ServerState {
     }
 
     mutating func pruneHomeEventLinks() {
-        guard let links = homeEventLinks else { return }
+        // Disabling Home leaves the user's selections untouched. The next
+        // enabled commit must validate both grants before using them again.
+        guard homeAgent?.settings.enabled != false, let links = homeEventLinks else { return }
         let now = Date.now
         for (task, link) in links {
+            guard let run = runs.first(where: { $0.id == task }),
+                  homeTask(run, for: link.actor, now: now)?.receiptID == link.receipt else {
+                homeEventLinks?[task] = nil
+                continue
+            }
             let current = try? link.checked(task: task, in: self, now: now, committing: true)
             homeEventLinks?[task] = current
         }
@@ -197,6 +209,7 @@ extension ServerState {
         let now = Date.now
         var scope = self
         scope.components.datasets = [:]
+        guard homeAgent?.settings.enabled != false else { return scope }
         for binding in bindings ?? [] where binding.kind == .connector && binding.entry == "calendar" {
             if let active = try? homeCalendar(binding.id, now: now) {
                 scope.components.datasets[active.dataset.id] = active.dataset
