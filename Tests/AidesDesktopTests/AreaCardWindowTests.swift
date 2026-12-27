@@ -328,7 +328,20 @@ private final class CardHostingView<Content: View>: NSHostingView<Content> {
         let view = try #require(current.contentView)
         view.layoutSubtreeIfNeeded()
         let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: bitmap)
+        if alertButtons.isEmpty {
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+        } else {
+            // Offscreen system alert materials have no backing surface.
+            let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap))
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = context
+            view.effectiveAppearance.performAsCurrentDrawingAppearance {
+                NSColor.windowBackgroundColor.setFill()
+                view.bounds.fill()
+                view.displayIgnoringOpacity(view.bounds, in: context)
+            }
+        }
         let bytes = try #require(bitmap.representation(using: .png, properties: [:]))
         try bytes.write(to: folder.appending(path: stage + suffix + ".png"))
     }
