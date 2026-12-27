@@ -126,6 +126,33 @@ package enum ComponentFileDisk<Failure: ComponentDiskFailure> {
             do { try file.write(contentsOf: data) } catch { throw Failure.failed }
         }
 
+        /// Copy metadata between opened regular files on the approved volume.
+        package func preserveMetadata(of pin: ComponentFilePin) throws {
+            try pin.withParent { folder in
+                guard let name = pin.name else { throw Failure.denied }
+                let original = try pinnedInfo(folder, pin)
+                let source = openat(folder, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+                guard source >= 0 else { throw Failure.conflict }
+                defer { close(source) }
+                let target = file.fileDescriptor
+                var input = stat(), output = stat()
+                guard fstat(source, &input) == 0, input.st_dev == original.st_dev, input.st_ino == original.st_ino,
+                      input.st_uid == geteuid(), input.st_mode & 0o7000 == 0,
+                      input.st_flags & ~UInt32(UF_TRACKED | UF_HIDDEN | UF_NODUMP) == 0,
+                      fstat(target, &output) == 0, output.st_uid == geteuid(), output.st_nlink == 1,
+                      output.st_mode & S_IFMT == S_IFREG, output.st_dev == input.st_dev,
+                      fgetxattr(source, "com.apple.ResourceFork", nil, 0, 0, 0) == -1, errno == ENOATTR,
+                      output.st_gid == input.st_gid || fchown(target, geteuid(), input.st_gid) == 0,
+                      fcopyfile(source, target, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_ACL)) == 0,
+                      fchmod(target, input.st_mode & 0o777) == 0,
+                      input.st_flags == 0 || fchflags(target, input.st_flags) == 0,
+                      fstat(target, &output) == 0, output.st_mode == input.st_mode,
+                      output.st_gid == input.st_gid, output.st_uid == input.st_uid,
+                      output.st_flags == input.st_flags else { throw Failure.conflict }
+                _ = try pinnedInfo(folder, pin)
+            }
+        }
+
         /// Reads back the actual temporary file after fsync. The stamp binds
         /// the verified bytes to the inode installed by rename.
         package func verify(size: Int, digest: String) throws -> String {

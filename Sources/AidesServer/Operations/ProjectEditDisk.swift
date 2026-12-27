@@ -91,17 +91,17 @@ private struct ProjectEditDisk {
             let to = item.kind == .delete ? storage : project
             let new = item.kind == .delete ? slot : output
             attempted = true
-            guard renameatx_np(from, old, to, new, UInt32(swap ? RENAME_SWAP : RENAME_EXCL)) == 0 else {
-                let error = errno
-                if error == EIO || error == EINTR { throw ComponentAdapterError.unknown }
+            do {
+                try ProjectEditExchange.commit(from: from, old: old, to: to, new: new, swap: swap)
+            } catch ComponentAdapterError.unknown {
+                throw ComponentAdapterError.unknown
+            } catch {
                 attempted = false
-                if [EEXIST, ENOENT, ENOTDIR, EISDIR, ELOOP].contains(error) { throw ComponentAdapterError.conflict }
-                throw ComponentAdapterError.failed
+                throw error
             }
             // No throwing path below this point may report 'not applied'.
             // Keep both sides on any ambiguity; the ledger blocks a retry.
             do {
-                guard fsync(from) == 0, from == to || fsync(to) == 0 else { throw ComponentAdapterError.unknown }
                 try root.withParent { _ in }
                 try recovery.withParent(recovery: true) { _ in }
                 if !swap {
@@ -135,6 +135,7 @@ private struct ProjectEditDisk {
         let draft = try FileSaveDisk.Draft(parent: storage)
         defer { draft.discard() }
         try draft.write(data)
+        if let pin = permit.record.pins[item.id] { try draft.preserveMetadata(of: pin) }
         let stamp = try draft.verify(size: data.count, digest: digest)
         try draft.install(parent: storage, name: slot, verified: stamp, replacing: nil)
         return try readBack(recovery, storage, slot, data, stamp)
