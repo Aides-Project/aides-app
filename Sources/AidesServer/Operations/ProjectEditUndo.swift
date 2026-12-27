@@ -151,3 +151,26 @@ private struct EditRecovery {
         }
     }
 }
+
+extension ProjectEditVersionChain {
+    /// A merged chain consumes the first saved original and exchanges it
+    /// against the final verified output. Intermediate drafts are never
+    /// re-created or staged as substitutes for either file.
+    func undoItem(id: UUID) throws -> ProjectEditItem {
+        guard file.canUndo, !file.undone, let first = steps.first, let last = steps.last,
+              head.batch.action != .undo, first.item.id == file.id,
+              first.item.kind == .create || last.item.kind == file.kind,
+              source?.digest == last.item.afterDigest else { throw ProjectIO.changed }
+        let kind: ProjectEditKind = switch file.kind {
+        case .create: .delete
+        case .delete: .create
+        case .modify: .modify
+        case .move: .move
+        }
+        return ProjectEditItem(id: id, kind: kind, name: last.item.destination ?? last.item.name,
+                               destination: kind == .move ? first.item.name : nil,
+                               before: last.item.after, after: first.item.before,
+                               beforeDigest: last.item.afterDigest, afterDigest: first.item.beforeDigest,
+                               beforeBytes: last.item.afterBytes, afterBytes: first.item.beforeBytes, status: .pending)
+    }
+}
