@@ -110,9 +110,9 @@ struct HomeFactsTests {
         #expect(final.homeFacts(for: f.origin.id, now: .now).isEmpty)
     }
 
-    private func schedule(_ f: AccountFixture, connection: HostAccount, in area: Area) async throws {
+    private func schedule(_ f: AccountFixture, connection: HostAccount, in area: Area, name: String = "Sync") async throws {
         let (binding, _) = try await f.bind(connection, in: area)
-        _ = try await f.manage("automate", ["binding": .id(binding.id), "name": .string("Urgent private content"),
+        _ = try await f.manage("automate", ["binding": .id(binding.id), "name": .string(name),
             "operation": .string("refresh"), "network": .bool(true), "budget": .int(8),
             "trigger": .string("schedule"), "schedule": .string("14:00"),
             "input": .object([:]), "timeZone": .string("UTC")], as: f.remote.id)
@@ -123,7 +123,9 @@ struct HomeFactsTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let f = try await AccountFixture(root.appending(path: "host"))
         let connection = try await f.connect(), unrelated = try await f.connect()
-        for area in [f.area, f.second, f.area] { try await schedule(f, connection: connection, in: area) }
+        try await schedule(f, connection: connection, in: f.area, name: "Weekly planning")
+        try await schedule(f, connection: connection, in: f.second, name: "每日报告")
+        try await schedule(f, connection: connection, in: f.area, name: "Password: synthetic-private")
         try await schedule(f, connection: unrelated, in: f.second)
         let healthy = await f.service.store.snapshot()
         #expect(healthy.homeFacts(for: f.owner.id, now: .now).isEmpty)
@@ -133,7 +135,17 @@ struct HomeFactsTests {
         let item = try #require(items.first)
         #expect(items.count == 1 && item.kind == .connection && item.connectionID == connection.id)
         #expect(item.count == 3 && (2...4).contains(item.evidence.count))
-        #expect(!String(describing: item).contains("Urgent private content"))
+        #expect(Set(item.sourceNames) == ["Weekly planning", "每日报告"])
+        #expect(!String(describing: item).contains("synthetic-private"))
+        #expect(!item.evidence.joined().contains("Weekly planning"))
+        var renamed = state
+        let id = try #require(renamed.components.rules.first { $0.value["name"] == .string("每日报告") }?.key)
+        var fields = try #require(renamed.components.rules[id]?.objectValue)
+        fields["name"] = .string("Monthly review")
+        renamed.components.rules[id] = .object(fields)
+        let newItem = try #require(renamed.homeFacts(for: f.owner.id, now: .now).first)
+        #expect(newItem.id == item.id && newItem.version != item.version)
+        #expect(newItem.evidence == item.evidence && newItem.sourceNames.contains("Monthly review"))
         #expect(items == state.homeFacts(for: f.remote.id, now: .now))
         state.components.pausedAreas = [f.second.id]
         let narrowed = try #require(state.homeFacts(for: f.owner.id, now: .now).first)
