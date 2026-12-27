@@ -46,6 +46,8 @@ def setup(server, root):
     response = client.post("/context/components", dict(revision=3,
                            change={"importFiles":{"_0":binding, "_1":stage(server, folder)}}))
     docs = {d["name"]:d["id"] for d in response["documents"]}
+    method = dict(connector, id=uid(), kind="skill", entry="review-spec", manual=True)
+    client.post("/context/components", dict(revision=4, change={"bind":{"_0":method}}))
     return client, peer, workspace, project, model, docs
 
 
@@ -66,7 +68,10 @@ def comparison(server, client, peer, workspace, project, model, docs, mode):
     chat = uid()
     client.post("/chats", dict(id=chat, projectID=project, title="Compare", role="task"))
     before = {t["id"] for t in client.state()["tasks"]}
-    task = client.post(f"/chats/{chat}/messages", dict(modelID=model,
+    options = client.post("/context/options", dict(id=chat))
+    skill = next(item["id"] for item in options["items"] if item["kind"] == "skill")
+    selection = dict(revision=options["revision"], modelID=model, lookup=True, skill=skill, documents=[], approved=[])
+    task = client.post(f"/chats/{chat}/messages", dict(modelID=model, selection=selection,
         text="对照规范和验收记录，检查断网恢复是否达标，列出还缺的证据"))["tasks"][-1]["id"]
 
     def second_dispatched():
@@ -89,6 +94,9 @@ def comparison(server, client, peer, workspace, project, model, docs, mode):
         state = peer.post(path, payload)
         accepted = round((time.monotonic() - start) * 1000)
         row = receipt(state, task, text)
+        if steer:
+            detail = row["progress"]
+            require(detail["verified"] and detail["missing"], "Progress lost the verified hit or evidence gap")
         child = row.get("queuedTaskID")
         require(row["mode"] == payload["mode"] and bool(child) == (mode == "queue"), "Changed input mode")
         require(row["status"] in (["queued"] if child else ["received", "applied"]), "Bad initial receipt")
@@ -107,6 +115,7 @@ def comparison(server, client, peer, workspace, project, model, docs, mode):
             applied = round((time.monotonic() - start) * 1000)
     result = terminal(peer, task, "completed")
     trace = client.request("GET", "/context/trace/" + task)
+    require(any(r["kind"] == "skill" for r in trace["sources"]), "Explicit Skill was lost")
     sources = [r for r in trace["sources"] if r["kind"] == "reference"]
     expected = {"验收标准.md":"断网恢复"}
     if not scoped:
