@@ -83,9 +83,9 @@ struct ApprovalMenuTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_APPROVAL_RENDER"] != nil))
     func approvalTriggerFitsItsFullLabelWithoutExtraIcons() async throws {
         let workspace = Workspace(preview: true)
-        let chat = Chat(title: "Preview", role: .task)
-        for mode in ApprovalMode.allCases {
-            await workspace.chooseApproval(mode, for: chat, confirmed: true)
+        let chat = Chat(title: "Preview", role: .task, projectID: UUID(), areaID: UUID())
+        for mode in ChatApprovalChoice.options(for: chat) {
+            await workspace.chooseApprovalChoice(mode, for: chat, confirmed: true)
             for scheme in [ColorScheme.light, .dark] {
                 for size in [13, 15, 20] {
                     let type = DesktopTypography(ui: size)
@@ -104,10 +104,11 @@ struct ApprovalMenuTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_APPROVAL_RENDER"] != nil))
     func modelTruncatesBeforeTheToolbarWraps() throws {
+        let chat = Chat(title: "Preview", role: .task, projectID: UUID(), areaID: UUID())
         for language in [AppLanguage.english, .simplifiedChinese] {
             for size in [13, 15, 20] {
                 let type = DesktopTypography(ui: size)
-                for mode in ApprovalMode.allCases {
+                for mode in ChatApprovalChoice.options(for: chat) {
                     let title = L10n.lookup(mode.label.key, language: language)
                     let empty = L10n.lookup("Choose model", language: language)
                     for model in [empty, String(repeating: "gpt-example-standard-", count: 6)] {
