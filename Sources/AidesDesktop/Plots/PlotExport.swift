@@ -41,6 +41,6 @@ enum PlotExport {
 
     static func write(_ data: Data, to destination: URL) throws {
         guard destination.isFileURL else { throw CocoaError(.fileWriteUnsupportedScheme) }
-        try data.write(to:destination,options:.withoutOverwriting)
+        try LocalExportDestination(destination).publish(data, expiresAt: nil)
     }
 }

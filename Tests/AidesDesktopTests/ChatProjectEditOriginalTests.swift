@@ -31,7 +31,8 @@ import Testing
         #expect(try Data(contentsOf: file) == Data("human".utf8))
         let privateFolder = home.appending(path: ".aides-edit-recovery")
         try FileManager.default.createDirectory(at: privateFolder, withIntermediateDirectories: false)
-        let forbidden = try ArtifactFileDestination(privateFolder.appending(path: "copy.txt"), format: .text)
-        #expect(throws: (any Error).self) { try forbidden.writeOriginal(copy, request: request, run: run) }
+        #expect(throws: ArtifactFileDestination.Failure.destination) {
+            try ArtifactFileDestination(privateFolder.appending(path: "copy.txt"), format: .text)
+        }
     }
 }
