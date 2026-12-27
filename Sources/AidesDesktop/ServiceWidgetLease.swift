@@ -35,7 +35,7 @@ struct ServiceWidgetLease: Equatable {
     private let expires: Date?
 
     enum Blocker: Error, Equatable {
-        case hidden, offline, device, verification, area, paused, expired, denied
+        case hidden, offline, device, verification, legacyRestriction, expired, denied
         case account(ExternalServiceState)
 
         var message: String {
@@ -45,8 +45,7 @@ struct ServiceWidgetLease: Equatable {
             case .device: ccText("This Mac is not ready. Check Devices in Settings.", "这台 Mac 尚未就绪，请在设置中检查设备。")
             case .verification: ccText("Could not verify access. Review this widget in Area Settings.",
                                        "无法核实访问权限，请在领域设置中检查此小组件。")
-            case .area: ccText("Components are paused in this Area.", "此领域的组件已暂停。")
-            case .paused: ccText("Resume this component in Area Settings.", "请在领域设置中恢复此组件。")
+            case .legacyRestriction: ComponentClient.hostUpdateHint
             case .expired: ccText("Widget access expired. Review the source in Area Settings.",
                                   "小组件访问授权已到期，请在领域设置中检查来源。")
             case .denied: ccText("This source does not allow display. Review permissions in Area Settings.",
@@ -70,7 +69,6 @@ struct ServiceWidgetLease: Equatable {
         guard active, visible else { throw .hidden }
         guard online else { throw .offline }
         guard let device else { throw .device }
-        guard client.areaEnabled else { throw .area }
         guard client.project == nil, client.chatProject == nil, let kind = client.serviceWidgetKind(binding),
               let workspace = client.catalog?["workspaceID"], workspace.stringValue?.isEmpty == false,
               let package = client.members.first(where: { $0["id"] == binding["installation"] }), package.canJoinArea,
@@ -81,7 +79,7 @@ struct ServiceWidgetLease: Equatable {
               let id = source["connection"]?.stringValue,
               let access = client.catalog?["accountAccess"]?[id],
               AccountConnectionStatus(rawValue:access.text("status")) != nil else { throw .verification }
-        guard !client.isPaused(package) else { throw .paused }
+        guard client.canUseComponents(for: package) else { throw .legacyRestriction }
         switch client.accountStatus(id) {
         case .paused: throw .account(.paused)
         case .disconnected: throw .account(.disconnected)

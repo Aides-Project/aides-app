@@ -5,7 +5,7 @@ import SwiftUI
 /// widget, a disabled feature and a grant awaiting repair are distinct.
 @MainActor
 enum DashboardEmptyState: Equatable {
-    case install, join, paused, hidden, layoutUnavailable, setup, unavailable, unverified
+    case install, join, legacyRestriction, hidden, layoutUnavailable, setup, unavailable, unverified
     case disabled(String?), review(String?), open(String, String)
 
     static func resolve(_ client: ComponentClient) -> Self {
@@ -14,20 +14,22 @@ enum DashboardEmptyState: Equatable {
                   client.catalog?["bindings"]?.arrayValue != nil,
                   client.installations.allSatisfy({ package in
                       guard package.canJoinArea else { return true }
-                      let keys = client.supportsComponentPause ? ["memberAreas", "pausedComponentAreas"] : ["memberAreas"]
+                      let keys = client.hasLegacyPauseProjection ? ["memberAreas", "pausedComponentAreas"] : ["memberAreas"]
                       return keys.allSatisfy { key in
                           package[key]?.arrayValue?.allSatisfy { UUID(uuidString: $0.stringValue ?? "") != nil } == true
                       }
                   }) else { return .unverified }
         }
-        guard client.areaEnabled else { return .paused }
+        guard client.areaEnabled else { return .legacyRestriction }
         guard !client.installations.isEmpty else { return .install }
         let members = client.members
         guard !members.isEmpty else {
             return client.installations.contains(where: { $0.canJoinArea }) ? .join : .unavailable
         }
-        let active = members.filter { !client.isPaused($0) && $0.canJoinArea }
-        guard !active.isEmpty else { return members.contains(where: { client.isPaused($0) }) ? .paused : .unavailable }
+        let active = members.filter { $0.canJoinArea && client.canUseComponents(for: $0) }
+        guard !active.isEmpty else {
+            return members.contains(where: { client.isPaused($0) }) ? .legacyRestriction : .unavailable
+        }
         if !client.displayPages("widget").isEmpty {
             return client.widgetRevision == nil ? .layoutUnavailable : .hidden
         }
@@ -195,7 +197,7 @@ struct AreaDashboard: View {
 
     private var dashboard: some View {
         let visible = DashboardWidgetAccess.visible(client)
-        let paused = client.members.filter { client.isPaused($0) }
+        let restricted = client.members.contains { client.isPaused($0) }
         return VStack(alignment: .leading, spacing: 20) {
             SettingsActions {
                 PageHeading(L10n.text("Dashboard"))
@@ -207,14 +209,10 @@ struct AreaDashboard: View {
             }
             if visible.isEmpty {
                 let state = DashboardEmptyState.resolve(client)
-                emptyState(state, paused: state == .unverified ? [] : paused)
+                if restricted && state != .legacyRestriction && state != .unverified { hostNotice }
+                emptyState(state)
             } else {
-                if !paused.isEmpty {
-                    SettingsActions {
-                        pausedStatus(paused)
-                        Button(ccText("Review paused components", "查看已暂停的组件")) { reviewPaused(paused) }
-                    }
-                }
+                if restricted { hostNotice }
                 GeometryReader { geometry in
                     let width: CGFloat = visible.contains { $0.widgetSize == "large" } ? 430 : 288
                     let count = min(visible.count, max(1, Int((geometry.size.width + 16) / (width + 16))))
@@ -260,34 +258,20 @@ struct AreaDashboard: View {
         }
     }
 
-    private func pausedStatus(_ paused: [ComponentJSON]) -> some View {
-        let count = paused.count
-        let copy = count == 1
-            ? ccText("\(paused[0].componentName) is paused in this Area.", "\(paused[0].componentName) 已在此领域暂停。")
-            : ccText("\(count) components are paused in this Area.", "此领域中有 \(count) 个组件已暂停。")
-        return Label(copy, systemImage: "pause.circle").foregroundStyle(DesktopSecondary())
-            .fixedSize(horizontal: false, vertical: true)
+    private var hostNotice: some View {
+        SettingsActions {
+            Text(verbatim: ComponentClient.hostUpdateHint)
+                .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
+            Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
+                .buttonStyle(.desktopFlat)
+        }
     }
 
-    private func reviewPaused(_ paused: [ComponentJSON]) {
-        if paused.count == 1 { configure(paused[0].fieldID) }
-        else { setup = Setup(installation: nil) }
-    }
-
-    private func emptyState(_ state: DashboardEmptyState, paused: [ComponentJSON]) -> some View {
+    private func emptyState(_ state: DashboardEmptyState) -> some View {
         VStack(spacing: 12) {
-            if state != .paused, !paused.isEmpty {
-                pausedStatus(paused)
-                Button(ccText("Review paused components", "查看已暂停的组件")) { reviewPaused(paused) }
-                    .desktopLink()
-            }
             switch state {
-            case .paused where !client.areaEnabled:
-                Text(L10n.text("Components are paused in this Area."))
-                Button(L10n.text("Configure components")) { setup = Setup(installation: nil) }
-            case .paused:
-                pausedStatus(paused)
-                Button(ccText("Review paused components", "查看已暂停的组件")) { reviewPaused(paused) }
+            case .legacyRestriction:
+                hostNotice
             case .install:
                 Text(L10n.text("Install components to add widgets."))
                 Button(L10n.text("Browse components"), action: openSettings)

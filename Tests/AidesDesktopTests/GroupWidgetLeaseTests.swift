@@ -155,6 +155,33 @@ struct GroupWidgetLeaseTests {
         #expect(host.actions.isEmpty)
     }
 
+    @Test func hostRestrictionsAndAccountPauseRemainIndependent() async throws {
+        let host = Host()
+        func check(legacy: Bool, enabled: Bool = true, restricted: Bool = false) async throws -> ServiceWidgetLease.Blocker? {
+            let member = JSON.array([.string(host.area.uuidString)])
+            let package = try #require(host.catalog.items("installations").first)
+                .updating("memberAreas", member).updating("pausedComponentAreas", restricted ? member : .array([]))
+            let snapshot = host.catalog.updating("memberships", .bool(true)).updating("areaEnabled", .bool(enabled))
+                .updating("installations", .array([package]))
+                .updating(legacy ? "componentPause" : "componentsAlwaysOn", .number(1))
+            let client = ComponentClient(area: host.area) { fields in
+                #expect(fields["action"] == .string("catalog"))
+                return snapshot
+            }
+            await client.refresh()
+            do {
+                _ = try ServiceWidgetLease(validating: client, binding: host.widget, online: true,
+                    active: true, visible: true, device: host.device, connection: host.connection)
+                return nil
+            } catch { return error }
+        }
+        #expect(try await check(legacy: true, enabled: false) == .legacyRestriction)
+        #expect(try await check(legacy: true, restricted: true) == .legacyRestriction)
+        #expect(try await check(legacy: false) == nil)
+        host.status = "paused"
+        #expect(try await check(legacy: false) == .account(.paused))
+    }
+
     @Test func accountRefusalPurgesContentAndDoesNotBecomeEmpty() async {
         for state in [ExternalServiceState.expired, .paused, .disconnected, .signInRequired] {
             let host = Host(), session = ServiceWidgetSession()
