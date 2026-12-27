@@ -1,0 +1,159 @@
+import AidesCore
+import Foundation
+
+/// Parse only the authenticated input, never a generated prompt, reference,
+/// draft, previous turn or tool result. This intentionally accepts a subset of
+/// natural language: if an action cannot be bound to its object, do not guess.
+extension ProjectEditDirective {
+    static func parse(_ raw: String) -> Self? {
+        guard raw.utf8.count <= 16_384, !ProjectEditDrafts.requested(in: raw),
+              !raw.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.isDefaultIgnorableCodePoint }),
+              !raw.hasEditPattern(#"(?m)^\s*(?:>|#|[-*+]\s)|```|~~~|[?？>]|\b\w+[’']t\b"#) else { return nil }
+        // Quoted examples cannot add a second imperative. Backticks enclosing
+        // exactly a pathname are supported, not arbitrary fragments of code.
+        let text = raw.editReplacing(#"“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|'[^']*'|《[^》]*》"#, " … ")
+            .editReplacing(#"`([\p{L}\d_./-]+)`"#, "$1")
+        guard !text.hasEditPattern(#"[`“”「」『』‘’"《》'：:]|[\r\n]"#),
+              !text.hasEditPattern(#"如果|假如|假设|是否|能否|能不能|会怎样|怎么办|怎么改|如何|吗|么[。！]|别|暂缓|停止|取消|禁止|不要|不准|不用|无需|不能|不可|先不|不改|不写|不动|不保存|只看|只要看|只想|只需看|仅看|仅供|预览|草稿|建议文件|回顾|回看|先拟|先给|先看|讨论|举例|示范|例如|转述|引用|原话|转交|其他领域|另一个领域|撤销|重做|作为示例|只是|只讨论|展示方案|仅供参考|模拟|演示|暂时不|先等|先告诉|仅预演|文中说"#),
+              !text.hasEditPattern(#"\b(if|unless|whether|suppose|imagine|hypothetical|could|would|should|can|might|never|not|without|avoid|stop|cancel|undo|redo|prevent|preview|discussion|draft|suggest|propose|discuss|explain|quote|quoted|forwarded|hypothetically|instead|elsewhere|simulate|simulation|pretend|hypothesis|unchanged|wait)\b|\b(?:for example|how to|what happens|another area|as an example|dry run|before (?:making|editing|changing)|only (?:show|describe|read)|show me first|plan first)\b"#)
+        else { return nil }
+
+        var scope = Self()
+        scope.requiresReview = text.hasEditPattern(#"询问|先问|确认|复核|批准|审核|审批|批量|重构|全部|所有|\b(?:ask|confirm|confirmation|approval|approve|review|all|every|bulk|refactor)\b"#)
+        let separated = text.editReplacing(#"\.(?=\s|$)|[。;；!！，]|,\s*(?=(?:please |then |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write)\b)|\s+(?:and then|and|then)\s+(?=(?:please |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write)\b)|(?:并且|并|然后|再)(?=(?:请|直接)?(?:修改|创建|新建|删除|移动|更新|调整|修复))"#, "。")
+        var reserved: [String] = []
+        for rawClause in separated.split(separator: "。") {
+            var clause = String(rawClause).editTrim
+            // A separate read-only object never becomes an edit argument, even
+            // if it normally belongs to a role requested elsewhere in the turn.
+            if let m = clause.editCaptures(#"^(.*?)(?:,\s*|\s+but\s+|^)(?:keep\s+)?([\p{L}\d_./-]+)\s*(?:is\s+|must stay\s+)?(?:read[- ]only|只读)$"#) {
+                reserved.append(m[1])
+                clause = m[0].editTrim
+            }
+            guard !clause.hasEditPattern(#"只读|read[- ]only"#) else { return nil }
+            guard scope.accept(clause), scope.changes.count + scope.discovery.count <= 64 else { return nil }
+        }
+        guard !scope.changes.isEmpty || !scope.discovery.isEmpty,
+              !scope.followsProposal || (scope.changes.count == 1 && scope.discovery.isEmpty),
+              reserved.allSatisfy({ !scope.includes($0) }) else { return nil }
+        return scope
+    }
+
+    /// A follow-up must repeat the name, operation and version. The prior
+    /// request can only veto a mismatched name, never contribute a new one.
+    func matchesProposal(_ source: String) -> Bool {
+        guard followsProposal, let change = changes.first, source.utf8.count <= 16_384,
+              let m = source.editCaptures(#"^(?:please )?(?:preview (?:an? )?(?:edit|change|update|patch)(?:s)? (?:for|to) |(?:请)?(?:先)?(?:预览|拟定|拟个)(?:对)?)\s*([\p{L}\d_./-]+?)(?:\s*的修改|\s*的改动|\s*的补丁|\s+to .+)?[。.]?$"#)
+        else { return false }
+        return m[0].utf8.elementsEqual(change.name.utf8)
+    }
+
+    private mutating func accept(_ phrase: String) -> Bool {
+        let body = phrase.editReplacing(#"^(?:please\s+|now\s+|directly\s+|only\s+|go ahead and\s+|请|麻烦|帮我|现在|继续|直接|只|仅|在当前项目中){1,5}"#, "").editTrim
+        if let m = body.editCaptures(#"^(?:apply (?:these|those|the proposed) changes to the current version of |将(?:之前|刚才)的(?:修改|改动|方案)应用到当前版本的)\s*(.+)$"#) {
+            guard let path = Self.path(m[0]) else { return false }
+            followsProposal = true
+            changes.append(.init(kind: .modify, name: path))
+            return true
+        }
+        if let m = body.editCaptures(#"^(?:把|将|给|为|在)\s*(.+?)(?:中的?|里的?|内的?|的)?\s*(?:周报标题|标题)?\s*(?:改成|改为|换成|增加|补上|添加|补充|修复|更新|修改|替换为)\s*(.+)$"#) {
+            return add(m[0], kind: .modify)
+        }
+        if let m = body.editCaptures(#"^(?:move\s+|rename\s+|移动|重命名|把|将)\s*(.+?)\s*(?:\s+to\s+|移到|移动到|重命名为|到|至)\s*(.+)$"#) {
+            guard let source = Self.path(m[0]), let dest = Self.path(m[1]), source != dest else { return false }
+            requiresReview = true
+            changes.append(.init(kind: .move, name: source, destination: dest))
+            return true
+        }
+        let kind: ProjectEditKind
+        let object: String
+        if let m = body.editCaptures(#"^(?:edit|modify|update|change|fix|revise|patch)\s+(.+)$|^(?:修改|更新|调整|改写|修复|改)\s*(.+)$"#) {
+            kind = .modify
+            object = m.joined()
+        } else if let m = body.editCaptures(#"^(?:create\s+|add\s+(?:a |the )?(?:new )?file\s+|新建|创建|新增文件)\s*(.+)$"#) {
+            kind = .create
+            object = m[0]
+        } else if let m = body.editCaptures(#"^(?:delete\s+|remove\s+|删除|移除)\s*(.+)$"#) {
+            kind = .delete
+            object = m[0]
+            requiresReview = true
+        } else if let m = body.editCaptures(#"^(?:add|replace|change|fix|correct|set|insert|write)\s+.+?\s+(?:in|to|into)\s+([^\s]+)$"#) {
+            kind = .modify
+            object = m[0]
+        } else {
+            // Remaining independent requests (a chart, report or check) have
+            // their own policy and do not contribute a filename.
+            return true
+        }
+
+        var targets = object.editReplacing(#"^(?:(?:the|a|new|file|files|current version of|in this project)\s+|当前项目里?的?\s*|这个项目里?的?\s*|当前版本的\s*|文件\s*){1,4}"#, "")
+        var directory = ""
+        if let m = targets.editCaptures(#"^([\p{L}\d_./-]+)\s*(?:目录|文件夹)(?:下|中|里)?的?\s*(.+)$"#) {
+            directory = m[0]
+            targets = m[1]
+        } else if let m = targets.editCaptures(#"^(.+?)\s+(?:under|inside)\s+([\p{L}\d_./-]+)(?:\s+in this project)?$"#) {
+            targets = m[0]
+            directory = m[1]
+        }
+        guard directory.isEmpty || Self.validRelative(directory) else { return false }
+        targets = targets.editReplacing(#"(?:\s+(?:to|with|by|so that|using|based on|in this project|now|for|and (?:run|include|show))\b|中的|里的|的(?:标题|内容|文字|错误)|并(?:添加|补上|补充|修复|运行)|改为|改成|写入|内容为|，).*$"#, "")
+        targets = targets.editReplacing(#"\s+(?:and|as well as)\s+|,\s*(?:and\s+)?|、|以及|和|与"#, "、")
+        return targets.split(separator: "、", omittingEmptySubsequences: false).allSatisfy {
+            add(String($0).editReplacing(#"^the\s+"#, ""), kind: kind, directory: directory)
+        }
+    }
+
+    private mutating func add(_ raw: String, kind: ProjectEditKind, directory: String = "") -> Bool {
+        let name = raw.editTrim
+        if let path = Self.path(name) {
+            let target = directory.isEmpty ? path : directory + "/" + path
+            changes.append(.init(kind: kind, name: target))
+            return true
+        }
+        guard kind == .modify else { return false }
+        let role: Role
+        switch name.lowercased() {
+        case "模板", "周报模板", "template", "templates", "report template": role = .template
+        case "测试", "单元测试", "test", "tests", "unit tests": role = .tests
+        case "说明", "说明文档", "readme", "instructions", "documentation": role = .readme
+        case "图表", "chart", "charts": role = .chart
+        case "导出", "export", "exports": role = .export
+        case "周报脚本", "weekly script", "weekly report script": role = .weekly
+        default: return false
+        }
+        discovery.append(.init(role: role, directory: directory))
+        return true
+    }
+
+    private static func validRelative(_ value: String) -> Bool {
+        let parts = value.split(separator: "/", omittingEmptySubsequences: false)
+        return !parts.isEmpty && parts.count <= 32 && parts.allSatisfy {
+            !$0.isEmpty && !$0.hasPrefix(".") && $0.utf8.count <= 180 &&
+                $0.range(of: #"^[\p{L}\d_.-]+$"#, options: .regularExpression) != nil
+        }
+    }
+
+    private static func path(_ raw: String) -> String? {
+        let value = raw.editTrim
+        guard validRelative(value), let leaf = value.split(separator: "/").last,
+              leaf.contains(".") && !leaf.hasSuffix(".") || leaf.count == 1 && leaf.first?.isASCII == true else { return nil }
+        return value
+    }
+}
+
+private extension String {
+    var editTrim: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+    func hasEditPattern(_ pattern: String) -> Bool {
+        range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+    func editReplacing(_ pattern: String, _ replacement: String) -> String {
+        replacingOccurrences(of: pattern, with: replacement, options: [.regularExpression, .caseInsensitive])
+    }
+    func editCaptures(_ pattern: String) -> [String]? {
+        guard let expression = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+              let match = expression.firstMatch(in: self, range: NSRange(startIndex..., in: self)) else { return nil }
+        return (1..<match.numberOfRanges).map {
+            Range(match.range(at: $0), in: self).map { String(self[$0]) } ?? ""
+        }
+    }
+}
