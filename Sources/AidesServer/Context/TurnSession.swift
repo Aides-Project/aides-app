@@ -20,6 +20,11 @@ private struct ReadConditions: Sendable {
         let negative = #"(?:\b(?:do not|don['’]t|never|without)\s+|(?:不要|禁止|请勿|别|不得|不准|不)(?:再|去|实际)?)"#
         let noRead = negative + #"(?:\b(?:open|read|check|access|fetch|inspect)(?:ing)?\b|查[看阅询]?|读取?|打开|访问)"#
         forbidden = matches(#"\bno tools?\b"#) || matches(negative + #"(?:run\b|execute\b|(?:use|call|invoke|using|calling)\s+(?:(?:any|the)\s+)?tools?\b|执行|运行|(?:使用|调用)(?:任何)?工具)"#)
+        // A request for a plan or a future decision is not current consent.
+        // A later turn still needs the normal grants and approval workflow.
+        let deferred = matches(#"\b(?:(?:after|until|once) (?:I|we) (?:approve|confirm)|(?:wait for|after) my (?:approval|confirmation))\b|(?:等|经)?我(?:同意|批准|确认)(?:之?后|再)"#)
+        let planning = matches(#"\b(?:plan only|only (?:a |the )?plan)\b|只(?:要|需|给|提供)(?:计划|方案)"#)
+        if forbidden || deferred || planning { forbidden = true; return }
         readOnly = matches(#"\bread[ -]only\b|只读|仅查"#) || matches(negative + #"(?:modify|change|write|修改|更改|写入)"#)
         let conditional = matches(#"\b(?:ask|unless|only if|if missing|otherwise stop)\b|先问|问我|询问|确认后|才(?:能|可)|否则|就停"#)
         prior = matches(#"\b(?:agreed|corrected|chosen|previously selected)\b|约定的|说好的|更正(?:后)?的|刚选的"#) ||
@@ -30,7 +35,7 @@ private struct ReadConditions: Sendable {
         // A positive clause can narrow a veto to a separate named binding.
         // Never infer a grant or disambiguate accounts from their names.
         let veto = matches(noRead)
-        guard !forbidden, veto || matches(#"\bonly\b|[只仅](?:读|查|看)"#) else { return }
+        guard veto || matches(#"\bonly\b|[只仅](?:读|查|看)"#) else { return }
         let clauses = text.split(whereSeparator: { "，,。.!！？?；;\n".contains($0) })
         guard clauses.count <= 32, text.utf8.count <= 2048 else { forbidden = veto; return }
         let labels = Dictionary(grouping: operations, by: \.component)
