@@ -29,6 +29,11 @@ struct ServerState: Codable, Sendable {
             // A previous host can still be paired and even become host again.
             // Its unfinished picker requests must not revive on that switch.
             if let prior = oldValue?.host, prior != devices?.host {
+                // Never revive a grant by rotating the workspace host back.
+                for project in editFolders?.keys ?? [:].keys {
+                    editRevisions?[project] = UUID()
+                }
+                editFolders = nil
                 context.appleChoices.removeAll()
                 context.resourceChoices.removeAll()
                 context.resourceHandoffFloor = .now
@@ -38,6 +43,9 @@ struct ServerState: Codable, Sendable {
     @InstalledCatalog var installed: [String: InstalledComponent]? = nil
     var externalCatalog: String?
     var checkFolders: [UUID: ProjectGrant]?
+    var editFolders: [UUID: ProjectEditGrant]?
+    // A tombstone distinguishes revoked access from pre-edit installations.
+    var editRevisions: [UUID: UUID]?
     var bindings: [ComponentBinding]?
     var documents: [LibraryDocument]?
     var operationReviewer: OperationReviewerSelection?
@@ -74,7 +82,7 @@ struct ServerState: Codable, Sendable {
             cloudCredentialIDs?.isEmpty == false
         return !accounts.identities.isEmpty || accountRetirements?.isEmpty == false ||
             devices?.profiles.contains { $0.enabled || $0.grant != nil } == true || devices?.tickets.isEmpty == false || components.hasData || checkFolders?.isEmpty == false || installed?.isEmpty == false || bindings?.isEmpty == false || documents?.isEmpty == false ||
-            hasWorkspaceContent || hasPairingsOrActivity
+            editFolders?.isEmpty == false || hasWorkspaceContent || hasPairingsOrActivity
     }
 
     /// Without a known recipient only the compatibility snapshot is safe.
