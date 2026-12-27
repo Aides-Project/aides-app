@@ -157,3 +157,123 @@ struct ApprovalMenuTests {
         }
     }
 }
+
+#if DEBUG
+extension ApprovalMenuTests {
+    enum Scenario: CaseIterable, Sendable { case existing, draft, draftConflict }
+
+    @Test(.timeLimit(.minutes(1)), arguments: Scenario.allCases)
+    func reviewIsSavedBeforeTheFirstMessage(_ scenario: Scenario) async throws {
+        let device = UUID()
+        let chat = Chat(title: "Synthetic", role: .task, projectID: UUID(), areaID: UUID())
+        let model = ModelProfile(name: "Synthetic", kind: .mock, endpoint: "", model: "context-fixture")
+        var state = AppState()
+        state.models = [model]
+        state.chats = [chat]
+        let peer = ApprovalPeer(state: state, reject: scenario == .draftConflict)
+        ApprovalTransport.peers[device] = peer
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ApprovalTransport.self]
+        let session = URLSession(configuration: configuration)
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
+        defer {
+            workspace.stopTestPeer()
+            session.invalidateAndCancel()
+            ApprovalTransport.peers[device] = nil
+        }
+        if scenario != .existing { state.chats = [] }
+        try await ServerClient.$testSession.withValue(session) {
+            let cursor = SyncCursor(workspaceID: UUID(), generation: UUID(), position: 0)
+            try workspace.activateTestPeer(.init(state: state, cursor: cursor, progress: []), device: device)
+            workspace.files.stop()
+            #expect(workspace.approvalChoice(for: chat) == .project)
+            await workspace.chooseApprovalChoice(.mode(.ask), for: chat)
+            if scenario != .existing {
+                #expect(peer.posts.isEmpty)
+                workspace.state.chats = [chat] // Creation response before first submit.
+            } else {
+                #expect(peer.posts == ["approval"])
+            }
+            workspace.chatRoutesSeen[chat.id] = ChatModelRoute(model, in: state)
+            let sent = await workspace.send("Edit daily.md", in: chat.id, modelID: model.id,
+                                            approveCloud: false, draftID: scenario == .existing ? nil : chat.id)
+            if scenario == .draftConflict {
+                #expect(!sent && workspace.error != nil)
+                #expect(peer.posts == ["approval"])
+                #expect(workspace.draftApprovals[chat.id] == .ask)
+            } else {
+                #expect(sent && peer.posts == ["approval", "messages"])
+                #expect(workspace.state.chats.first?.approval?.mode == .ask)
+                #expect(workspace.draftApprovals[chat.id] == nil)
+            }
+        }
+    }
+}
+
+@MainActor
+private final class ApprovalPeer {
+    var state: AppState
+    let reject: Bool
+    var posts = [String]()
+    init(state: AppState, reject: Bool) { self.state = state; self.reject = reject }
+}
+
+/// Capture only chat mutations in an isolated session. Other client polls
+/// stay pending until teardown. The real service policy is tested separately.
+private final class ApprovalTransport: URLProtocol, @unchecked Sendable {
+    @MainActor static var peers = [UUID: ApprovalPeer]()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        Task { @MainActor [self] in
+            guard let url = request.url, request.httpMethod == "POST", let host = url.host,
+                  host.hasSuffix(".example.invalid"), let device = UUID(uuidString: String(host.prefix(36))),
+                  let peer = Self.peers[device], let chat = peer.state.chats.first,
+                  url.path.hasPrefix("/api/v1/chats/" + chat.id.uuidString + "/") else { return }
+            do {
+                peer.posts.append(url.lastPathComponent)
+                if url.lastPathComponent == "approval" {
+                    let change = try JSONDecoder().decode(ChangeApproval.self, from: body())
+                    guard change.mode == .ask, change.previous == nil, change.followsProjectAccess == nil,
+                          !change.confirmed else { throw ServerError.invalidResponse }
+                    peer.state.chats[0].approval = ApprovalSetting(change.mode)
+                }
+                peer.state.revision += 1
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .custom { date, encoder in
+                    let formatter = ISO8601DateFormatter()
+                    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                    var box = encoder.singleValueContainer()
+                    try box.encode(formatter.string(from: date))
+                }
+                let data = try peer.reject ? encoder.encode(["reason": "Conflict"]) : encoder.encode(peer.state)
+                guard let reply = HTTPURLResponse(url: url, statusCode: peer.reject ? 409 : 200,
+                                                  httpVersion: nil, headerFields: nil) else { throw ServerError.invalidResponse }
+                client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+        }
+    }
+
+    private func body() throws -> Data {
+        if let bytes = request.httpBody { return bytes }
+        guard let stream = request.httpBodyStream else { throw ServerError.invalidResponse }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 512)
+        while data.count < 4096 {
+            let count = stream.read(&buffer, maxLength: 512)
+            if count == 0 { return data }
+            guard count > 0 else { throw ServerError.invalidResponse }
+            data.append(contentsOf: buffer.prefix(count))
+        }
+        throw ServerError.invalidResponse
+    }
+}
+#endif
