@@ -74,11 +74,21 @@ struct ChatMessageBlocks: View {
     let message: Message
     let presentation: MessagePresentation
     var results: ChatReplyResultSlot? = nil
+    @ViewState private var reportDraft = ChatReportDraft()
     @Environment(\.desktopTypography) private var typography
 
     var body: some View {
         if ChatPresentationMode.enabled {
             blocks
+                .environment(\.chatReportDraft, reportDraft)
+                .onChange(of: workspace.state.revision) { reportDraft.reset() }
+                .onChange(of: ChatSession(workspace)) { reportDraft.reset() }
+                .onChange(of: message.id) { reportDraft.reset() }
+                .onChange(of: presentation.revision) { reportDraft.reset() }
+                .onReceive(NotificationCenter.default.publisher(for: .NSSystemClockDidChange)) { _ in
+                    reportDraft.schedule()
+                }
+                .onDisappear { reportDraft.reset() }
         } else {
             ChatDurableText(text: ChatPresentationMode.durableText(message))
         }
