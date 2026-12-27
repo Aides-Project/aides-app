@@ -389,7 +389,7 @@ struct TurnSession: Sendable {
             let direct = RecallPolicy.direct(question)
             let query = HistoryQuery(direct)
             let terms = libraryQuestion(direct) ? query.searchTerms : []
-            if !terms.isEmpty, let method = namedLibraryMethod(direct) {
+            if !terms.isEmpty, loaded.isEmpty, let method = namedLibraryMethod(direct) {
                 try await loadOptionalMethod(method, latest:latest)
             }
             let candidates = catalog.resources.prefix(8).map { ($0,query.score($0.document.name)) }
@@ -523,15 +523,22 @@ struct TurnSession: Sendable {
               request.steering.sequence == 0, question.utf8.count <= 1024,
               direct.range(of:#"不[要用得能]|勿|禁止|排除|仅[限用]|只[看用读]|翻译|\b(?:no|not|never|don['’]t|except|without|exclude|translate|only (?:read|use|search))\b"#,
                            options:[.regularExpression,.caseInsensitive]) == nil else { return false }
-        return direct.range(of:#"资料库|项目资料|对照|对比|比较|核对|审查|\b(?:library|compare|against|project documents)\b"#,
+        return checksWithMethod(direct) || direct.range(of:#"资料库|项目资料|对照|对比|比较|核对|审查|\b(?:library|compare|against|project documents)\b"#,
                             options:[.regularExpression,.caseInsensitive]) != nil
+    }
+
+    // A conformance question by itself is not authority to open files.
+    // Require a direct instruction naming one available automatic method.
+    private func checksWithMethod(_ direct: String) -> Bool {
+        direct.range(of:#"是否符合|\b(?:whether|if)\b[^.!?\n]{1,96}\b(?:meets?|satisf(?:y|ies)|complies with)\b"#,
+                     options:[.regularExpression,.caseInsensitive]) != nil && namedLibraryMethod(direct) != nil
     }
 
     var comparingDocuments: Bool {
         let direct = RecallPolicy.direct(question)
         return libraryQuestion(direct) &&
-            direct.range(of:#"对照|对比|比较|审查|\b(?:compare|against)\b"#,
-                         options:[.regularExpression,.caseInsensitive]) != nil
+            (checksWithMethod(direct) || direct.range(of:#"对照|对比|比较|审查|\b(?:compare|against)\b"#,
+                         options:[.regularExpression,.caseInsensitive]) != nil)
     }
 
     func needsAnotherDocument(_ selected: [ContextItem]) -> Bool {
@@ -540,7 +547,7 @@ struct TurnSession: Sendable {
     }
 
     private func namedLibraryMethod(_ direct: String) -> TurnCatalog.Skill? {
-        guard request.basis?.lookupScope?.permitsMethod != false, loaded.isEmpty,
+        guard request.basis?.lookupScope?.permitsMethod != false,
               direct.range(of:#"(?:用|按|遵循|依照|\b(?:use|using|follow|apply)\b)[^。！？.!?\n]{0,64}(?:技能|方法|\bskill\b)"#,
                            options:[.regularExpression,.caseInsensitive]) != nil else { return nil }
         let named = catalog.skills.filter { skill in
