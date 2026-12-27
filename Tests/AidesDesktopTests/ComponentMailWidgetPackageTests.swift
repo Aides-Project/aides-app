@@ -20,7 +20,8 @@ struct ComponentMailWidgetPackageTests {
             let url = URL(fileURLWithPath:packagePath).appending(path:name)
             return try JSONDecoder().decode(ComponentJSON.self,from:Data(contentsOf:url))
         }
-        let manifest = try read("component.json")
+        let unpacked = try UnpackedComponentFixture(at: URL(filePath: packagePath))
+        let manifest = unpacked.manifest
         let tables = try ["en":read("locales/en.json"),"zh-Hans":read("locales/zh-Hans.json")]
         let suite = "aides.mail.widget." + UUID().uuidString
         let prefs = try #require(UserDefaults(suiteName:suite))
@@ -29,11 +30,23 @@ struct ComponentMailWidgetPackageTests {
         try await DesktopLocalization.$shared.withValue(local) {
             let area = UUID()
             for entry in manifest.items("widgets") {
-                let widget = try read(entry.text("entry"))
+                let raw = try read(entry.text("entry"))
+                let widget = try unpacked.liveWidget(entry.fieldID)
+                #expect(widget["widgetPresentation"] == nil)
+                let presentation = try WidgetPresentation.parse(raw)
+                try presentation?.validate(locales: tables)
+                var template = ComponentJSON.object(["size": .string(WidgetGridSize.resolved(raw["size"]?.stringValue).rawValue)])
+                if let declaration = raw["widgetPresentation"] {
+                    template = template.updating("widgetPresentation", declaration)
+                } else {
+                    template = template.updating("legacyKind", .string(WidgetSampleKind.derive(page: raw).rawValue))
+                }
+                #expect(try WidgetPresentation.parse(template) == presentation)
                 let provider = widget.text("target")
-                let definition = try read("connector/" + provider + ".json")
+                let definition = try unpacked.connector(provider)
                 let package = ComponentJSON.object(["id":.string("test-install"),"manifest":manifest,
                     "presentations":.object(["view."+provider:.number(4)]),
+                    "widgetTemplates":.object([entry.fieldID:template]),
                     "connectors":.object([provider:definition]),"locales":.object(tables)])
                 let mail = try #require(MailWidget(entry:entry,package:package))
                 #expect(mail.accepts(widget))

@@ -7,15 +7,16 @@ extension SentryTileFocusTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_SENTRY_WIDGET"] != nil))
     func packageJump() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_SENTRY_WIDGET"])
+        let unpacked = try UnpackedComponentFixture(at: URL(filePath: path))
         func json(_ name: String) throws -> J {
             try JSONDecoder().decode(J.self,from:Data(contentsOf:URL(filePath:path).appending(path:name + ".json")))
         }
         for language in ["en","zh-Hans","it"] {
             let h = Host()
-            h.component = try json("component")
-            h.connector = try json("connector/sentry")
+            h.component = unpacked.manifest
+            h.connector = try unpacked.connector("sentry")
             h.tables = try ["en":json("locales/en"),"zh-Hans":json("locales/zh-Hans")]
-            h.tile = try json("widgets/sentry")
+            h.tile = try unpacked.liveWidget("sentry")
             h.client.componentPreferences = [language]
             let page = try ComponentPage(h.layout,tables:h.tables,preferences:[language])
             let table = try #require(h.tables[language == "it" ? "en" : language])

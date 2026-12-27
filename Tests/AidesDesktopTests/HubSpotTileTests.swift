@@ -156,15 +156,16 @@ struct HubSpotTileTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_HUBSPOT_WIDGET"] != nil))
     func packageAndOneShotNavigation() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_HUBSPOT_WIDGET"])
+        let unpacked = try UnpackedComponentFixture(at: URL(filePath: path))
         func json(_ name: String) throws -> J {
             try JSONDecoder().decode(J.self,from:Data(contentsOf:URL(filePath:path).appending(path:name + ".json")))
         }
         let tables = try ["en":json("locales/en"),"zh-Hans":json("locales/zh-Hans")]
         for code in ["en","zh-Hans"] {
             let host = Host()
-            host.manifest = try json("component")
-            host.definition = try json("connector/hubspot")
-            host.tile = try json("widgets/hubspot")
+            host.manifest = unpacked.manifest
+            host.definition = try unpacked.connector("hubspot")
+            host.tile = try unpacked.liveWidget("hubspot")
             host.tables = .object(tables)
             host.client.componentPreferences = [code]
             await host.read()

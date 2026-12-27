@@ -240,19 +240,20 @@ struct WeatherSessionTests {
             try JSONDecoder().decode(ComponentJSON.self, from: Data(contentsOf: URL(filePath: root).appending(path:path)))
         }
         let catalog = Catalog()
-        let location = try #require(try file("component/connector/forecast.json")["configuration"]?["properties"])
+        let unpacked = try UnpackedComponentFixture(at: URL(filePath: root).appending(path: "component"))
+        let location = try #require(try unpacked.connector("forecast")["configuration"]?["properties"])
         let pixels = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1,
             bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
             bytesPerRow: 0, bitsPerPixel: 0))
         let pixel = try #require(pixels.cgImage)
-        catalog.operation = try #require(try file("component/connector/apple.json").items("operations").first)
+        catalog.operation = try #require(try unpacked.connector("apple").items("operations").first)
         catalog.locales = try .object(["en":file("component/locales/en.json"), "zh-Hans":file("component/locales/zh-Hans.json")])
         let sample = try #require(try file("test/fixtures/apple.json")["forecast"])
         catalog.output = .object(["status":.string("ok"),"data":sample])
         let client = await catalog.client()
         let now = try #require(ISO8601DateFormatter().date(from: sample.text("fetchedAt")))
         for (kind, fileName) in [("view","appleforecast"),("widget","applecurrent")] {
-            catalog.page = try file("component/\(kind)s/\(fileName).json")
+            catalog.page = try kind == "widget" ? unpacked.liveWidget(fileName) : file("component/views/\(fileName).json")
             let binding = try #require(client.pages(kind).first)
             let session = try #require(WeatherSession(client:client,binding:binding,restart:UUID()))
             for language in ["en","zh-Hans","fr"] {

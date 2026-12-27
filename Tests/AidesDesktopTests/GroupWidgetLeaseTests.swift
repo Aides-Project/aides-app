@@ -306,12 +306,14 @@ struct GroupWidgetLeaseTests {
     func nativePackage() async throws {
         let host = Host(), session = ServiceWidgetSession()
         let root = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_MIRO_WIDGET"])
+        let unpacked = try UnpackedComponentFixture(at: URL(filePath: root))
         func json(_ path: String) throws -> JSON {
             try JSONDecoder().decode(JSON.self,from:Data(contentsOf:URL(filePath:root).appending(path:path+".json")))
         }
         host.tables = try .object(["en":json("locales/en"),"zh-Hans":json("locales/zh-Hans")])
-        host.page = try json("widgets/miro")
-        host.definition = try json("connector/miro")
+        host.manifest = unpacked.manifest
+        host.page = try unpacked.liveWidget("miro")
+        host.definition = try unpacked.connector("miro")
         host.reply = .object(["resource":.string("team"),"status":.string("ok"),"items":.array([]),
                               "asOf":.string("2026-12-26T16:00:00Z"),"count":.number(3),"frame":.string("canvas")])
         host.widget = host.widget.updating("entry",.string("miro"))
@@ -392,6 +394,7 @@ extension GroupWidgetLeaseTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_BLOGGER_WIDGET"] != nil))
     func bloggerPackageShowsCountsAndManualRefreshGuidanceInBothLanguages() async throws {
         let root = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_BLOGGER_WIDGET"])
+        let unpacked = try UnpackedComponentFixture(at: URL(filePath: root))
         func json(_ path: String) throws -> JSON {
             try JSONDecoder().decode(JSON.self, from: Data(contentsOf: URL(filePath: root).appending(path: path + ".json")))
         }
@@ -399,9 +402,9 @@ extension GroupWidgetLeaseTests {
         host.profile = "blogger"
         host.widget = host.widget.updating("entry", .string("blogger"))
             .updating("configuration", .object(["resource": .string("14")]))
-        host.manifest = try json("component")
-        host.page = try json("widgets/blogger")
-        host.definition = try json("connector/blogger")
+        host.manifest = unpacked.manifest
+        host.page = try unpacked.liveWidget("blogger")
+        host.definition = try unpacked.connector("blogger")
         host.tables = try .object(["en": json("locales/en"), "zh-Hans": json("locales/zh-Hans")])
         host.reply = .object(["source": .string("blogger"), "resource": .string("14"),
             "status": .string("partial"), "drafts": .number(0), "scheduled": .number(200),
@@ -476,6 +479,7 @@ extension GroupWidgetLeaseTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_BOT_WIDGET"] != nil))
     func botPackageProjectsAllFiveStatesBeforeRendering() async throws {
         let root = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_BOT_WIDGET"])
+        let unpacked = try UnpackedComponentFixture(at: URL(filePath: root))
         func json(_ path: String) throws -> JSON {
             try JSONDecoder().decode(JSON.self,from:Data(contentsOf:URL(filePath:root).appending(path:path+".json")))
         }
@@ -483,9 +487,9 @@ extension GroupWidgetLeaseTests {
             let host = Host(), session = ServiceWidgetSession()
             host.profile = profile
             host.widget = host.widget.updating("entry",.string(profile)).updating("configuration",nil)
-            host.manifest = try json("component")
-            host.definition = try json("connector/" + profile)
-            host.page = try json("widgets/" + profile)
+            host.manifest = unpacked.manifest
+            host.definition = try unpacked.connector(profile)
+            host.page = try unpacked.liveWidget(profile)
             host.tables = try .object(["en":json("locales/en"),"zh-Hans":json("locales/zh-Hans")])
             for language in ["en","zh-Hans"] {
                 host.client.componentPreferences = [language]

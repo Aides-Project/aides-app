@@ -113,10 +113,11 @@ extension WidgetDaySelectionTests {
         func read(_ name: String) throws -> JSON {
             try JSONDecoder().decode(JSON.self,from:Data(contentsOf:URL(fileURLWithPath:root).appending(path:name)))
         }
-        let manifest = try read("component/component.json")
+        let unpacked = try UnpackedComponentFixture(at: URL(filePath: root).appending(path: "component"))
+        let manifest = unpacked.manifest
         let tables = try ["en":read("component/locales/en.json"),"zh-Hans":read("component/locales/zh-Hans.json")]
         let package = JSON.object(["id":.string("install"),"manifest":manifest,"locales":.object(tables)])
-        let card = try read("component/widgets/remaining.json")
+        let card = try unpacked.liveWidget("remaining")
         let detail = try read("component/views/habits.json")
         let fixture = try read("test/fixtures/preview.json")
         let today = try #require(fixture["today"]?.items("items").first)

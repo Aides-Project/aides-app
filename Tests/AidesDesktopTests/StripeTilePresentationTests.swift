@@ -7,15 +7,16 @@ extension StripeTileFocusTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_STRIPE_WIDGET"] != nil))
     func packageJump() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_TEST_STRIPE_WIDGET"])
+        let unpacked = try UnpackedComponentFixture(at: URL(filePath: path))
         func json(_ name: String) throws -> J {
             try JSONDecoder().decode(J.self,from:Data(contentsOf:URL(filePath:path).appending(path:name + ".json")))
         }
         for language in ["en","zh-Hans"] {
             let host = Host()
-            host.component = try json("component")
-            host.connector = try json("connector/stripe")
+            host.component = unpacked.manifest
+            host.connector = try unpacked.connector("stripe")
             host.tables = try ["en":json("locales/en"),"zh-Hans":json("locales/zh-Hans")]
-            host.tile = try json("widgets/overdue")
+            host.tile = try unpacked.liveWidget("overdue")
             host.page = try json("views/stripe")
             host.client.componentPreferences = [language]
             #expect(host.tile?["configuration"]?.strings("required") == ["resource"])
