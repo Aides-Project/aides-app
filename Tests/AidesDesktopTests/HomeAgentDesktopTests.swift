@@ -305,3 +305,24 @@ extension HomeAgentDesktopTests {
         #expect(navigation.page == .compose(.home))
     }
 }
+
+extension HomeAgentDesktopTests {
+    @Test @MainActor func ordinaryHomeChatBookmarksOnlySurviveInTheirOwnWindowAndChat() {
+        let first = HomeAgentReading()
+        let second = HomeAgentReading()
+        let id = UUID()
+        let place = first.ordinaryPosition(for: id)
+        place.observe(offset: 208, nearEnd: false)
+        place.leave()
+        #expect(second.ordinaryPosition(for: id).takeOffset() == nil)
+        #expect(first.ordinaryPosition(for: UUID()).takeOffset() == nil)
+        #expect(first.ordinaryPosition(for: id).takeOffset() == 208)
+        #expect(place.takeOffset() == nil)
+        place.observe(offset: 0, nearEnd: false)
+        place.leave()
+        #expect(place.takeOffset() == 0)
+        place.observe(offset: 490, nearEnd: true)
+        place.leave()
+        #expect(place.takeOffset() == nil)
+    }
+}

@@ -15,6 +15,7 @@ extension HomeAgentDesktopTests {
         let directory = URL(fileURLWithPath: path, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         _ = NSApplication.shared
+        checkOrdinarySelection()
         let suite = "home-preview-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -38,6 +39,27 @@ extension HomeAgentDesktopTests {
                 try await capture(sample, in: directory, defaults: defaults)
             }
         }
+    }
+
+    @MainActor private func checkOrdinarySelection() {
+        let place = HomeChatPosition()
+        let editor = ChatComposerFocus()
+        let original = ComposerTextView(usingTextLayoutManager: false)
+        editor.field = original
+        original.string = "Original draft"
+        let range = NSRange(location: 3, length: 5)
+        original.setSelectedRange(range)
+        place.saveSelection(editor)
+        let restored = ComposerTextView(usingTextLayoutManager: false)
+        editor.field = restored
+        restored.string = original.string
+        place.restoreSelection(editor)
+        #expect(restored.selectedRange() == range)
+        place.saveSelection(editor)
+        restored.string = "new"
+        restored.setSelectedRange(.init(location: 0, length: 0))
+        place.restoreSelection(editor)
+        #expect(restored.selectedRange() == NSRange(location: 0, length: 0))
     }
 
     private enum Sample: String, CaseIterable {
