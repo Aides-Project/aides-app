@@ -9,6 +9,11 @@ func registerProjectEditResults(_ api: RoutesBuilder, service: AidesService) {
             try await service.store.routedEditResult(run, device: device).summary
         }
     }
+    results.get("history") { request in
+        try await service.editResultResponse(request) { inquiry, device in
+            try await service.store.editHistory(inquiry, device: device)
+        }
+    }
     results.post("original") { request in
         try await service.editResultResponse(request) { run, device in
             let input = try decode(ProjectEditOriginalRequest.self, request)

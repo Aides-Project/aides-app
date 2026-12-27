@@ -105,6 +105,14 @@ extension ProjectEditJournal {
             .map { try readBatch($0.key, $0.value) }.sorted { $0.revision < $1.revision }
     }
 
+    /// A read-only inquiry can use retained dependencies to reconstruct
+    /// the lineage but must not purge, reconcile, or extend any deadline.
+    func recallBatches(project: UUID) throws -> [ProjectEditBatch] {
+        let index = try batchIndex()
+        return try index.entries.filter { $0.value.project == project }
+            .map { try readBatch($0.key, $0.value) }.sorted { $0.revision < $1.revision }
+    }
+
     func nextEditOrder() throws -> Int {
         var index = try batchIndex()
         guard index.order < Int.max else { throw Self.batchError }

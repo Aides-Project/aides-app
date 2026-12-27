@@ -42,6 +42,10 @@ struct RemoteEditDisk {
     func perform() throws -> Data {
         let command = try AppJSON.decoder().decode(RemoteDiskCommand.self, from: job.payload)
         switch command {
+        case let .recall(scope):
+            // Keep lookbacks outside the recovery, purge and dispatch path.
+            let result = try scope.recalledEdits(grant: grant, directory: directory)
+            return try AppJSON.encoder().encode(result)
         case let .list(intent, directory):
             try validate(intent)
             guard intent.needsDiscovery, directory.isEmpty || intent.includes(directory + "/") else {
@@ -68,7 +72,7 @@ struct RemoteEditDisk {
                     return try process(intent, journal: journal, batches: batches)
                 case let .apply(intent, seal):
                     return try process(intent, seal: seal, journal: journal, batches: batches)
-                case .list, .read:
+                case .list, .read, .recall:
                     throw ProjectIO.changed
                 }
             }

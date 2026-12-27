@@ -10,6 +10,7 @@ enum RemoteDiskCommand: Codable, Sendable {
     case status(ProjectEditIntent)
     case apply(ProjectEditIntent, String)
     case history(RemoteDiskHistory)
+    case recall(ProjectEditHistoryScope)
 }
 
 struct RemoteDiskFile: Codable, Sendable {
