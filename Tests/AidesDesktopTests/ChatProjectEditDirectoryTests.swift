@@ -87,3 +87,59 @@ struct ChatProjectEditDirectoryTests {
         #expect(result([blocked]).reversal(.undo, items: [blocked.id]) == nil)
     }
 }
+
+#if DEBUG
+import AppKit
+
+extension ChatProjectEditActionTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_EDIT_ACTION_WINDOWS"] != nil),
+          .timeLimit(.minutes(1)))
+    func folderReviewShowsAllLevelsAndDecidesOnce() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_EDIT_ACTION_WINDOWS"])
+        let output = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let fixture = EditActionFixture()
+        let id = UUID()
+        let levels = ["reading", "reading/weekly"]
+        func folder(_ status: ProjectEditStatus, undone: Bool = false) -> ProjectEditFile {
+            .init(id: id, operation: fixture.operation, order: 1, kind: .create, name: "reading/weekly",
+                  destination: nil, status: status, reason: nil, added: nil, removed: nil, undone: undone,
+                  canUndo: status == .verified && !undone, canRedo: undone, expires: fixture.deadline,
+                  action: .apply, directoryPaths: levels)
+        }
+        let peer = EditActionPeer(initial: fixture.result([folder(.pending)]),
+                                  updated: fixture.result([folder(.verified)], revision: 9))
+        EditActionTransport.peer = peer
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [EditActionTransport.self]
+        let transport = URLSession(configuration: config)
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = { AppleServiceRegistry([], session: { .interactive }, permits: { _, _ in false }) }
+        defer {
+            try? workspace.authenticated().requests?.invalidate()
+            workspace.files.stop()
+            transport.invalidateAndCancel()
+            EditActionTransport.peer = nil
+        }
+        let chat = try fixture.open(workspace, transport: transport)
+        let host = ChatTimelineFixture(workspace: workspace, chat: chat, width: 540, height: 800)
+        defer { host.window.close() }
+        try await host.waitForElement { $0.accessibilityIdentifier?() == "edit-folder-levels" }
+        try await host.press("edit-review-\(fixture.operation)")
+        try await host.settle { host.window.attachedSheet != nil }
+        #expect(peer.posts.isEmpty)
+        try await pressSheet(host, id: "edit-confirm-review", capture: output.appending(path: "folder-review.png"))
+        try await host.waitForElement { $0.accessibilityIdentifier?() == "edit-undo" }
+        #expect(peer.posts.count == 1)
+        guard case .decision(let request) = peer.posts.first else { throw ServerError.invalidResponse }
+        #expect(request.selected == [id] && request.id == fixture.operation)
+        try host.capture(to: output.appending(path: "folder-created.png"))
+        peer.updated = fixture.result([folder(.verified, undone: true)], revision: 10)
+        try await host.press("edit-undo")
+        try await host.waitForElement { $0.accessibilityIdentifier?() == "edit-redo" }
+        #expect(peer.posts.count == 2)
+        guard case .reverse(let reversal) = peer.posts.last else { throw ServerError.invalidResponse }
+        #expect(reversal.selected == [id] && reversal.action == .undo)
+    }
+}
+#endif
