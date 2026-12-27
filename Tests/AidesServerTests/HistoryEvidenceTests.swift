@@ -518,3 +518,43 @@ extension HistoryEvidenceTests {
     }
 }
 
+
+extension HistoryEvidenceTests {
+    @Test(arguments: [false, true])
+    func languageSwitchRequiresAClearLookBackAndSingleExchange(_ chinese: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let old = try await chat.reply(chinese ? "Which two prints can we hang in the foyer?" : "门厅可以挂哪两幅版画？",
+                                       answer: chinese ? "U8V or B3S." : "推荐 U8V 和 B3S。")
+        let choice = try await chat.reply(chinese ? "Keep the one on the left." : "左边的那幅就行。", answer: "OK.")
+        try await shift(chat, 0)
+        let independent = try await chat.reply(chinese ? "解释为什么会下雪。" : "Explain why it snows.", answer: String(repeating: "zz ", count: 1800))
+        #expect(independent.plan.trace.sources.isEmpty)
+        let claim = try await chat.submit(chinese ? "我们之前给门厅定的是哪一幅？" : "Which print did we pick earlier for the foyer?", peer: true)
+        var plan = try await chat.plan(claim)
+        var small = f.model
+        small.contextLength = 4096
+        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        #expect(plan.trace.sources.map(\.location.id).prefix(3) == [old.claim.origin, old.claim.run.id, choice.claim.origin])
+        #expect(plan.trace.calls == 1)
+    }
+
+    @Test func repeatedIdentifierDoesNotMergeDifferentResources() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply("港口组的票 T-614 是谁的？", answer: "蓝组 H9Z。")
+        let second = try await chat.reply("维修组的票 T-614 是谁的？", answer: "金组 D6V。")
+        try await shift(chat, 0)
+        let claim = try await chat.submit("Who had ticket T-614 from maintenance?", peer: true)
+        var plan = try await chat.plan(claim)
+        var small = f.model
+        small.contextLength = 4096
+        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        let ids = [first.claim.origin, first.claim.run.id, second.claim.origin, second.claim.run.id]
+        #expect(plan.trace.sources.map(\.location.id) == ids)
+        #expect(plan.trace.localHistory?.count == 2)
+    }
+}
+
