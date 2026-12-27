@@ -267,6 +267,7 @@ struct ChatTurnBar: View {
                         Label(selection.messageOnly == true && scoped && sources.options?.supportsMessageOnly != true
                               ? L10n.text("This host cannot guarantee a reply limited to this message.")
                               : L10n.text("Review sources after a model or permission change."), systemImage: "exclamationmark.triangle")
+                            .accessibilityIdentifier("chat-review-invalid-sources")
                         Button(L10n.text("Review sources")) { review(nil) }.disabled(target == nil)
                         Button(L10n.text("Clear")) { workspace.turnSelections[chat.id] = nil }
                     }.desktopUIFont(.callout)

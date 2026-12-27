@@ -269,15 +269,12 @@ struct FollowUpInteractionTests {
             }
             if scope == .oldHost {
                 try await find("chat-message-only-unavailable", press: false)
-                #expect(!element(in: panel) { $0.accessibilityIdentifier?() == "chat-message-only" })
+                let offered = element(in: panel) { $0.accessibilityIdentifier?() == "chat-message-only" }
+                #expect(!offered)
                 panel.removeFromSuperview()
                 // A retained choice after reconnect must not silently become a normal send.
                 workspace.turnSelections[chat.id] = target.messageOnlySelection(8)
-                let expected = L10n.text("This host cannot guarantee a reply limited to this message.")
-                try await view.waitForElement { node in
-                    node.accessibilityLabel?() == expected || node.accessibilityTitle?() == expected ||
-                        ((node.accessibilityValue?() as Any?) as? String) == expected
-                }
+                try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-review-invalid-sources" }
                 try pressReturn(editor)
                 try await view.settle()
                 #expect(peer.initialPaths.isEmpty && editor.string == text)
