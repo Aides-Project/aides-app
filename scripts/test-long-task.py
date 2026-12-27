@@ -11,6 +11,7 @@ review. Distinguish its waiting time from CPU time and from chain throughput.
 """
 import argparse
 from contextlib import closing
+from datetime import datetime
 import hashlib
 import http.client
 import json
@@ -49,12 +50,12 @@ def identity(file):
     return dict(inode=st.st_ino, bytes=st.st_size, modified=st.st_mtime_ns, digest=sha(file.read_bytes()))
 
 
-def setup(server, root, staged=None):
+def setup(server, root, staged, expire):
     if staged:
         server.command_prefix = mlx["OFFLINE"]
         if staged.variant:
             mlx["clone_verified_model"](staged.model_cache.resolve(), root / "weights", staged.variant)
-    else:
+    elif not expire:
         server.environment["AIDES_TEST_CRASH_AFTER_REPORT"] = "1"
     public = server.start()
     local, remote = [public.post("/pair", dict(name=n, code=server.invite()))
@@ -111,8 +112,8 @@ def read_restart(server, root, log):
         remainingCalls=sorted(c["purpose"] for k, c in calls.items() if k not in records[0]))
 
 
-def exercise(server, root, seconds, log, staged=None):
-    a, b, workspace, project, binding, model, folder = setup(server, root, staged)
+def exercise(server, root, seconds, log, staged=None, expire=False):
+    a, b, workspace, project, binding, model, folder = setup(server, root, staged, expire)
     native = staged and staged.variant
 
     def new_chat(title):
@@ -131,7 +132,25 @@ def exercise(server, root, seconds, log, staged=None):
         return run
 
     def details(task, actor):
-        return actor.request("GET", f"/tasks/{task}/operations?review=1")
+        info = actor.request("GET", f"/tasks/{task}/operations?review=1")
+        # The host display name can change casing under Seatbelt. Compare
+        # the actual execution UUID, approvals and receipts, not that label.
+        for row in info["entries"]:
+            row.pop("deviceName", None)
+        return info
+
+    def cursor(checkpoint, info):
+        saved = json.loads(checkpoint)
+        point = saved.get("continuation")
+        if point is None:
+            return None  # A pre-change binary.
+        steps = info["plan"]["steps"]
+        verified = [s["id"] for s in steps if s.get("status") == "verified"]
+        remaining = [s["id"] for s in steps if s.get("status") != "verified"]
+        require(point["executionDevice"] == info["executionDevice"] and point["verified"] == verified
+                and point["remaining"] == remaining, "Saved cursor disagrees with the live operation plan")
+        return dict(goal=point["goalSequence"], verified=verified, remaining=remaining,
+                    reconcile=bool(point.get("reconcile")))
 
     def review(task, action):
         wait(b, task, "waiting")
@@ -161,6 +180,10 @@ def exercise(server, root, seconds, log, staged=None):
         log("recover", task=task, status=current["entries"][-1]["status"], sequence=current["sequence"])
         return saved, current
 
+    def book_for(task):
+        with closing(sqlite3.connect((server.data / "aides.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+            return json.loads(db.execute("SELECT payload FROM operation_v1 WHERE task=?", (task,)).fetchone()[0])
+
     def completed(task, name, expected):
         reply = mlx["task_with_status"](a, task, "completed", timeout=360) if native else wait(a, task, "completed")
         info = details(task, b)
@@ -177,8 +200,7 @@ def exercise(server, root, seconds, log, staged=None):
         calls, checkpoint = suite["base"]["task_records"](server, task)
         require(not checkpoint and all(c.get("receivedAt") and c.get("networkBytes") == 0
                 for c in calls.values()), "Active checkpoint, missing reply or nonlocal delivery")
-        with closing(sqlite3.connect((server.data / "aides.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
-            book = json.loads(db.execute("SELECT payload FROM operation_v1 WHERE task=?", (task,)).fetchone()[0])
+        book = book_for(task)
         # One inspect, one script, one create, one reopen. A second dispatch
         # reserves more even if the OS prevents a second exclusive create.
         require(book["reservedSeconds"] == 15, "Operation was dispatched more than once")
@@ -187,6 +209,64 @@ def exercise(server, root, seconds, log, staged=None):
             attemptCount=book["attempts"], goals=[r.get("goalSequence") for r in book["entries"]],
             ids=[s["id"] for s in rows], file=result)
         return result
+
+    if expire:
+        # Exercise real expiry while the host is down. Never edit its clock,
+        # ledger or limits. The two tasks use independent chats and files.
+        reviews = []
+        for action, reserved in (("validate", 1), ("createReport", 13)):
+            name = "expire-" + action + ".md"
+            run = begin(new_chat(action), name)
+            pending = review(run, "validate")
+            if action == "createReport":
+                decide(run, a, pending)
+                pending = review(run, action)
+            expires = details(run, a)["entries"][-1]["expires"]
+            end = datetime.fromisoformat(expires.replace("Z", "+00:00")).timestamp()
+            prior = suite["base"]["task_records"](server, run)
+            require(not prior[0] and prior[1] and book_for(run)["reservedSeconds"] == reserved,
+                    "Unexpected call or reservation before expiry")
+            reviews.append((run, name, pending, end, prior, reserved))
+
+        # Reject a saved proposal after a policy change even if the original
+        # setting is restored and the approval has not yet timed out.
+        other = new_chat("Revoke")
+        denied = begin(other, "revoked.md")
+        saved = review(denied, "validate")
+        route = f"/chats/{other}/approval"
+        raised = a.post(route, dict(mode="full", confirmed=True))
+        version = find(raised["threads"], id=other)["approval"]["version"]
+        a.post(route, dict(mode="ask", previous=version, confirmed=False))
+        server.stop()
+        server.start()
+        b.post(f"/tasks/{denied}/operations/decision", saved, 409)
+        b.post(f"/tasks/{denied}/cancel", {})
+        wait(a, denied, "cancelled")
+        require(not (folder / "revoked.md").exists() and book_for(denied)["reservedSeconds"] == 1,
+                "Restoring policy revived stale consent")
+        log("revoked", task=denied, rejected=409)
+        server.stop()
+        delay = max(r[3] for r in reviews) + 2 - time.time()
+        require(delay > 0, "Approval already expired before shutdown")
+        log("offline", seconds=round(delay, 3))
+        time.sleep(delay)
+        server.start()
+        for run, name, pending, end, prior, reserved in reviews:
+            require(time.time() > end and suite["base"]["task_records"](server, run) == prior,
+                    "Unexpected restart, delivery or recovery before manual decision")
+            route = f"/tasks/{run}/operations/decision"
+            b.post(route, pending, 409)
+            a.post(f'/tasks/{run}/resume?after={pending["sequence"]}', {}, 409)
+            b.post(route, dict(pending, approve=False))
+            wait(a, run, "cancelled")
+            a.post(route, pending, 409)
+            require(not (folder / name).exists() and book_for(run)["reservedSeconds"] == reserved
+                    and details(run, a)["entries"][-1]["status"] == "denied"
+                    and not suite["base"]["task_records"](server, run)[0],
+                    "Expired or denied approval caused execution")
+            log("expired", task=run, reserved=reserved, approve=409, resume=409, replay=409)
+        log("pass", expired=len(reviews), revoked=1, newFiles=0)
+        return
 
     chat = new_chat("Recover")
     path = f"/chats/{chat}/follow-ups"
@@ -226,18 +306,14 @@ def exercise(server, root, seconds, log, staged=None):
             server.command_prefix = mlx["OFFLINE"] if offline else []
             server.start()
             observed = details(task, a)
-            # The host's display name can change casing under Seatbelt.
-            # Compare its UUID and the entire authorization/receipt payload.
-            for item in (expected, observed):
-                for row in item["entries"]:
-                    row.pop("deviceName", None)
             require(observed == expected and suite["base"]["task_records"](server, task) == before,
                     "Restart changed an unapproved action or started inference")
             require(receipt(b.post(path, queued), task, queued["text"])["id"] == child_row["id"],
                     "Disconnected peer could not recover its queue")
             require(find(a.state()["tasks"], id=child)["status"] == "queued", "Queue overtook the original")
             log("reopened", task=task, steps=[s["id"] for s in expected["plan"]["steps"]],
-                executionDevice=expected["executionDevice"], sequence=expected["sequence"])
+                executionDevice=expected["executionDevice"], sequence=expected["sequence"],
+                cursor=cursor(before[1], expected))
 
         amendment = follow(b, "steer", "把发布标签改成 BD42，其他要求不变。")[0]
         reopen(staged.pause, False)
@@ -297,7 +373,7 @@ def exercise(server, root, seconds, log, staged=None):
         steps = info["plan"]["steps"]
         snapshot = json.loads(private)
         log("heartbeat", task=task, sequence=info["sequence"], checkpointDigest=sha(private),
-            checkpointStep=snapshot["step"], executionDevice=info["executionDevice"],
+            checkpointStep=snapshot["step"], executionDevice=info["executionDevice"], cursor=cursor(private, info),
             verified=sum(s.get("status") == "verified" for s in steps),
             remaining=[s["action"] for s in steps if s.get("status") != "verified"])
 
@@ -392,6 +468,7 @@ def main():
     parser.add_argument("--seconds", type=int, default=7200, help="Minimum wall time excluding host work")
     parser.add_argument("--out", type=Path, required=True, help="New output directory for events.jsonl")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--expiry", action="store_true", help="Stop through actual approval expiry, reject stale consent")
     mode.add_argument("--read-restart", action="store_true", help="Interrupt a lookup and race two resume requests")
     mode.add_argument("--staged", action="store_true", help="One approved Run across two cold restarts")
     parser.add_argument("--pause", type=int, default=0, help="Seconds with server stopped before each approval")
@@ -420,8 +497,8 @@ def main():
             if event != "heartbeat":
                 print(event, round(time.monotonic() - start, 2), flush=True)
         binary = args.binary.resolve(strict=True)
-        waiting = 0 if args.read_restart else args.pause * 2 if args.staged else args.seconds
-        log("start", seconds=waiting, readRestart=args.read_restart, binarySHA256=binary_sha(binary),
+        waiting = None if args.expiry else 0 if args.read_restart else args.pause * 2 if args.staged else args.seconds
+        log("start", seconds=waiting, expiry=args.expiry, readRestart=args.read_restart, binarySHA256=binary_sha(binary),
             fixture=args.variant or "mock", staged=args.staged, window=args.window if args.variant else None,
             transport="loopback", scriptSHA256=sha(Path(__file__).read_bytes()))
         with tempfile.TemporaryDirectory(prefix="aides-long-", dir="/private/tmp") as temp:
@@ -431,7 +508,7 @@ def main():
                 if args.read_restart:
                     read_restart(server, root, log)
                 else:
-                    exercise(server, root, args.seconds, log, args if args.staged else None)
+                    exercise(server, root, args.seconds, log, args if args.staged else None, args.expiry)
             except BaseException as error:
                 log("failure", kind=type(error).__name__)
                 raise
