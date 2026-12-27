@@ -208,7 +208,9 @@ def exercise(server, root, preview, linux, reviewer, previous):
     sample = start("verified.md", "full")
     completed(*sample)
     check_visibility(sample[0])
-    require(hashlib.sha256(b"OUTPUT-SENTINEL\n").hexdigest() in sample[2].read_text(), "Wrong process output hash")
+    stdout = b"OUTPUT-SENTINEL\n"
+    framed = f"Aides-stdio-v1:{len(stdout)}:".encode() + stdout
+    require(hashlib.sha256(framed).hexdigest() in sample[2].read_text(), "Wrong process output hash")
     print("PASS automatic inspect → real Seatbelt check → exclusive create → reopen → one answer")
     requested = start("approval.md")
     task, chat, target = requested
