@@ -34,6 +34,66 @@ struct HistoryCostTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_MEASURE_HISTORY"] == "1"))
     func fixedHistoryCost() async throws { try await exercise() }
 
+    /// Time identical, pre-authorized requests independently of inference.
+    /// Count actual reads and verify delivery, including an unused chat set.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_MEASURE_LOOKUPS"] == "1"),
+          arguments: ["simple","otherChats","memory","blocked","one","retry","method"])
+    func verifiedLookupCost(_ scenario:String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let search = #"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"}]}"#
+        let method = #"{"requests":[{"op":"load_skill","handle":"s1"}]}"#
+        let requests: [String]
+        switch scenario {
+        case "one": requests = [search]
+        case "retry": requests = [search.replacingOccurrences(of:"Offline",with:"AbsentWord"),search]
+        case "method": requests = [method,search]
+        default: requests = []
+        }
+        let question = scenario == "blocked" ? "Do not open files. What is Standard?" :
+            requests.isEmpty ? "hello" : "Review the fixture"
+        let note = scenario == "memory" ? ContextNote(scope:.global,value:"hello example") : nil
+        var f = try LookupFixture(root,question:question,note:note,manual:scenario != "method")
+        if scenario == "otherChats" {
+            for _ in 0..<100 {
+                var chat = Chat(title:"Separate",role:.task,areaID:f.state.app.areas[0].id)
+                chat.messages = (0..<100).map { Message("Other chart ZM81",role:$0.isMultiple(of:2) ? .user : .assistant) }
+                f.state.app.chats.append(chat)
+            }
+        }
+        let latest = fixedState(f.state)
+        for i in 0..<20 {
+            let reads = f.audit.opened.count
+            let start = ContinuousClock.now
+            var turn = try await f.session()
+            let ready = ContinuousClock.now
+            #expect(turn.needsLookup == !requests.isEmpty)
+            var lookupBytes = 0
+            for response in requests {
+                let plan = try turn.plan(.lookup,model:f.model)
+                lookupBytes += plan.trace.estimatedBytes
+                try plan.dependencies.validate(f.pin,state:f.state,registry:f.registry)
+                _ = try await turn.evaluate(response,latest:latest)
+            }
+            let response = try turn.plan(.reply,model:f.model)
+            let fitted = ContinuousClock.now
+            try response.dependencies.validate(f.pin,state:f.state,registry:f.registry)
+            try response.dependencies.validate(f.pin,state:f.state,registry:f.registry,verifyFiles:false)
+            let end = ContinuousClock.now
+            let count = f.audit.opened.count - reads
+            let body = try response.input.reviewableText()
+            #expect(count == (scenario == "retry" ? 2 : requests.isEmpty ? 0 : 1))
+            #expect(!body.contains("ZM81") && body.contains("Offline evidence") == !requests.isEmpty)
+            #expect(body.contains("hello example") == (note != nil))
+            #expect(response.trace.sources.contains { $0.kind == .skill } == (scenario == "method"))
+            func us(_ time:ContinuousClock.Instant) -> Int {
+                let elapsed = start.duration(to:time).components
+                return Int(elapsed.seconds * 1_000_000 + elapsed.attoseconds / 1_000_000_000_000)
+            }
+            print("LOOKUP_US scenario=\(scenario) pass=\(i) ready=\(us(ready)) plan=\(us(fitted)-us(ready)) checks=\(us(end)-us(fitted)) total=\(us(end)) reads=\(count) steps=\(requests.count) lookupBytes=\(lookupBytes) replyBytes=\(response.trace.estimatedBytes)")
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_MEASURE_RESPONSES"] == "1"),
           arguments: [740, 370, 20])
     func fixedResponseCost(_ repetitions: Int) async throws {
