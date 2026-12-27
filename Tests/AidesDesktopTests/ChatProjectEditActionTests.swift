@@ -5,7 +5,7 @@ import Foundation
 import Testing
 @testable import AidesDesktop
 
-private struct EditActionFixture {
+struct EditActionFixture {
     let run = UUID(), area = UUID(), chat = UUID(), target = UUID(), binding = UUID(), project = UUID()
     let operation = UUID()
     let deadline = Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.up) + 120)
@@ -150,7 +150,7 @@ private struct EditActionFixture {
         #expect(request.selected == selected)
     }
 
-    private func pressSheet(_ host: ChatTimelineFixture, id: String, capture: URL? = nil) async throws {
+    func pressSheet(_ host: ChatTimelineFixture, id: String, capture: URL? = nil) async throws {
         try await Task.sleep(for: .milliseconds(350))
         let sheet = try #require(host.window.attachedSheet)
         let view = try #require(sheet.contentView)
@@ -288,7 +288,7 @@ private struct EditActionFixture {
     }
 }
 
-@MainActor private final class EditActionPeer {
+@MainActor final class EditActionPeer {
     var snapshot: ProjectEditResults
     var updated: ProjectEditResults
     var reads = 0
@@ -301,7 +301,7 @@ private struct EditActionFixture {
     }
 }
 
-private final class EditActionTransport: URLProtocol, @unchecked Sendable {
+final class EditActionTransport: URLProtocol, @unchecked Sendable {
     @MainActor static var peer: EditActionPeer?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
