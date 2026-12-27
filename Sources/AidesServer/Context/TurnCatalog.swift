@@ -133,7 +133,7 @@ struct TurnCatalog: Sendable {
         resources = documents
         let candidates = filter?.notes?.compactMap { state.context.notes[$0] } ?? Array(state.context.notes.values)
         let visible = candidates.filter {
-            scope.path.contains($0.scope) && $0.status == .confirmed && ($0.expires ?? .distantFuture) > Date()
+            scope.path.contains($0.scope) && $0.availableForRead(through: state.app.revision)
         }
         let permitted = visible.filter { note in
             guard basis?.allows(note) != false,

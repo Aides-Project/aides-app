@@ -121,7 +121,7 @@ struct ChatContinuityTests {
             }
             if n == 6 {
                 #expect(state.app.chats[0].messages.reduce(0) { $0 + $1.text.utf8.count } > 24_000)
-                #expect((state.context.summaries[pairs[0][1]] != nil) == scenario.indexed)
+                #expect(state.context.summaries[pairs[0][1]] == nil)
             }
             if n >= 7 {
                 #expect(goals == 0, "Unrelated goal at turn \(n)")
@@ -252,6 +252,18 @@ extension ChatContinuityTests {
         let questions = Scenario.english.questions
         let first = try await chat.reply(questions[0], peer: true)
         let unrelated = try await chat.reply(questions[1])
+        // Legacy auto goals used the reply ID and must remain forgettable.
+        // Current versions no longer create those rows on ordinary turns.
+        try await chat.service.store.update { state in
+            for item in [first, unrelated] {
+                var legacy = ContextNote(scope: .chat(f.chat.id), type: .goal, topic: "latest",
+                                         value: "Legacy", source: item.claim.origin)
+                legacy.id = item.claim.run.id
+                legacy.automatic = true
+                state.context.notes[legacy.id] = legacy
+            }
+            state.revise()
+        }
         for text in questions[2...5] { try await chat.reply(text) }
         let cited = try await chat.reply(questions[6])
         let inherited = try await chat.reply(questions[7])

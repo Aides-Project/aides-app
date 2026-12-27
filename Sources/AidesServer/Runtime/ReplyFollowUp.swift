@@ -39,7 +39,8 @@ actor ReplyFollowUp {
                 try? await run(policy)
             }
         }
-        if snapshot.refinementModelID != nil {
+        if snapshot.refinementModelID != nil, snapshot.context.summaries[claim.run.id] != nil,
+           snapshot.context.notes[claim.run.id] == nil {
             interruptIdle()
             idle = (claim.owner, Task(priority: .utility) {
                 defer { if idle?.0 == claim.owner { idle = nil } }

@@ -68,8 +68,7 @@ struct TaskBasis: Codable, Sendable {
     }
 
     func allows(_ note: ContextNote) -> Bool {
-        guard let stamp = notes[note.id.uuidString], note.status == .confirmed,
-              (note.expires ?? .distantFuture) > .now else { return false }
+        guard let stamp = notes[note.id.uuidString], note.availableForRead(through: .max) else { return false }
         return stamp == (try? Self.fingerprint(note))
     }
 
@@ -128,7 +127,7 @@ extension ContextRequest {
         var grants = [String: String]()
         var selected = [UUID]()
         for note in state.context.notes.values where scope.path.contains(note.scope) &&
-            note.status == .confirmed && note.revision <= cutoff && (note.expires ?? .distantFuture) > .now &&
+            note.availableForRead(through: cutoff) &&
             (local || (note.eligible && approved.contains(note.id))) {
             notes[note.id.uuidString] = try TaskBasis.fingerprint(note)
         }

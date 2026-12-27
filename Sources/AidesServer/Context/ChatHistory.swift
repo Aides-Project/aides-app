@@ -358,6 +358,13 @@ extension ServerState {
               runs.contains(where: { $0.id == work.id && $0.status == .completed }),
               let message = app.chats.first(where: { $0.id == chatID })?.messages.first(where: { $0.id == id }),
               work.matches(message), Self.safeNote(message.text), context.forgotten[id] == nil else { return }
+        if let request = context.requests[work.id], request.basis != nil {
+            guard automaticAllowed(for: request), !Self.isAcknowledgement(message.text),
+                  context.traces[work.id]?.sources.contains(where: { $0.kind == .memory }) != true,
+                  Self.requestsMemory(message.text) || (request.basis?.refiner != nil &&
+                    context.traces[work.id]?.restricted == false && message.text.utf8.count <= 8192)
+            else { return }
+        }
         context.summaries[work.id] = TurnSummary(chatID: chatID, user: id, reply: work.id,
             excerpt: String(message.text.prefix(320)), revision: app.revision + 1)
     }

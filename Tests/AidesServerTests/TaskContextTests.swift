@@ -114,7 +114,8 @@ struct TaskContextTests {
         let task = try await chat.reply("Task: design a shelf")
         for text in ["继续。", "好", "谢谢！", "Go on."] { try await chat.reply(text) }
         let state = await chat.service.store.snapshot()
-        #expect(state.context.notes[task.claim.run.id]?.status == .confirmed)
+        #expect(state.context.notes[task.claim.run.id] == nil)
+        #expect(state.context.summaries[task.claim.run.id] == nil)
         let manual = ContextNote(scope: .chat(f.chat.id), type: .goal, topic: "latest", value: "Manual goal")
         try await chat.service.store.update { state in
             try state.editMemory(.init(state.contextRevision ?? 0, .save(manual)), device: f.owner)

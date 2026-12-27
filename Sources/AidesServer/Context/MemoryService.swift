@@ -5,7 +5,7 @@ import Vapor
 extension ServerState {
     var memorySettings: MemorySettings {
         var result = MemorySettings(revision: contextRevision ?? 0,
-            notes: context.notes.values.filter { $0.status != .superseded }.sorted { $0.updated > $1.updated },
+            notes: context.notes.values.filter { $0.status != .superseded && !$0.isGoalPreview }.sorted { $0.updated > $1.updated },
             disabled: disabledMemory ?? [])
         result.refinementModelID = refinementModelID
         return result
@@ -149,27 +149,39 @@ extension ServerState {
               let request = context.requests[work.id], context.notes[work.id] == nil,
               automaticAllowed(for: request),
               let message = app.chats.first(where: { $0.id == turn.chatID })?.messages.first(where: { $0.id == turn.user }),
-              Self.safeNote(message.text) else { return }
-        let candidate = message.text.range(of: #"(?i)^(记住|请记住|remember\b|以后这个项目)"#, options: .regularExpression) != nil
-        if !candidate && Self.isAcknowledgement(message.text) { return }
-        var note = ContextNote(scope: .chat(turn.chatID), type: candidate ? .decision : .goal,
-                               topic: candidate ? "" : "latest", value: turn.excerpt, source: turn.user)
+              Self.requestsMemory(message.text), Self.safeNote(message.text) else { return }
+        // A summary is not a user-approved value. Never discard the exception
+        // at the end of an explicit request to fit the old preview field.
+        var note = ContextNote(scope: .chat(turn.chatID), type: .decision, value: message.text, source: turn.user)
         note.id = work.id
         note.version = 1
         note.revision = turn.revision
         note.automatic = true
-        if candidate { note.status = .candidate } else if !supersede(&note) { return }
+        note.status = .candidate
         context.notes[note.id] = note
+    }
+
+    static func requestsMemory(_ text: String) -> Bool {
+        text.utf8.count <= 8000 && text.count <= 2000 &&
+            text.range(of: #"(?i)^(记住|请记住|remember\b|以后这个项目)"#, options: .regularExpression) != nil
     }
 }
 
 extension ContextNote {
+    var isGoalPreview: Bool { automatic && type == .goal }
+
+    var reusableLocalFact: Bool {
+        (type == .fact || type == .decision) && status == .confirmed && !automatic &&
+            source == nil && generation != nil && version > 0 && expires == nil &&
+            modelContentLevel == .ordinary
+    }
+
     var modelContentLevel: CloudBoundary.Level {
         CloudBoundary.classify(value, field: topic, inherited: CloudBoundary.classify(topic))
     }
 
     func availableForRead(through revision: Int) -> Bool {
-        status == .confirmed && self.revision <= revision && (expires ?? .distantFuture) > .now
+        !isGoalPreview && status == .confirmed && self.revision <= revision && (expires ?? .distantFuture) > .now
     }
 }
 
@@ -189,9 +201,6 @@ struct NoteSource: ContextSource {
                         text: note.value, eligible: note.eligible, expires: note.expires).items(in: scope, purpose: purpose, budget: budget)
                     continue
                 }
-                // Automatic goal previews duplicate chat originals. They can be
-                // stale even when a recent clue happens to match the subject.
-                if note.automatic && note.type == .goal { continue }
                 if let source = note.source, excluded.contains(source) && note.automatic { continue }
                 let score = ContextBuilder.score(question, in: note.topic + " " + note.value)
                 guard score > 0 else { continue }
