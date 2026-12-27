@@ -128,13 +128,13 @@ struct WidgetGalleryCard: View {
             .frame(width: frame.width)
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
-        .focusable(true)
+        .buttonStyle(SampleButtonStyle())
+        .focusable(kind.interactive && enabled)
         .focusEffectDisabled()
         .focused($focused)
         .accessibilityFocused($reader)
         .onKeyPress(keys: [.return, .space], phases: .down) { key in
-            guard focused, active, enabled, key.modifiers.isEmpty else { return .ignored }
+            guard focused, active, enabled, kind.interactive, key.modifiers.isEmpty else { return .ignored }
             activate()
             return .handled
         }
@@ -144,7 +144,16 @@ struct WidgetGalleryCard: View {
         .accessibilityIdentifier(identifier)
         .accessibilityLabel(Text(verbatim: [sample.title, size, target].joined(separator: "\n")))
         .accessibilityValue(Text(verbatim: status))
-        .accessibilityRespondsToUserInteraction(kind.interactive)
+        .accessibilityRespondsToUserInteraction(kind.interactive && enabled)
+        .disabled(!kind.interactive)
+    }
+
+    // A disabled button still presents a sample and its placement status.
+    // PlainButtonStyle fades the whole preview, including the status text.
+    private struct SampleButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.opacity(configuration.isPressed ? 0.9 : 1)
+        }
     }
 
     private var badge: some View {

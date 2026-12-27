@@ -211,7 +211,12 @@ struct WidgetGalleryJourneyTests {
         let picker = try #require(gallery.attachedSheet)
         try await settle()
         try capture(picker, "sources")
-        #expect(button("widget-gallery-source-" + host.grants[3], picker) != nil)
+        for (index, source) in [(3, "Studio"), (4, "Office")] {
+            let action = try #require(button("widget-gallery-source-" + host.grants[index], picker))
+            let label = try #require(action.accessibilityLabel?())
+            #expect(label.contains(source))
+            #expect(label.contains(ccText("Add", "添加")))
+        }
         #expect(button("widget-gallery-source-" + host.foreign, picker) == nil)
         try await press("widget-gallery-source-" + host.grants[4], in: picker)
         try await wait("Explicitly selected Office") { gallery.attachedSheet == nil && host.writes.count == 4 && !client.widgetLayout.busy }
@@ -289,6 +294,66 @@ struct WidgetGalleryJourneyTests {
             try log.joined(separator: "\n").write(to: URL(fileURLWithPath: path).appending(path: "requests.txt"),
                                                  atomically: true, encoding: .utf8)
         }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_WIDGET_JOURNEY"] == "1"))
+    func feedbackCardsAnnounceDisabledAndSkipKeyboardNavigation() async throws {
+        let app = NSApplication.shared
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows) != .success {
+            app.finishLaunching()
+        }
+        let kinds: [WidgetGalleryCard.Kind] = [.added, .pending, .unavailable, .add]
+        let states = ["Added", "Saving…", "Unavailable", "Add"]
+        let sample = WidgetGallerySample(generation: "1", title: "Calendar", size: .small,
+                                         component: "calendar", entry: "agenda", template: nil,
+                                         preferences: ["en"], tables: [:])
+        var pressed = [Int]()
+        let row = HStack {
+            ForEach(kinds.indices, id: \.self) { i in
+                WidgetGalleryCard(sample: sample, geometry: WidgetGridGeometry(width: 384), target: "Coding",
+                                  kind: kinds[i], status: states[i], identifier: "gallery-state-\(i)") {
+                    pressed.append(i)
+                }
+            }
+        }
+        .environment(\.appearsActive, true).desktopColors().padding()
+        .background(Color(nsColor: .windowBackgroundColor))
+        let host = NSHostingView(rootView: row)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.orderBack(nil)
+        defer { window.close() }
+        try await settle()
+        try capture(window, "gallery-states")
+        for i in kinds.indices {
+            let card = try #require(find(window) { $0.accessibilityIdentifier?() == "gallery-state-\(i)" })
+            #expect(card.accessibilityRole?() == .button)
+            let enabled = try #require(card.isAccessibilityEnabled?() as Bool?)
+            #expect(enabled == kinds[i].interactive, "\(states[i])")
+            if !kinds[i].interactive { _ = card.accessibilityPerformPress?() }
+        }
+        try await settle()
+        #expect(pressed.isEmpty)
+        // The first three cards have no action. The first reachable keyboard
+        // control must be Add, which must respond exactly once to each key.
+        let first = try #require(host.nextValidKeyView)
+        try #require(window.makeFirstResponder(first))
+        try await settle()
+        for (character, code) in [(" ", UInt16(49)), ("\r", UInt16(36))] {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: character, charactersIgnoringModifiers: character,
+                    isARepeat: false, keyCode: code))
+                window.sendEvent(event)
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(pressed == [3, 3])
     }
 
     private func wait(_ stage: String, _ condition: () -> Bool) async throws {

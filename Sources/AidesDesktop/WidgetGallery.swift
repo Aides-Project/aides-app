@@ -465,7 +465,7 @@ struct WidgetGallery: View {
                                     child = nil
                                 }
                                 .disabled(!kind(choice.action).interactive)
-                                .accessibilityHint(Text(verbatim: choice.source))
+                                .accessibilityLabel(Text(verbatim: [choice.label, choice.source].joined(separator: "\n")))
                                 .accessibilityIdentifier("widget-gallery-source-" + choice.id)
                             }
                         }
