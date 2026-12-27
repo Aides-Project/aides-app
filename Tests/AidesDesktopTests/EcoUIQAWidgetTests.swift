@@ -14,6 +14,11 @@ extension EcoUIQATests {
         func read(_ name: String) throws -> ComponentJSON {
             try ComponentJSONDocument.decode(Data(contentsOf: root.appending(path: name)), path: name)
         }
+        func presentationVersion(_ page: ComponentJSON) throws -> ComponentJSON {
+            let version = try #require(page["presentationVersion"]?.intValue)
+            try #require(NativePresentation.supported.contains(version))
+            return .number(Double(version))
+        }
         let packages = try read("index.json").items("packages")
         var count = 0
         for package in packages {
@@ -27,12 +32,12 @@ extension EcoUIQATests {
                 let source = try #require(manifest.items("connectors").first { $0.fieldID == key })
                 let definition = try read(base + source.text("entry"))
                 let target = page.text("target")
-                var presentations = ["widget." + entry.fieldID: try #require(page["presentationVersion"])]
+                var presentations = ["widget." + entry.fieldID: try presentationVersion(page)]
                 if !target.isEmpty {
                     let view = try #require(manifest.items("views").first { $0.fieldID == target })
                     try #require(view.strings("requires").contains(name))
                     let destination = try read(base + view.text("entry"))
-                    presentations["view." + target] = try #require(destination["presentationVersion"])
+                    presentations["view." + target] = try presentationVersion(destination)
                 }
                 let item = ComponentJSON.object(["id": .string(UUID().uuidString), "manifest": manifest,
                     "presentations": .object(presentations), "connectors": .object([key: definition])])
