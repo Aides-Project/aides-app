@@ -174,7 +174,11 @@ extension ServerState {
                       Self.summaryBlock(answer)]
         } else if let hostAnswer {
             answer = hostAnswer
-            blocks = [Self.summaryBlock(answer)]
+            guard let summary = projection.pinSummary(Self.summaryBlock(answer)) else {
+                answer = projection.totalUnavailable ?? answer
+                return prepared(projection)
+            }
+            blocks = [summary]
             let recognized = (1...8).contains(proposal.blocks.count) && proposal.blocks.allSatisfy { block in
                 switch block.kind {
                 case "markdown": return true

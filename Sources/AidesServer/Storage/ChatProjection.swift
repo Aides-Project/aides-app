@@ -52,6 +52,16 @@ extension ServerState {
             message.handoff = handoff.notice
             return message
         }
+        // A host-computed value also appears in the plain reply. Redact it
+        // before returning a legacy projection or a disabled presentation.
+        if message.role == .assistant, let summary = message.presentation?.blocks.first,
+           summary.id.hasPrefix("src1:"), summary.id.hasSuffix(":summary"),
+           !canDisplayReplySource(summary, chat: chatID, task: message.id, device: deviceID) {
+            let hidden = summary.text?.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+                ? "来源已不可用。" : "The source is no longer available."
+            message = Message(hidden, role: message.role, now: message.createdAt, id: message.id,
+                              presentation: message.presentation)
+        }
         guard message.role != .system, let deviceID, ChatProjection.available, ChatProjection.enabled,
               (try? requirePairedDevice(deviceID)) != nil else {
             message.presentation = nil
@@ -73,6 +83,13 @@ extension ServerState {
         var changed = false
         for index in blocks.indices {
             let block = blocks[index]
+            if !canDisplayReplySource(block, chat: chatID, task: message.id, device: deviceID) {
+                let hidden = block.fallback.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+                    ? "来源已不可用。" : "The source is no longer available."
+                blocks[index] = MessageBlock(id: "unavailable-\(index)", kind: "fallback", fallback: hidden)
+                changed = true
+                continue
+            }
             guard let ref = block.artifact,
                   !canDisplayArtifact(ref, chatID: chatID, messageID: message.id, deviceID: deviceID) else { continue }
             // Never send a denied block's metadata, inline body or locator.

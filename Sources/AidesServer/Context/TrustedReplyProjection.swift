@@ -21,6 +21,8 @@ struct TrustedReplyProjection: Sendable {
     private var sources = [Source]()
     private var photoDigest: String?
     private var canvasInput: CanvasInputGrant?
+    private var incompleteTable = false
+    private var totalSource: ChatSourceIdentity?
     private(set) var verifiedTotal: String?
     private(set) var totalUnavailable: String?
 
@@ -89,7 +91,12 @@ struct TrustedReplyProjection: Sendable {
                         }
                     }
                     table = documents[id]
-                    origin = .document(documentID: id, version: version)
+                    if table != nil {
+                        origin = .document(documentID: id, version: version)
+                    } else if state.displayDocument(request, location: location, csvOnly: false)?
+                        .name.lowercased().hasSuffix(".csv") != false {
+                        incompleteTable = true
+                    }
                 }
             case let .operation(target, revision):
                 guard location.id == target.id, location.version == target.version,
@@ -112,12 +119,29 @@ struct TrustedReplyProjection: Sendable {
         }
         // Calculation and display use exactly the same digest-checked rows.
         // Never combine documents, partial evidence, or a second tool result.
-        if let sum, totalUnavailable != nil, let source = sources.first, let table = source.table,
-           plan.coverage.missing == 0, request.selection?.documents == [source.location.id],
-           Set(sources.map(\.key)) == Set(plan.trace.sources.filter { $0.kind == .reference }.map(\.id)),
-           sources.allSatisfy({ $0.origin == source.origin && $0.table != nil }) {
+        if let sum, totalUnavailable != nil, let source = singleTable(in: plan),
+           case .document = source.origin, let table = source.table,
+           request.selection?.documents.contains(source.location.id) == true {
             verifiedTotal = sum.answer(table)
+            totalSource = source.identity
         }
+    }
+
+    /// The table may be accompanied by notes, citations, or other evidence.
+    /// Never guess which of multiple tables a plain answer was referring to.
+    private func singleTable(in plan: ContextPlan) -> Source? {
+        let tables = sources.filter { $0.table != nil }
+        guard !incompleteTable, plan.coverage.missing == 0,
+              let first = tables.first, let origin = first.origin,
+              tables.allSatisfy({ $0.origin == origin }),
+              Set(sources.map(\.key)) == Set(plan.trace.sources.filter { $0.kind == .reference }.map(\.id))
+        else { return nil }
+        return first
+    }
+
+    func pinSummary(_ block: MessageBlock) -> MessageBlock? {
+        guard verifiedTotal != nil else { return block }
+        return totalSource?.pin(block)
     }
 
     /// Passage.parse retains 10% overlap. Join only full passages seen by
@@ -207,9 +231,8 @@ struct TrustedReplyProjection: Sendable {
     /// no unresolved lookups and the same per-turn negotiation as a proposal.
     func requestedAttachments(_ plan: ContextPlan) -> [PresentationProposal.Block] {
         guard canvasInput == nil, plan.canvasInput == nil, let offer, plan.presentationOffer?.header == offer.header,
-              plan.coverage.missing == 0, let item = sources.first, let origin = item.origin,
-              Set(sources.map(\.key)) == offer.sources,
-              sources.allSatisfy({ $0.origin == origin && $0.table != nil }) else { return [] }
+              let item = singleTable(in: plan), let origin = item.origin,
+              Set(sources.map(\.key)) == offer.sources else { return [] }
         var requests = [PresentationProposal.Block]()
         if offer.kinds.contains("chart") {
             let question = plan.input.currentMessage.text.lowercased()
@@ -298,7 +321,7 @@ struct TrustedReplyProjection: Sendable {
 extension ServerState {
     /// Metadata only. Byte authority comes from the fitted digest-checked
     /// passage and a new validation of the source just before the commit.
-    fileprivate func displayDocument(_ request: ContextRequest, location: SourceLocation) -> LibraryDocument? {
+    func displayDocument(_ request: ContextRequest, location: SourceLocation, csvOnly: Bool = true) -> LibraryDocument? {
         guard let basis = request.basis, request.selection?.documents.contains(location.id) == true,
               (try? request.validateFormat()) != nil, (try? requirePairedDevice(request.deviceID)) != nil,
               let chat = app.chats.first(where: { $0.id == request.scope.chatID && $0.archivedAt == nil }),
@@ -313,7 +336,7 @@ extension ServerState {
                   local || (binding.eligible && request.selection?.approved.contains(location.id) == true),
                   let package = installed?[binding.component], basis.allows(binding, package: package),
                   let doc = contextDocuments(binding, local: local).first(where: { $0.id == location.id }),
-                  doc.version == location.version, doc.name.lowercased().hasSuffix(".csv"), basis.allows(doc)
+                  doc.version == location.version, !csvOnly || doc.name.lowercased().hasSuffix(".csv"), basis.allows(doc)
             else { continue }
             // A generic document selection does not disambiguate between
             // connectors. A file must never silently switch to another one.
@@ -326,7 +349,7 @@ extension ServerState {
     /// The operation location contains the revision and digest assigned by
     /// TurnSession after a gateway read. Bind its identity to this task. Do
     /// not extend the lifetime of preview receipts or store query parameters.
-    fileprivate func displayOperation(_ request: ContextRequest, location: SourceLocation) -> ArtifactSource? {
+    func displayOperation(_ request: ContextRequest, location: SourceLocation) -> ArtifactSource? {
         let parts = location.position.split(separator: "/", omittingEmptySubsequences: false)
         guard let basis = request.basis, basis.agentVersion == 1,
               parts.count == 4, parts[0] == "operation", parts[3].count == 64,
