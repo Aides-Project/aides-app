@@ -1,0 +1,106 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+@MainActor
+struct RemoteProjectEditBridgeTests {
+    @MainActor private final class Peer {
+        let fixture: RemoteProjectEditFixture
+        var job: RemoteEditJob
+        var calls = [RemoteEditCall]()
+        var revision = UUID()
+        var onPermit: ((UUID, UUID, String) async throws -> RemoteEditReply)?
+        var current: RemoteProjectEditBridge.Session {
+            .init(scope: fixture.scope, revision: revision, enabled: true)
+        }
+
+        init(_ fixture: RemoteProjectEditFixture) {
+            self.fixture = fixture
+            job = fixture.job()
+        }
+
+        func send(_ request: RemoteEditCall) async throws -> RemoteEditReply {
+            calls.append(request)
+            switch request {
+            case .inventory(let workspace, let known, let available):
+                #expect(workspace == fixture.workspace && known == [fixture.selection] && known == available)
+                return .job(job)
+            case .permit(let id, let item, let seal):
+                if let onPermit { return try await onPermit(id, item, seal) }
+                return .authorized(id, item, seal)
+            case .deliver(let id, _): return .accepted(id)
+            default: throw ServerError.invalidResponse
+            }
+        }
+
+        func bridge(_ execute: @escaping RemoteProjectEditBridge.Execute) -> RemoteProjectEditBridge {
+            RemoteProjectEditBridge(vault: fixture.vault(), current: { self.current }, send: send, execute: execute)
+        }
+    }
+
+    @Test func scopeNeverLeavesMacAndSingleUsePermitCannotBeReplayed() async throws {
+        let f = RemoteProjectEditFixture()
+        try f.create()
+        defer { f.clean() }
+        _ = try await f.save()
+        let peer = Peer(f), item = UUID(), seal = String(repeating: "a", count: 64), result = Data("[]".utf8)
+        let bridge = peer.bridge { request, permit in
+            #expect(request.root.root.path == f.root.path && request.target == f.target)
+            let id = request.job.id
+            let reply = try await permit(id, item, seal)
+            #expect(reply == .authorized(id, item, seal))
+            for (candidate, digest) in [(id, seal), (UUID(), seal), (id, "invalid")] {
+                do {
+                    _ = try await permit(candidate, item, digest)
+                    Issue.record("Unexpected second authorization")
+                } catch {}
+            }
+            return result
+        }
+        let worked = try await bridge.poll()
+        #expect(worked)
+        #expect(peer.calls == [.inventory(f.workspace, [f.selection], [f.selection]),
+                               .permit(peer.job.id, item, seal), .deliver(peer.job.id, result)])
+        do { _ = try await bridge.poll(); Issue.record("Replayed job") } catch {}
+        #expect(peer.calls.count == 4)
+        bridge.stop()
+        do { _ = try await bridge.poll(); Issue.record("Stopped bridge polled") } catch {}
+        #expect(peer.calls.count == 4)
+    }
+
+    @Test func noAuthorityAfterReadOnlyDowngradeMismatchedSealTimeoutOrSessionChange() async throws {
+        let f = RemoteProjectEditFixture()
+        try f.create()
+        defer { f.clean() }
+        _ = try await f.save()
+        let peer = Peer(f), seal = String(repeating: "a", count: 64), result = Data("[]".utf8)
+        let bridge = peer.bridge { request, permit in
+            _ = try await permit(request.job.id, UUID(), seal)
+            Issue.record("Stale or mismatching permit reached worker")
+            return result
+        }
+        peer.job = f.job(access: .init(mode: .readOnly, recursive: false, exclusions: ["private"]))
+        _ = try await bridge.poll()
+        #expect(peer.calls.count == 2 && peer.calls.last == .deliver(peer.job.id, nil))
+        peer.job = f.job()
+        peer.onPermit = { id, item, _ in .authorized(id, item, String(repeating: "b", count: 64)) }
+        _ = try await bridge.poll()
+        #expect(peer.calls.last == .deliver(peer.job.id, nil))
+        peer.job = f.job()
+        peer.onPermit = { id, item, digest in
+            try await Task.sleep(for: .milliseconds(2050))
+            return .authorized(id, item, digest)
+        }
+        _ = try await bridge.poll()
+        #expect(peer.calls.last == .deliver(peer.job.id, nil))
+        peer.job = f.job()
+        peer.onPermit = { [weak peer] id, item, digest in
+            peer?.revision = UUID()
+            return .authorized(id, item, digest)
+        }
+        let count = peer.calls.count
+        do { _ = try await bridge.poll(); Issue.record("Lost session returned a result") } catch {}
+        #expect(peer.calls.count == count + 2)
+    }
+}

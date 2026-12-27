@@ -18,6 +18,7 @@ final class DeviceSession {
     private(set) var enabled = false
     private(set) var systemGrant: UUID?
     private(set) var changingAccess = false
+    @ObservationIgnored private var projectEdits: RemoteProjectEditBridge?
     @ObservationIgnored private var apple: AppleDesktopBridge?
     @ObservationIgnored private var fileRootsStarted = false
     private let sampler = SystemSampler()
@@ -43,6 +44,8 @@ final class DeviceSession {
     private var ledger: URL { support.appending(path:"Aides Desktop/Receipts/" + key) }
 
     func stop() {
+        projectEdits?.stop()
+        projectEdits = nil
         apple?.stop()
         apple = nil
         worker?.cancel()
@@ -80,6 +83,7 @@ final class DeviceSession {
         // local proof helpers or native Apple adapters.
         if workspace.testingAppleRegistry != nil { return }
         #endif
+        startRemoteProjectEdits(workspace)
         systemGrant = UserDefaults.standard.string(forKey:systemKey).flatMap(UUID.init(uuidString:))
         waitingForHostProof = workspace.isLocalMode
         let generation = epoch
@@ -145,6 +149,22 @@ final class DeviceSession {
                                                 "profiles": .array(AppleFileVault.profiles.map(ComponentJSON.string))])
             return try await workspace.authenticated().post(["components", "manage"], body: payload)
         }
+    }
+
+    private func startRemoteProjectEdits(_ workspace: Workspace) {
+        guard !workspace.isLocalMode, !workspace.isPreview, let client = try? workspace.authenticated(),
+              client.requests != nil, client.credential?.deviceID == device,
+              client.endpoint.url.scheme == "https", !client.endpoint.isLoopback else { return }
+        let generation = epoch
+        projectEdits = RemoteProjectEditBridge(current: { [weak self] in
+            guard let self, self.epoch == generation, self.pairedEditor(client), !self.changingAccess,
+                  let revision = self.ownProfile?.access?.fileVersion else { return nil }
+            return .init(scope: self.remoteEditScope, revision: revision,
+                         enabled: self.workspace?.canChooseEditFolderHere == true)
+        }, send: { request in
+            try await client.post(["project-edit-device"], body: request)
+        })
+        projectEdits?.start()
     }
 
     private var remoteEditScope: RemoteProjectEditVault.Scope {
