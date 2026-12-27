@@ -255,10 +255,13 @@ enum LookupScope: String, Codable, Sendable {
         else if !read && (vetoedSource || has(text,#"^\s*(?:假设|假如|想象|imagine\b|suppose\b)|\bas plain text\b"#)) {
             self = .messageOnly
         }
-        else if !read, direct != original, has(text,#"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#) {
+        else if direct != original, !files && !methods, selectedOnly || RecallPolicy(original) == .selectedOnly {
             // A quotation cannot start discovery. A review of a selected
             // document may itself quote text, without excluding the document.
-            self = selectedOnly || RecallPolicy(original) == .selectedOnly ? .noDiscovery : .messageOnly
+            self = .noDiscovery
+        }
+        else if !read, direct != original, has(text,#"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#) {
+            self = .messageOnly
         }
         else if files { self = .noDocuments }
         else if methods { self = .noMethods }
