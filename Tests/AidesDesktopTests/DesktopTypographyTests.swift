@@ -24,29 +24,30 @@ struct DesktopTypographyTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_COMPOSER_RENDER"] != nil))
     func cachedAndStreamingMarkdownRespondToTheRelevantSize() throws {
-        func height(_ source: String, _ type: DesktopTypography, streaming: Bool) throws -> Int {
+        _ = NSApplication.shared
+        func height(_ source: String, _ type: DesktopTypography, streaming: Bool) -> CGFloat {
             let content = ChatMarkdownView(source: source, streaming: streaming)
                 .environment(\.desktopTypography, type)
                 .frame(width: 320)
-            return try #require(ImageRenderer(content: content).cgImage).height
+            // ImageRenderer cannot measure or draw native TextKit views.
+            return NSHostingView(rootView: content.fixedSize(horizontal: false, vertical: true)).fittingSize.height
         }
 
         for streaming in [false, true] {
             let baseline = DesktopTypography()
             let code = DesktopTypography(code: 26)
             let content = DesktopTypography(content: 28)
-            for source in ["Sample", "# Heading", "- List"] {
-                let original = try height(source, baseline, streaming: streaming)
-                let larger = try height(source, content, streaming: streaming)
-                let unchanged = try height(source, code, streaming: streaming)
+            for source in ["Sample", "# Heading", "- List", "`sample`", "| Value |\n| --- |\n| `sample` |"] {
+                let original = height(source, baseline, streaming: streaming)
+                let larger = height(source, content, streaming: streaming)
+                let unchanged = height(source, code, streaming: streaming)
                 #expect(larger > original)
                 #expect(unchanged == original)
             }
-            for source in ["`sample`", "```\nlet x = 1\n```", "| Value |\n| --- |\n| `sample` |"] {
-                let original = try height(source, baseline, streaming: streaming)
-                let larger = try height(source, code, streaming: streaming)
-                #expect(larger > original)
-            }
+            let fence = "```\nlet x = 1\n```"
+            let original = height(fence, baseline, streaming: streaming)
+            #expect(height(fence, code, streaming: streaming) > original)
+            #expect(height(fence, content, streaming: streaming) == original)
         }
     }
 
@@ -84,5 +85,64 @@ struct DesktopTypographyTests {
         let typed = editor.textStorage?.attribute(.font, at: 3, effectiveRange: nil) as? NSFont
         #expect(typed?.pointSize == 28)
         #expect(editor.font?.pointSize == 28)
+    }
+}
+
+extension DesktopTypographyTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_SELECTION_NATIVE"] == "1"))
+    func nativeMarkdownHeadingsListsAndFootnoteReturn() async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 340, height: 670),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let sample = """
+        # One
+        ## Two
+        ### Three
+        #### Four
+        ##### Five
+        ###### Six
+
+        99. 前一项[^a]
+        100. 后一项[^a]
+
+        [^a]: Explanation
+        """
+        var visited: [ChatMarkdownLocation] = []
+        let view = NSHostingView(rootView: ChatMarkdownView(source: sample)
+            .environment(\.desktopTypography, DesktopTypography(content: 16))
+            .environment(\.chatMarkdownJump, { visited.append($0) })
+            .frame(width: 320))
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(120))
+        view.layoutSubtreeIfNeeded()
+
+        func fields(_ node: NSView) -> [SelectionTextView] {
+            if let text = node as? SelectionTextView { return [text] }
+            return node.subviews.flatMap { fields($0) }
+        }
+        let all = fields(view)
+        for (title, size) in zip(["One", "Two", "Three", "Four", "Five", "Six"], [20, 18, 17, 16, 16, 15]) {
+            let field = try #require(all.first { $0.string == title })
+            let font = try #require(field.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+            #expect(font.pointSize == CGFloat(size))
+        }
+        let first = try #require(all.first { $0.string == "前一项[^a]" })
+        let second = try #require(all.first { $0.string == "后一项[^a]" })
+        let note = try #require(all.first { $0.string == "[^a]: Explanation" })
+        let left = first.convert(first.bounds, to: view).minX
+        let next = second.convert(second.bounds, to: view).minX
+        #expect(abs(left - next) <= 1)
+        for field in [second, note] {
+            let offset = (field.string as NSString).range(of: "[^a]").location
+            let target = try #require(field.textStorage?.attribute(.link, at: offset, effectiveRange: nil) as? URL)
+            field.clicked(onLink: target, at: offset)
+            await Task.yield()
+            view.layoutSubtreeIfNeeded()
+        }
+        #expect(visited.map(\.section) == [8, 7])
+        #expect(visited.first?.document == visited.last?.document)
     }
 }
