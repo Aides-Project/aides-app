@@ -1,6 +1,20 @@
 import AidesCore
 import SwiftUI
 
+struct ProjectActivityHeading: View {
+    let project: Project
+    let close: () -> Void
+
+    var body: some View {
+        HStack {
+            Label(project.name, systemImage: "folder").desktopUIFont(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button(L10n.text("Close"), action: close).keyboardShortcut(.cancelAction)
+        }
+    }
+}
+
 /// Opening a project starts one scoped reader. Collapsed or unopened projects
 /// never fan out into separate catalog requests or workspace subscriptions.
 struct ProjectActivitySheet: View {
@@ -31,11 +45,7 @@ struct ProjectActivitySheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let current {
-                HStack {
-                    Label(current.name, systemImage: "folder").desktopUIFont(.headline).lineLimit(2)
-                    Spacer()
-                    Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
-                }
+                ProjectActivityHeading(project: current) { dismiss() }
                 if let error = client.message {
                     Text(error).textSelection(.enabled)
                     Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }

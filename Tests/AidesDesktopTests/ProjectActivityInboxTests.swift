@@ -14,6 +14,22 @@ struct ProjectActivityInboxTests {
         var origin: UUID { laptop.id }
         var target: UUID { desktop.id }
         let proof = String(repeating:"b", count:64)
+        let requested = Date.now.timeIntervalSince1970.rounded(.down)
+        var translation = false
+        var earlierReceipt = false
+        var operation: String { translation ? "translate" : "create" }
+        var declaration: JSON {
+            let effects: [JSON] = translation ? [.string("execute"), .string("outbound")] : [.string("create")]
+            return .object(["id": .string(operation), "name": .string("@l10n:op." + operation), "effects": .array(effects)])
+        }
+        var package: JSON {
+            let key = "op." + operation
+            let en = JSON.object([key: .string(translation ? "Translate selection" : "Create meeting")])
+            let zh = JSON.object([key: .string(translation ? "翻译所选内容" : "创建会议")])
+            return .object(["id": .string("fixture"), "source": .string("local"),
+                            "connectors": .object(["source": .object(["operations": .array([declaration])])]),
+                            "locales": .object(["en": en, "zh-Hans": zh])])
+        }
         var status = "waiting"
         var requests: [ComponentClient.Payload] = []
         var modern = true
@@ -27,11 +43,13 @@ struct ProjectActivityInboxTests {
             let common: [String:JSON] = ["area":.string(area.uuidString),"installation":.string("fixture"),
                 "version":.number(1),"enabled":.bool(enabled),"projects":.array([scope,.string(sibling.uuidString)])]
             let source = JSON.object(common).updating("kind",.string("connector")).updating("id",.string(connector.uuidString))
+                .updating("entry",.string("source")).updating("operations",.array([.string(operation)]))
+                .updating("name",.string(translation ? "Model Demo" : "Calendar"))
             let view = JSON.object(common).updating("kind",.string("view")).updating("id",.string(page.uuidString))
                 .updating("connector",.string(connector.uuidString)).updating("connectorVersion",.number(1))
-                .updating("name",.string("Meetings"))
+                .updating("name",.string(translation ? "Selection" : "Meetings"))
             return .object(["projectActivity":.bool(modern),"activity":.bool(true),"revision":.number(enabled ? 1 : 2),
-                "workspaceID":.string(workspace.uuidString),"bindings":.array([view,source]),"installations":.array([])])
+                "workspaceID":.string(workspace.uuidString),"bindings":.array([view,source]),"installations":.array([package])])
         }
 
         func reply(_ fields: ComponentClient.Payload) throws -> JSON {
@@ -39,24 +57,35 @@ struct ProjectActivityInboxTests {
             #expect(fields["area"] == .string(area.uuidString))
             #expect(fields["project"] == scope)
             let item: JSON = .object(["id":.string(key.uuidString),"area":.string(area.uuidString),"project":scope,
-                "binding":.string(page.uuidString),"version":.number(1),"operation":.string("create"),
-                "status":.string(status),"summary":.string("create"),"originDevice":.string(origin.uuidString),
+                "binding":.string(page.uuidString),"version":.number(1),"operation":.string(operation),
+                "status":.string(status),"summary":.string(operation),"originDevice":.string(origin.uuidString),
                 "executionDevice":.string(target.uuidString),"needsReview":.bool(true),
-                "expires":.number(Date.now.addingTimeInterval(250).timeIntervalSince1970.rounded())])
+                "timestamp":.number(requested),"expires":.number(requested + 300)])
             switch fields["action"] {
             case .string("catalog"): return catalog
             case .string("activity"):
                 let invalid = [item.updating("project",nil),item.updating("project",.string(sibling.uuidString)),
                                item.updating("version",.number(2))].map { $0.updating("id",.string(UUID().uuidString)) }
                 let entries = [item] + invalid
-                return .object(["items":.array(status == "waiting" ? entries : []),
-                                "recent":.array(status == "waiting" ? [] : entries)])
+                var recent = status == "waiting" ? [] : entries
+                if earlierReceipt {
+                    recent.append(item.updating("id", .string(sibling.uuidString))
+                        .updating("status", .string("failed")).updating("timestamp", .number(requested - 45)))
+                }
+                return .object(["items":.array(status == "waiting" ? entries : []), "recent":.array(recent)])
             case .string("approve"):
                 #expect(fields["workspaceID"] == .string(workspace.uuidString))
                 #expect(fields["approval"] == item["id"] && fields["binding"] == item["binding"])
                 #expect(fields["version"] == item["version"] && fields["input"] == nil && fields["pickup"] == nil)
                 if fields["inspect"] == .bool(true) {
                     #expect(fields["allow"] == nil && fields["reviewDigest"] == nil)
+                    if translation {
+                        let detail = JSON.object(["operation":.string(operation),"target":.string("Model Demo"),
+                            "effects":.array([.string("execute"),.string("outbound")]),"account":.string("Synthetic"),
+                            "resources":.array([.string("Selection")]),"arguments":.string("{}")])
+                        return item.updating("review",detail).updating("reviewDigest",.string(proof))
+                            .updating("summary",.string("translate\nexecute, outbound\nModel Demo\nSynthetic\nSelection\n{}"))
+                    }
                     let detail: JSON = .object(["operation":.string("create"),"target":.string("Calendar"),
                         "effects":.array([.string("create")]),"account":.string(""),"arguments":.string("{}")])
                     return item.updating("review",detail).updating("reviewDigest",.string(proof))
@@ -94,6 +123,53 @@ struct ProjectActivityInboxTests {
         let outcome = await host.client.confirmedStatus(of:.string(host.key.uuidString),for:row.binding)
         #expect(outcome == (allow ? "ok" : "denied"))
     }
+
+    #if DEBUG
+    @Test(arguments: [AppLanguage.english, .simplifiedChinese])
+    func exactTitlesPreserveReviewDataAndDistinguishEarlierRequests(_ language: AppLanguage) async throws {
+        let suite = "test.receipt.title." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let localization = DesktopLocalization(preferences: defaults)
+        localization.language = language
+        try await DesktopLocalization.$shared.withValue(localization) {
+            let host = Fixture()
+            host.earlierReceipt = true
+            let inbox = await host.open()
+            let row = try #require(inbox.items.first)
+            let label = try #require(inbox.operationTitle(row))
+            #expect(label.name == (language == .english ? "Create meeting" : "创建会议"))
+            #expect(row.operation == "create" && row.detail == nil)
+            #expect(row.timestamp?.timeIntervalSince1970 == host.requested)
+            #expect(ReceiptOperationTitle("Create", page: row.binding, client: host.client) == nil)
+            let replaced = row.binding.updating("connectorVersion", .number(2))
+            #expect(ReceiptOperationTitle("create", page: replaced, client: host.client) == nil)
+            let workspace = Workspace(preview: true)
+            workspace.state.projects = [Project(name: "Planning · A", areaID: host.area, id: host.project)]
+            #expect(inbox.projectName(in: workspace) == "Planning · A")
+            workspace.state.projects[0].areaID = UUID()
+            #expect(inbox.projectName(in: workspace) == nil)
+            await inbox.inspect(row)
+            let review = try #require(inbox.reviewing)
+            let fields = try #require(OperationReview(summary: review.summary, detail: review.detail))
+            #expect(label.matches(fields))
+            #expect(fields.operation == "create" && fields.destination == "Calendar")
+            let raw = "Other · A"
+            let different = try #require(OperationReview(summary: "create\ndelete\n" + raw + "\n\n\n{}",
+                detail: review.detail?.updating("target", .string(raw)).updating("effects", .array([.string("delete")]))))
+            #expect(!label.matches(different) && different.destination == raw)
+            await inbox.decide(row, allow: true, review: review)
+            #expect(inbox.history.count == 2)
+            #expect(inbox.history.map { inbox.historyTitle($0) } == [label.name, label.name])
+            #expect(inbox.history.map { $0.text("status") } == ["ok", "failed"])
+            #expect(inbox.history.map { $0["timestamp"]?.intValue } == [Int(host.requested), Int(host.requested) - 45])
+            let recent = try #require(inbox.history.first)
+            #expect(inbox.historyTitle(recent.updating("operation", .string(raw))) == raw)
+            host.client.invalidate()
+            #expect(inbox.operationTitle(row) == nil && inbox.historyTitle(recent) == "create")
+        }
+    }
+    #endif
 
     @Test func olderServerAndRevocationCannotFallBackToArea() async throws {
         let legacy = Fixture()
@@ -150,20 +226,36 @@ extension ProjectActivityInboxTests {
         if AXUIElementCopyAttributeValue(app,kAXWindowsAttribute as CFString,&windows) != .success {
             NSApplication.shared.finishLaunching()
         }
+        // Native sheet callbacks may run outside the test TaskLocal.
+        let key = UserDefaults.argumentDomain
+        let original = UserDefaults.standard.volatileDomain(forName: key)
+        defer { UserDefaults.standard.setVolatileDomain(original, forName: key) }
         try await DesktopLocalization.$shared.withValue(language) {
             for dark in [false,true] {
                 language.language = dark ? .simplifiedChinese : .english
+                let args = original.merging(["aides.language": language.language.rawValue]) { _, new in new }
+                UserDefaults.standard.setVolatileDomain(args, forName: key)
                 let fixture = Fixture()
+                fixture.earlierReceipt = true
                 let inbox = await fixture.open()
                 let workspace = Workspace(preview:true)
                 workspace.state = AppState()
-                workspace.state.projects = [Project(name:"Planning",areaID:fixture.area,id:fixture.project)]
-                workspace.state.devices = [fixture.laptop,fixture.desktop]
+                let project = Project(name:"Planning",areaID:fixture.area,id:fixture.project)
+                workspace.state.projects = [project]
+                let reviewer = PairedDevice(name: "Reviewer")
+                workspace.state.devices = [fixture.laptop,fixture.desktop,reviewer]
+                workspace.deviceID = reviewer.id
+                workspace.files.board.host = fixture.desktop.id
+                workspace.previewConnection(.init(mode: .remote("https://fixture.example.invalid")))
                 let feed = AreaRunFeed(workspace:workspace,area:fixture.area,project:fixture.project)
-                let root = ComponentReceipts(workspace:workspace,inbox:inbox,feed:feed) { _ in
-                    Issue.record("Unexpected chat navigation")
+                let root = VStack(alignment: .leading, spacing: 16) {
+                    ProjectActivityHeading(project: project) { Issue.record("Unexpected close") }
+                    ComponentReceipts(workspace:workspace,inbox:inbox,feed:feed) { _ in
+                        Issue.record("Unexpected chat navigation")
+                    }
                 }
-                .padding(20).frame(width:dark ? 480 : 650,height:510)
+                .buttonStyle(.desktopFlat)
+                .padding(20).frame(width:dark ? 480 : 650,height:660)
                 .background(Color(nsColor:.windowBackgroundColor))
                 .environment(\.desktopTypography, DesktopTypography(ui:dark ? 17 : 14))
                 .environment(\.colorScheme, dark ? .dark : .light)

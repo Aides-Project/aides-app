@@ -51,6 +51,11 @@ final class ComponentReceiptInbox {
     private var automations = [ComponentJSON]()
     var isCurrent: Bool { client.epoch == epoch }
     var project: UUID? { client.project }
+
+    func projectName(in workspace: Workspace) -> String? {
+        guard isCurrent, let area = client.area, let project else { return nil }
+        return workspace.state.projects.first { $0.id == project && $0.areaID == area }?.name
+    }
     var history: [ComponentJSON] { isCurrent ? recent : [] }
     var rules: [ComponentJSON] { isCurrent ? automations : [] }
     private(set) var message: String?
@@ -64,6 +69,20 @@ final class ComponentReceiptInbox {
     var items: [Item] {
         guard client.epoch == epoch else { return [] }
         return snapshot.filter { ($0.expires ?? .distantFuture) > .now }
+    }
+
+    /// Resolve display copy on the current client. Neither the localized name
+    /// nor the operation ID alone can establish the scope or authorize a review.
+    func operationTitle(_ item: Item) -> ReceiptOperationTitle? {
+        guard isCurrent else { return nil }
+        return ReceiptOperationTitle(item.operation, page: item.binding, client: client)
+    }
+
+    func historyTitle(_ row: ComponentJSON) -> String {
+        let id = row.text("operation")
+        guard isCurrent, let page = client.bindings.first(where: { $0.fieldID == row.text("binding") }),
+              page["version"] == row["version"] else { return id }
+        return ReceiptOperationTitle(id, page: page, client: client)?.name ?? id
     }
 
     func discardExpired() {
@@ -264,6 +283,38 @@ final class ComponentReceiptInbox {
     }
 }
 
+/// Operation IDs are local to a connector. Do not interpret verbs or use
+/// another installation’s vocabulary, even for an apparently common ID.
+struct ReceiptOperationTitle {
+    let name: String
+    private let id: String
+    private let effects: [String]
+
+    @MainActor init?(_ id: String, page: ComponentJSON, client: ComponentClient) {
+        let bindings = client.bindings
+        let sources = bindings.filter { $0.fieldID == page.text("connector") }
+        let packages = client.installations.filter { $0.fieldID == page.text("installation") }
+        guard !id.isEmpty, page.flag("enabled"), ["view", "widget"].contains(page.text("kind")),
+              bindings.filter({ $0.fieldID == page.fieldID }) == [page],
+              !client.pagePresentation(page).needsReview,
+              sources.count == 1, let source = sources.first,
+              source.strings("operations").contains(where: { $0.utf8.elementsEqual(id.utf8) }),
+              packages.count == 1, let package = packages.first, package.canJoinArea,
+              let connector = package["connectors"]?[source.text("entry")] else { return nil }
+        let matches = connector.items("operations").filter { $0.fieldID.utf8.elementsEqual(id.utf8) }
+        guard matches.count == 1, let operation = matches.first, !operation.text("name").trimmed.isEmpty else { return nil }
+        let label = ComponentFeatureChoices(row: source, item: package).label(operation)
+        guard !label.trimmed.isEmpty, label != id else { return nil }
+        self.id = id
+        name = label
+        effects = operation.strings("effects")
+    }
+
+    func matches(_ fields: OperationReview) -> Bool {
+        fields.operation.utf8.elementsEqual(id.utf8) && Set(fields.effects) == Set(effects)
+    }
+}
+
 struct ComponentApprovalSheet: View {
     let source: String
     let summary: String
@@ -271,6 +322,8 @@ struct ComponentApprovalSheet: View {
     var devices: [String] = []
     var presenter: WorkspacePresentation? = nil
     var expires: Date? = nil
+    var operationTitle: ReceiptOperationTitle? = nil
+    var project: String? = nil
     var cancelEffect: ReviewCancelEffect = .deny
     let decide: (Bool?) -> Void
     @ViewState private var submission = ReviewSubmission()
@@ -284,12 +337,14 @@ struct ComponentApprovalSheet: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    reviewField("Source", source)
-                    DecisionLabels(lines: devices)
-                    if let expires { ActivityExpiry(date: expires) }
-                    Divider()
-                    if let fields = OperationReview(summary: summary, detail: detail) {
-                        reviewField("Operation", fields.operation)
+                    if let project { ReviewField(title: ccText("Project", "项目"), value: project) }
+                    let fields = OperationReview(summary: summary, detail: detail)
+                    if let fields {
+                        if let operationTitle, operationTitle.matches(fields) {
+                            reviewField("Operation", operationTitle.name)
+                        } else {
+                            reviewField("Operation", fields.operation)
+                        }
                         reviewField("Effects", fields.effects.map(OperationReview.label).joined(separator: "\n"))
                         reviewField("Destination", fields.destination)
                         reviewField("Account", fields.account)
@@ -297,8 +352,13 @@ struct ComponentApprovalSheet: View {
                             Text(L10n.text("Connected account credentials stay on the workspace host."))
                                 .desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
                         }
+                    }
+                    DecisionLabels(lines: devices)
+                    if let expires { ActivityExpiry(date: expires) }
+                    reviewField("Source", source)
+                    Divider()
+                    if let fields {
                         reviewField("Resources", fields.resources.joined(separator: "\n"))
-                        Divider()
                         reviewField("Content", fields.arguments == "{}" ? L10n.text("No additional parameters") : fields.arguments)
                         DisclosureGroup(L10n.text("Original request summary")) {
                             Text(verbatim: summary).desktopCodeFont().fixedSize(horizontal: false, vertical: true)
@@ -453,7 +513,8 @@ struct ComponentReceipts: View {
         .sheet(item: Binding(get: { inbox?.reviewing }, set: { if $0 == nil { inbox?.dismiss() } })) { review in
             ComponentApprovalSheet(source: review.item.source, summary: review.summary, detail: review.detail,
                 devices: review.item.devices.labels(in: workspace, reviewing: true), presenter: presenter,
-                expires: review.item.expires, cancelEffect: .leavePending) { choice in
+                expires: review.item.expires, operationTitle: inbox?.operationTitle(review.item),
+                project: inbox?.projectName(in: workspace), cancelEffect: .leavePending) { choice in
                 guard let choice else { inbox?.dismiss(); return }
                 Task { await inbox?.decide(review.item, allow: choice, review: review) }
             }
@@ -463,9 +524,11 @@ struct ComponentReceipts: View {
     }
 
     private func receipt(_ row: ComponentReceiptInbox.Item) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: row.operation).desktopUIFont(.body, weight: .medium)
+        let title = inbox?.operationTitle(row)?.name ?? row.operation
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: title).desktopUIFont(.body, weight: .medium)
             Text(verbatim: row.source).desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
+            if let date = row.timestamp { requestTime(date) }
             if row.status == .waiting {
                 if let date = row.expires { ActivityExpiry(date: date) }
             } else if !row.modelRunning {
@@ -478,7 +541,7 @@ struct ComponentReceipts: View {
                     .buttonStyle(.desktopFlatProminent)
                     .disabled(inbox?.busy == true)
                     .accessibilityIdentifier("review-component-request")
-                    .accessibilityValue(Text(verbatim: row.operation))
+                    .accessibilityValue(Text(verbatim: title))
             } else if row.modelRunning {
                 Button(L10n.text("Cancel run")) { Task { await inbox?.cancelModel(row) } }
                     .disabled(inbox?.busy == true)
@@ -518,14 +581,20 @@ struct ComponentReceipts: View {
         }.buttonStyle(.plain)
     }
 
+    // Activity carries the time of the request, not a completion timestamp.
+    private func requestTime(_ date: Date) -> some View {
+        let time = date.formatted(.dateTime.year().month().day().hour().minute().second().locale(L10n.locale))
+        return Text(verbatim: ccText("Requested at ", "请求时间　") + time)
+            .desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
+    }
+
     private func result(_ row: ComponentJSON) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: row.text("operation")).desktopUIFont(.body, weight: .medium)
+            Text(verbatim: inbox?.historyTitle(row) ?? row.text("operation")).desktopUIFont(.body, weight: .medium)
             Text(verbatim: row.text("source")).desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
             Text(verbatim: ComponentReceiptInbox.resultLabel(row))
             if let time = row["timestamp"]?.intValue {
-                Text(Date(timeIntervalSince1970: Double(time)), format: .dateTime.month().day().hour().minute())
-                    .desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
+                requestTime(Date(timeIntervalSince1970: Double(time)))
             }
             DecisionLabels(lines: DecisionDevices(row).labels(in: workspace))
         }
