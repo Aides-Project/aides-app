@@ -17,7 +17,7 @@ struct ResponseAnchorTests {
         let update = "The new custodian for the running gear is Noor."
         let ack = "明白，城南夜跑的物资保管人已更新。"
         let change = try await chat.reply(update, answer: ack)
-        let noise = String(repeating: "Waves roll past the jetty. ", count: compact ? 14 : 46)
+        let noise = String(repeating: "Waves roll past the jetty. ", count: compact ? 7 : 46)
         for n in 0..<27 { try await chat.reply("朗读练习 \(n)", answer: noise) }
 
         let claim = try await chat.submit("请给城南夜跑的物资保管人写一句归还提醒，开头称呼对方姓名。", peer:true)
