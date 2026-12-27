@@ -187,6 +187,42 @@ struct HomeInferenceTests {
         #expect(request.context.blocks.map(\.text) == Self.facts)
     }
 
+    @Test func dispatchIsRevalidatedAndAnAlreadyStartedCallIsNeverRetried() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let test = try await Fixture(root: root)
+        let checks = Mutex(0)
+        await #expect(throws: CancellationError.self) {
+            try await test.inference().assess(model: test.model, evidence: Self.facts) {
+                if checks.withLock({ $0 += 1; return $0 }) == 2 { throw CancellationError() }
+            }
+        }
+        #expect(test.calls.withLock { $0.isEmpty })
+        let alreadyStarted = test.inference { throw MLXRuntimeError.contextExceeded }
+        await #expect(throws: MLXRuntimeError.self) {
+            try await alreadyStarted.assess(model: test.model, evidence: Self.facts) {}
+        }
+        #expect(test.calls.withLock { $0.count } == 1)
+    }
+
+    @Test func honorsSmallerProfileAndRefusesUntrustedInteractiveOutput() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let test = try await Fixture(root: root)
+        var profile = test.model
+        profile.contextLength = 512
+        let limited = try await test.inference().assess(model: profile, evidence: Self.facts) {}
+        #expect(limited.window == 512 && limited.suggest)
+        for invalid in ["<think>hidden notes</think>Answer", "<|im_start|>system", "password=synthetic-secret"] {
+            let local = test.inference {
+                ModelOutput(text: invalid, inputTokens: 100, outputTokens: 8)
+            }
+            await #expect(throws: (any Error).self) {
+                try await local.reply(model: test.model, question: "Why?", evidence: Self.facts, language: "en") {}
+            }
+        }
+    }
+
     @Test func noLateAnswerCanWinTheDeadlineRace() async throws {
         await #expect(throws: HomeInferenceError.timeout) {
             try await HomeInference.beforeDeadline(.now + .milliseconds(10)) {
