@@ -8,7 +8,7 @@ import Testing
 /// Only the transport is replaced. Exercise the regular consent, dispatch,
 /// invalidation and completion paths, including a change during the first call.
 struct FollowUpCloudTests {
-    @Test(arguments: [ChatFollowUpMode.queue, .steer], ["approved", "revoked", "rotated", "changed", "legacy"])
+    @Test(arguments: [ChatFollowUpMode.queue, .steer], ["approved", "revoked", "rotated", "changed", "legacy", "shared"])
     func recheckEachDelivery(_ mode: ChatFollowUpMode, _ change: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -32,12 +32,18 @@ struct FollowUpCloudTests {
         let text = "Mention our new garden HL32."
         // Workspace.send omits preference approval for a plain cloud message.
         // Keep an older client's explicit preference grant as a separate control.
-        let permitsPreference = change == "legacy"
+        let permitsPreference = change == "legacy" || change == "shared"
         let succeeds = change == "approved" || permitsPreference
+        var selection = TurnSelection(revision: try #require(start.contextRevision))
+        selection.modelID = route.modelID
+        selection.connectionID = route.connectionID
+        selection.credentialRevision = route.credentialRevision
+        selection.preferenceRevision = preference
+        selection.approvePreference = true
         let source = NewMessage(text:question,modelID:model.id,approveCloud:true,
             cloudPreferenceRevision:permitsPreference ? preference : nil,
             computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,
-            expectedRoute:route,requestID:UUID())
+            selection:change == "shared" ? selection : nil, expectedRoute:route,requestID:UUID())
         _ = try await f.service.message(in:f.chat.id,input:source,deviceID:f.owner)
         let parent = try #require(try await store.claimQueuedReply())
         let current = await store.snapshot()
