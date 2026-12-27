@@ -28,7 +28,7 @@ struct ComponentNotesPanel: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button { reload = UUID() } label: {
                         Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                    }.labelStyle(.iconOnly).help(L10n.text("Reload")).buttonStyle(.plain)
+                    }.labelStyle(.iconOnly).help(L10n.text("Reload")).buttonStyle(DesktopIconButtonStyle())
                         .disabled(!connected || (session?.current == true &&
                             (session?.locked == true || session?.editing != nil || session?.comparison != nil)))
                 }
@@ -46,7 +46,12 @@ struct ComponentNotesPanel: View {
                     .preference(key: SettingsDraftKey.self, value: copy != nil && session.dirty && !session.verified)
                     .preference(key: SettingsBusyKey.self, value: copy != nil && session.locked)
             } else if failed || session != nil {
-                Text(L10n.text("Review required")).foregroundStyle(DesktopWarning())
+                Text(ccText("Couldn’t verify Notes access. Check the device and Notes permissions, then reload.",
+                            "无法核实备忘录访问权限。请检查目标设备和备忘录权限，再重新载入。"))
+                    .foregroundStyle(DesktopWarning())
+                if copy != nil {
+                    Button(L10n.text("Reload")) { reload = UUID() }.buttonStyle(.desktopFlat)
+                }
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -136,7 +141,11 @@ struct ComponentNoteForm: View {
             }
             Button(L10n.text("Keep editing"), role: .cancel) {}
         } message: {
-            Text(L10n.text("Only unsaved changes will be lost. The original note will not be deleted."))
+            if session.editing == .create {
+                Text(ccText("The unsaved note on this page will be discarded.", "将丢弃此页尚未保存的新备忘录。"))
+            } else {
+                Text(L10n.text("Only unsaved changes will be lost. The original note will not be deleted."))
+            }
         }
         .sheet(isPresented: Binding(get: { session.waiting != nil }, set: { shown in
             if !shown, let pending = session.waiting { session.decide(pending, allow: false) }
@@ -169,6 +178,10 @@ struct ComponentNoteForm: View {
                 }.desktopInput(.search)
                 Button(label("search")) { session.browse(.search) }.disabled(!session.canSearch)
             }
+            if !session.query.trimmed.isEmpty && !session.canSearch {
+                Text(ccText("Use a search term of up to 256 UTF-8 bytes.", "搜索词最长为 256 个 UTF-8 字节。"))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+            }
         }
         actions {
             if session.permits(.list) {
@@ -180,7 +193,12 @@ struct ComponentNoteForm: View {
             }
         }
         if let listing = session.listing {
-            if session.rows.isEmpty { Text(label("empty")).foregroundStyle(DesktopSecondary()) }
+            if session.rows.isEmpty {
+                if listing == .search {
+                    Text(ccText("No notes match this search.", "没有符合搜索条件的备忘录。")).foregroundStyle(DesktopSecondary())
+                    Button(ccText("Clear search", "清除搜索")) { session.changeQuery(""); focused = true }
+                } else { Text(label("empty")).foregroundStyle(DesktopSecondary()) }
+            }
             ForEach(Array(session.rows.enumerated()), id: \.element.id) { index, row in
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
@@ -210,9 +228,8 @@ struct ComponentNoteForm: View {
                     Text(verbatim: row.title).desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Text(verbatim: label("modified") + " · " + row.modified.formatted(
-                .dateTime.year().month().day().hour().minute().second().locale(L10n.locale)))
-                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            ServiceFacts([label("modified"), row.modified.formatted(
+                .dateTime.year().month().day().hour().minute().second().locale(L10n.locale))])
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 

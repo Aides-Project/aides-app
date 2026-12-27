@@ -21,18 +21,17 @@ struct BloggerPanel: View {
             if let queue = editor.queue, queue["resource"] == form.fields["resource"],
                access.allowed.contains("queue") {
                 let lower = queue.text("status") == "partial" ? " ≥ " : " "
-                Text(verbatim: text("Drafts","草稿") + lower + (queue["drafts"]?.printable ?? "") +
-                     " · " + text("Scheduled","定时") + lower + (queue["scheduled"]?.printable ?? ""))
-                    .desktopUIFont(.headline)
-                Text(verbatim:"Blogger · #" + queue.text("resource") + " · " + queue.text("asOf"))
+                LabeledContent(text("Drafts","草稿"), value: lower + (queue["drafts"]?.printable ?? ""))
+                LabeledContent(text("Scheduled","定时"), value: lower + (queue["scheduled"]?.printable ?? ""))
+                ServiceFacts(["Blogger #" + queue.text("resource"), queue.text("asOf")])
                 if queue.text("status") == "partial" {
                     Text(text("Partial count. More posts may be available.","仅为部分统计，实际篇数可能更多。"))
                 }
             }
             choices
             if let current = editor.target, current != target {
-                Text(text("Your draft is still attached to blog and post", "本地草稿仍绑定以下博客与文章") +
-                     " · " + current.blog + " / " + (current.post.isEmpty ? newDraft : current.post))
+                Text(text("This draft belongs to a different blog or post.", "本地草稿属于另一个博客或文章。"))
+                ServiceFacts([text("Blog #","博客 #") + current.blog, current.post.isEmpty ? newDraft : text("Post #","文章 #") + current.post])
                 Button(text("Return to draft", "返回原草稿")) { select(current.fields) }
                     .disabled(!access.blogs.contains(current.blog))
             } else if let target, access.allowed.contains("compare") {
@@ -61,16 +60,21 @@ struct BloggerPanel: View {
                 Text(text("Choose a permitted blog ID below. To edit, enable Compare and the write operations you need.",
                           "请在下方选择已授权的博客 ID。编辑需开启比较及所需的写入操作。")).foregroundStyle(DesktopSecondary())
             }
-            if editor.target != nil {
+            if let draft = editor.target {
                 Button(discard,role:.destructive) { deleting = true }
-                    .confirmationDialog(discard,isPresented:$deleting) {
+                    .confirmationDialog(discard, isPresented:$deleting, titleVisibility:.visible) {
                         Button(discard,role:.destructive) { editor = BloggerEditor() }
-                        Button(text("Cancel","取消"),role:.cancel) {}
+                        Button(text("Keep editing","继续编辑"),role:.cancel) {}
+                    } message: {
+                        Text(verbatim: [editor.draft.title, text("Blog #","博客 #") + draft.blog,
+                            text("Only this local copy will be lost. Blogger will not change.", "只会丢弃本地副本，Blogger 上的内容不受影响。")]
+                            .filter { !$0.isEmpty }.joined(separator:"\n"))
                     }
             }
         }
         .frame(maxWidth:.infinity,alignment:.leading)
         .fixedSize(horizontal:false,vertical:true)
+        .buttonStyle(.desktopFlat)
         .privacySensitive()
         .task(id:editor.review?.deadline) {
             guard let deadline = editor.review?.deadline else { return }
@@ -90,15 +94,18 @@ struct BloggerPanel: View {
                         set: { select(.object(["resource": .string($0), "id": .string("")])) }),
                         options: rows.map { row in
                             let id = row.text("resource")
-                            return DesktopOption(id, [row.text("title"), row.text("domain"), id].joined(separator: " · "))
+                            let name = row.text("title").isEmpty ? row.text("domain") : row.text("title")
+                            return DesktopOption(id, name + " (" + row.text("domain") + " #" + id + ")")
                         }, showsLabel: false)
                 }
             } else if action == "posts", output["resource"] == form.fields["resource"] {
                 if output.text("status") == "partial" {
                     Text(text("Page limit reached. Use a label to narrow the results.",
                               "已达到分页上限，请按标签缩小范围。")).foregroundStyle(DesktopWarning())
-                } else if let next = output["next"]?.stringValue {
-                    Text(text("Next page","下一页") + " · " + next)
+                } else if let next = output["next"]?.stringValue, !next.isEmpty {
+                    DisclosureGroup(text("Next page code","下一页代码")) {
+                        Text(verbatim: next).textSelection(.enabled)
+                    }
                 }
                 let rows = output.items("items").filter { BloggerAccess.valid($0.fieldID) }
                 if !rows.isEmpty {
@@ -106,7 +113,7 @@ struct BloggerPanel: View {
                         get: { form.fields.fieldID },
                         set: { select(form.fields.updating("id", .string($0))) }),
                         options: rows.map { row in
-                            let title = [row.text("title"), row.text("state"), row.fieldID].joined(separator: " · ")
+                            let title = row.text("title") + " (" + row.text("state") + " #" + row.fieldID + ")"
                             return DesktopOption(row.fieldID, title)
                         }, showsLabel: false)
                 }
@@ -115,15 +122,16 @@ struct BloggerPanel: View {
     }
 
     @ViewBuilder private func compose(_ target: BloggerEditor.Target) -> some View {
-        Text(text("Local draft","本地草稿") + " · " + target.blog + (target.post.isEmpty ? "" : " / " + target.post))
-            .desktopUIFont(.headline)
+        Text(text("Local draft","本地草稿")).desktopUIFont(.headline)
+        ServiceFacts([text("Blog #","博客 #") + target.blog, target.post.isEmpty ? "" : text("Post #","文章 #") + target.post])
         Text(text("In memory only. Leaving this page or losing access clears this copy.",
                   "本地副本仅在内存中保留，离开页面或失去授权时清除。")).foregroundStyle(DesktopSecondary())
         if let receipt = editor.receipt {
-            Label(text("Verified in Blogger","已在 Blogger 回读核实") + " · " + receipt.text("state"),
-                  systemImage:"checkmark.circle")
-            Text(verbatim: [receipt.fieldID,receipt.text("updated"),receipt.text("published"),receipt.text("link")]
-                .filter { !$0.isEmpty }.joined(separator:" · "))
+            Label(text("Verified in Blogger","已在 Blogger 回读核实"), systemImage:"checkmark.circle")
+            ServiceFacts([receipt.text("state"),receipt.text("updated"),receipt.text("published")])
+            DisclosureGroup(text("Post details","文章详情")) {
+                ServiceFacts(["#" + receipt.fieldID,receipt.text("link")]).textSelection(.enabled)
+            }
         }
         TextField(text("Title","标题"),text:$editor.draft.title).desktopInput()
         Text(text("Plain text","纯文本")).desktopUIFont(.callout)
@@ -132,9 +140,9 @@ struct BloggerPanel: View {
             .desktopInput(.multiline)
             .accessibilityLabel(text("Post body","文章正文"))
         TextField(text("Labels, separated by commas","标签，用英文逗号分隔"),text:$editor.draft.labels).desktopInput()
-        let sizes = "\(editor.draft.title.utf8.count)/150 · \(editor.draft.body.utf8.count)/8192 · \(editor.draft.labels.utf8.count)/200"
-        Text(text("Title, text, labels in bytes","标题、正文、标签字节数") + " · " + sizes)
-            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+        ServiceFacts([text("Title","标题") + " \(editor.draft.title.utf8.count)/150 B",
+                      text("Text","正文") + " \(editor.draft.body.utf8.count)/8192 B",
+                      text("Labels","标签") + " \(editor.draft.labels.utf8.count)/200 B"])
         if !editor.draft.empty && !editor.draft.valid {
             Text(text("Check byte limits, nonempty text, title spacing and up to 20 distinct labels. Avoid angle brackets in titles and labels.",
                       "请核对字节上限，标题和正文不能为空，标题两端不能有空格，标签不重复且最多 20 个。标题和标签不能含尖括号。"))
@@ -142,6 +150,7 @@ struct BloggerPanel: View {
         }
         if !target.post.isEmpty { timing }
         Button(text("Compare and preview","比较并预览")) { perform("compare") }
+            .buttonStyle(.desktopFlatProminent)
             .disabled(!editor.draft.valid)
             .accessibilityIdentifier("blogger-compare")
         if editor.expired {
@@ -154,7 +163,7 @@ struct BloggerPanel: View {
         DisclosureGroup(text("Publishing time for a matching saved draft","已保存且一致的草稿发布时间")) {
             VStack(alignment:.leading,spacing:8) {
                 TextField(text("Time zone, e.g. Asia/Shanghai","时区，例如 Asia/Shanghai"),text:$editor.zone).desktopInput()
-                Toggle(text("Schedule instead of publishing immediately","定时发布"),isOn:$editor.scheduled)
+                Toggle(text("Schedule instead of publishing immediately","定时发布"),isOn:$editor.scheduled).toggleStyle(.switch)
                 if editor.scheduled, let zone = TimeZone(identifier:editor.zone) {
                     DatePicker(text("Publish at","发布于"),selection:$editor.date)
                         .environment(\.timeZone,zone)
@@ -177,9 +186,10 @@ struct BloggerPanel: View {
         }
         Divider()
         Text(title).desktopUIFont(.headline)
-        Text(verbatim:"\(review.domain) · #\(target.blog) · " + text("Author","作者") + " #\(review.author)")
+        Text(verbatim: review.domain)
+        ServiceFacts([text("Blog #","博客 #") + target.blog, text("Author","作者") + " #\(review.author)"])
         if let remote = review.remote {
-            Text(verbatim:[remote.fieldID,remote.text("state"),remote.text("updated")].joined(separator:" · "))
+            ServiceFacts(["#" + remote.fieldID, remote.text("state"), remote.text("updated")])
             if review.save != nil {
                 Text(text("Saved version","站内版本")).desktopUIFont(.headline)
                 Text(verbatim:[remote.text("title"),remote.text("body"),remote.text("labels")].joined(separator:"\n\n"))
@@ -189,7 +199,7 @@ struct BloggerPanel: View {
             .desktopUIFont(.headline)
         Text(verbatim:editor.draft.preview)
         if review.save == nil {
-            Text(verbatim:editor.zone + " · " + (editor.scheduled ? editor.timestamp ?? "—" : text("Now","立即")))
+            ServiceFacts([editor.zone, editor.scheduled ? editor.timestamp ?? "—" : text("Now","立即")])
             Text(text("Anyone may read this post. Check the blog’s reader settings in Blogger first.",
                       "任何人都可能阅读这篇文章。请先在 Blogger 中核对博客的读者设置。")).foregroundStyle(DesktopWarning())
             if editor.timestamp == nil || (editor.scheduled && editor.date.timeIntervalSinceNow < 121) {
@@ -205,8 +215,9 @@ struct BloggerPanel: View {
                    ? text("I verified author, blog, possible public access, time and time zone.",
                           "我已核实作者、博客、可能公开的读者范围、时间和时区。")
                    : text("I verified the author, blog and draft to save.","我已核实作者、博客和要保存的草稿。"),
-                   isOn:$editor.confirmed)
-            Button(text("Request approval","请求审批") + " · " + title) { perform(action) }
+                   isOn:$editor.confirmed).toggleStyle(.checkbox)
+            Button(text("Request approval for “\(title)”","申请审批“\(title)”")) { perform(action) }
+                .buttonStyle(.desktopFlatProminent)
                 .accessibilityIdentifier("blogger-" + action)
                 .disabled(!editor.confirmed || (review.save == nil &&
                     (editor.timestamp == nil || (editor.scheduled && editor.date.timeIntervalSinceNow < 121))))

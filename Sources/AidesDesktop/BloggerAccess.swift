@@ -16,6 +16,8 @@ struct BloggerAccess: Equatable {
     }()
 
     let account: String
+    // Retain identity in equality checks even when the account alias is unique.
+    private let connectionID: String
     let blogs: Set<String>
     let allowed: Set<String>
 
@@ -36,7 +38,8 @@ struct BloggerAccess: Equatable {
               identity.text("origin") == "https://www.googleapis.com", client.accountStatus(identity.fieldID) == .active,
               let item = client.installations.first(where: { $0["id"] == binding["installation"] }),
               let declared = item["connectors"]?["blogger"] else { return nil }
-        account = client.accountLabel(identity) + " · " + identity.fieldID
+        account = client.accountLabel(identity)
+        connectionID = identity.fieldID
         let rules = connector["resourcePurposes"]
         let roots = Set(connector.strings("resources").filter { id in
             Self.valid(id) && (binding["configuration"]?["resource"].map { $0 == .string(id) } ?? true) &&
