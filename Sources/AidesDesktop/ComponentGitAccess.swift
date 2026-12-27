@@ -74,14 +74,15 @@ struct ComponentGitPicker: View {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = true
                 panel.canChooseFiles = false
-                guard picking == nil, let session = ChatSession(workspace) else { return }
+                guard picking == nil, let session = ChatSession(workspace), let parent = owner.window else { return }
                 let host = workspace.files.board.host
                 let original = draft.value
                 panel.message = SourcePanel.bindingFolder + "\n" +
                     L10n.text("Give this repository a short alias. Chat requires a local model. Staging and committing each require approval.")
                 picking = Task {
                     defer { picking = nil }
-                    guard await SourcePanel.choose(panel, in: owner.window), let choice = panel.url,
+                    guard owner.window === parent, await SourcePanel.choose(panel, in: parent),
+                          owner.window === parent, let choice = panel.url,
                           ChatSession(workspace) == session, workspace.isLocalMode,
                           workspace.files.board.host == host, draft.value == original else { return }
                     directory = choice

@@ -227,7 +227,7 @@ struct ComponentFilePicker: View {
     }
 
     private func choose(_ role: String, folder: Bool) {
-        guard local, let session = ChatSession(workspace), picking == nil else { return }
+        guard local, let session = ChatSession(workspace), picking == nil, let parent = owner.window else { return }
         let host = workspace.files.board.host
         let panel = NSOpenPanel()
         if metricOnly {
@@ -247,7 +247,8 @@ struct ComponentFilePicker: View {
         }
         picking = Task {
             defer { picking = nil }
-            guard await SourcePanel.choose(panel, in: owner.window), let url = panel.url, local,
+            guard owner.window === parent, await SourcePanel.choose(panel, in: parent),
+                  owner.window === parent, let url = panel.url, local,
                   session == ChatSession(workspace), workspace.files.board.host == host else { return }
             do {
                 choices.pins[role] = try ComponentFilePin.choose(url, directory: folder)

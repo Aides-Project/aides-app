@@ -14,6 +14,7 @@ struct ChatArtifactSaveButton: View {
     var unavailable: () -> Void = {}
     var weeklyExport: ChatWeeklyExport?
     var exported: (Int) -> Void = { _ in }
+    var saving: Binding<Bool> = .constant(false)
 
     @ViewState private var owner = WorkspacePresentation()
     @ViewState private var panel: NSSavePanel?
@@ -33,19 +34,22 @@ struct ChatArtifactSaveButton: View {
             Button {
                 save(ext)
             } label: {
-                Label(saveTitle,
-                      systemImage: saved ? "checkmark.circle" : "square.and.arrow.down")
+                if pending != nil {
+                    ProgressView().controlSize(.small).accessibilityLabel(saveTitle)
+                } else {
+                    Label(saveTitle, systemImage: saved ? "checkmark.circle" : "square.and.arrow.down")
+                }
             }
             .buttonStyle(.desktopFlat)
             .help(fileLabel("Save a new copy on this Mac", "在本机另存为新文件"))
             .accessibilityIdentifier(weeklyExport == nil ? "chat-file-save" : "chat-weekly-export")
             .background { WorkspaceWindowAnchor(owner: owner) }
             .disabled(pending != nil || !canSave)
-            .alert(fileLabel("Could not save this file", "未能保存文件"), isPresented: $failed) {
-                Button(L10n.text("OK")) {}
-            } message: {
-                Text(fileLabel("Check access, then choose a new filename. Existing files are never replaced.",
-                               "请检查访问权限并选择新文件名。不会覆盖已有文件。"))
+            .managementFocusRestore(coveredBy: failed)
+            .sheet(isPresented: $failed) {
+                WorkspaceInformationSheet(message: fileLabel("Could not save this file", "未能保存文件") + "\n" +
+                    fileLabel("Check access, then choose a new filename. Existing files are never replaced.",
+                              "请检查访问权限并选择新文件名。不会覆盖已有文件。"))
             }
             .onChange(of: weeklyExport?.selection) {
                 cancel()
@@ -62,6 +66,7 @@ struct ChatArtifactSaveButton: View {
     }
 
     private func cancel() {
+        saving.wrappedValue = false
         pending?.cancel()
         pending = nil
         panel?.cancel(nil)
@@ -93,10 +98,17 @@ struct ChatArtifactSaveButton: View {
     }
 
     private func save(_ ext: String) {
-        guard pending == nil, canSave else { return }
+        guard pending == nil, canSave, let parent = owner.window else { return }
         saved = false
+        saving.wrappedValue = true
         pending = Task {
-            defer { if !Task.isCancelled { pending = nil; panel = nil } }
+            defer {
+                if !Task.isCancelled {
+                    pending = nil
+                    panel = nil
+                    saving.wrappedValue = false
+                }
+            }
             do {
                 let picker = NSSavePanel()
                 panel = picker
@@ -114,7 +126,8 @@ struct ChatArtifactSaveButton: View {
                                                "请选择本机的新文件名，已有文件将保留。")
                 }
                 picker.allowsOtherFileTypes = false
-                guard await SourcePanel.present(picker, in: owner.window), let url = picker.url, url.isFileURL, canSave else { return }
+                guard owner.window === parent, await SourcePanel.present(picker, in: parent),
+                      owner.window === parent, let url = picker.url, url.isFileURL, canSave else { return }
                 try Task.checkCancellation()
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }

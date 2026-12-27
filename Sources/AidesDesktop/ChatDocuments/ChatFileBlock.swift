@@ -210,14 +210,15 @@ private struct ChatFileReader: View {
     let unavailable: () -> Void
     @Environment(\.dismiss) private var dismiss
     @ViewState private var permitted = false
+    @ViewState private var saving = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ReadingHeader(title: document.name, symbol: "doc.text", identifier: "chat-file-reader") { dismiss() }
+            ReadingHeader(title: document.name, symbol: "doc.text", identifier: "chat-file-reader", busy: saving) { dismiss() }
             if permitted && context.isCurrent {
                 ChatArtifactSaveButton(context: context, format: format, sha256: digest,
                                        saveCSVAsText: document.saveCSVAsText, reportTitle: report?.title,
-                                       unavailable: unavailable)
+                                       unavailable: unavailable, saving: $saving)
                 if let report { ChatWeeklyFileReader(report: report, bookmark: bookmark) }
                 else { ChatDocumentPreview(document: document, bookmark: bookmark) }
             } else {
@@ -226,6 +227,8 @@ private struct ChatFileReader: View {
         }
         .padding(16)
         .desktopUIFont(.body)
+        .interactiveDismissDisabled(saving)
+        .modalBackdropDismiss(disabled: saving)
         .onChange(of: context.isCurrent) { if !context.isCurrent { permitted = false; dismiss() } }
         .task {
             do {
@@ -281,37 +284,33 @@ struct ChatLocalDocumentButton: View {
         do {
             let document = try await ChatDocument.local(url)
             guard !Task.isCancelled, owner.window === parent, parent.isVisible, parent.attachedSheet == nil else { return }
-            let limit = ManagementLayout.preferred(parent)
-            let panel = NSPanel(contentRect: NSRect(origin: .zero, size: limit),
-                                styleMask: [.titled, .resizable], backing: .buffered, defer: true)
-            panel.isReleasedWhenClosed = false
-            panel.isRestorable = false
-            panel.minSize = NSSize(width: min(300, limit.width), height: min(260, limit.height))
-            panel.title = fileLabel("Local preview", "本机预览")
-            let body = VStack(alignment: .leading, spacing: 12) {
-                ReadingHeader(title: document.name, symbol: "doc.text", identifier: "chat-document")
-                    { [weak parent, weak panel] in
-                        if let panel, let parent, panel.sheetParent === parent { parent.endSheet(panel) }
-                    }
+            await Self.preview(document, in: parent)
+        } catch {
+            guard owner.window === parent else { return }
+            await SourcePanel.showInformation(
+                fileLabel("Cannot preview this file.", "无法预览此文件。"),
+                detail: fileLabel("Choose a regular PDF or Office file up to 8 MiB, or a UTF-8 text file up to 2 MiB.",
+                                  "请选择 8 MiB 以内的普通 PDF 或 Office 文件，或 2 MiB 以内的 UTF-8 文本文件。"),
+                in: parent)
+        }
+    }
+
+    static func preview(_ document: ChatDocument, in parent: NSWindow) async {
+        guard !Task.isCancelled, parent.isVisible, parent.attachedSheet == nil else { return }
+        let limit = ManagementLayout.preferred(parent)
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: limit),
+                            styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        panel.minSize = NSSize(width: min(300, limit.width), height: min(260, limit.height))
+        panel.title = fileLabel("Local preview", "本机预览")
+        await SourcePanel.presentReadOnly(panel, in: parent) { close in
+            VStack(alignment: .leading, spacing: 12) {
+                ReadingHeader(title: document.name, symbol: "doc.text", identifier: "chat-document", close: close)
                 DocumentDetails(document: document, source: fileLabel("Only on this Mac", "仅本机"))
                 ChatDocumentPreview(document: document)
             }
             .padding(16)
             .desktopUIFont(.body)
-            .desktopWindowStyle()
             .accessibilityIdentifier("chat-document-reader")
-            let host = NSHostingView(rootView: body)
-            host.sizingOptions = []
-            panel.contentView = host
-            await parent.beginSheet(panel)
-            panel.contentView = nil
-        } catch {
-            guard !Task.isCancelled, owner.window === parent, parent.isVisible, parent.attachedSheet == nil else { return }
-            let alert = NSAlert()
-            alert.messageText = fileLabel("Cannot preview this file.", "无法预览此文件。")
-            alert.informativeText = fileLabel("Choose a regular PDF or Office file up to 8 MiB, or a UTF-8 text file up to 2 MiB.",
-                                              "请选择 8 MiB 以内的普通 PDF 或 Office 文件，或 2 MiB 以内的 UTF-8 文本文件。")
-            await alert.beginSheetModal(for: parent)
         }
     }
 }

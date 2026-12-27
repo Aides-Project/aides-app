@@ -37,6 +37,19 @@ struct WorkspaceInformationSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        WorkspaceInformationContent(message: message) { dismiss() }
+            .presentationSizing(.fitted)
+            .modalBackdropDismiss()
+    }
+}
+
+/// The presenter owns exactly one backdrop registration. AppKit's manual
+/// sheets supply their own close action instead of SwiftUI's dismiss value.
+struct WorkspaceInformationContent: View {
+    let message: String
+    let close: @MainActor () -> Void
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Aides")
                 .desktopUIFont(.title3, weight: .semibold)
@@ -48,16 +61,14 @@ struct WorkspaceInformationSheet: View {
             .frame(maxHeight: 240)
             HStack {
                 Spacer()
-                Button(L10n.text("OK")) { dismiss() }
+                Button(L10n.text("OK"), action: close)
                     .buttonStyle(.desktopFlatProminent)
                     .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
         .frame(minWidth: 280, idealWidth: 380, maxWidth: 460)
-        .presentationSizing(.fitted)
-        .onExitCommand { dismiss() }
-        .modalBackdropDismiss()
+        .onExitCommand { close() }
     }
 
     private var detail: some View {
