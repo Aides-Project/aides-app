@@ -2,8 +2,7 @@ import AidesCore
 import Foundation
 
 extension ComponentJSON {
-    /// Stable entry IDs disambiguate translated labels and accounts with the
-    /// same name. Never infer shared credentials from the displayed name.
+    /// Never infer shared credentials from a translated service name.
     var serviceEntries: Set<String> {
         Set((self["manifest"]?.items("connectors") ?? []).compactMap { entry in
             let id = entry.fieldID
@@ -22,11 +21,50 @@ extension ComponentJSON {
         let label = displayName("connector", definition)
         guard serviceEntries.contains(id) else { return label }
         if self["manifest"]?.fieldID == "lark" {
-            if id == "feishu" { return label + " · " + ccText("Mainland China", "中国大陆") }
-            if id == "lark" { return label + " · " + ccText("International", "国际版") }
+            if id == "feishu" { return label + ccText(" (Mainland China)", "（中国大陆）") }
+            if id == "lark" { return label + ccText(" (International)", "（国际版）") }
         }
-        guard serviceEntries.count > 1, label.lowercased() != id else { return label }
-        return label + " · " + id
+        let duplicate = self["manifest"]?.items("connectors").contains {
+            $0.fieldID != id && displayName("connector", $0) == label
+        }
+        return duplicate == true ? label + " (" + id + ")" : label
+    }
+}
+
+/// Account discovery and choosing a particular source are separate decisions.
+/// Host approval controls *new* sign-ins. It never cancels an existing grant or
+/// makes an account mandatory for independent operations on the same connector.
+struct ComponentSourceActions {
+    let connections: [ComponentJSON]
+    let connect: Bool
+    let addSource: Bool
+
+    @MainActor init(item: ComponentJSON, entry: String, client: ComponentClient, canConnect: Bool) {
+        guard let connector = item["connectors"]?[entry] else {
+            connections = []
+            connect = false
+            addSource = false
+            return
+        }
+        let declared = connector.items("connections")
+        guard !declared.isEmpty else {
+            connections = []
+            connect = false
+            addSource = true
+            return
+        }
+        let rows = client.connections
+        let counts = Dictionary(grouping: rows, by: \.fieldID)
+        let declarations = Set(declared.map(\.fieldID))
+        let scoped = rows.filter { row in
+            UUID(uuidString: row.fieldID) != nil && counts[row.fieldID]?.count == 1 &&
+            row.text("installation") == item.fieldID && row.text("entry") == entry &&
+            (row["declaration"] == nil || declarations.contains(row.text("declaration")))
+        }
+        connections = scoped
+        connect = canConnect && scoped.isEmpty
+        addSource = scoped.contains { client.accountStatus($0.fieldID) == .active } ||
+            connector.items("operations").contains { $0["connection"] == nil }
     }
 }
 

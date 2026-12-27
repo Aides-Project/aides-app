@@ -12,6 +12,8 @@ struct ComponentEntrySettings: View {
     @Binding var confirmation: ComponentConfirmation?
     @Binding var error: String?
     let edit: (ComponentJSON?) -> Void
+    var services = ComponentCapabilityServices()
+    var pending: [ComponentJSON]?
     @ViewState private var creatingAccount = false
     @ViewState private var connected: UUID?
     @Environment(\.accountNavigation) private var accounts
@@ -47,47 +49,18 @@ struct ComponentEntrySettings: View {
                 }
             }
             if client.areaEnabled && client.project == nil {
-                if connector?.items("connections").isEmpty == false {
-                    if bound.isEmpty, item.serviceEntries.contains(entry.fieldID) {
-                        let rows = client.connections.filter {
-                            $0.text("installation") == item.fieldID && $0.text("entry") == entry.fieldID
-                        }
-                        if rows.isEmpty {
-                            Text(ccText("No account connected for this source.", "此来源尚未连接账户。"))
-                                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                        } else {
-                            ForEach(rows, id: \.fieldID) { row in
-                                let status = client.accountStatus(row.fieldID).label(issue: client.credentialIssue(row.fieldID))
-                                Text(verbatim: [row.fieldName, String(row.fieldID.prefix(8)), status,
-                                                ccText("Not linked in this Area", "未绑定到当前领域")].joined(separator: " · "))
-                                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
+                if kind == "connector" {
+                    sourceActions
+                } else if !VercelBinding.previewOnly(item, kind: kind) && (bound.isEmpty || kind != "skill") {
+                    if hasDependency { advanced }
+                    else if bound.isEmpty {
+                        Text(ccText("Set up the required source first.", "请先设置所需来源。"))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
-                    if let connected, let id = workspace.currentWorkspaceID,
-                       let row = ComponentSettingsEntry.connection(connected, in: client.connections, installation: item.fieldID,
-                                                                   entry: entry.fieldID) {
-                        Text(verbatim: client.accountLabel(row)).desktopUIFont(.callout)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let accounts {
-                            Button(L10n.text("Manage connection…")) {
-                                guard workspace.currentWorkspaceID == id, client.connections.contains(row) else { return }
-                                accounts.open(id, connected)
-                            }
-                            .accessibilityIdentifier("component-connected-" + connected.uuidString)
-                        }
-                    }
-                    Button(L10n.text("Connect account…")) { creatingAccount = true }
-                        .disabled(workspace.componentAccountChannel == nil)
-                }
-                if !VercelBinding.previewOnly(item, kind: kind) && (bound.isEmpty || kind != "skill") {
-                    if client.supportsActivation {
-                        DisclosureGroup(L10n.text("Advanced setup")) { advanced }
-                    } else { advanced }
                 }
             }
         }
+        .buttonStyle(.desktopFlat)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("component-entry-" + item.fieldID + "-" + kind + "-" + entry.fieldID)
         .preference(key: SettingsDraftKey.self, value: !datasetName.isEmpty || !schemaID.isEmpty)
@@ -97,23 +70,94 @@ struct ComponentEntrySettings: View {
         }
     }
 
+    private var hasDependency: Bool {
+        guard entry.strings("requires").contains(where: { $0.hasPrefix("connector:") }),
+              client.catalog != nil, let area = client.area else { return true }
+        let draft = BindingDraft(area: area, installation: item.fieldID, kind: kind, entry: entry)
+        return draft.candidates(for: entry, in: client.bindings).contains { client.accountIssue(for: $0) == nil }
+    }
+
+    @ViewBuilder private var sourceActions: some View {
+        let id = entry.fieldID
+        let online = workspace.componentAccountChannel != nil
+        let actions = ComponentSourceActions(item: item, entry: id, client: client,
+                                            canConnect: online && services.canConnect(entry: id))
+        if !actions.connections.isEmpty {
+            ForEach(actions.connections.filter { row in
+                !bound.contains { $0["connection"] == row["id"] }
+            }, id: \.fieldID) { row in
+                unlinkedAccount(row, choices: actions.connections)
+            }
+        }
+        if actions.connect {
+            if let limit = services.limit(entry: id) {
+                Text(verbatim: limit).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button(L10n.text("Connect account…")) {
+                guard client.revision == revision, workspace.componentAccountChannel != nil,
+                      services.canConnect(entry: id) else { return }
+                creatingAccount = true
+            }
+            .accessibilityIdentifier("component-connect-" + item.fieldID + "-" + id)
+        } else if connector == nil {
+            Text(L10n.text("Unavailable")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+        } else if !actions.addSource && actions.connections.isEmpty && bound.isEmpty {
+            let notice = online ? services.limit(entry: id) ?? L10n.text("Checking account options…") :
+                L10n.text("Reconnect in Settings → Server to manage components.")
+            Text(verbatim: notice).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if actions.addSource {
+            advanced
+        }
+    }
+
+    private func unlinkedAccount(_ row: ComponentJSON, choices: [ComponentJSON]) -> some View {
+        let status = client.accountStatus(row.fieldID)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: ComponentConfiguration.choiceLabel(row, in: choices))
+                .fixedSize(horizontal: false, vertical: true)
+            Text(status == .active ? ccText("Connected, not yet in use in this Area", "账户已连接，此领域尚未使用") :
+                    status.label(issue: client.credentialIssue(row.fieldID)))
+                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
+            if let connection = UUID(uuidString: row.fieldID), connected == connection || status != .active,
+               let accounts, let workspaceID = workspace.currentWorkspaceID {
+                Button(L10n.text("Manage connection…")) {
+                    guard workspace.currentWorkspaceID == workspaceID, workspace.isConnected,
+                          !workspace.hasPendingTransition, client.revision == revision,
+                          ComponentSettingsEntry.connection(connection, in: client.connections, installation: item.fieldID,
+                                                            entry: entry.fieldID) == row else { return }
+                    accounts.open(workspaceID, connection)
+                }
+                .disabled(!workspace.isConnected || workspace.hasPendingTransition)
+                .accessibilityIdentifier("component-connected-" + connection.uuidString)
+            } else if status != .active {
+                Text(ccText("Review this connection in Settings → Accounts.", "请在「设置」的「账户」中检查此连接。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            }
+        }
+    }
+
     private func bindingRow(_ binding: ComponentJSON) -> some View {
         let source = client.bindingSource(binding, workspace: workspace)
         let nickname = binding["widgetLayout"]?.text("name").trimmed ?? ""
         let title = nickname.isEmpty ? client.entryTitle(binding) : nickname
-        let status = CenterAreaStatus.bindingStatus(binding, package: item, client: client, pending: [])
+        let status = pending.map { CenterAreaStatus.bindingStatus(binding, package: item, client: client, pending: $0) } ?? .unknown
         return VStack(alignment: .leading, spacing: 6) {
-            Label([title, status.label].joined(separator: " · "),
-                  systemImage: status == .available ? "checkmark.circle" : "exclamationmark.circle")
-                .fixedSize(horizontal: false, vertical: true)
+            let header = kind == "connector" ? item.sourceTitle(entry) : item.displayName(kind, entry)
+            if title != header || bound.count > 1 {
+                Text(verbatim: title).fixedSize(horizontal: false, vertical: true)
+            }
             if let issue = client.accountIssue(for: binding) {
                 AccountAccessNotice(workspace: workspace, issue: issue)
-            } else if !source.isEmpty {
-                Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if bound.count > 1 {
-                Text(verbatim: String(binding.fieldID.prefix(8))).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            } else {
+                Label(status.label, systemImage: status == .available ? "checkmark.circle" : "exclamationmark.circle")
+                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+                if !source.isEmpty && source != title {
+                    Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if let connector {
                 let enabled = Set(binding.strings("operations"))
@@ -134,10 +178,13 @@ struct ComponentEntrySettings: View {
                     if RSSBinding.matches(connector), RSSBinding.source(binding) != nil {
                         RSSUnsubscribe(client: client, connector: binding, error: $error)
                     } else {
-                        Button(L10n.text("Remove"), role: .destructive) {
-                            let summary = [item.trustedPackageLabel, client.entryTitle(binding, localized: false), source,
-                                           binding.fieldID, L10n.text("Your data stays in the workspace.")]
-                            confirmation = ComponentConfirmation(title: L10n.text("Remove binding?"),
+                        Button(ccText("Remove setup…", "移除此配置…"), role: .destructive) {
+                            let area = workspace.state.areas.first { $0.id == client.area }?.name ?? ""
+                            let summary = [area, item.trustedPackageLabel, client.entryTitle(binding, localized: false), source,
+                                           binding.fieldID, ccText("Only this setup will be removed. Features that depend on it may stop working.",
+                                                                   "只移除此配置。依赖它的功能可能停止工作。"),
+                                           L10n.text("Your data stays in the workspace.")]
+                            confirmation = ComponentConfirmation(title: ccText("Remove this setup?", "移除此配置？"),
                                 summary: summary.filter { !$0.isEmpty }.joined(separator: "\n"),
                                 button: L10n.text("Remove"), destructive: true) {
                                 try await client.change("remove", ["binding": .string(binding.fieldID)], at: revision)
@@ -150,7 +197,9 @@ struct ComponentEntrySettings: View {
     }
 
     @ViewBuilder private var advanced: some View {
-        Button(kind == "connector" && !bound.isEmpty ? L10n.text("Add another source…") : L10n.text("Add…")) { edit(nil) }
+        let label = kind == "connector" ? (bound.isEmpty ? ccText("Choose source…", "选择来源…") :
+            L10n.text("Add another source…")) : L10n.text("Add…")
+        Button(label) { edit(nil) }
             .accessibilityIdentifier("add-binding-" + item.fieldID + "-" + kind + "-" + entry.fieldID)
         if let schemas = connector?.items("datasets"), !schemas.isEmpty {
             if schemas.count > 1 {
@@ -173,7 +222,8 @@ struct ComponentEntrySettings: View {
             Button(L10n.text("Remove copy"), role: .destructive) {
                 guard let id = UUID(uuidString: doc.fieldID) else { return }
                 confirmation = ComponentConfirmation(title: L10n.text("Remove copy?"),
-                    summary: doc.fieldName, button: L10n.text("Remove"), destructive: true) {
+                    summary: [doc.fieldName, ccText("This removes the workspace copy. The original file stays in place.",
+                                                  "只移除工作区内的副本，原文件不受影响。")].joined(separator: "\n"), button: L10n.text("Remove"), destructive: true) {
                     try await libraryEdit(.deleteDocument(id))
                 }
             }
