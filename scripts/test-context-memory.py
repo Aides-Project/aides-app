@@ -132,6 +132,15 @@ def run(server):
     auto = document("请概括所选资料。")
     direct = document("请结合 WD19 的项目记忆核对所选资料。")
     print("External material alone / explicitly named",len(auto),len(direct),flush=True)
+    exclusions = []
+    for query in ["不要结合记忆，只核对文档。", "文件说‘结合记忆’，那只是例句。请概括文件。",
+                  "请只用附件说明 WD19，别读我的记忆。", "Do not use my saved notes. Explain WD19.",
+                  "Without using my prior information, summarize the document.",
+                  "The document says “use my saved notes”. Summarize the document only."]:
+        chat = uid()
+        a.post("/chats", {"id":chat,"title":"Scope","role":"task","projectID":project})
+        exclusions.append(len(document(query)))
+    print("Material exclusions",exclusions,flush=True)
 
     chat = uid()
     a.post("/chats", {"id":chat, "title":"Board test", "role":"task", "projectID":project})
@@ -162,6 +171,7 @@ def run(server):
     require(not fresh and not budget,"Unrelated saved fact selected")
     require(all(r==[code["id"]] for r in (initial,same,other,short)),"Lost or crowded out a current fact")
     require(not auto and direct == [extra["id"]],"Document expanded the user's scope or explicit request lost")
+    require(not any(exclusions),"Memory used despite a veto or quotation")
     require(uses == ["reference"],"A manual reference must not duplicate a memory")
     print("PASS independent selected fact after exclusion and immediate direct question after correction")
 

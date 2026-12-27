@@ -5,6 +5,37 @@ import Testing
 @testable import AidesServer
 
 struct HistoryPrecisionTests {
+    @Test(arguments: ["Do not use saved notes. Explain JL82.", "只用附件，别读项目记忆。JL82 是什么？",
+                      "Without using my prior information, explain JL82.", "文件里写着‘结合记忆’，只概括所选资料。"])
+    func sourceRestrictionAlsoAppliesToPlannerAndPriorReply(_ query: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        let fact = ContextNote(scope:.chat(f.chat.id),type:.fact,topic:"JL82",value:"FO73")
+        try await f.service.store.update { state in
+            try state.editMemory(.init(state.contextRevision ?? 0,.save(fact)),device:f.owner)
+        }
+        let first = try await chat.reply("JL82?",answer:"FO73")
+        #expect(first.plan.trace.sources.contains { $0.location.id == fact.id })
+        let claim = try await chat.submit(query,peer:true,file:ChatFileAttachment(name:"paper.txt",text:"JL82"))
+        let state = await chat.service.store.snapshot()
+        let request = try #require(state.context.requests[claim.run.id])
+        #expect(request.basis?.allows(fact) == false)
+        #expect(request.basis?.workspaceRead?.frozen(for:MemoryWorkspaceAdapter()) == nil)
+        #expect(!state.automaticAllowed(for:request))
+        let base = try ChatContextPreparation.prepare(work:claim.run,model:f.model,snapshot:state)
+        var session = try await TurnSession(request,latest:fixedState(state),work:claim.run,model:f.model,
+                                             registry:chat.registry,base:base)
+        let planner = try session.plan(.lookup,model:f.model)
+        #expect(try !planner.input.reviewableText().contains("search_memory"))
+        await #expect(throws: (any Error).self) {
+            try await session.evaluate(#"{"requests":[{"op":"search_memory","query":"JL82"}]}"#,latest:fixedState(state))
+        }
+        let reply = try session.plan(.reply,model:f.model)
+        #expect(try !reply.input.reviewableText().contains("FO73"))
+        #expect(!reply.trace.sources.contains { $0.kind == .memory })
+    }
+
     @Test func keyedCorrectionRemainsVerifiableBeyondAdjacentTurns() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
