@@ -23,6 +23,7 @@ struct RunFollowUp: Codable, Sendable {
     var independentQuestion: Bool?
     var sideDispatchID: UUID?
     var sideReplyID: UUID?
+    var sideReplyDigest: String?
     var cloudModel: TaskBasis.Model?
     var cloudPreferenceRevision: Int?
 }
