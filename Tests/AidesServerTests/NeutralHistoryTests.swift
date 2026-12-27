@@ -5,6 +5,51 @@ import Testing
 @testable import AidesServer
 
 struct NeutralHistoryTests {
+    @Test(arguments: ["继续。", "现在最后需要几箱？", "Resume the task."])
+    func compactOnlyUserDefinedRevisions(_ question: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let explanation = String(repeating: "运输途中请避免摔落。", count: 77)
+        let english = question.hasPrefix("Resume")
+        let original = english ? "Task: pack lamps\nBoxes: 31" : "任务：包装台灯\n件数：31箱"
+        let change = english ? "Change the boxes to 43." : "件数调整为43箱。"
+        let first = try await chat.reply(original, answer: explanation)
+        let second = try await chat.reply(change, peer: true, answer: explanation)
+        let claim = try await chat.submit(question)
+        var plan = try await chat.plan(claim)
+        #expect(plan.input.history.count == 4)
+        var small = f.model
+        small.contextLength = 4096
+        let budget = ContextBudget(model: small, purpose: .reply)
+        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        let fragments = plan.input.blocks.filter { $0.kind == .history }
+        #expect(fragments.map(\.text) == [original,change])
+        #expect(plan.trace.sources.filter { $0.kind == .history }.map(\.location.id) ==
+            [first.claim.origin,second.claim.origin])
+        #expect(plan.input.history.isEmpty)
+        #expect(!(try plan.input.reviewableText()).contains(explanation))
+        var smaller = plan
+        _ = try smaller.trimOptional()
+        #expect(smaller.input.blocks.allSatisfy { $0.kind != .history })
+        try await chat.complete(claim,plan)
+    }
+
+    @Test func aMenuIsNeverReducedToAnUnexplainedChoice() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let extra = String(repeating: "运输途中请避免摔落。", count: 77)
+        try await chat.reply("任务：选择灯具\n样式：两款", answer: "一款 A52，另一款 B31。" + extra)
+        try await chat.reply("样式改为第二款。",answer:extra)
+        let claim = try await chat.submit("继续。")
+        var plan = try await chat.plan(claim)
+        while try plan.trimOptional() {
+            let text = try plan.input.reviewableText()
+            #expect(!text.contains("第二款") || text.contains("B31"))
+        }
+    }
+
     // Distinct, ordinary exchanges. None requires older-history search
     // and no single large answer is responsible for window pressure.
     private let interludes = [
