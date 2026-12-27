@@ -1204,7 +1204,8 @@ extension WorkspaceView {
         location: WorkspaceLocation,
         page: WorkspacePage?,
         settings: SettingsPane?,
-        search: Bool
+        search: Bool,
+        home: HomeAgentReading? = nil
     ) {
         self.init(workspace: canvasWorkspace, updates: updates)
         var initialNavigation = WorkspaceNavigation()
@@ -1216,6 +1217,7 @@ extension WorkspaceView {
         _showsSettings = ViewState(initialValue: settings != nil)
         _settingsPane = ViewState(initialValue: settings ?? .models)
         _showsChatSearch = ViewState(initialValue: search)
+        if let home { _homeReading = ViewState(initialValue: home) }
     }
 }
 
