@@ -74,7 +74,8 @@ extension ServerState {
         guard run.error != "componentUnknown", request.handoffDigest == nil else { return nil }
         return HomeCandidate(id: key, version: request.followUps?.last?.requestID.uuidString ?? attempt.uuidString,
                              kind: .waiting, chatID: chat.id, taskID: run.id,
-                             areaID: scope.areaID, projectID: scope.projectID)
+                             areaID: scope.areaID, projectID: scope.projectID,
+                             interrupted: run.error == Self.interruptedReplyReason)
     }
 
     private func homePage(_ id: UUID, for device: UUID, now: Date) -> HomeCandidate? {

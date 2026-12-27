@@ -166,6 +166,8 @@ struct ServerState: Codable, Sendable {
         return chat
     }
 
+    static let interruptedReplyReason = "The server stopped during this reply. Try again to continue."
+
     mutating func recoverChatQueue() {
         pruneAppleReviews(restarting:true)
         pruneMail(restarting:true)
@@ -197,7 +199,7 @@ struct ServerState: Codable, Sendable {
                 handoffs?.records[record.id]?.status = .unknown
                 handoffs?.records[record.id]?.updatedAt = .now
             }
-            runs[index].error = uncertain ? "componentUnknown" : "The server stopped during this reply. Try again to continue."
+            runs[index].error = uncertain ? "componentUnknown" : Self.interruptedReplyReason
             runs[index].updatedAt = .now
         }
     }

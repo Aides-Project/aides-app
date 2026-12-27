@@ -192,6 +192,7 @@ extension ServerState {
             item.connectionID = source.connectionID
             item.count = source.count
             item.blockedCount = source.blockedCount
+            item.interrupted = source.interrupted ? true : nil
             item.expiresAt = source.expiresAt
             item.eventDate = source.eventDate
             item.previousEventDate = source.previousEventDate

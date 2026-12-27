@@ -146,7 +146,11 @@ extension HomeOverviewPage {
         case .dependency:
             return zh ? "负责该自动化\(label)的区域已确认暂停，执行回执与当前状态一致。可以回到原任务安排后续。"
                 : "The responsible Area paused the automation\(label). Its approved receipt matches the current state. Return to the original task to plan what comes next."
-        case .waiting: break
+        case .waiting:
+            if item.interrupted == true {
+                return (zh ? "服务停止时回复中断了。请先核对原任务，再决定是否继续。"
+                    : "The server stopped during the reply. Check the original task before deciding whether to continue.") + queue
+            }
         }
         return (zh ? "任务正在等待处理。请打开原任务核对下一步。"
             : "A task is waiting for input. Open the original task to check its next step.") + queue

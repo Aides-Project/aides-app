@@ -32,6 +32,7 @@ package struct HomeAgentItem: Codable, Equatable, Sendable, Identifiable {
     package var sourceNames: [String] = []
     package var count = 1
     package var blockedCount = 0
+    package var interrupted: Bool?
     package var expiresAt: Date?
     package var eventDate: Date?
     package var previousEventDate: Date?
