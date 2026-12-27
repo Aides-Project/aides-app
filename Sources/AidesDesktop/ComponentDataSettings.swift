@@ -131,7 +131,13 @@ struct ComponentDataSettings: View {
                 .labelsHidden()
                 .desktopInput(.name)
                 .focused($editingName)
-                .onAppear { editingName = true }
+                .task {
+                    // Let the activating button release focus before asking
+                    // AppKit to attach the field editor to the inserted row.
+                    await Task.yield()
+                    guard !Task.isCancelled, draft.isEditing, !loading, scope != nil else { return }
+                    editingName = true
+                }
                 .onSubmit(create)
                 .accessibilityIdentifier("area-collection-name")
             if draft.tooLong {

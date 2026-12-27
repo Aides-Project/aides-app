@@ -100,6 +100,7 @@ struct AreaCollectionWindowTests {
                     try #require(start.accessibilityPerformPress?() == true)
                     _ = try await control("area-collection-create")
                     let editor = try #require(field(in: host)?.currentEditor() as? NSTextView)
+                    #expect(panel.firstResponder === editor)
                     editor.insertText("新资料", replacementRange: editor.selectedRange())
                     let cancel = try await control("area-collection-cancel")
                     #expect(field(in: host)?.stringValue == "新资料")
