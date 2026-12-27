@@ -65,7 +65,7 @@ struct ModelGateway: Sendable {
                 // A negotiated reply is either JSON or the single sentence for
                 // a host-verified table. Both must fit the same reply budget.
                 var request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
-                    context: input, maxOutputTokens: purpose.outputLimit, localModel: location,
+                    context: input, maxOutputTokens: policy.outputLimit(for: purpose), localModel: location,
                     requiresCompleteOutput: requireComplete,
                     prefersDirectLocalResponse: purpose == .reply && policy.plan.presentationOffer != nil)
                 if purpose == .reply { request.localCanvasHeader = policy.plan.presentationOffer?.creationHeader }
@@ -88,7 +88,7 @@ struct ModelGateway: Sendable {
         try policy.validate(current, verifyFiles: false)
         if model.kind == .mock {
             return ModelRequest(provider: .stub, endpoint: URL(fileURLWithPath: "/"), model: model.model,
-                                context: input, maxOutputTokens: purpose.outputLimit, requiresCompleteOutput: purpose != .reply)
+                                context: input, maxOutputTokens: policy.outputLimit(for: purpose), requiresCompleteOutput: purpose != .reply)
         }
         guard let connection = current.app.cloudConnection(for: model),
               connection.method.kind == model.kind else { throw ModelExecutionError.invalidConfiguration }
@@ -103,7 +103,7 @@ struct ModelGateway: Sendable {
         }
         try Task.checkCancellation()
         return ModelRequest(provider: method.executionProvider, endpoint: url, model: model.model, apiKey: key,
-            context: input, maxOutputTokens: purpose.outputLimit, cloudMethod: method, requiresCompleteOutput: purpose != .reply)
+            context: input, maxOutputTokens: policy.outputLimit(for: purpose), cloudMethod: method, requiresCompleteOutput: purpose != .reply)
     }
 
     func account(_ result: CallResult, owner: AttemptToken) async throws {

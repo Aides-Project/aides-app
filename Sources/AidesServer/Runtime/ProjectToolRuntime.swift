@@ -1,0 +1,92 @@
+import AidesCore
+import AidesExecution
+import Foundation
+
+struct ProjectToolResult: Sendable {
+    let observation: String
+    var calls = 0
+    var tokens = 0
+
+    static func receipt(_ plan: ProjectEditPlan, local: Bool) -> String {
+        // A cloud reply may not receive project details or even a list of
+        // file statuses. The host renders the authoritative receipt separately.
+        guard local else {
+            return "Project results are private. Refer to the host's file review. Do not claim any write succeeded."
+        }
+        if plan.items.isEmpty { return "No project changes were necessary. No files were written." }
+        let groups = Dictionary(grouping: plan.items, by: { $0.status.rawValue })
+        let summary = groups.keys.sorted().map { "\($0)=\(groups[$0]?.count ?? 0)" }.joined(separator: ", ")
+        return "Host project edit results: \(summary). Only verified means written. Report any gaps. Do not invent changes."
+    }
+}
+
+extension TurnPreparation {
+    /// Called once per running claim, before independent checks and ordinary
+    /// evidence lookups. The operation journal, not a prompt or checkpoint,
+    /// determines what survives cancellation, approval and reconnect.
+    func projectEdits(_ pin: ContextRequest, model: ModelProfile, message: ModelMessage,
+                      deadline: ContinuousClock.Instant) async throws -> ProjectToolResult? {
+        guard let intent = pin.editIntent else { return nil }
+        guard useLoop, pin.basis != nil, pin.handoffDigest == nil, pin.sensitiveReply == nil,
+              pin.selection?.canvasSummary == nil, pin.selection?.canvasRevision == nil else {
+            throw ApprovalExpired(StorageError("Review the current project edit request and send it again."))
+        }
+        let local = model.kind.isLocal
+        guard local || (pin.selection?.lookup == true && !intent.needsDiscovery) else {
+            return ProjectToolResult(observation: "No project write was attempted. Choose a local model for project file access.")
+        }
+        try Task.checkCancellation()
+        let operations = OperationGateway(registry: registry)
+        let operation = try ProjectToolEdit.operation(run: claim.run.id)
+        if let prior = try await operations.runProjectEdits(claim: claim, model: model, store: gateway.store,
+                                                            operation: operation, commands: nil) {
+            return ProjectToolResult(observation: ProjectToolResult.receipt(prior, local: local))
+        }
+        let loop = AgentLoop()
+        let spent = await gateway.store.snapshot().consumedLookups(for: pin.taskID)
+        guard case .lookup = loop.next(eligible: true, consumed: spent, reads: 0, now: clock.now(), deadline: deadline) else {
+            throw StorageError("Project planning reached its limit. Review the task and send a new message.")
+        }
+        let offer: ProjectToolOffer
+        do {
+            offer = try await operations.projectToolOffer(claim: claim, model: model, store: gateway.store)
+        } catch is CancellationError { throw CancellationError() }
+        catch is ObsoleteAttempt { throw ObsoleteAttempt() }
+        catch {
+            throw ApprovalExpired(StorageError("Review the project folder, exact file names and access. No changes were submitted."))
+        }
+        let planning = try offer.planning(message, pin: pin, model: model, state: await gateway.store.snapshot())
+        var policy = DispatchPolicy(claim: claim, model: model, plan: planning, registry: registry)
+        policy.clock = clock
+        policy.lookupDeadline = deadline
+        try policy.checkDeadline()
+        let response = try await lookup(policy, deadline: deadline)
+        try await gateway.account(response, owner: claim.owner)
+        let state = await gateway.store.snapshot()
+        try policy.validate(state)
+        let grant = try intent.validate(request: pin, run: claim.run, state: state, workspace: registry.workspace)
+        let commands: [ProjectToolEdit]
+        do {
+            commands = try offer.commands(from: response.output.text, run: pin.taskID, intent: intent, grant: grant,
+                                          limitedTo: planning.dependencies.projectTool?.includeContents == true ? nil : message.text)
+        } catch is ProjectToolProposal.Invalid {
+            // Do not fall through into a different operation, check or component
+            // to compensate for an incomplete edit proposal.
+            throw StorageError("No files were written. Specify the exact file and unique text to change, or use a local model.")
+        }
+        try Task.checkCancellation()
+        try policy.checkDeadline()
+        let ready = loop.next(eligible: false, consumed: spent + 1, reads: 1, now: clock.now(), deadline: deadline,
+                              steps: [.init(id: operation, requires: [])])
+        guard case .perform(let id) = ready, id == operation else { throw UnconfirmedEffect() }
+        // A review request throws ApprovalWait after its journal entry and wait
+        // state are durable. AgentRuntime releases the worker and resumes by ID.
+        guard let plan = try await operations.runProjectEdits(claim: claim, model: model, store: gateway.store,
+                                                              operation: id, commands: commands) else {
+            throw UnconfirmedEffect()
+        }
+        try Task.checkCancellation()
+        return ProjectToolResult(observation: ProjectToolResult.receipt(plan, local: local),
+                                 calls: 1, tokens: response.output.inputTokens ?? 0)
+    }
+}

@@ -55,7 +55,8 @@ struct TurnPreparation: Sendable {
             }
             return direct
         }
-        if pin.selection?.analysisDocuments != nil {
+        if pin.selection?.analysisDocuments != nil, pin.projectWork == nil, pin.editIntent == nil,
+           pin.selection?.analysisConnector == nil {
             return try await analyze(pin, model: model, state: state, base: base)
         }
         if pin.selection?.canvasRevision != nil {
@@ -87,15 +88,19 @@ struct TurnPreparation: Sendable {
             if hasActions { try await turn.continueActions(latest: latestState) }
         } catch let error as StorageError { throw ApprovalExpired(error) }
 
+        let edits = try await projectEdits(pin, model: model, message: base.currentMessage, deadline: turn.deadline)
         var step = 0
-        var lookups = 0
-        var inputTokens = 0
+        var lookups = edits?.calls ?? 0
+        var inputTokens = edits?.tokens ?? 0
         var observation: String?
         planning: while true {
             try Task.checkCancellation()
             let spent = await gateway.store.snapshot().consumedLookups(for: pin.taskID)
             let book = steps.isEmpty ? nil : try await gateway.store.operationBook(claim)
-            let action = decision.next(eligible: turn.needsLookup, consumed: spent, reads: turn.reads,
+            // A blocked or refused project operation must never induce a
+            // second filesystem action through component or device tools.
+            let independentLookup = pin.editIntent == nil && pin.editBlock == nil && turn.needsLookup
+            let action = decision.next(eligible: independentLookup, consumed: spent, reads: turn.reads,
                 now: clock.now(), deadline: turn.deadline, steps: steps, completed: book?.verified ?? [],
                 paused: book?.current?.status == .pending)
             let until: ContinuousClock.Instant
@@ -162,6 +167,16 @@ struct TurnPreparation: Sendable {
                 try await record(saved, turn: turn, phase: phase, reason: reason)
                 step += 1
             }
+        }
+        if pin.selection?.analysisDocuments != nil {
+            try await analyzeMixed(&turn, model: model, observation: observation, step: &step,
+                                   lookups: &lookups, inputTokens: &inputTokens)
+        }
+        let chinese = base.currentMessage.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        if let result = edits?.observation ?? pin.editBlock?.message(chinese: chinese) {
+            turn.items.append(.init(kind: .progress, source: .init(pin.taskID, position: "projectEdits"),
+                                    scope: .chat(pin.scope.chatID), label: "Project file editing",
+                                    text: result, required: true, localOnly: model.kind.isLocal))
         }
         let finalState = await latestState()
         turn.recheckTarget(in: finalState)

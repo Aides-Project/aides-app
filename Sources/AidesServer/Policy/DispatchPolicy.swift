@@ -37,6 +37,13 @@ struct DispatchPolicy: Sendable {
         if let lookupDeadline, clock.now() >= lookupDeadline { throw LookupTimedOut() }
     }
 
+    /// A project proposal must fit as one complete batch. Use the existing
+    /// answer limit only for this isolated step, never a wider context.
+    func outputLimit(for purpose: ContextPurpose) -> Int {
+        if purpose == .lookup && plan.dependencies.projectTool != nil { return ContextPurpose.reply.outputLimit }
+        return purpose.outputLimit
+    }
+
     var status: WorkStatus {
         plan.purpose == .title || plan.purpose == .extraction ? .completed : .running
     }
@@ -51,6 +58,10 @@ struct DispatchPolicy: Sendable {
                 throw StorageError("Private access expired. Select the source again.")
             }
             try claim.validate(in: state, model: model, status: status)
+            if let tool = plan.dependencies.projectTool {
+                guard let pin = state.context.requests[claim.owner.taskID] else { throw ObsoleteAttempt() }
+                try tool.validate(self, pin: pin, state: state, verifyFiles: verifyFiles)
+            }
             try checkPurpose(state)
             try validateServiceReceipt(state)
             if let pin = state.context.requests[claim.owner.taskID] {

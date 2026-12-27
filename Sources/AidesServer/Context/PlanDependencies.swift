@@ -34,6 +34,7 @@ extension TurnCatalog.Resource {
 
 struct PlanDependencies: Sendable {
     var local = true
+    var projectTool: ProjectToolOffer.Dispatch?
     var deviceOperation = false
     var mail = false
     var serviceReceipt: UUID?
