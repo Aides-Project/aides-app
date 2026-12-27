@@ -32,6 +32,7 @@ struct SteeringSnapshot: Sendable, Equatable {
     private(set) var entries: [Entry] = []
     private(set) var noLookup = false
     private(set) var readOnly = false
+    private(set) var excludesHistory = false
     var sequence: Int { entries.last?.sequence ?? 0 }
 
     init(_ additions: [RunFollowUp]? = nil) {
@@ -51,18 +52,21 @@ struct SteeringSnapshot: Sendable, Equatable {
             // cannot reopen lookup or authorize another action on recovery.
             noLookup = noLookup || limits.noLookup || item.questionDelivery == .combined
             readOnly = readOnly || noLookup || limits.readOnly
+            excludesHistory = excludesHistory || limits.excludesHistory
         }
     }
 
     /// Only direct clauses narrow a task. The initial signed basis and
     /// earlier restrictions remain in force even if a later update disagrees.
-    static func restrictions(_ direct: String) -> (noLookup: Bool, readOnly: Bool) {
+    static func restrictions(_ direct: String) -> (noLookup: Bool, readOnly: Bool, excludesHistory: Bool) {
         let limits = ReadConditions(direct, operations: [])
-        let noLookup = limits.forbidden || !LookupScope(direct).canDiscover || RecallPolicy(direct) == .selectedOnly
+        let scope = LookupScope(direct)
+        let excludesHistory = scope == .messageOnly || RecallPolicy(direct).excludesHistory
+        let noLookup = limits.forbidden || !scope.canDiscover || excludesHistory
         let readOnly = noLookup || limits.readOnly || direct.range(
             of: #"(?:不要|别|不再|不许|禁止|勿)(?:再)?(?:写|改|删|发|建|创建|保存|执行)|\b(?:no (?:writes?|edits?|changes?)|(?:do not|don['’]t|never|without) (?:save|delete|send|create|edit|run))\b"#,
             options: [.regularExpression, .caseInsensitive]) != nil
-        return (noLookup, readOnly)
+        return (noLookup, readOnly, excludesHistory)
     }
 
     func blocks(_ action: ProjectAction) -> Bool {
@@ -139,7 +143,12 @@ extension ServerState {
             context.requests[run.id]?.followUps?[latest.display.sequence - 1] = latest
             return
         }
-        guard request.steering.sequence > 0 else { throw ObsoleteAttempt() }
+        let steering = request.steering
+        guard steering.sequence > 0 else { throw ObsoleteAttempt() }
+        if steering.excludesHistory, request.selection?.reference != nil ||
+            request.selection?.workspaceSources?.contains(where: { $0.kind == .message || $0.kind == .memory }) == true {
+            throw Abort(.conflict, reason: "Remove the prior source or clarify which material to use.")
+        }
         let unsentQuestion = request.pendingQuestion.map { $0.sideDispatchID == nil } ?? false
         guard hasReplySlot(run.id, reserving: unsentQuestion ? 1 : 0) else {
             throw Abort(.conflict, reason: "The last reply is in progress. Queue this message or send it after the task finishes.")
@@ -163,7 +172,7 @@ extension ServerState {
             return
         }
         guard run.status == .waiting, request.needsNewApproval != true,
-              request.steering.readOnly, pendingApproval else { return }
+              steering.readOnly, pendingApproval else { return }
         context.requests[run.id]?.editWaitID = nil
         transitionRun(at: index, to: .queued)
         runs[index].error = nil

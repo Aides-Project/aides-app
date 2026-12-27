@@ -127,7 +127,9 @@ actor AgentRuntime {
             let updates = pin?.steering ?? .init()
             if plan.steering != updates {
                 firstText = nil
-                plan = try initial.incorporating(updates, model: model)
+                var base = initial
+                if updates.excludesHistory { try base.removePriorContext() }
+                plan = try base.incorporating(updates, model: model)
             }
             let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
             // A structured provider may omit the header, or start with code.
@@ -312,5 +314,28 @@ actor AgentRuntime {
             }
             return status
         } catch { return .cancelled }
+    }
+}
+
+private extension ContextPlan {
+    /// A narrower update applies even when the reply was fitted before
+    /// admission. Refit the dependencies and discard presentation fallbacks
+    /// with the same removal rules as a template retry, never re-run tools.
+    mutating func removePriorContext() throws {
+        let conflict = ApprovalExpired(StorageError("The task used prior context. Review the sources and send a new message."))
+        // A lookup result may already depend on the prior exchange. Removing
+        // its citation alone cannot establish an independent answer.
+        guard dependencies.explicitReference == nil,
+              !dependencies.lookup.union(dependencies.mandatory).contains(where: { use in
+                  switch use {
+                  case .history, .taskQuote, .recentChoice, .selectedMessage, .note, .historyAvailable, .memoryAvailable: true
+                  case .workspace(let source): source.kind == .memory || source.kind == .message
+                  default: false
+                  }
+              }) else { throw conflict }
+        while !input.history.isEmpty || !input.excerpts.isEmpty ||
+                input.blocks.contains(where: { $0.kind == .history || $0.kind == .memory }) {
+            guard try trimOptional() else { throw conflict }
+        }
     }
 }
