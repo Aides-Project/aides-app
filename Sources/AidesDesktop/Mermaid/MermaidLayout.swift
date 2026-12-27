@@ -44,6 +44,7 @@ struct MermaidLayout {
         var endArrow = true
     }
     let diagram: MermaidDiagram
+    let simplePath: [Int]?
     var nodes: [Box]
     var groups: [Box] = []
     var links: [Link] = []
@@ -52,24 +53,61 @@ struct MermaidLayout {
 
     init(_ diagram: MermaidDiagram) {
         self.diagram = diagram
+        let path = diagram.simplePath
+        simplePath = path
         nodes = diagram.nodes.map { node in
-            let title = Label(node.label)
-            var width = max(88, title.size.width + 26)
-            var height = max(46, title.size.height + 22) + (node.icon == nil ? 0 : 24)
+            let title = Label(node.label, font: path == nil ? 16 : 14.56)
+            var width = max(path == nil ? 88 : 56, title.size.width + 26)
+            var height = max(42, title.size.height + (path == nil ? 24 : 21)) + (node.icon == nil ? 0 : 24)
             if node.shape == .decision { width *= 1.8; height *= 1.8 }
             if node.shape == .circle { width = max(width, height) * 1.22; height = width }
             return Box(rect: CGRect(x: 0, y: 0, width: width, height: height), title: title)
         }
-        if diagram.kind == .sequence { sequence() } else { graph() }
+        if let path {
+            chain(path, direction: diagram.direction)
+        } else {
+            if diagram.kind == .sequence { sequence() } else { graph() }
+            measure()
+        }
+    }
+
+    private mutating func measure() {
+        bounds = .null
         for box in nodes + groups { bounds = bounds.union(box.rect) }
         for link in links {
             for point in link.points { bounds = bounds.union(CGRect(origin: point, size: .zero)) }
             if let label = link.label { bounds = bounds.union(CGRect(center: link.center, size: label.size)) }
         }
-        size = CGSize(width: ceil(bounds.width) + 52, height: ceil(bounds.height) + 52)
+        size = CGSize(width: ceil(bounds.width) + inset.width * 2, height: ceil(bounds.height) + inset.height * 2)
     }
 
-    var origin: CGPoint { CGPoint(x: 26 - bounds.minX, y: 26 - bounds.minY) }
+    private var inset: CGSize { simplePath == nil ? CGSize(width: 26, height: 26) : CGSize(width: 16, height: 19) }
+    var origin: CGPoint { CGPoint(x: inset.width - bounds.minX, y: inset.height - bounds.minY) }
+
+    /// Reuse measured labels. The document and full-size PNG retain their
+    /// original direction even when a narrow reading column stacks a chain.
+    func forReading(width: CGFloat, scale: CGFloat) -> Self {
+        guard let simplePath, diagram.direction.horizontal, width > 0, size.width * scale > width else { return self }
+        var stacked = self
+        stacked.chain(simplePath, direction: .bottom)
+        return stacked
+    }
+
+    private mutating func chain(_ path: [Int], direction: Side) {
+        var offset: CGFloat = 0
+        for i in path {
+            let length = direction.horizontal ? nodes[i].rect.width : nodes[i].rect.height
+            nodes[i].rect.center = direction.advance(.zero, by: offset + length / 2)
+            offset += length + (direction.horizontal ? 56 : 34)
+        }
+        let gap: CGFloat = direction.horizontal ? 16 : 7
+        links = diagram.edges.map { edge in
+            let from = direction.port(nodes[edge.from].rect)
+            let to = direction.opposite.port(nodes[edge.to].rect)
+            return Link(points: [direction.advance(from, by: gap), direction.advance(to, by: -gap)])
+        }
+        measure()
+    }
 
     private mutating func enclose(_ indices: [Int], title: String) {
         guard !indices.isEmpty else { return }
@@ -110,7 +148,7 @@ struct MermaidLayout {
                 points.append(CGPoint(x: x1 + 60, y: y))
             }
             points.append(CGPoint(x: x2, y: y))
-            links.append(Link(points: points, label: title, center: center, dashed: edge.dashed))
+            links.append(Link(points: points, label: title, center: center, dashed: edge.dashed, endArrow: edge.endArrow))
             y += 26
             if diagram.sections.contains(where: { $0.last == i }), let last = groups.indices.last {
                 groups[last].rect.size.height = y - groups[last].rect.minY - 8
@@ -251,7 +289,13 @@ struct MermaidLayout {
         let p = start.advance(first, by: 26), q = end.advance(last, by: 26)
         var points = [first]
         var center = CGPoint(x: (first.x + last.x) / 2, y: (first.y + last.y) / 2)
-        if start == end {
+        if edge.startSide != nil, start == end, first == last {
+            // A self-connection through a single named port must not
+            // collapse to two identical strokes.
+            let perpendicular: Side = start.horizontal ? .top : .right
+            let outside = start.advance(p, by: 20)
+            points += [p, perpendicular.advance(p, by: 26), perpendicular.advance(outside, by: 26), outside, q]
+        } else if start == end {
             if start.horizontal {
                 center.x = start == .left
                     ? (nodes.map(\.rect.minX).min() ?? p.x) - 28
@@ -266,6 +310,16 @@ struct MermaidLayout {
         } else if start.horizontal != end.horizontal {
             center = start.horizontal ? CGPoint(x: p.x, y: q.y) : CGPoint(x: q.x, y: p.y)
             points += [p, center, q]
+        } else if edge.startSide != nil, !forward {
+            // A service may already be placed by another link. Leave and
+            // approach through the declared ports even if they face away.
+            if start.horizontal {
+                let lane = max(a.maxY, b.maxY) + 26
+                points += [p, CGPoint(x: p.x, y: lane), CGPoint(x: q.x, y: lane), q]
+            } else {
+                let lane = max(a.maxX, b.maxX) + 26
+                points += [p, CGPoint(x: lane, y: p.y), CGPoint(x: lane, y: q.y), q]
+            }
         } else if edge.startSide != nil || first.x == last.x || first.y == last.y {
             if start.horizontal {
                 points += [CGPoint(x: center.x, y: p.y), CGPoint(x: center.x, y: q.y)]

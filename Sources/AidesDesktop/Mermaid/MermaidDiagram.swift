@@ -32,6 +32,25 @@ struct MermaidDiagram: Equatable, Sendable {
     var groups: [String] = []
     var sections: [Section] = []
 
+    /// Only an unambiguous path may reflow. Declarations can come before
+    /// the edges, so neither array order nor an edge count proves a chain.
+    var simplePath: [Int]? {
+        guard kind == .flow, groups.isEmpty, (2...5).contains(nodes.count),
+              edges.count == nodes.count - 1,
+              nodes.allSatisfy({ $0.shape == .rectangle || $0.shape == .rounded }) else { return nil }
+        var next: [Int: Int] = [:]
+        var starts = Set(nodes.indices)
+        for edge in edges {
+            guard edge.label.isEmpty, edge.endArrow, !edge.startArrow, !edge.dashed,
+                  next[edge.from] == nil, starts.remove(edge.to) != nil else { return nil }
+            next[edge.from] = edge.to
+        }
+        guard let start = starts.first else { return nil }
+        var path = [start]
+        while let last = path.last, let target = next.removeValue(forKey: last) { path.append(target) }
+        return next.isEmpty ? path : nil
+    }
+
     struct Failure: Error, Equatable {
         enum Reason { case header, syntax, limit, unsafe, unclosed, missing }
         let line: Int
@@ -246,13 +265,14 @@ struct MermaidDiagram: Equatable, Sendable {
                 diagram.sections.append(Section(title: title, first: diagram.edges.count, last: diagram.edges.count))
             } else {
                 let first = try name()
-                let dashed = take("-->>") || take("-->")
-                guard dashed || take("->>") || take("->") else { throw error() }
+                let dashed = rest.hasPrefix("--")
+                let arrow = take(dashed ? "-->>" : "->>")
+                guard arrow || take(dashed ? "-->" : "->") else { throw error() }
                 let last = try name()
                 guard take(":") else { throw error() }
                 let message = try label()
                 let from = try node(first), to = try node(last)
-                try append(Edge(from: from, to: to, label: message, dashed: dashed))
+                try append(Edge(from: from, to: to, label: message, dashed: dashed, endArrow: arrow))
             }
         }
 

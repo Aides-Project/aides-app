@@ -57,8 +57,12 @@ struct MermaidGraphic: View {
                 case .rectangle, .rounded:
                     path = Path(roundedRect: rect, cornerRadius: model.shape == .rounded ? rect.height / 2 : 9)
                 }
-                context.fill(path, with: .color(palette.bubble.background))
-                context.stroke(path, with: .color(palette.focus), lineWidth: 1.6)
+                let endpoint = layout.simplePath?.last == i
+                let fill = endpoint ? palette.text.color : palette.bubble.background
+                context.fill(path, with: .color(fill))
+                if layout.simplePath == nil || palette.increased {
+                    context.stroke(path, with: .color(palette.focus), lineWidth: 1.6)
+                }
                 var point = CGPoint(x: rect.midX, y: rect.midY)
                 if let icon = model.icon {
                     let symbol = switch icon {
@@ -72,27 +76,34 @@ struct MermaidGraphic: View {
                     context.draw(image, in: CGRect(x: rect.midX - 9, y: rect.minY + 10, width: 18, height: 18))
                     point.y += 12
                 }
-                title(node.title, at: point, in: &context)
+                title(node.title, at: point, inverted: endpoint, in: &context)
             }
         }
         .frame(width: viewport?.width ?? layout.size.width * scale, height: viewport?.height ?? layout.size.height * scale)
         .background(paper)
     }
 
-    private func title(_ label: MermaidLayout.Label, at point: CGPoint, in context: inout GraphicsContext) {
-        let text = Text(verbatim: label.text).font(.system(size: label.font, weight: .medium)).foregroundColor(palette.text.color)
+    private func title(_ label: MermaidLayout.Label, at point: CGPoint, inverted: Bool = false,
+                       in context: inout GraphicsContext) {
+        let text = Text(verbatim: label.text)
+            .font(.system(size: label.font, weight: .medium)).foregroundColor(inverted ? paper : palette.text.color)
         context.draw(text, at: point)
     }
 
     private func arrow(_ tip: CGPoint, from start: CGPoint, in context: inout GraphicsContext) {
         let angle = atan2(tip.y - start.y, tip.x - start.x)
         var path = Path()
-        path.move(to: tip)
-        for offset in [-0.44, 0.44] {
-            path.addLine(to: CGPoint(x: tip.x - 10 * cos(angle + offset), y: tip.y - 10 * sin(angle + offset)))
+        let spread = layout.simplePath == nil ? 0.44 : 0.78
+        func wing(_ offset: Double) -> CGPoint {
+            CGPoint(x: tip.x - 10 * cos(angle + offset), y: tip.y - 10 * sin(angle + offset))
         }
-        path.closeSubpath()
-        context.fill(path, with: .color(stroke))
+        path.addLines([wing(-spread), tip, wing(spread)])
+        if layout.simplePath != nil {
+            context.stroke(path, with: .color(stroke), style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+        } else {
+            path.closeSubpath()
+            context.fill(path, with: .color(stroke))
+        }
     }
 
     /// Always export the full diagram, independent of viewport and zoom.

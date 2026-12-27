@@ -145,3 +145,65 @@ extension MermaidDiagramTests {
         #expect(camera.pose(layout.size, viewport: viewport, font: 21).translation == fit.translation)
     }
 }
+
+extension MermaidDiagramTests {
+    static let reading = """
+    flowchart LR
+      A[每日记录] --> B[计算日均]
+      B --> C[生成周报]
+    """
+
+    @Test func unambiguousPathUsesNaturalHeightAndReflowsWithArrows() throws {
+        let horizontal = MermaidLayout(try MermaidDiagram.parse(Self.reading))
+        #expect(horizontal.simplePath == [0, 1, 2])
+        #expect((76...90).contains(horizontal.size.height))
+        let wide = horizontal.forReading(width: 560, scale: 1)
+        #expect(wide.nodes[0].rect.midY == wide.nodes[2].rect.midY)
+        #expect(wide.links[0].points[0].x < wide.links[0].points[1].x)
+        for stacked in [horizontal.forReading(width: 286, scale: 1),
+                        horizontal.forReading(width: horizontal.size.width, scale: 1.25)] {
+            #expect(stacked.nodes[0].rect.midX == stacked.nodes[2].rect.midX)
+            #expect(stacked.nodes[0].rect.maxY < stacked.nodes[1].rect.minY)
+            #expect(stacked.nodes[1].rect.maxY < stacked.nodes[2].rect.minY)
+            #expect(stacked.links.allSatisfy { $0.points[0].y < $0.points[1].y && $0.endArrow })
+            #expect(stacked.size.width < 286)
+        }
+        let reversed = MermaidLayout(try MermaidDiagram.parse("graph RL;C;B;A;B-->C;A-->B"))
+        #expect(reversed.simplePath == [2, 1, 0])
+        #expect(reversed.links[0].points[0].x > reversed.links[0].points[1].x)
+    }
+
+    @Test func neverReflowAmbiguousOrGroupedGraph() throws {
+        for source in [Self.flow, Self.sequence, Self.architecture, "graph LR;A-->B;A-->C",
+                       "graph LR;A-->B;B-->A;C", "graph LR;A-->|yes|B", "graph LR;A<-->B",
+                       "graph LR;A-->B{maybe}", "graph LR;subgraph one;A-->B;end"] {
+            let original = MermaidLayout(try MermaidDiagram.parse(source))
+            #expect(original.simplePath == nil)
+            let narrow = original.forReading(width: 80, scale: 1.5)
+            #expect(narrow.nodes.map(\.rect) == original.nodes.map(\.rect))
+            #expect(narrow.links.map(\.points) == original.links.map(\.points))
+        }
+    }
+
+    @Test func sequencePreservesLinesWithoutArrowheadsAndMessageOrder() throws {
+        let diagram = try MermaidDiagram.parse("sequenceDiagram;A->B: first;B-->A: second;A->>A: third;A-->>B: last")
+        let messages = MermaidLayout(diagram).links.filter { $0.label != nil }
+        #expect(messages.map(\.endArrow) == [false, false, true, true])
+        #expect(messages.map(\.dashed) == [false, true, false, true])
+        #expect(messages.compactMap { $0.label?.text } == ["first", "second", "third", "last"])
+        #expect(messages.map(\.center.y) == messages.map(\.center.y).sorted())
+        #expect(messages[2].points.count == 4)
+    }
+
+    @Test func architectureLinksApproachDeclaredPortsEvenWhenFacingAway() throws {
+        let source = "architecture;service a[A];service b[B];a:R --> L:b;a:L <--> R:b;a:T --> T:a"
+        let layout = MermaidLayout(try MermaidDiagram.parse(source))
+        let a = layout.nodes[0].rect, b = layout.nodes[1].rect
+        let points = layout.links[1].points
+        #expect(points.first == CGPoint(x: a.minX, y: a.midY))
+        #expect(points.last == CGPoint(x: b.maxX, y: b.midY))
+        #expect(points[1].x < a.minX)
+        #expect(points[points.count - 2].x > b.maxX)
+        #expect(layout.links[2].points.contains { $0.x != a.midX })
+    }
+}
