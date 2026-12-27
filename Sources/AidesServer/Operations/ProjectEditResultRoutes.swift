@@ -119,7 +119,8 @@ extension StateStore where State == ServerState {
                 try update { $0.revise() }
             }
             let verified = try gateway.editFiles(run: run, batches: batches, device: device, state: state)
-            let records = try scope.results(batches, verified: verified, state: state)
+            let available = journal.availableEdits(verified, batches: batches)
+            let records = try scope.results(batches, verified: available, state: state)
             guard let page else { return .init(summary: records.summary, detail: nil) }
             guard page.revision == records.summary.revision else { throw Abort(.conflict) }
             guard let entry = records.details.first(where: { $0.file.id == page.file })

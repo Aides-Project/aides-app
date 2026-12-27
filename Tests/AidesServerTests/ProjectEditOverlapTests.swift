@@ -216,8 +216,11 @@ extension ProjectEditOverlapTests {
         let next = "Original draft two"
         try Data(original.utf8).write(to: file)
         let (gateway, legacyState, legacyRun) = try await f.editContext()
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Edit report.md")
-        let plan = try #require(try await tool.execute([tool.edit("report.md", next)]))
+        let other = f.folder.appending(path: "other.md")
+        try Data(original.utf8).write(to: other)
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Edit report.md and other.md")
+        let edits = try [tool.edit("report.md", next), tool.edit("other.md", next)]
+        let plan = try #require(try await tool.execute(edits))
         let store = f.service.store
         var result = try await store.editResult(plan.run, device: f.owner).summary
         if action == .redo {
@@ -225,7 +228,7 @@ extension ProjectEditOverlapTests {
                                                  selected: result.files.map(\.id))
             result = try await store.editResult(plan.run, device: f.owner, command: .reverse(undo)).summary
         }
-        try #require(result.files.count == 1 && (action == .undo ? result.files[0].canUndo : result.files[0].canRedo))
+        try #require(result.files.count == 2 && result.files.allSatisfy { action == .undo ? $0.canUndo : $0.canRedo })
         let reversal = ProjectEditReverseRequest(id: UUID(), revision: result.revision, action: action,
                                                 selected: result.files.map(\.id))
         let input = ProjectEditInput(kind: .modify, name: "report.md", text: "Legacy")
@@ -245,6 +248,15 @@ extension ProjectEditOverlapTests {
         }
         #expect(try ComponentFilePin.choose(file, directory: false) == pin)
         #expect(try Data(contentsOf: file) == Data((action == .undo ? next : original).utf8))
-        #expect(try await store.editResult(plan.run, device: f.peer).summary.revision == result.revision)
+        let current = try await store.editResult(plan.run, device: f.peer).summary
+        #expect(current.revision == result.revision)
+        let entry = try #require(current.files.first { $0.name == "report.md" })
+        #expect(entry.status == .verified && entry.reason == "unavailable" && !entry.canUndo && !entry.canRedo)
+        let safe = try #require(current.files.first { $0.name == "other.md" })
+        #expect(action == .undo ? safe.canUndo : safe.canRedo)
+        let partial = ProjectEditReverseRequest(id: UUID(), revision: result.revision, action: action, selected: [safe.id])
+        _ = try await store.editResult(plan.run, device: f.peer, command: .reverse(partial))
+        #expect(try ComponentFilePin.choose(file, directory: false) == pin)
+        #expect(try Data(contentsOf: other) == Data((action == .undo ? original : next).utf8))
     }
 }

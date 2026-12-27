@@ -38,12 +38,13 @@ struct RemoteHistoryReply: Codable, Sendable {
 }
 
 extension RemoteEditDisk {
-    func summary(_ intent: ProjectEditIntent, batches: [ProjectEditBatch]) throws -> ProjectEditResults {
+    func summary(_ intent: ProjectEditIntent, batches: [ProjectEditBatch], journal: ProjectEditJournal) throws
+        -> ProjectEditResults {
         let scope = ProjectEditHistoryScope(run: intent.task, chat: intent.chat, origin: intent.origin,
                                             editable: true, setting: intent.setting, waiting: true)
         let command = RemoteDiskHistory(scope: scope,
             members: [RemoteDiskHistory.member(intent.device, run: intent.task)], action: .summary)
-        return try historyReply(command, batches: batches, automatic: false).summary
+        return try historyReply(command, batches: batches, journal: journal, automatic: false).summary
     }
 
     func performHistory(_ command: RemoteDiskHistory, journal: ProjectEditJournal,
@@ -81,7 +82,7 @@ extension RemoteEditDisk {
             try resolve(command, request: request, automatic: false, intent: intent, journal: journal, batches: batches)
             latest = try history(journal)
         }
-        return try AppJSON.encoder().encode(historyReply(command, batches: latest, automatic: automatic))
+        return try AppJSON.encoder().encode(historyReply(command, batches: latest, journal: journal, automatic: automatic))
     }
 
     private func resolve(_ command: RemoteDiskHistory, request: ProjectEditReviewRequest,
@@ -126,7 +127,7 @@ extension RemoteEditDisk {
     }
 
     private func historyReply(_ command: RemoteDiskHistory, batches: [ProjectEditBatch],
-                              automatic: Bool) throws -> RemoteHistoryReply {
+                              journal: ProjectEditJournal, automatic: Bool) throws -> RemoteHistoryReply {
         let scope = command.scope
         guard batches.allSatisfy({ $0.plan.run != scope.run || scope.contains($0, grant: grant) }) else {
             throw ProjectIO.changed
@@ -135,7 +136,8 @@ extension RemoteEditDisk {
         let verified = chains.map {
             ProjectEditProjection(file: $0.file, before: $0.steps.first?.item.before, after: $0.steps.last?.item.after)
         }
-        let records = try scope.results(batches, grant: grant, verified: verified, review: command.permits)
+        let available = journal.availableEdits(verified, batches: batches)
+        let records = try scope.results(batches, grant: grant, verified: available, review: command.permits)
         var detail: ProjectEditPage?
         if case .page(let revision, let file, let offset) = command.action {
             guard revision == records.summary.revision, let entry = records.details.first(where: { $0.file.id == file })

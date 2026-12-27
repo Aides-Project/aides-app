@@ -193,7 +193,7 @@ struct RemoteEditDisk {
             throw ProjectIO.changed
         }
         let batch = known.first { $0.plan.id == operation }
-        let results = try batch.map { _ in try summary(intent, batches: known) }
+        let results = try batch.map { _ in try summary(intent, batches: known, journal: journal) }
         var prior = [ProjectEditBatch]()
         if batch != nil {
             for index in 0..<step {

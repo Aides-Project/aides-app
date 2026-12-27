@@ -213,12 +213,13 @@ struct ProjectEditJournal {
     /// Old single-directory reviews share this lease and retain their
     /// original recovery deadline. Inspect one at a time and never project
     /// their pins or text into a different project's review.
-    func rejectUnresolvedReviews(_ candidate: ProjectEditFootprint) throws {
+    func visitUnresolvedReviews(_ visit: (ProjectEditFootprint) throws -> Void) throws {
         let now = Date.now
         for entry in try entries() where entry.expiry >= Int64(now.timeIntervalSince1970) {
             let record = try read(entry)
-            guard record.plan.recoveryExpires > now else { continue }
-            try candidate.reject(ProjectEditFootprint(record, matching: ProjectEditFootprint.unresolved))
+            guard record.plan.recoveryExpires > now, record.plan.items.contains(where: ProjectEditFootprint.unresolved)
+            else { continue }
+            try visit(ProjectEditFootprint(record, matching: ProjectEditFootprint.unresolved))
         }
     }
 

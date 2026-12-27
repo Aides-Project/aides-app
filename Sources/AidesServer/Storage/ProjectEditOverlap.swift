@@ -62,12 +62,15 @@ struct ProjectEditFootprint {
         }
     }
 
+    fileprivate func overlaps(_ other: Self) -> Bool {
+        !directories.isDisjoint(with: other.directories) ||
+            locations.contains { !other.directories.isDisjoint(with: $0.parents) } ||
+            other.locations.contains { !directories.isDisjoint(with: $0.parents) } ||
+            locations.contains { location in other.locations.contains(where: location.overlaps) }
+    }
+
     func reject(_ other: Self) throws {
-        guard directories.isDisjoint(with: other.directories),
-              locations.allSatisfy({ other.directories.isDisjoint(with: $0.parents) }),
-              other.locations.allSatisfy({ directories.isDisjoint(with: $0.parents) }),
-              !locations.contains(where: { location in other.locations.contains(where: location.overlaps) })
-        else { throw ProjectIO.uncertain }
+        if overlaps(other) { throw ProjectIO.uncertain }
     }
 
     static func unresolved(_ item: ProjectEditItem) -> Bool {
@@ -80,6 +83,28 @@ extension ProjectEditBatch {
         let candidate = try ProjectEditFootprint(self) { $0.status == .pending }
         for other in history where other.plan.id != plan.id && other.plan.items.contains(where: ProjectEditFootprint.unresolved) {
             try candidate.reject(ProjectEditFootprint(other, matching: ProjectEditFootprint.unresolved))
+        }
+    }
+}
+
+extension ProjectEditJournal {
+    /// The receipt stays verified. Only suppress the unavailable action,
+    /// without exposing a different project's name, state or revision.
+    func availableEdits(_ rows: [ProjectEditProjection], batches: [ProjectEditBatch]) -> [ProjectEditProjection] {
+        guard rows.contains(where: { $0.file.canUndo || $0.file.canRedo }) else { return rows }
+        do {
+            var unresolved = [ProjectEditFootprint]()
+            try visitUnresolved { unresolved.append($0) }
+            guard !unresolved.isEmpty else { return rows }
+            return try rows.map { row in
+                guard row.file.canUndo || row.file.canRedo else { return row }
+                guard let batch = batches.first(where: { $0.plan.id == row.file.operation }),
+                      batch.targets[row.file.id] != nil else { return row.readOnly() }
+                let candidate = try ProjectEditFootprint(batch) { $0.id == row.file.id }
+                return unresolved.contains(where: candidate.overlaps) ? row.readOnly() : row
+            }
+        } catch {
+            return rows.map { $0.readOnly() }
         }
     }
 }

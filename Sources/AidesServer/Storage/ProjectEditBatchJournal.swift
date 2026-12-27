@@ -122,11 +122,19 @@ extension ProjectEditJournal {
     }
 
     private func rejectUnresolvedOverlap(_ candidate: ProjectEditFootprint, index: BatchIndex) throws {
+        try visitUnresolved(index: index, candidate.reject)
+    }
+
+    func visitUnresolved(_ visit: (ProjectEditFootprint) throws -> Void) throws {
+        try visitUnresolved(index: batchIndex(), visit)
+    }
+
+    private func visitUnresolved(index: BatchIndex, _ visit: (ProjectEditFootprint) throws -> Void) throws {
         for (id, entry) in index.entries where !entry.unresolved.isEmpty {
             let batch = try readBatch(id, entry)
-            try candidate.reject(ProjectEditFootprint(batch, matching: ProjectEditFootprint.unresolved))
+            try visit(ProjectEditFootprint(batch, matching: ProjectEditFootprint.unresolved))
         }
-        try rejectUnresolvedReviews(candidate)
+        try visitUnresolvedReviews(visit)
     }
 
     func nextEditOrder() throws -> Int {
