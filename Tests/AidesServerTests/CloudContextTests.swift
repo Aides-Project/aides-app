@@ -16,7 +16,17 @@ import Synchronization
             #expect(body.contains("Inference: cloud"))
             #expect(!body.contains("LOCAL-ONLY"))
             #expect(!body.contains("fixture-key"))
-            #expect(!body.contains("tools"))
+            // The planner says “Never forward private data to tools.”
+            // Check the actual provider fields at every level of the wire payload.
+            func offersTools(_ value: Any) -> Bool {
+                if let object = value as? [String:Any] {
+                    return !Set(object.keys).isDisjoint(with:["tools", "tool_choice", "functions", "function_call"])
+                        || object.values.contains(where:offersTools)
+                }
+                return (value as? [Any])?.contains(where:offersTools) == true
+            }
+            let payload = try JSONSerialization.jsonObject(with:data)
+            #expect(!offersTools(payload))
             #expect(body.components(separatedBy: "Review the fixture").count == 2)
             let replies = [
                 #"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"}]}"#,
