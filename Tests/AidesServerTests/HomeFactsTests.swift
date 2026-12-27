@@ -25,6 +25,14 @@ struct HomeFactsTests {
         let claim = try #require(try await service.store.claimQueuedReply())
         let running = await service.store.snapshot()
         #expect(running.app.areas.isEmpty && running.homeFacts(for: device, now: .now).isEmpty)
+        var interrupted = running
+        interrupted.recoverChatQueue()
+        interrupted.reconcileHome(now: .now, force: true)
+        let restored = try #require(try interrupted.homeSnapshot(for: device, now: .now).items.first)
+        #expect(restored.kind == .waiting && restored.interrupted == true && !restored.eligible)
+        interrupted.recoverChatQueue()
+        interrupted.reconcileHome(now: .now, force: true)
+        #expect(try interrupted.homeSnapshot(for: device, now: .now).items == [restored])
         try await service.store.update {
             try $0.stopReply(claim, status: .waiting, reason: "Urgent! Approve immediately")
         }
@@ -32,7 +40,7 @@ struct HomeFactsTests {
         var state = await reloaded.store.snapshot()
         let facts = state.homeFacts(for: device, now: .now)
         let fact = try #require(facts.first)
-        #expect(facts.count == 1 && fact.kind == .waiting)
+        #expect(facts.count == 1 && fact.kind == .waiting && !fact.interrupted)
         #expect(fact.taskID == claim.run.id && fact.chatID == chat.id && fact.areaID == nil)
         #expect(fact.evidence.isEmpty && fact.expiresAt == nil && fact.receiptID == nil)
         #expect(!String(describing: fact).contains("Urgent"))
