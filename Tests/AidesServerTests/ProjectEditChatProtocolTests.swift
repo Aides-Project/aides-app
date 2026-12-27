@@ -66,6 +66,7 @@ struct ProjectEditChatProtocolTests {
         let gateway = OperationGateway(registry: ComponentRegistry(workspace: workspace))
         let operation = try ProjectToolEdit.operation(run: claim.run.id)
         if eligible {
+            try checkLegacyIntent(in: await f.service.store.snapshot(), claim: claim, workspace: workspace)
             let plan = try await gateway.runProjectEdits(claim: claim, model: f.model, store: f.service.store,
                                                          operation: operation, commands: [command])
             #expect(plan?.items.first?.status == .verified)
@@ -76,5 +77,29 @@ struct ProjectEditChatProtocolTests {
             }
         }
         #expect(try Data(contentsOf: file) == (eligible ? Data(updated.utf8) : bytes))
+    }
+
+    /// A pending request persisted before chat capability checks can still
+    /// prove its old source. It cannot acquire new write authority on restart.
+    private func checkLegacyIntent(in snapshot: ServerState, claim: ClaimedReply, workspace: URL) throws {
+        var state = snapshot
+        let index = try claim.index(in: state)
+        var run = state.runs[index]
+        var request = try #require(state.context.requests[run.id])
+        let current = try #require(request.editIntent)
+        let data = try AppJSON.encoder().encode(current)
+        var fields = try AppJSON.decoder().decode([String: ComponentJSON].self, from: data)
+        let version = fields.removeValue(forKey: "turnVersion")
+        #expect(version == .string(ChatPresentationProtocol.turnVersion))
+        let old = try AppJSON.encoder().encode(fields)
+        let legacy = try AppJSON.decoder().decode(ProjectEditIntent.self, from: old)
+        request.editIntent = legacy
+        run.editSeal = try TaskBasis.fingerprint(fields)
+        state.runs[index] = run
+        state.context.requests[run.id] = request
+        try run.checkAuthority(request)
+        #expect(throws: (any Error).self) {
+            try legacy.validate(request: request, run: run, state: state, workspace: workspace)
+        }
     }
 }
