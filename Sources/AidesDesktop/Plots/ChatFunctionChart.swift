@@ -35,6 +35,15 @@ struct ChatFunctionChart: View {
         return [context.axes, statistics].compactMap { $0 }.joined(separator: "\n")
     }
 
+    private func samplingRange(_ plot: ChatFunctionPlot) -> String {
+        func bounds(_ range: ClosedRange<CGFloat>) -> String {
+            let labels = PlotViewport.labels([Double(range.lowerBound), Double(range.upperBound)], minimum: 8)
+            return "[\(labels[0]), \(labels[1])]"
+        }
+        let x = (context.chinese ? "样本范围 " : "Sample range ") + "x " + bounds(plot.sampledX)
+        return plot.equalScale ? x + (context.chinese ? "，" : ", ") + "y " + bounds(plot.sampledY) : x
+    }
+
     private var readout: String {
         guard let index = hover ?? context.selection.wrappedValue, context.visibleIndices.contains(index),
               context.chart.points.indices.contains(index) else { return summary }
@@ -53,6 +62,10 @@ struct ChatFunctionChart: View {
                     interactivePlot(plot, size: proxy.size)
                 }
                 .frame(height: max(190, typography.uiSize * (context.isExpanded ? 28 : 16)))
+                Text(verbatim: samplingRange(plot))
+                    .desktopUIFont(.callout, monospacedDigit: true)
+                    .foregroundStyle(palette.secondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(verbatim: readout)
                     .desktopUIFont(.callout, monospacedDigit: true)
                     .lineLimit(2...)

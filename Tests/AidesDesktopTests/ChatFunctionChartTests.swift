@@ -42,6 +42,9 @@ struct ChatFunctionChartTests {
         #expect(plot.series[1].map(\.startsRun) == [true, false])
         let filtered = try #require(ChatFunctionPlot(chart: chart, visibleIndices: [1, 3]))
         #expect(filtered.series[0].isEmpty)
+        #expect(plot.sampledX == -2...3)
+        #expect(filtered.sampledX == 2...3)
+        #expect(filtered.sampledY == 3...4)
         let view = Viewport(plot: filtered, box: box, zoom: 1, pan: .zero)
         #expect(view.nearest(in: filtered, to: view.screen(view.project(CGPoint(x: 3, y: 4)))) == 3)
         let skipped = try #require(ChatFunctionPlot(chart: chart, visibleIndices: [2, 5]))
@@ -56,6 +59,7 @@ struct ChatFunctionChartTests {
         })
         let plot = try #require(ChatFunctionPlot(chart: chart, visibleIndices: Array(chart.points.indices)))
         #expect(plot.series[0].map(\.index) == Array(0...64))
+        #expect(plot.sampledX == -1...1 && plot.sampledY == -1...1)
         for bounds in [box, CGRect(x: 0, y: 0, width: 110, height: 380)] {
             let view = Viewport(plot: plot, box: bounds, zoom: 1, pan: .zero)
             let east = view.screen(view.project(CGPoint(x: 1, y: 0)))

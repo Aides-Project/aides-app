@@ -15,6 +15,9 @@ struct ChatFunctionPlot {
     let span: CGSize
     let equalScale: Bool
     let breakCount: Int
+    /// These are the actual samples after series filtering, before padding
+    /// or zoom. A parametric series carries coordinates, not its parameter.
+    let sampledX, sampledY: ClosedRange<CGFloat>
 
     init?(chart: ChatChart, visibleIndices: [Int]) {
         guard chart.kind == .function || chart.kind == .parametric else { return nil }
@@ -45,6 +48,8 @@ struct ChatFunctionPlot {
             hi.y = max(hi.y, y)
         }
         guard lo.x.isFinite else { return nil }
+        sampledX = lo.x...hi.x
+        sampledY = lo.y...hi.y
         series = groups
         breakCount = breaks
         center = CGPoint(x: (lo.x + hi.x) / 2, y: (lo.y + hi.y) / 2)
