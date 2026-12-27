@@ -174,6 +174,7 @@ private struct EditSummaryCard: View {
         .overlay(frame.strokeBorder(palette.edge.color, lineWidth: border).allowsHitTesting(false))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-project-edits")
+        .preference(key: ChatOpenBlockKey.self, value: disclosure.more || !disclosure.expanded.isEmpty)
     }
 
     private var header: some View {
@@ -268,7 +269,7 @@ private struct EditSummaryCard: View {
                 .padding(.horizontal, gutter).padding(.vertical, 6.5 * scale)
                 .frame(minHeight: 35 * scale).contentShape(.rect)
             }
-            .background(open ? palette.hover.background : Color.clear)
+            .background(open ? palette.hover.background : Color.clear, in: .rect)
             .accessibilityIdentifier("edit-file-\(file.id)")
             .accessibilityValue(open ? ccText("Expanded", "已展开") : ccText("Collapsed", "已收起"))
             .accessibilityHint(kind)

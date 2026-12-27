@@ -149,6 +149,12 @@ struct ChatProjectEditSummaryTests {
             try await view.press("edit-file-\(Peer.result.files[0].id)")
             try await view.waitForElement { $0.accessibilityIdentifier?() == "edit-wide" }
             try view.capture(to: folder.appending(path: "\(label)-diff.png"))
+            try await view.press("edit-wide")
+            try await view.settle { view.window.attachedSheet != nil }
+            try await ChatProjectEditActionTests().pressSheet(view, id: "edit-wide-close",
+                capture: folder.appending(path: "\(label)-wide.png"))
+            try await view.settle { view.window.attachedSheet == nil }
+            try await view.waitForElement { $0.accessibilityIdentifier?() == "edit-wide" }
             try await view.press("edit-view-all")
             try await view.settle()
             try view.capture(to: folder.appending(path: "\(label)-all.png"))

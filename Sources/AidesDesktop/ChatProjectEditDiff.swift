@@ -13,6 +13,7 @@ struct ChatProjectEditDiff: View {
     @ViewState private var page: ProjectEditPage?
     @ViewState private var loaded: Request?
     @ViewState private var failed = false
+    @ViewState private var presenter = WorkspacePresentation()
     @ViewState private var wide = false
     @FocusState private var wideFocus: Bool
 
@@ -72,6 +73,7 @@ struct ChatProjectEditDiff: View {
                 }
             }
         }
+        .background { WorkspaceWindowAnchor(owner: presenter).allowsHitTesting(false).accessibilityHidden(true) }
         .sheet(isPresented: $wide, onDismiss: { wideFocus = true }) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -79,6 +81,7 @@ struct ChatProjectEditDiff: View {
                         .desktopUIFont(.headline)
                     Spacer()
                     Button(L10n.text("Close")) { wide = false }.keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("edit-wide-close")
                 }
                 if let request, loaded == request, let page {
                     pagination(page)
@@ -91,7 +94,7 @@ struct ChatProjectEditDiff: View {
             }
             .buttonStyle(.desktopFlat).privacySensitive()
             .padding(20)
-            .frame(minWidth: 400, idealWidth: 980, maxWidth: 1400, minHeight: 320, idealHeight: 640, maxHeight: 960)
+            .reviewSheetSize(width: 980, height: 640, presenter: presenter)
             .onChange(of: request == nil, initial: true) { if request == nil { wide = false } }
         }
     }
@@ -190,7 +193,7 @@ private struct EditLineView: View {
         }
         .frame(minHeight: rowHeight)
         .padding(.horizontal, 9).padding(.vertical, 2)
-        .background(tint.opacity(0.085))
+        .background(tint.opacity(0.085), in: .rect)
         .accessibilityElement(children: .ignore).accessibilityLabel(spoken)
     }
 }
