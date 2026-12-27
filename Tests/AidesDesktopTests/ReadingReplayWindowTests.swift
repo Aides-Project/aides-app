@@ -66,6 +66,7 @@ struct ReadingReplayWindowTests {
             try await ui.initial(peer: peer)
             try await ui.plotAndTable()
             try await ui.coverAndReport()
+            try await ui.canvas(peer: peer)
             try await ui.results(peer: peer)
             try await ui.source()
             try await ui.revokeImage(peer, workspace: workspace)
@@ -81,6 +82,7 @@ struct ReadingReplayWindowTests {
         try await reopened.waitForElement { $0.accessibilityIdentifier?() == "chat-file-open" }
         try await reopened.settle()
         try reopened.capture(to: directory.appending(path: "reopened.png"))
+        #expect(peer.reads["canvas-start"] == 1)
         #expect(workspace.state.metrics.requests == peer.initial.state.metrics.requests)
         let scroll = try #require(reopened.find(NSScrollView.self).max {
             ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0)
@@ -207,6 +209,25 @@ private struct ReadingReplayUI {
         try await press("chat-file-open")
         try await fixture.settle { matches("chat-weekly-report").isEmpty }
         #expect(!matches("chat-weekly-preview-cover").isEmpty)
+    }
+
+    func canvas(peer: ReadingReplayPeer) async throws {
+        #expect(peer.reads["canvas-start"] == nil)
+        try await press("canvas-start")
+        try await ready("canvas-pause")
+        try await ready("weekly-forecast-weekday")
+        let weekday = try #require(matches("weekly-forecast-weekday").first)
+        try #require(weekday.accessibilityPerformIncrement?() == true)
+        try await fixture.settle { peer.reads["canvas-event"] == 1 }
+        try await fixture.settle {
+            matches("chat-weekly-preview-forecast").contains { title($0).contains("305") }
+        }
+        try await press("canvas-pause")
+        try await press("canvas-resume")
+        try fixture.capture(to: output.appending(path: "forecast.png"))
+        try await press("canvas-stop")
+        try await fixture.settle { peer.reads["canvas-stop"] == 1 && matches("chat-weekly-preview-forecast").isEmpty }
+        try await ready("chat-weekly-preview-cover")
     }
 
     func results(peer: ReadingReplayPeer) async throws {

@@ -19,6 +19,7 @@ final class ReadingReplayPeer {
     private(set) var reads = [String: Int]()
     private(set) var pages = Set<UUID>()
     private(set) var denied = Set<UUID>()
+    private var canvasAttempt: UUID?
     var denyImage: UUID?
     var revoke = false
 
@@ -105,6 +106,37 @@ final class ReadingReplayPeer {
             }
             try call.respond(AppJSON.encoder().encode(rows))
             reads[name, default: 0] += 1
+        case ("POST", "chat/canvas/start"), ("POST", "chat/canvas/event"):
+            let name = "canvas-" + url.lastPathComponent
+            let header = try data(name + "-receipt")
+            let receipt = try JSONDecoder().decode(CanvasSessionReceipt.self, from: header)
+            guard reads[name] == nil, let presentation = reply.presentation,
+                  let forecast = presentation.blocks.first(where: { $0.kind == "canvas" }),
+                  receipt.reference == forecast.artifact else { throw ServerError.invalidResponse }
+            if name == "canvas-start" {
+                let start: CanvasSessionStart = try call.decode()
+                guard receipt.sequence == 0, start.access.workspaceID == initial.cursor.workspaceID,
+                      start.access.messageID == reply.id, start.access.reference == forecast.artifact,
+                      start.access.areaID == chat.areaID, start.access.chatID == chat.id,
+                      start.access.purpose == .run, start.blockID == forecast.id,
+                      start.presentationRevision == presentation.revision else { throw ServerError.invalidResponse }
+                canvasAttempt = start.attemptID
+            } else {
+                let event: CanvasSessionEvent = try call.decode()
+                guard canvasAttempt != nil, receipt.sequence == 1, receipt.sessionID == event.sessionID,
+                      receipt.reference == event.reference, event.event.sequence == 1,
+                      event.event.id == "weekday", event.event.value == .number(40) else {
+                    throw ServerError.invalidResponse
+                }
+            }
+            try call.respond(data(name + "-frame"), extra: [CanvasSessionReceipt.header: header.base64EncodedString()])
+            reads[name, default: 0] += 1
+        case ("POST", "chat/canvas/stop"):
+            let stop: CanvasSessionStop = try call.decode()
+            guard stop.attemptID == canvasAttempt else { throw ServerError.invalidResponse }
+            canvasAttempt = nil
+            reads["canvas-stop", default: 0] += 1
+            try call.respond(status: 204)
         case ("POST", "chat/artifacts"):
             let access: ArtifactAccess = try call.decode()
             let name = "artifact-\(access.messageID)-\(access.reference.id)"
