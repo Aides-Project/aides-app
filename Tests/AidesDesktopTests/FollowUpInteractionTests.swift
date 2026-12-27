@@ -10,6 +10,317 @@ import Testing
 @MainActor
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["AIDES_FOLLOW_UP_RENDER"] == "1"))
 struct FollowUpInteractionTests {
+    @Test func cloudTransmissionRequiresTheReviewedPayloadAndRoute() async throws {
+        let peer = try FollowWindowPeer(cloud:true)
+        defer { peer.close() }
+        let workspace = peer.workspace
+        let target = try #require(ChatFollowUpTarget(task:peer.task,chat:peer.chat,state:peer.state,
+            workspaceID:workspace.currentWorkspaceID,route:ChatModelRoute(peer.model,in:peer.state)))
+        let text = "Compare only the dates."
+        let session = try #require(ChatSession(workspace))
+        let review = try #require(ChatFollowUpReview(target:target,mode:.steer,text:text,session:session))
+        #expect(await !workspace.sendFollowUp(text,to:target,mode:.steer))
+        #expect(await !workspace.sendFollowUp(text,to:target,mode:.queue,review:review))
+        #expect(await !workspace.sendFollowUp("Compare names too.",to:target,mode:.steer,review:review))
+        workspace.state.settings.preferenceRevision += 1
+        #expect(await !workspace.sendFollowUp(text,to:target,mode:.steer,review:review))
+        #expect(peer.attempts.isEmpty)
+
+        workspace.state = peer.state
+        #expect(await workspace.sendFollowUp(text,to:target,mode:.steer,review:review))
+        #expect(await !workspace.sendFollowUp(text,to:target,mode:.steer,review:review))
+        #expect(await !workspace.sendFollowUp(text,to:target,mode:.steer))
+        try #require(peer.attempts.count == 1)
+        #expect(peer.attempts[0].approveCloud)
+        #expect(peer.attempts[0].cloudPreferenceRevision == peer.state.settings.preferenceRevision)
+        #expect(peer.attempts[0].expectedRoute == target.route)
+        let queue = try #require(ChatFollowUpReview(target:target,mode:.queue,text:text,session:session))
+        #expect(await workspace.sendFollowUp(text,to:target,mode:.queue,review:queue))
+        #expect(peer.attempts.map(\.mode) == [.steer,.queue])
+        #expect(peer.state.chatFollowUps.map(\.status) == [.received,.queued])
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_FOLLOW_UP_RESTART"] != nil))
+    func preferredModeSurvivesTestProcessRestart() async throws {
+        let args = ProcessInfo.processInfo.environment["AIDES_FOLLOW_UP_RESTART"]?.components(separatedBy:":") ?? []
+        try #require(args.count == 2 && ["write","read"].contains(args.last ?? ""))
+        let suite = "AidesDesktopTests.follow-up-restart." + (try #require(UUID(uuidString:args[0]))).uuidString
+        let prefs = try #require(UserDefaults(suiteName:suite))
+        let writer = args[1] == "write"
+        if writer { try #require(prefs.persistentDomain(forName:suite)?.isEmpty != false) }
+        var keepForReader = false
+        defer { if !keepForReader { prefs.removePersistentDomain(forName:suite) } }
+        try #require(ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_LIVE"] != "1")
+        let peer = try FollowWindowPeer()
+        defer { peer.close() }
+        let view = ChatTimelineFixture(workspace:peer.workspace,chat:peer.chat,windowPreferences:prefs)
+        defer { view.window.close() }
+        let panel = NSHostingView(rootView:ChatFollowUpSettings().padding().frame(width:720,height:100)
+            .background(Color(nsColor:.windowBackgroundColor)).defaultAppStorage(prefs))
+        panel.frame = CGRect(x:24,y:24,width:720,height:100)
+        view.host.addSubview(panel)
+        try await view.settle { view.find(NSSegmentedControl.self).contains { $0.segmentCount == 2 } }
+        let control = try #require(view.find(NSSegmentedControl.self).first { $0.segmentCount == 2 })
+        let pid = Int(ProcessInfo.processInfo.processIdentifier)
+        if writer {
+            try #require(control.selectedSegment == 1)
+            control.selectedSegment = 0
+            try #require(control.sendAction(control.action,to:control.target))
+            try await view.settle { prefs.string(forKey:ChatFollowUpMode.preferenceKey) == "queue" }
+            prefs.set(pid,forKey:"writer")
+            keepForReader = prefs.synchronize()
+            #expect(keepForReader)
+        } else {
+            try #require(prefs.integer(forKey:"writer") > 0 && prefs.integer(forKey:"writer") != pid)
+            #expect(control.selectedSegment == 0)
+            if let folder = ProcessInfo.processInfo.environment["AIDES_FOLLOW_UP_EVIDENCE"] {
+                let dir = URL(fileURLWithPath:folder,isDirectory:true)
+                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+                let pixels = try #require(panel.bitmapImageRepForCachingDisplay(in:panel.bounds))
+                panel.cacheDisplay(in:panel.bounds,to:pixels)
+                let data = try #require(pixels.representation(using:.png,properties:[:]))
+                try data.write(to:dir.appendingPathComponent("settings-restored.png"),options:.atomic)
+            }
+            let editor = try await type("Keep a summary for later.",in:view)
+            try pressReturn(editor)
+            try await view.settle { peer.attempts.count == 1 && editor.string.isEmpty }
+            #expect(peer.attempts.first?.mode == .queue)
+        }
+    }
+
+    @Test func readingPositionSurvivesSteeringFromAnotherDevice() async throws {
+        try #require(ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_LIVE"] != "1")
+        let suite = "AidesDesktopTests.follow-up-reading." + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName:suite))
+        defer { prefs.removePersistentDomain(forName:suite) }
+        let peer = try FollowWindowPeer()
+        defer { peer.close() }
+        var earlier = [Message]()
+        for n in 1...24 {
+            earlier.append(Message("Field note \(n)",role:.user))
+            earlier.append(Message("Observation \(n). No changes were made.",role:.assistant))
+        }
+        peer.state.chats[0].messages.insert(contentsOf:earlier,at:0)
+        peer.publish()
+        let view = ChatTimelineFixture(workspace:peer.workspace,chat:peer.chat,windowPreferences:prefs)
+        defer { view.window.close() }
+        func visible(_ text:String) -> SelectionTextView? {
+            view.find(SelectionTextView.self).first { !$0.visibleRect.isEmpty && $0.string == text }
+        }
+        try await view.settle { visible(peer.origin.text) != nil }
+        try await view.waitForElement {
+            $0.accessibilityIdentifier?() == "chat-timeline-rail" && $0.accessibilityPerformDecrement?() == true
+        }
+        let reading = earlier[1].text
+        try await view.settle { visible(reading) != nil && visible(peer.origin.text) == nil }
+        let first = try #require(visible(reading))
+        let selection = NSRange(location:0,length:6)
+        first.setSelectedRange(selection)
+        let question = "What was verified?"
+        let item = ChatFollowUp(id:UUID(),chatID:peer.chat.id,taskID:peer.task.id,originMessageID:peer.origin.id,
+            attemptID:peer.task.followUpAttemptID,mode:.steer,text:question,sequence:1,
+            status:.received,queuedTaskID:nil)
+        peer.state.chatFollowUps.append(item)
+        peer.publish()
+        try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-new-below" }
+        peer.applySteering(at:0,answer:"The dates match.")
+        try await view.settle()
+        #expect(visible(reading)?.selectedRange() == selection)
+        #expect(visible(question) == nil)
+        try capture(view,"older-selection")
+        try await view.press("chat-new-below")
+        try await view.settle { visible(question) != nil && visible("The dates match.") != nil }
+        #expect(peer.attempts.isEmpty && peer.cancellations.isEmpty)
+    }
+
+    private func capture(_ fixture:ChatTimelineFixture, _ name:String) throws {
+        guard let folder = ProcessInfo.processInfo.environment["AIDES_FOLLOW_UP_EVIDENCE"] else { return }
+        try fixture.capture(to:URL(fileURLWithPath:folder, isDirectory:true).appendingPathComponent(name+".png"))
+    }
+
+    private func type(_ text:String, in fixture:ChatTimelineFixture) async throws -> ComposerTextView {
+        let field = try #require(fixture.find(ComposerTextView.self).first)
+        try #require(fixture.window.makeFirstResponder(field))
+        field.insertText(text,replacementRange:NSRange(location:0, length:field.string.utf16.count))
+        try await fixture.settle { field.string == text }
+        return field
+    }
+
+    @Test func defaultAndAlternateReachTheRightRun() async throws {
+        try #require(ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_LIVE"] != "1")
+        for mode in [ChatFollowUpMode.steer, .queue] {
+            let suite = "AidesDesktopTests.follow-up." + UUID().uuidString
+            let prefs = try #require(UserDefaults(suiteName:suite))
+            defer { prefs.removePersistentDomain(forName:suite) }
+            let zh = mode == .steer
+            let locale = DesktopLocalization(preferences:prefs)
+            locale.language = zh ? .simplifiedChinese : .english
+            prefs.set(zh ? "dark" : "light",forKey:"aides.appearance")
+            if !zh { prefs.set(mode.rawValue,forKey:ChatFollowUpMode.preferenceKey) }
+            try await DesktopLocalization.$shared.withValue(locale) {
+                let peer = try FollowWindowPeer()
+                defer { peer.close() }
+                if !zh {
+                    peer.state.tasks[0].status = .waiting
+                    peer.state.tasks[0].projectEditReview = true
+                    peer.publish()
+                }
+                let prefix = zh ? "zh-dark" : "en-light"
+                let window = ChatTimelineFixture(workspace:peer.workspace,chat:peer.chat,
+                    width:zh ? 462 : 880,height:810,windowPreferences:prefs)
+                do {
+                    defer { window.window.close() }
+                    try await window.settle { window.find(ComposerTextView.self).count == 1 }
+                    try capture(window,prefix+"-1-initial")
+                    let texts = zh ? ["已核对到哪一步？","根据结果列出摘要。","只读，不修改任何文件。"]
+                                   : ["Summarize the comparison.","Continue read-only. What did you verify?","List the dates."]
+                    for (i, text) in texts.enumerated() {
+                        let editor = try await type(text,in:window)
+                        try pressReturn(editor,flags:i == 1 ? .command : [])
+                        try await window.settle {
+                            peer.attempts.count == i+1 && editor.string.isEmpty && !peer.workspace.isWorking
+                        }
+                        #expect(peer.attempts[i].text == text)
+                        #expect(peer.attempts[i].taskID == peer.task.id)
+                        #expect(peer.attempts[i].mode == (i == 1 ? mode.other : mode))
+                        if i == 0 { try capture(window,prefix+"-2-received") }
+                    }
+                    try await window.press("chat-follow-up-queue")
+                    let last = try #require(peer.state.chatFollowUps.last)
+                    try await window.settle()
+                    try capture(window,prefix+"-3-pending")
+                    if last.mode == .queue {
+                        try await window.press("chat-follow-up-withdraw-" + last.id.uuidString)
+                        try await window.settle { peer.withdrawals == [last.id] && !peer.workspace.isWorking }
+                        #expect(peer.task.status == .waiting)
+                    }
+                    let i = try #require(peer.state.chatFollowUps.firstIndex { $0.mode == .steer })
+                    let id = peer.state.chatFollowUps[i].id.uuidString
+                    let answer = zh ? "已核对第一条记录。" : "The first note is verified."
+                    peer.applySteering(at:i,answer:answer)
+                    try await window.waitForElement { $0.accessibilityIdentifier?() == "chat-steer-continued-" + id }
+                    try await window.settle { window.find(SelectionTextView.self).contains { $0.string == answer } }
+                    try capture(window,prefix+"-4-applied")
+                    #expect(peer.cancellations.isEmpty)
+                    let final = zh ? "核对完成。两条记录均为周三。" : "Both notes are dated Wednesday."
+                    peer.complete(final)
+                    try await window.settle { window.find(SelectionTextView.self).contains { $0.string == final } }
+                    try capture(window,prefix+"-5-delivered")
+                }
+                // A newly mounted conversation must project one ordered copy
+                // of the host's snapshots even when the queued task has started.
+                let queued = try #require(peer.state.chatFollowUps.firstIndex { $0.status == .queued })
+                try peer.startQueue(at:queued)
+                let restored = ChatTimelineFixture(workspace:peer.workspace,chat:peer.chat,
+                    width:zh ? 870 : 485,height:870,windowPreferences:try #require(UserDefaults(suiteName:suite)))
+                defer { restored.window.close() }
+                let question = try #require(peer.state.chatFollowUps.first { $0.mode == .steer })
+                let reply = try #require(question.answer)
+                let ordered = [question.text,reply,peer.chat.messages[1].text,peer.chat.messages[2].text]
+                try await restored.settle {
+                    let rows = restored.find(SelectionTextView.self).filter { ordered.contains($0.string) }
+                    let topDown = rows.sorted { $0.convert($0.bounds,to:nil).midY > $1.convert($1.bounds,to:nil).midY }
+                    return topDown.map(\.string) == ordered
+                }
+                try capture(restored,prefix+"-6-restored")
+                try await restored.waitForElement { $0.accessibilityIdentifier?() == "chat-follow-up-send" }
+                #expect(peer.attempts.count == 3)
+                #expect((prefs.string(forKey:ChatFollowUpMode.preferenceKey) ?? "steer") == mode.rawValue)
+            }
+        }
+    }
+
+    @Test func failedOneShotPreservesDraftAndStopIsIndependent() async throws {
+        try #require(ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_LIVE"] != "1")
+        let peer = try FollowWindowPeer()
+        defer { peer.close() }
+        let suite = "AidesDesktopTests.follow-up-retry." + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName:suite))
+        defer { prefs.removePersistentDomain(forName:suite) }
+        let view = ChatTimelineFixture(workspace:peer.workspace,chat:peer.chat,windowPreferences:prefs)
+        defer { view.window.close() }
+        try await view.settle { view.find(ComposerTextView.self).count == 1 }
+        let draft = "Compare locations too."
+        let editor = try await type(draft,in:view)
+        peer.rejectOnce = true
+        try pressReturn(editor,flags:.command)
+        try await view.settle { peer.attempts.count == 1 && !peer.workspace.isWorking }
+        #expect(editor.string == draft && peer.state.chatFollowUps.isEmpty)
+        peer.workspace.error = nil
+        peer.workspace.connectionError = "Disconnected"
+        try await view.settle()
+        try pressReturn(editor)
+        try await view.settle()
+        #expect(peer.attempts.count == 1 && editor.string == draft)
+        peer.workspace.connectionError = nil
+        try await view.settle()
+        try pressReturn(editor)
+        try await view.settle { peer.attempts.count == 2 && editor.string.isEmpty }
+        #expect(peer.attempts.map(\.mode) == [.queue,.steer])
+        _ = try await type("Keep a separate summary.",in:view)
+        try await view.press("chat-follow-up-alternate")
+        try await view.settle { peer.state.chatFollowUps.count == 2 && !peer.workspace.isWorking }
+        #expect(peer.cancellations.isEmpty)
+        try await view.press("chat-follow-up-stop")
+        try await view.settle { peer.cancellations == [peer.task.id] && !peer.workspace.isWorking }
+        #expect(peer.state.chatFollowUps.last?.status == .queued)
+        #expect(peer.state.tasks.last?.status == .queued)
+    }
+
+    private func pressReturn(_ field: ComposerTextView, flags: NSEvent.ModifierFlags = [],
+                             repeated: Bool = false) throws {
+        let window = try #require(field.window)
+        try #require(window.makeFirstResponder(field))
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeated, keyCode: 36))
+        if flags.contains(.command), window.performKeyEquivalent(with:key) { return }
+        window.sendEvent(key)
+    }
+
+    @Test func nativeEditorProtectsCompositionAndLineBreaks() async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .init(x:0,y:0,width:400,height:125),
+                              styleMask:[.titled], backing:.buffered, defer:false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        defer { window.close() }
+        var text = ""
+        var sends = [String]()
+        let focus = ChatComposerFocus()
+        let input = ChatComposerInput(text:.init(get:{text},set:{text = $0}),placeholder:"Follow up",fontSize:16,
+            send:{ sends.append("regular") }, sendAlternate:{ sends.append("alternate") }, focus:focus)
+        let host = NSHostingView(rootView:input.frame(width:400,height:125))
+        window.contentView = host
+        window.orderBack(nil)
+        try await Task.sleep(for:.milliseconds(80))
+        host.layoutSubtreeIfNeeded()
+        let field = try #require(focus.field)
+        try #require(window.makeFirstResponder(field))
+
+        // Exercise the real marked range and NSTextInputClient delegate
+        // without changing the system keyboard layout or input source.
+        let replace = NSRange(location:NSNotFound,length:0)
+        field.setMarkedText("zhidu",selectedRange:NSRange(location:5,length:0),replacementRange:replace)
+        try #require(field.hasMarkedText())
+        let coordinator = try #require(field.delegate as? ChatComposerInput.Coordinator)
+        #expect(!coordinator.textView(field,doCommandBy:#selector(NSResponder.insertNewline(_:))))
+        #expect(sends.isEmpty)
+        field.insertText("只读",replacementRange:replace)
+        try #require(!field.hasMarkedText() && text == "只读")
+        try pressReturn(field,flags:.shift)
+        #expect(sends.isEmpty && text == "只读\n")
+        field.insertText("Continue",replacementRange:replace)
+        try pressReturn(field)
+        try pressReturn(field,repeated:true)
+        try pressReturn(field,flags:.command)
+        try pressReturn(field,flags:.command,repeated:true)
+        try pressReturn(field)
+        #expect(sends == ["regular","alternate","regular"])
+        #expect(text == "只读\nContinue")
+    }
+
     @Test func receiptReadbackDoesNotRetargetOrRedeliver() async throws {
         let peer = try FollowWindowPeer()
         defer { peer.close() }
@@ -49,7 +360,7 @@ struct FollowUpInteractionTests {
     let cursor = SyncCursor(workspaceID:UUID(),generation:UUID(),position:0)
     let device = UUID()
     let origin = Message("Compare the two field notes. Verify the dates before summarizing.",role:.user)
-    let model = ModelProfile(name:"Test model",kind:.mock,endpoint:"",model:"context-fixture")
+    var model = ModelProfile(name:"Test model",kind:.mock,endpoint:"",model:"context-fixture")
     let workspace = Workspace(preview:true)
     let session: URLSession
     var state = AppState()
@@ -61,7 +372,7 @@ struct FollowUpInteractionTests {
     var chat: Chat { state.chats[0] }
     var task: RunSummary { state.tasks[0] }
 
-    init() throws {
+    init(cloud:Bool = false) throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [FollowWindowTransport.self]
         config.urlCache = nil
@@ -73,7 +384,11 @@ struct FollowUpInteractionTests {
         }
         workspace.previewPeer(peer,cursor:cursor)
         state.supportsChatFollowUps = true
-        state.models = [model]
+        if cloud {
+            let connection = CloudPreviewData.save(.openAIKey,to:&state)
+            try #require(state.enableCloudConnection(connection) == true)
+            model = try #require(state.chatModels.first { !$0.kind.isLocal })
+        } else { state.models = [model] }
         var room = Chat(title:"Field notes",role:.task)
         room.modelID = model.id
         room.messages = [origin]
@@ -86,6 +401,43 @@ struct FollowUpInteractionTests {
         FollowWindowTransport.peer = self
     }
 
+    func publish() {
+        state.revision += 1
+        workspace.state = state
+    }
+
+    func applySteering(at row:Int, answer:String) {
+        let event = TaskProgress(workspaceID:cursor.workspaceID, taskID:task.id, chatID:chat.id,
+            originMessageID:origin.id, attemptID:task.followUpAttemptID, sequence:2, status:.running,
+            phase:.verified, verified:1, missing:0, date:.now)
+        state.tasks[0].status = .running
+        state.tasks[0].projectEditReview = nil
+        for i in state.chatFollowUps.indices where state.chatFollowUps[i].mode == .steer {
+            state.chatFollowUps[i].status = .applied
+        }
+        state.chatFollowUps[row].progress = event
+        state.chatFollowUps[row].answer = answer
+        state.chatFollowUps[row].continued = true
+        publish()
+    }
+
+    func complete(_ final:String) {
+        let delivery = Message(final,role:.assistant,id:task.id)
+        state.tasks[0].status = .completed
+        state.chats[0].messages.append(delivery)
+        publish()
+    }
+
+    func startQueue(at row:Int) throws {
+        let queued = state.chatFollowUps[row]
+        let i = try #require(state.tasks.firstIndex { $0.id == queued.queuedTaskID })
+        state.tasks[i].status = .running
+        state.tasks[i].followUpAttemptID = UUID()
+        state.chatFollowUps[row].status = .started
+        state.chats[0].messages.append(Message(queued.text,role:.user,id:queued.id))
+        publish()
+    }
+
     func close() {
         FollowWindowTransport.peer = nil
         session.invalidateAndCancel()
@@ -96,7 +448,9 @@ struct FollowUpInteractionTests {
         guard command.workspaceID == cursor.workspaceID, command.taskID == task.id,
               command.attemptID == task.followUpAttemptID, command.chatID == chat.id,
               command.originMessageID == origin.id, command.expectedRoute.modelID == model.id,
-              !command.approveCloud else { return 409 }
+              command.approveCloud == !model.kind.isLocal,
+              command.cloudPreferenceRevision == (model.kind.isLocal ? nil : state.settings.preferenceRevision)
+        else { return 409 }
         if rejectOnce { rejectOnce = false; return 409 }
         let id = ChatSubmission.messageID(device:device,chat:chat.id,request:command.requestID)
         if !state.chatFollowUps.contains(where: { $0.id == id }) {
