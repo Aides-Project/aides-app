@@ -73,7 +73,7 @@ extension ServerState {
     }
 
     func workspaceHandoffIntent(_ request: ContextRequest) throws -> AreaHandoffIntent {
-        guard request.basis?.recall != .selectedOnly, request.handoffDigest == nil, request.projectWork == nil, request.sensitiveReply == nil,
+        guard request.basis?.blocksDiscovery != true, request.handoffDigest == nil, request.projectWork == nil, request.sensitiveReply == nil,
               request.scope.workspaceID == workspaceID, request.basis?.workspaceRead != nil,
               let work = runs.first(where: { $0.id == request.taskID && $0.handoffID == nil }),
               let chat = app.chats.first(where: { $0.id == work.chatID && $0.archivedAt == nil }),
@@ -109,7 +109,7 @@ extension ServerState {
         try validateWorkspaceSource(source)
         let adapter = try WorkspaceAdapters.adapter(for: source)
         guard request.scope.workspaceID == workspaceID, let basis = request.basis,
-              basis.recall != .selectedOnly || request.selection?.workspaceSources?.contains(source) == true,
+              !basis.blocksDiscovery || request.selection?.workspaceSources?.contains(source) == true,
               let frozen = basis.workspaceRead?.frozen(for: adapter),
               basis.target.provider.isLocal || (basis.approvedCloud && !source.localOnly &&
                 (request.selection?.lookup == true || request.selection?.workspaceSources?.contains(source) == true)),

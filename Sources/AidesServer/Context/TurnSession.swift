@@ -275,14 +275,15 @@ struct TurnSession: Sendable {
         }
         local = model.kind.isLocal
         targetAvailable = local && request.deviceTurn?.hasFileAccess(in: state, scope: request.scope) == true
-        let discover = request.basis?.recall != .selectedOnly && (recovering || (request.selection?.analysisDocuments == nil &&
+        let discover = request.basis?.blocksDiscovery != true && (recovering || (request.selection?.analysisDocuments == nil &&
             request.selection?.reportCanvas == nil && request.selection?.analysisConnector == nil &&
             (local || request.selection?.lookup == true) &&
             LookupLimits.permitsCall(after: request.lookupCount ?? 0) && !Self.isGreeting(base.currentMessage.text)))
         let access = try TurnAccess(request, state: state, registry: registry, local: local, discover: discover)
         catalog = access.catalog
         conditions = componentStore != nil && !access.catalog.operations.isEmpty
-            ? ReadConditions(base.currentMessage.text, operations: access.catalog.operations) : nil
+            ? ReadConditions(RecallPolicy.direct(base.currentMessage.text), operations: access.catalog.operations) : nil
+        if request.basis?.lookupScope == .noMethods { conditions?.method = false }
         self.registry = registry
         guard let history = access.history, request.taskID == work.id else { throw StorageError("Missing message.") }
         self.history = history
@@ -425,7 +426,7 @@ struct TurnSession: Sendable {
     }
 
     var needsLookup: Bool {
-        guard request.basis?.recall != .selectedOnly else { return false }
+        guard request.basis?.blocksDiscovery != true else { return false }
         // The user scoped a dashboard to one selected summary. Even a
         // local model must not auto-discover additional data for it.
         if selection?.canvasSummary != nil || selection?.analysisDocuments != nil ||
@@ -884,7 +885,7 @@ struct TurnSession: Sendable {
 
     private mutating func addSkill(_ skill: TurnCatalog.Skill, text: String, required: Bool) {
         loaded.insert(skill.binding.id)
-        if local, request.basis?.recall != .selectedOnly {
+        if local, request.basis?.blocksDiscovery != true {
             for name in skill.supplementNames {
                 let key = "a" + String(supplements.count + 1) + suffix
                 supplements[key] = (skill, name)
@@ -1356,7 +1357,7 @@ struct TurnSession: Sendable {
     }
 
     private mutating func runBatch(_ batch: [Lookup], latest: @Sendable () async -> ServerState) async throws -> BatchObservation {
-        guard request.basis?.recall != .selectedOnly, calls > 0, calls + (request.lookupCount ?? 0) <= LookupLimits.callsPerRun else {
+        guard request.basis?.blocksDiscovery != true, calls > 0, calls + (request.lookupCount ?? 0) <= LookupLimits.callsPerRun else {
             throw LookupFailure.invalidResponse
         }
         let access = try currentAccess(await latest())
@@ -1439,7 +1440,7 @@ struct TurnSession: Sendable {
     }
 
     mutating func fallback(latest: @Sendable () async -> ServerState) async throws {
-        guard request.basis?.recall != .selectedOnly else { return }
+        guard request.basis?.blocksDiscovery != true else { return }
         omissions.append("Lookup incomplete. Used available evidence.")
         guard readBarrier == .ready, conditions?.scope == nil else { return }
         guard mailSources.isEmpty, calls > 0, now() < deadline, LookupLimits.permitsRead(after: reads) else { return }
@@ -1484,7 +1485,7 @@ extension TurnSession {
     mutating func restore(_ evidence: VerifiedEvidence, latest: @Sendable () async -> ServerState) async throws {
         guard checked.isEmpty, reads == 0, calls == 0 else { throw CheckpointError() }
         let record = try evidence.checked(for: request)
-        guard request.basis?.recall != .selectedOnly || record.operations.isEmpty else { throw CheckpointError() }
+        guard request.basis?.blocksDiscovery != true || record.operations.isEmpty else { throw CheckpointError() }
         let state = await latest()
         let access = try currentAccess(state)
         let receipts = state.agentReceipts(request.taskID).map(\.1)

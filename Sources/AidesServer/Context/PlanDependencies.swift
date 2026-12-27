@@ -217,6 +217,10 @@ struct TurnAccess {
               let chat = state.app.chats.first(where: { $0.id == work.chatID }) else {
             throw StorageError("The operation does not belong to this chat or model.")
         }
+        if request.basis?.lookupScope == nil, let original = chat.messages.first(where: { $0.id == request.origin }),
+           LookupScope(original.text) != .standard {
+            throw StorageError("The lookup scope changed. Review the request and send it again.")
+        }
         if request.basis?.scopedRecall != true, let original = chat.messages.first(where: { $0.id == request.origin }),
            request.basis?.recall == nil ? RecallPolicy(original.text).excludesHistory : RecallPolicy(original.text) == .selectedOnly {
             // An attempt frozen before per-turn exclusions may already
@@ -224,7 +228,7 @@ struct TurnAccess {
             throw StorageError("The source selection changed. Review the request and send it again.")
         }
         self.local = local
-        lookupAllowed = request.basis?.recall != .selectedOnly && (local || request.selection?.lookup == true)
+        lookupAllowed = request.basis?.blocksDiscovery != true && (local || request.selection?.lookup == true)
         selectedSkill = request.selection?.skill
         record = try RecordEvidence.shared.read(request,state:state,local:local)
         fullDocuments = Set(request.selection?.documents ?? [])
@@ -248,7 +252,7 @@ struct TurnAccess {
         guard let index = chat.messages.firstIndex(where: { $0.id == request.origin && $0.role == .user }) else {
             throw StorageError("Missing original message.")
         }
-        priorAttachment = includeAttachments && request.basis?.recall != .selectedOnly ? chat.messages.prefix(index).last { $0.attachments?.isEmpty == false }?.id : nil
+        priorAttachment = includeAttachments && request.basis?.blocksDiscovery != true ? chat.messages.prefix(index).last { $0.attachments?.isEmpty == false }?.id : nil
         if includeHistory {
             history = ChatHistory(state, chat: chat, before: index, work: work, local: local)
         } else {
@@ -291,12 +295,13 @@ struct TurnAccess {
                 let entry = try catalog.operation(location)
                 guard lookupAllowed, revision == nil || entry.revision == revision else { throw changed }
             case let .document(id, version, access):
-                guard access != .full || fullDocuments.contains(id) else { throw changed }
+                guard (access == .full ? fullDocuments.contains(id) : lookupAllowed) else { throw changed }
                 _ = try catalog.resource(id, version: version)
                 if verifyFiles, access != .directory, verified.insert(id).inserted {
                     try gateway.verify(use, in: self)
                 }
             case let .skill(id, version, access):
+                guard lookupAllowed || (selectedSkill == id && access == .entry) else { throw changed }
                 let skill = try catalog.skill(id, version: version)
                 switch access {
                 case .directory: break

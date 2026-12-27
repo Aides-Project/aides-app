@@ -85,7 +85,7 @@ extension OperationGateway {
                          host: Host? = nil, store: StateStore<ServerState>? = nil) async throws -> WorkspaceSearchPage {
         let reader = try WorkspaceReader(caller, policy: policy, in: state)
         let query = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard reader.request?.basis?.recall != .selectedOnly, search.workspace == reader.subject.workspace,
+        guard reader.request?.basis?.blocksDiscovery != true, search.workspace == reader.subject.workspace,
               try WorkspaceReader.matches(search.draft, scope: reader.scope, in: state),
               reader.local || reader.request?.selection?.lookup == true else { throw Abort(.forbidden) }
         guard !query.isEmpty, search.query.utf8.count <= 512, (1...40).contains(search.limit),

@@ -71,7 +71,7 @@ extension ServerState {
             request.componentLocale = locale
         }
         if let editWorkspace, handoff == nil, input.selection?.selectedOnly != true,
-           RecallPolicy(message.text) != .selectedOnly {
+           RecallPolicy(message.text) != .selectedOnly, LookupScope(message.text).canDiscover {
             try request.admitProjectEdit(input, message: message, run: reply, chat: app.chats[index],
                                          state: self, workspace: editWorkspace)
             reply.editSeal = try request.editIntent.map { try TaskBasis.fingerprint($0) }
