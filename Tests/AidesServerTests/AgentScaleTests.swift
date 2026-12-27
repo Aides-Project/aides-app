@@ -184,6 +184,56 @@ struct AgentScaleTests {
         #expect(turn.reads == 1)
     }
 
+    @Test(arguments: [
+        ("Only read three entries from the Catalog 0.", "Inspect Catalog 0 with the agreed limit.", 3),
+        ("更正，Catalog 0 只查两条。", "按约定的条数查看 Catalog 0。", 2),
+        ("Only read three entries from the Catalog 0.", "Use the agreed limit but inspect only one row of Catalog 0.", 1),
+        ("Only read three entries from the Catalog 1.", "Inspect Catalog 0 with the agreed limit.", 0),
+        ("Only read three entries from the Catalog 0.", "Inspect Catalog 0 for the agreed group.", 0),
+        ("Translate “Only read three entries from the Catalog 0.”", "Inspect Catalog 0 with the agreed limit.", 0),
+        ("Only read three entries from the Catalog 0 if I confirm.", "Inspect Catalog 0 with the agreed limit.", 0)
+    ])
+    func boundPageLimit(_ previous: String, _ ask: String, _ limit: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f, guidance: "Normally read eight entries.", paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply(previous, answer: "I would take seven instead.")
+        let store = f.service.store
+        let original = await store.snapshot()
+        var selection = TurnSelection(revision: original.contextRevision ?? 0)
+        selection.modelID = f.model.id
+        selection.skill = try #require(original.bindings?.first { $0.kind == .skill }?.id)
+        selection.approved = [try #require(original.bindings?.first { $0.kind == .connector }?.id)]
+        selection.lookup = true
+        let claim = try await chat.submit(ask, peer: true, selection: selection)
+        let state = await store.snapshot()
+        let live = fixedState(state)
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        #expect(!prompt.contains(previous) && !prompt.contains("I would take seven"))
+        if limit == 0 {
+            #expect(turn.readConstraint?.contains("unavailable") == true)
+            #expect(!turn.offers.contains { $0.op == "read_operation" })
+            return
+        }
+        try #require(turn.readConstraint?.contains("supplement") == true)
+        _ = try await turn.evaluate(#"{"requests":[{"op":"read_resource","handle":"a1"}]}"#, latest: live)
+        let plan = try turn.plan(.lookup, model: f.model)
+        #expect(try !plan.input.reviewableText().contains(previous))
+        #expect(turn.readConstraint?.contains("at most \(limit)") == true)
+        let handle = try #require(turn.offers.first { $0.name.contains("Catalog 0") }?.handle)
+        func read(_ n: Int) -> String {
+            #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(n)}}]}"#
+        }
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(read(limit + 1), latest: live) }
+        _ = try await turn.evaluate(read(limit), latest: live)
+        #expect(turn.verifiedCount == 1)
+    }
+
     @Test func duplicateBindingIdentity() {
         let area = UUID()
         let first = ComponentBinding(area: area, component: UUID().uuidString, kind: .connector, entry: "ledger")
