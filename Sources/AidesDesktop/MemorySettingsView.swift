@@ -5,12 +5,13 @@ struct MemorySettingsView: View {
     let workspace: Workspace
     var initial: ContextScope = .global
     var message: Message?
+    var excerpt: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         Group {
             if let session = ChatSession(workspace) {
-                MemorySettingsPage(workspace: workspace, initial: initial, message: message, session: session)
+                MemorySettingsPage(workspace: workspace, initial: initial, message: message, excerpt: excerpt, session: session)
                     .id(workspace.workspaceResetRevision)
                     .id(workspace.deviceID)
                     .id(initial)
@@ -63,6 +64,7 @@ private struct MemorySettingsPage: View {
     let workspace: Workspace
     let initial: ContextScope
     let message: Message?
+    let excerpt: String?
     let session: ChatSession
     @Environment(\.dismiss) private var dismiss
     @Environment(\.desktopTypography) private var typography
@@ -70,6 +72,7 @@ private struct MemorySettingsPage: View {
     @ViewState private var editor: MemorySettingsEditor
     @ViewState private var search = ""
     @FocusState private var creating: Bool
+    @ViewState private var selection: TextSelection?
     @ViewState private var failure: String?
     @ViewState private var readFailure: String?
     @ViewState private var deletion: ContextNote?
@@ -79,12 +82,13 @@ private struct MemorySettingsPage: View {
     @ViewState private var blocked = false
     @ViewState private var saveTask: Task<Void, Never>?
 
-    init(workspace: Workspace, initial: ContextScope, message: Message?, session: ChatSession) {
+    init(workspace: Workspace, initial: ContextScope, message: Message?, excerpt: String?, session: ChatSession) {
         self.workspace = workspace
         self.initial = initial
         self.message = message
+        self.excerpt = excerpt
         self.session = session
-        _editor = ViewState(initialValue: MemorySettingsEditor(initial: initial, message: message))
+        _editor = ViewState(initialValue: MemorySettingsEditor(initial: initial, message: message, excerpt: excerpt))
     }
 
     private var options: MemoryScopeOptions {
@@ -124,7 +128,8 @@ private struct MemorySettingsPage: View {
                 // A removed destination must never redirect an outstanding edit
                 // to the global scope. Keep the leave guard until explicit discard.
                 if message != nil || !editor.dirty {
-                    editor = MemorySettingsEditor(initial: initial, message: options.isEmpty ? nil : message)
+                    selection = nil
+                    editor = MemorySettingsEditor(initial: initial, message: options.isEmpty ? nil : message, excerpt: excerpt)
                 } else {
                     editor.pending = nil
                 }
@@ -198,10 +203,7 @@ private struct MemorySettingsPage: View {
                         Button(L10n.text("Cancel")) { navigate(.cancel) }
                             .keyboardShortcut(.cancelAction)
                         if available, let draft = editor.draft {
-                            Button(L10n.text("Save")) { submit(.save(draft), savingDraft: draft.id) }
-                                .buttonStyle(.desktopFlatProminent)
-                                .disabled(!editor.valid || editor.settings == nil)
-                                .accessibilityIdentifier("memory-save")
+                            saveButton(draft)
                         }
                     }
                 }.padding(.horizontal, 18).padding(.vertical, 12)
@@ -226,6 +228,27 @@ private struct MemorySettingsPage: View {
         } message: { note in
             Text(verbatim: removalMessage(note))
         }
+    }
+
+    private func saveButton(_ draft: ContextNote) -> some View {
+        let selected = message == nil ? nil : selection?.memoryExcerpt(in: draft.value)
+        var review = editor
+        if let selected { review.draft?.value = selected }
+        let label: String
+        if selected != nil { label = ccText("Save selection", "保存所选内容") }
+        else if let message, message.text == draft.value { label = ccText("Save full message", "保存整条消息") }
+        else { label = L10n.text("Save") }
+        return Button(label) {
+            guard editor.draft?.id == draft.id, editor.draft?.value == draft.value else { return }
+            if let selected {
+                selection = nil
+                editor.draft?.value = selected
+            }
+            submit(.save(draft), savingDraft: draft.id)
+        }
+        .buttonStyle(.desktopFlatProminent)
+        .disabled(!review.valid || editor.settings == nil)
+        .accessibilityIdentifier("memory-save")
     }
 
     private var removalTitle: String {
@@ -407,6 +430,11 @@ private struct MemorySettingsPage: View {
 
     private func fields(_ draft: ContextNote) -> some View {
         let fixedChat = message != nil && !options.canChoose
+        var reviewed = editor
+        if message != nil, let selected = selection?.memoryExcerpt(in: draft.value) {
+            reviewed.draft?.value = selected
+        }
+        let valid = reviewed.valid
         let title: String
         if fixedChat { title = scopeTitle(editor.scope) }
         else if message != nil { title = L10n.text("Review before saving") }
@@ -424,9 +452,9 @@ private struct MemorySettingsPage: View {
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
-                if draft.version == 0 && message == nil {
+                if draft.version == 0 {
                     Text(L10n.text("Content"))
-                    TextEditor(text: $editor.noteField(\.value, for: draft))
+                    TextEditor(text: $editor.noteField(\.value, for: draft), selection: $selection)
                         .focused($creating)
                         .frame(height: typography.uiSize * 6)
                         .desktopInput(.multiline)
@@ -437,7 +465,11 @@ private struct MemorySettingsPage: View {
                                          kind: .multiline, lines: 3...10)
                         .accessibilityIdentifier("memory-content")
                 }
-                if !editor.valid && !editor.conflict && !draft.value.isEmpty {
+                if message != nil, excerpt != nil, draft.value.isEmpty {
+                    Text(ccText("The selection is unavailable. Enter what you want to remember.",
+                                "所选内容不可用，请输入要保存的内容。"))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                } else if !valid && !editor.conflict && !draft.value.isEmpty {
                     Text(L10n.text("Enter up to 2,000 characters for the memory and 100 for its topic."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 }
@@ -474,6 +506,7 @@ private struct MemorySettingsPage: View {
                 editor = MemorySettingsEditor(initial: initial)
                 refresh += 1
             }
+            if message == nil { selection = nil }
             if old != editor.scope { search = "" }
             if message != nil && destination == .cancel { dismiss() }
         }
@@ -544,5 +577,25 @@ private struct MemoryInstructionText: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
+    }
+}
+
+extension TextSelection {
+    /// A caret leaves the reviewed draft unchanged. Invalid offsets must not
+    /// turn an attempted excerpt into permission to save the whole message.
+    func memoryExcerpt(in value: String) -> String? {
+        let parts: [Range<String.Index>]
+        switch indices {
+        case .selection(let range):
+            guard !range.isEmpty else { return nil }
+            parts = [range]
+        case .multiSelection(let ranges): parts = Array(ranges.ranges)
+        @unknown default: return ""
+        }
+        guard parts.allSatisfy({ range in
+            range.lowerBound >= value.startIndex && range.upperBound <= value.endIndex &&
+                range.lowerBound.samePosition(in: value) != nil && range.upperBound.samePosition(in: value) != nil
+        }) else { return "" }
+        return parts.map { String(value[$0]) }.joined(separator: "\n")
     }
 }

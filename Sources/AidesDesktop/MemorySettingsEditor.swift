@@ -32,7 +32,7 @@ struct MemoryScopeOptions {
         if let message {
             guard case .chat(let id) = initial,
                   let chat = state.chats.first(where: { $0.id == id }),
-                  message.privateReplyExpiry == nil, message.role != .system,
+                  message.privateReplyExpiry == nil, message.handoff == nil, message.role != .system,
                   chat.messages.contains(message) else { scopes = []; return }
             var path = [initial]
             if message.role == .user {
@@ -100,11 +100,15 @@ struct MemorySettingsEditor {
     var pending: Destination?
     let fromMessage: Bool
 
-    init(initial: ContextScope = .global, message: Message? = nil) {
+    init(initial: ContextScope = .global, message: Message? = nil, excerpt: String? = nil) {
         scope = initial
         fromMessage = message != nil
         if let message {
-            let note = ContextNote(scope: initial, value: message.text, source: message.id)
+            // nil means there was no selection. A stale or invalid selection
+            // must never silently broaden the proposal to the whole message.
+            let source = message.text
+            let value = excerpt.map { source.range(of: $0, options: .literal) == nil ? "" : $0 } ?? source
+            let note = ContextNote(scope: initial, value: value, source: message.id)
             draft = note
             original = note
         }
