@@ -85,6 +85,11 @@ public struct TurnSelection: Codable, Sendable {
     public var approveRecord: Bool?
     public var canvasSummary: CanvasSummarySelection?
     public var canvasRevision: CanvasRevisionSelection?
+    /// Host-built report controls can use this one CSV only. Unlike canvasSummary,
+    /// the document itself is also selected for the ordinary local reply.
+    public var reportCanvas: CanvasSummarySelection?
+    /// Display a widget in this answer. This binding is *not* a model source.
+    public var analysisConnector: UUID?
     /// Ordered document IDs also bind the one-turn delegation to the exact
     /// selection. Changing either reference requires a new explicit choice.
     public var analysisDocuments: [UUID]?
@@ -100,8 +105,22 @@ public struct TurnSelection: Codable, Sendable {
 }
 
 extension TurnSelection {
+    public func acceptsReport(local: Bool) -> Bool {
+        guard reportCanvas != nil || analysisConnector != nil else { return true }
+        guard local, !lookup, !documents.isEmpty || analysisConnector != nil,
+              documents.count <= 2, Set(documents).count == documents.count,
+              approved.count == documents.count, Set(approved) == Set(documents),
+              canvasRevision == nil, canvasSummary == nil, reference == nil,
+              workspaceSources == nil, handoffChatID == nil, skill == nil,
+              record == nil, approveRecord != true else { return false }
+        if let analysisConnector, documents.contains(analysisConnector) { return false }
+        guard let reportCanvas else { return true }
+        return reportCanvas.version >= 0 && documents.contains(reportCanvas.documentID)
+            && reportCanvas.bindingID != analysisConnector
+    }
+
     public func permitsAnalysis(local: Bool) -> Bool {
-        documents.count == 2 && Set(documents).count == 2 && approved.count == 2 &&
+        acceptsReport(local: local) && documents.count == 2 && Set(documents).count == 2 && approved.count == 2 &&
             Set(approved) == Set(documents) && (local || lookup) &&
             canvasRevision == nil && canvasSummary == nil && reference == nil && workspaceSources == nil && handoffChatID == nil &&
             skill == nil && record == nil && approveRecord != true
@@ -112,7 +131,8 @@ extension TurnSelection {
     }
 
     public var scopedCanvasSummary: CanvasSummarySelection? {
-        guard analysisDocuments == nil, canvasRevision == nil, let choice = canvasSummary, choice.version >= 0,
+        guard analysisDocuments == nil, canvasRevision == nil, reportCanvas == nil, analysisConnector == nil,
+              let choice = canvasSummary, choice.version >= 0,
               documents == [choice.documentID], approved == [choice.documentID],
               !lookup, reference == nil, workspaceSources == nil, handoffChatID == nil, skill == nil, record == nil, approveRecord != true else { return nil }
         return choice
@@ -202,8 +222,14 @@ public struct ContextOptions: Codable, Sendable {
     public let unavailableAccounts: [AccountAccessIssue]?
     public let supportsDocumentAnalysis: Bool?
     public let supportsWorkspaceSearch: Bool?
+    public let supportsReportCanvas: Bool?
+    /// Distinct from agent tools, even if one connector supports both uses.
+    public let analysisWidgets: [TurnOption]?
     public init(revision: Int, items: [TurnOption], unavailableAccounts: [AccountAccessIssue]? = nil,
-                supportsDocumentAnalysis: Bool? = nil, supportsWorkspaceSearch: Bool? = nil) {
+                supportsDocumentAnalysis: Bool? = nil, supportsWorkspaceSearch: Bool? = nil,
+                supportsReportCanvas: Bool? = nil, analysisWidgets: [TurnOption]? = nil) {
+        self.supportsReportCanvas = supportsReportCanvas
+        self.analysisWidgets = analysisWidgets
         self.supportsWorkspaceSearch = supportsWorkspaceSearch
         self.supportsDocumentAnalysis = supportsDocumentAnalysis
         self.unavailableAccounts = unavailableAccounts
