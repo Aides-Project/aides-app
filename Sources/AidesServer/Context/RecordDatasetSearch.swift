@@ -261,6 +261,16 @@ struct RecordDatasetSearch {
         return result
     }
 
+    /// Recheck the host's exact, previously linked row after a calendar edit.
+    /// The caller has already verified its stable row key and grant generation.
+    /// This does not issue a locator or permit widening a local-only reference.
+    func requireLinkedCalendarRow(_ row: CJ, at offset: Int, manager: UUID, localOnly: Bool) throws {
+        guard binding?.id == manager, set.definition["id"] == .string("calendar"),
+              let index = collections.firstIndex(where: { $0["id"] == .string("events") }),
+              let current = try page(projection(index), offset: offset, count: 1, local: true).first,
+              current.item == row, localOnly || !current.localOnly else { throw Self.stale }
+    }
+
     func resolve(_ source: WorkspaceSource) throws -> Match {
         guard source.workspace == workspace, source.area == set.area, source.version == set.revision,
               source.position.utf8.count <= 4096 else { throw Self.stale }

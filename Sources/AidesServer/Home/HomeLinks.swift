@@ -23,6 +23,7 @@ struct HomeEventLink: Codable, Sendable {
     var revision: Int
     var version: Int
     var timeVersion: Int?
+    var projectionStamp: String?
     var date: Date
 
     private static func key(_ row: CJ) -> String? {
@@ -35,8 +36,7 @@ struct HomeEventLink: Codable, Sendable {
     private static func instant(_ row: CJ, in data: ComponentDataset) throws -> Date {
         guard let fields = row.objectValue,
               Set(fields.keys) == ["id", "version", "date", "time", "timeZone", "title"],
-              let title = row["title"]?.stringValue, AgentProjection.displayable(title),
-              CloudBoundary.classify(title) != .credential,
+              row["title"]?.stringValue != nil,
               let day = row["date"]?.stringValue, let time = row["time"]?.stringValue,
               let zone = row["timeZone"]?.stringValue,
               let rule = try CivilTimeFields.rules(for: data.definition).first(where: {
@@ -107,8 +107,10 @@ struct HomeEventLink: Codable, Sendable {
         guard calendar.installationGeneration == installationGeneration, calendar.binding.generation == generation,
               state.componentEpoch(calendar.binding) == epoch, set.id == dataset, set.revision >= revision,
               let rows = set.records["events"] else { throw RecordDatasetSearch.stale }
-        // Only the linked dataset can cause row work on an unrelated commit.
-        if committing && set.revision == revision && date > now { return self }
+        // A permission change need not edit any rows. This stamp includes
+        // the complete set of managers, current grants and dataset revision.
+        let projection = try RecordDatasetSearch(dataset, in: state)
+        if committing && projectionStamp == projection.stamp && date > now { return self }
         var current = self
         if !rows.indices.contains(offset) || Self.key(rows[offset]) != rowKey {
             // Deleting an earlier row moves the selected row. Do not retarget
@@ -118,13 +120,13 @@ struct HomeEventLink: Codable, Sendable {
             current.offset = index
         }
         let row = rows[current.offset]
+        try projection.requireLinkedCalendarRow(row, at: current.offset, manager: binding, localOnly: localOnly)
         let start = try Self.instant(row, in: set)
         guard start > now, let v = row["version"]?.intValue,
-              localOnly || (CloudBoundary.classify(set.name) == .ordinary &&
-                CloudBoundary.classify(row["title"]?.stringValue ?? "") == .ordinary),
               (v == version && start == date) || (v > version && set.revision > revision)
         else { throw RecordDatasetSearch.stale }
         current.revision = set.revision
+        current.projectionStamp = projection.stamp
         current.version = v
         if start != date { current.timeVersion = v }
         current.date = start
