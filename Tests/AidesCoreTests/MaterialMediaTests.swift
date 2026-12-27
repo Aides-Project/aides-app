@@ -18,7 +18,7 @@ struct MaterialMediaTests {
         #expect(partial?.indices == [0,5,49] && partial?.missing == 1)
         for options in [MaterialOptions(query:"AY49",focusRows:false), .init(query:"AY49",pixels:true),
                         .init(query:"AY49",range:"0,0,200,300"),.init(query:"What colour is AY49?"),
-                        .init(query:"整张表包括 AY49 的合计？"),.init(query:"Show all records after AY49")] {
+                        .init(query:"Full table including AY49"), .init(query:"整张表包括 AY49 的合计？"),.init(query:"Show all records after AY49")] {
             #expect(try SelectedMaterial.matchingRows(rows, options:options, budget:500) == nil)
         }
         #expect(throws:StorageError.self) {

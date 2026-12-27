@@ -78,7 +78,7 @@ extension SelectedMaterial {
         guard options.focusRows, !options.pixels, options.range.isEmpty, values.count > 12,
               values.reduce(0,{ $0 + $1.utf8.count }) > 1200 else { return nil }
         let query = options.query
-        guard query.range(of:#"全[表部页]|整[表页张]|所有|汇总|合计|总[数额计]|平均|统计|最[大小高低]|排序|图形|形状|颜色|色彩|\b(?:all|every|whole|entire|summari[sz]e|sum|count|total|average|highest|lowest|max(?:imum)?|min(?:imum)?|statistics|sort|shape|colou?r)\b"#,
+        guard query.range(of:#"全[表部页]|整[表页张]|所有|汇总|合计|总[数额计]|平均|统计|最[大小高低]|排序|图形|形状|颜色|色彩|\b(?:all|every|whole|entire|full|summari[sz]e|sum|count|total|average|highest|lowest|max(?:imum)?|min(?:imum)?|statistics|sort|shape|colou?r)\b"#,
                           options:[.regularExpression,.caseInsensitive]) == nil else { return nil }
         func keys(_ string: String) -> Set<String> {
             let text = string.precomposedStringWithCompatibilityMapping.uppercased()
