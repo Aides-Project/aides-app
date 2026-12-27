@@ -7,6 +7,7 @@ import Foundation
 struct KeyedHistory {
     private struct Hit {
         let user: Message
+        let position: Int
         let score: Int
         let named: Bool
         let tentative: Bool
@@ -75,6 +76,10 @@ struct KeyedHistory {
     mutating func consider(_ user: Message, at index: Int) {
         let text = user.text
         if TaskContext.startsScope(text) {
+            // Withdrawing one identified edit is not the same as
+            // cancelling the task. A missing edit still breaks the scope.
+            if case .undo(let count)? = DecisionResponse(text), current.hits.last?.position == index - 2,
+               let versions = versions(current.hits), versions.count > count { return }
             if returning, current.strength > 0, current.strength >= (previous?.strength ?? 0) {
                 previous = Segment(range:current.range.lowerBound..<index,hits:current.hits)
             }
@@ -90,7 +95,7 @@ struct KeyedHistory {
         var shared = [String]()
         if !tentative { _ = topic?.score(direct, matches: &shared) }
         let named = topic.map { Set($0.searchTerms).isSubset(of:shared) } ?? false
-        current.hits.append(Hit(user:user,score:score,named:named,tentative:tentative,linkedEdit:linked))
+        current.hits.append(Hit(user:user,position:index,score:score,named:named,tentative:tentative,linkedEdit:linked))
         // A string of questions or examples must not evict the last
         // statement. A later short correction can still share only the ID.
         if current.hits.count > 3 {
@@ -118,10 +123,17 @@ extension KeyedHistory {
     /// edits of the same identifier, never to an arbitrary matching mention.
     func consecutiveVersions(in prior: ArraySlice<[Message]>) -> [Message]? {
         let hits = selected.hits
-        guard query.identifiers.count == 1, hits.count >= 2, prior.count >= hits.count,
-              prior.suffix(hits.count).map({ $0[0].id }) == hits.map(\.user.id),
+        guard prior.suffix(hits.count).map({ $0[0].id }) == hits.map(\.user.id) else { return nil }
+        return versions(hits)
+    }
+
+    private func versions(_ hits: [Hit]) -> [Message]? {
+        guard query.identifiers.count == 1, hits.count >= 2,
+              zip(hits, hits.dropFirst()).allSatisfy({ $0.position + 2 == $1.position }),
               hits.allSatisfy({ !$0.tentative && RecallPolicy.direct($0.user.text) == $0.user.text }),
-              let first = hits.first, first.score > 0, HistoryQuery(first.user.text).identifiers.count == 2
+              let first = hits.first, first.score > 0, HistoryQuery(first.user.text).identifiers.count == 2,
+              first.user.text.wholeMatch(of: /[\p{L}0-9 -]{1,128}[.。]?/) != nil,
+              !first.user.text.lowercased().contains(/如果|假设|\b(?:if|unless|when)\b/)
         else { return nil }
         for hit in hits.dropFirst() {
             let text = hit.user.text.lowercased()

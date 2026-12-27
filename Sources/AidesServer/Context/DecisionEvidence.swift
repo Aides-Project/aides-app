@@ -19,8 +19,7 @@ enum DecisionResponse {
     init?(_ text: String) {
         guard text.utf8.count <= 128 else { return nil }
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard line.hasPrefix("撤") || line.hasPrefix("请撤") || line.hasPrefix("undo ") ||
-              line.hasPrefix("please undo ") || line.hasSuffix("建议。") || line.hasSuffix("建议") ||
+        guard line.contains("撤") || line.contains("建议") || line.contains("undo ") ||
               line.hasPrefix("i ") || line.hasPrefix("we ") else { return nil }
         if line.wholeMatch(of: /(?:(?:我|我们)?(?:接受|采纳)你的建议|(?:i|we) (?:accept|adopt) your (?:suggestion|recommendation|proposal))[。.!！]?/) != nil {
             self = .adopt
@@ -36,13 +35,12 @@ extension TaskContext {
     /// Reuse only the uninterrupted, authorized suffix. Protect the group
     /// together on the first fit and any retry against the actual template.
     mutating func retainDecisions(_ question: String, in history: ChatHistory, recent: Set<UUID>, ranked: [UUID]) {
-        guard !clarify, !history.previousUnavailable, question.utf8.count <= 1024,
-              !Self.historical(question), !Self.startsScope(question), !Self.hasChoice(question) else { return }
         let turns = history.taskTurns.suffix(Self.nearbyTurns)
-        guard turns.count >= 2 else { return }
+        guard turns.count >= 2, !clarify, !history.previousUnavailable, question.utf8.count <= 1024 else { return }
         for i in turns.indices.reversed() where i > turns.startIndex {
             let decision = turns[i][0]
             guard let response = DecisionResponse(decision.text) else { continue }
+            guard !Self.historical(question), !Self.startsScope(question), !Self.hasChoice(question) else { return }
             let request = turns[i - 1][0], answer = turns[i - 1][1]
             let query = HistoryQuery(String(question.prefix { !"?？".contains($0) }))
             var group: [(Message, DecisionRelation?)]
@@ -57,7 +55,7 @@ extension TaskContext {
                       RecallPolicy.direct(request.text) == request.text else { return }
                 var shared = [String]()
                 _ = query.score(request.text, matches: &shared)
-                guard query.identifierSupport(in: request.text) != nil ||
+                guard (query.identifiers.count == 1 && (query.identifierSupport(in: request.text) ?? 0) > 0) ||
                         (!query.hasIdentifier && query.coversSubject(shared) &&
                             (ranked.contains(request.id) || recent.contains(request.id))) else { return }
                 group = [(request, nil), (answer, nil), (decision, .adoption)]
