@@ -603,7 +603,8 @@ struct ComponentPagePresentation {
 
     struct ReviewRequired: LocalizedError {
         var errorDescription: String? {
-            L10n.text("The connector changed. Open Configure components in Area Settings, check the connection, then edit and save this view or widget again.")
+            ccText("The connector changed. Open Area Settings → Components, check the connection, then edit and save this view or widget again.",
+                   "连接器已更改。请打开「领域设置 → 组件」核对连接，然后编辑并重新保存此页面或小组件。")
         }
     }
 }
