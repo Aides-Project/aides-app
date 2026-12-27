@@ -236,7 +236,16 @@ struct WorkspaceView: View {
             .id(workspace.workspaceResetRevision)
     }
 
-    private var workspaceWithComponents: some View {
+    private var homeSelectionReady: Bool {
+        readyForInstall && !showsSettings && !showsChatSearch && !errorBlocked && homeProject == nil
+    }
+
+    private func resumeHomeSelection() {
+        guard workspace.home.pendingSelection != nil, homeSelectionReady, presentation.receivesCommands else { return }
+        Task { await workspace.home.resumeSelection() }
+    }
+
+    private var workspaceWithHome: some View {
         layeredWorkspace
             .sheet(item: $homeProject, onDismiss: { homeReview.clear() }) { target in
                 ProjectActivitySheet(workspace: workspace, session: target.session, area: target.area,
@@ -245,13 +254,20 @@ struct WorkspaceView: View {
             }
             .environment(\.homeReview, homeReview)
             .onReceive(NotificationCenter.default.publisher(for: HomeAgentClient.selected)) { note in
-                guard presentation.receivesCommands, !showsSettings, !showsChatSearch, !errorBlocked,
+                guard homeSelectionReady, presentation.receivesCommands,
                       let item = note.object as? HomeAgentItem, let snapshot = workspace.home.snapshot,
-                      snapshot.items.contains(item) else { return }
+                      snapshot.workspaceID == workspace.currentWorkspaceID, snapshot.items.contains(item),
+                      workspace.home.consumeSelection(item) else { return }
                 showHome()
                 homeReading.reply(to: item, in: snapshot)
                 homeReading.expanded = .init(item)
             }
+            .onChange(of: workspace.home.pendingSelection, initial: true) { resumeHomeSelection() }
+            .onChange(of: homeSelectionReady) { resumeHomeSelection() }
+    }
+
+    private var workspaceWithComponents: some View {
+        workspaceWithHome
             .task(id:noticeSession) { await RecordNotifications.shared.run(workspace) }
             .onChange(of: workspace.deviceID) { noticeSession = UUID() }
             .onChange(of: routeLease) { old, _ in
@@ -336,6 +352,7 @@ struct WorkspaceView: View {
             .background { WorkspaceWindowAnchor(owner: presentation).allowsHitTesting(false).accessibilityHidden(true) }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
                 presentError()
+                resumeHomeSelection()
             }
             .onChange(of: workspace.error, initial: true) { presentError() }
             .onChange(of: errorBlocked) { presentError() }
