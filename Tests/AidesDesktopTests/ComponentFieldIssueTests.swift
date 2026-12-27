@@ -47,4 +47,30 @@ struct ComponentFieldIssueTests {
         #expect(ServiceAccountForm.signInPurpose("offline_access") != "offline_access")
         #expect(ServiceAccountForm.signInPurpose("unknown") == "unknown")
     }
+
+    @Test func onlyTheCurrentSourceOffersAnOpaqueContinuation() throws {
+        let field = JSON.object(["type":.string("input"), "id":.string("cursor")])
+        let next = JSON.object(["type":.string("text"), "source":.string("rows"), "fields":.array([.string("next")])])
+        let source = JSON.object(["id":.string("rows"), "operation":.string("records"),
+                                  "input":.object(["cursor":.string("$state.cursor")])])
+        let content = JSON.object(["title":.string("Demo"), "layout":.array([field, next]), "dataSources":.array([source])])
+        let page = try ComponentPage(content)
+        let repeated = try ComponentPage(content.updating("actions", .array([source.updating("id",.string("change"))])))
+        func pager(_ value: String, current: Bool = true, kind: String = "view",
+                   definition: ComponentPage? = nil) -> PresentationContinuation? {
+            PresentationContinuation(node:field,page:definition ?? page,
+                data:["rows":.object(["status":.string("partial"), "items":.array([]), "next":.string(value)])],
+                fields:.object(["cursor":.string("prior")]),
+                binding:.object(["kind":.string(kind),"enabled":.bool(true)]),
+                refresh:{},currentSources:current ? ["rows"] : [])
+        }
+        #expect(PresentationContinuation.showsCursor(next,page:page))
+        #expect(!PresentationContinuation.showsCursor(next,page:repeated))
+        #expect(pager("opaque")?.next == "opaque")
+        #expect(pager("prior")?.next == nil)
+        #expect(pager("bad\n")?.next == nil)
+        #expect(pager("opaque",current:false)?.next == nil)
+        #expect(pager("opaque",kind:"widget") == nil)
+        #expect(pager("opaque",definition:repeated) == nil)
+    }
 }

@@ -122,6 +122,66 @@ enum PageField {
     }
 }
 
+/// A continuation is an opaque value for one existing read, never a new
+/// operation. Only recognize the exact field used by the read. In particular,
+/// do not copy values to another source, to action parameters or to a widget.
+struct PresentationContinuation {
+    let next: String?
+    let cursor: String
+    let grant: [ComponentJSON?]
+    let currentSource: Bool
+    let refresh: () -> Void
+
+    private static func source(for key: String, page: ComponentPage) -> String? {
+        guard !key.isEmpty else { return nil }
+        let path = ComponentJSON.string("$state." + key)
+        func occurrences(_ value: ComponentJSON) -> Int {
+            if let object = value.objectValue { return object.values.reduce(0) { $0 + occurrences($1) } }
+            if let array = value.arrayValue { return array.reduce(0) { $0 + occurrences($1) } }
+            return value == path ? 1 : 0
+        }
+        guard let source = page.sources.first(where: { $0["input"]?["cursor"] == path }),
+              (page.sources + page.content.items("actions")).reduce(0, {
+                  $0 + occurrences($1["input"] ?? .null)
+              }) == 1 else { return nil }
+        return source.fieldID
+    }
+
+    private static func eligible(_ node: ComponentJSON) -> Bool {
+        ["input","search"].contains(node.text("type")) && node["action"] == nil &&
+            node["initialField"] == nil && !node.flag("required")
+    }
+
+    static func showsCursor(_ node: ComponentJSON, page: ComponentPage) -> Bool {
+        guard node.text("type") == "text", [["next"], ["nextCursor"]].contains(node.strings("fields")),
+              let name = node["source"]?.stringValue else { return false }
+        func hasInput(_ controls: [ComponentJSON]) -> Bool {
+            controls.contains {
+                eligible($0) && source(for:$0.fieldID, page:page) == name || hasInput($0.items("children"))
+            }
+        }
+        return hasInput(page.controls)
+    }
+
+    init?(node: ComponentJSON, page: ComponentPage, data: [String:ComponentJSON],
+          fields: ComponentJSON, binding: ComponentJSON?, refresh: (() -> Void)?, currentSources: Set<String>) {
+        guard Self.eligible(node), let binding, binding.text("kind") == "view", binding.flag("enabled"),
+              let refresh, let id = Self.source(for:node.fieldID, page:page),
+              let current = fields[node.fieldID]?.stringValue else { return nil }
+        self.refresh = refresh
+        cursor = current
+        grant = ["id","version","connector","connectorVersion","area","installation"].map { binding[$0] }
+        currentSource = currentSources.contains(id)
+        guard currentSource, let response = data[id],
+              response["items"]?.arrayValue != nil,
+              ["", "ok", "success", "partial"].contains(response.text("status")),
+              let token = (response["next"] ?? response["nextCursor"])?.stringValue,
+              !token.isEmpty, token != current, token.utf8.count <= 4096,
+              token.rangeOfCharacter(from:.controlCharacters) == nil else { next = nil; return }
+        next = token
+    }
+}
+
 struct PresentationField: View {
     let node: ComponentJSON
     let label: String
@@ -129,6 +189,8 @@ struct PresentationField: View {
     let choices: [(String,String)]
     let documents: [ComponentJSON]
     @Binding var state: ComponentJSON
+    var continuation: PresentationContinuation? = nil
+    @ViewState private var previous = [String]()
     @ViewState private var draft: String?
     @ViewState private var edited = false
     @ViewState private var lastEdit: ComponentJSON?
@@ -173,7 +235,9 @@ struct PresentationField: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
-            field
+            if let continuation {
+                paging(continuation)
+            } else { field }
             if let issue = PageField.issue(node, value:value, choices:choices.map(\.0),
                                            documents:documents, edited:edited && value == lastEdit) {
                 Text(issue.message).desktopUIFont(.caption).foregroundStyle(DesktopWarning())
@@ -184,9 +248,37 @@ struct PresentationField: View {
         .onChange(of:value) {
             if value != lastEdit { draft = nil; edited = false; lastEdit = nil }
         }
-        .onChange(of:key) { draft = nil; edited = false; lastEdit = nil }
+        .onChange(of:key) { draft = nil; edited = false; lastEdit = nil; previous = [] }
+        .onChange(of:continuation?.grant) { previous = [] }
         .accessibilityElement(children:.contain)
         .accessibilityIdentifier("component-field-"+key)
+    }
+
+    @ViewBuilder private func paging(_ page: PresentationContinuation) -> some View {
+        if !page.cursor.isEmpty || page.next != nil {
+            let canGoBack = page.currentSource && !previous.isEmpty
+            HStack {
+                Button(!canGoBack && !page.cursor.isEmpty ? L10n.text("First page") : L10n.text("Previous page")) {
+                    guard value == .string(page.cursor), !page.cursor.isEmpty else { return }
+                    if !canGoBack { previous = [] }
+                    change(.string(previous.popLast() ?? ""))
+                    page.refresh()
+                }.disabled(page.cursor.isEmpty)
+                Button(L10n.text("Next page")) {
+                    guard value == .string(page.cursor), let next = page.next else { return }
+                    if previous.count == 32 { previous.removeFirst() }
+                    previous.append(page.cursor)
+                    change(.string(next))
+                    page.refresh()
+                }.disabled(page.next == nil)
+            }.buttonStyle(.desktopFlat)
+        }
+        DisclosureGroup(ccText("Page cursor", "分页游标")) {
+            field.onChange(of:value) { if value != lastEdit { previous = [] } }
+            Button(L10n.text("Reload")) { previous = []; page.refresh() }.buttonStyle(.desktopFlat)
+        }.onChange(of:state) { old, new in
+            if old.updating(key,nil) != new.updating(key,nil) { previous = [] }
+        }
     }
 
     @ViewBuilder private var field: some View {
