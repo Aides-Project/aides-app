@@ -152,6 +152,11 @@ struct AgentScaleTests {
 
     @Test(arguments: [
         ("Read at most three entries from Catalog 0.", 3),
+        ("Inspect Catalog 0, limited to four transactions.", 4),
+        ("请从 Catalog 0 取三项记录。", 3),
+        ("Inspect six rows of Catalog 0. Summarize two transactions in two sentences.", 6),
+        ("Read six entries of Catalog 0, two fields each. Show amounts above two dollars.", 6),
+        ("请读 Catalog 0 最近两天的六行，显示两项字段，用两句话概括。", 6),
         ("请在 Catalog 0 看前两笔。", 2),
         ("仅显示 Catalog 0 的两条。", 2),
         ("The note says “two entries”. Inspect six entries from Catalog 0.", 6),
