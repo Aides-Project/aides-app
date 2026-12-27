@@ -12,12 +12,31 @@ struct ProjectToolProposal: Sendable {
     let new: String?
 
     static func decode(_ text: String, nonce: String, offered: Set<String>) throws -> [Self] {
+        try sequence(text, nonce: nonce, offered: offered, allowSteps: false)[0]
+    }
+
+    /// Parse the entire sequence before resolving any candidate. A truncated,
+    /// extra or invalid later action invalidates the first one as well.
+    static func sequence(_ text: String, nonce: String, offered: Set<String>, allowSteps: Bool) throws -> [[Self]] {
         guard !offered.isEmpty, text.utf8.count <= 1 << 20,
-              let value = try? ComponentJSONDocument.decode(Data(text.utf8), path: "project tool", maxDepth: 3),
-              value.objectValue?.count == 2, value["offer"]?.stringValue == nonce,
-              let rows = value["edits"]?.arrayValue, !rows.isEmpty, rows.count <= offered.count else {
-            throw Invalid()
+              let value = try? ComponentJSONDocument.decode(Data(text.utf8), path: "project tool", maxDepth: 4),
+              value["offer"]?.stringValue == nonce, let rows = value["edits"]?.arrayValue else { throw Invalid() }
+        let first = try parse(rows, offered: offered, complete: true)
+        guard value.objectValue?.count != 2 else { return [first] }
+        guard allowSteps, value.objectValue?.count == 3, let later = value["then"]?.arrayValue,
+              (1..<ProjectToolEdit.maxSteps).contains(later.count),
+              first.allSatisfy({ $0.kind == .modify }) else { throw Invalid() }
+        return try [first] + later.map { group in
+            guard let rows = group.arrayValue else { throw Invalid() }
+            let edits = try parse(rows, offered: offered, complete: false)
+            guard edits.allSatisfy({ $0.kind == .modify }) else { throw Invalid() }
+            return edits
         }
+    }
+
+    private static func parse(_ rows: [ComponentJSON], offered: Set<String>, complete: Bool) throws -> [Self] {
+        guard !rows.isEmpty, rows.count <= offered.count, rows.count <= ProjectEditBudget.hardItems
+        else { throw Invalid() }
         var unused = offered
         let result = try rows.map { row in
             guard let fields = row.objectValue, fields.values.allSatisfy({ $0.stringValue != nil }),
@@ -45,7 +64,7 @@ struct ProjectToolProposal: Sendable {
                         old: row["old"]?.stringValue, new: new)
         }
         // A partial or cut-off set is never an independent subset.
-        guard unused.isEmpty else { throw Invalid() }
+        guard !complete || unused.isEmpty else { throw Invalid() }
         return result
     }
 

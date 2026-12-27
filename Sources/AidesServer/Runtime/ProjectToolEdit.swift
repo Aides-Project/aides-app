@@ -47,19 +47,31 @@ struct ProjectToolEdit: Sendable {
     let input: ProjectEditInput
     let source: ProjectToolTarget
     let destination: ProjectToolTarget?
+    let forceReview: Bool
 
-    init(input: ProjectEditInput, source: ProjectEditTarget, destination: ProjectEditTarget?) {
-        self.init(input: input, offered: .host(source), destination: destination.map(ProjectToolTarget.host))
+    init(input: ProjectEditInput, source: ProjectEditTarget, destination: ProjectEditTarget?,
+         forceReview: Bool = false) {
+        self.init(input: input, offered: .host(source), destination: destination.map(ProjectToolTarget.host),
+                  forceReview: forceReview)
     }
 
-    fileprivate init(input: ProjectEditInput, offered: ProjectToolTarget, destination: ProjectToolTarget?) {
+    init(input: ProjectEditInput, offered: ProjectToolTarget, destination: ProjectToolTarget?,
+         forceReview: Bool = false) {
         self.input = input
         source = offered
         self.destination = destination
+        self.forceReview = forceReview
     }
 
-    static func operation(run: UUID) throws -> UUID {
-        try OperationGateway.operationID(TaskBasis.fingerprint(["project.edits", run.uuidString]))
+    static let maxSteps = OperationLimits.steps
+
+    /// Step zero must still find the journal written by older hosts. Neither
+    /// an attempt ID nor a model nonce may change an operation's identity.
+    static func operation(run: UUID, step: Int = 0) throws -> UUID {
+        guard (0..<maxSteps).contains(step) else { throw ProjectIO.changed }
+        var key = ["project.edits", run.uuidString]
+        if step > 0 { key.append(String(step)) }
+        return try OperationGateway.operationID(TaskBasis.fingerprint(key))
     }
 }
 
