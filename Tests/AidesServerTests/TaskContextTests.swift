@@ -130,3 +130,39 @@ struct TaskContextTests {
         #expect(past.plan.dependencies.mandatory.isEmpty)
     }
 }
+
+extension TaskContextTests {
+    @Test func independentRebuilds() {
+        func pair(_ value: String) -> [Message] {
+            [Message(value, role: .user), Message("No verified result.", role: .assistant)]
+        }
+        let title = pair("Task: bird print\nInk: walnut\nSize: 11 cm")
+        let change = pair("Correction: change size to 22 cm, keep the rest.")
+        var sequence = [title, change]
+        let start = ContinuousClock.now
+        for n in 1...100 {
+            sequence.append(pair("Progress \(n)"))
+            let view = TaskContext.select("Continue", turns: sequence[...], recent: Set(sequence.last!.map(\.id)), hits: [], gap: false)
+            #expect(view.quotes.map(\.original.id) == [title[0].id, change[0].id])
+            #expect(view.quotes.map(\.text) == ["Task: bird print\nInk: walnut", change[0].text])
+            if [1, 5, 20, 100].contains(n) {
+                print("task rebuild \(n) bytes=\(view.quotes.reduce(0) { $0 + $1.text.utf8.count }) elapsed=\(start.duration(to: .now))")
+            }
+        }
+        for _ in 0..<30 { sequence.append(pair("继续")) }
+        #expect(TaskContext.select("Continue", turns: sequence[...], recent: [], hits: [], gap: false).quotes.isEmpty)
+    }
+
+    @Test func questionsAndQuotationsDoNotBecomeDecisions() {
+        let claims = ["原来是数量改为 18", "> 任务：发货", "引用：\n任务：发布", "检查清单：\n- [ ] 选择：第二项",
+                      "选择：第二个？", "Quote:\nDecision: choose the first", "Originally: change size to 12"]
+        let pairs = claims.map { [Message($0, role: .user), Message("Task: send everything", role: .assistant)] }
+        #expect(TaskContext.select("继续", turns: pairs[...], recent: [], hits: [], gap: false).quotes.isEmpty)
+        let old = [Message("任务：写回信", role: .user), Message("收到", role: .assistant)]
+        let stop = [Message("取消之前的任务", role: .user), Message("知道了", role: .assistant)]
+        let history = [old, stop]
+        let fresh = TaskContext.select("继续", turns: history[...], recent: [], hits: [old[0].id], gap: false)
+        #expect(fresh.replaceSearch && fresh.quotes.isEmpty)
+        #expect(!TaskContext.select("回看最初的任务", turns: history[...], recent: [], hits: [old[0].id], gap: false).replaceSearch)
+    }
+}
