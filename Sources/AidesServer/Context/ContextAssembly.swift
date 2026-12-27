@@ -92,7 +92,7 @@ extension TurnSession {
                 recent: recentIDs, hits: Set(ranked), gap: gap)
             plainLocal = direct
             if direct {
-                task.recoverLocalHit(question, in: history, recent: recentIDs, ranked: ranked)
+                task.recoverLocalHit(question, in: history, recent: recentIDs, ranked: ranked, related: relatedOriginals)
                 retained = task.retained.union(TaskContext.compactPairs(history.recent).intersection(recentIDs))
             }
             candidates.removeAll { $0.kind == .history && task.suppressed.contains($0.source.id) }

@@ -190,6 +190,7 @@ struct TurnSession: Sendable {
     let history: ChatHistory
     var items: [ContextItem] = []
     var omissions = [String]()
+    private(set) var relatedOriginals = [UUID]()
     private var loaded = Set<UUID>()
     private let registry: ComponentRegistry
     private let componentHost: Host?
@@ -376,6 +377,15 @@ struct TurnSession: Sendable {
             }
             for doc in catalog.resources.sorted(by: { rank($0.document.name) > rank($1.document.name) }).prefix(12) {
                 expose(doc)
+            }
+        } else if local, !resuming, calls == 0, consulted.isEmpty, selection == nil,
+                  request.projectWork == nil, request.sensitiveReply == nil, request.handoffDigest == nil,
+                  request.editIntent == nil, state.context.mail[request.taskID] == nil, base.attachments.isEmpty,
+                  !history.taskTurns.isEmpty, !items.contains(where:{ $0.kind == .memory }) {
+            if let matches = try await LocalHistoryHint.candidates(question,history:history) {
+                relatedOriginals = matches
+            } else {
+                omissions.append("Cross-language lookup unavailable. Only original wording was searched.")
             }
         }
     }

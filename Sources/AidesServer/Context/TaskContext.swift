@@ -262,7 +262,7 @@ extension TaskContext {
     /// Supplement at most two ordinary hits from the uninterrupted local
     /// suffix. No directory, search result, or planner gains these neighbours.
     mutating func recoverLocalHit(_ question: String, in history: ChatHistory, recent: Set<UUID>,
-                                  ranked: [UUID]) {
+                                  ranked: [UUID], related: [UUID]) {
         guard quotes.isEmpty, suppressed.isEmpty, !clarify, question.utf8.count <= 1024,
               history.taskTurns.count * 2 > recent.count, !Self.continues(question),
               !Self.endsScope(question), !Self.hasChoice(question) else { return }
@@ -292,7 +292,7 @@ extension TaskContext {
             }
         }
         var anchors = [Int]()
-        for id in ranked where anchors.count < 2 && !suppressed.contains(id) {
+        for id in related + ranked where anchors.count < 2 && !suppressed.contains(id) {
             guard let i = candidates.first(where: { window[$0].contains { $0.id == id } }),
                   !anchors.contains(i), history.localPairs[id]?.derived == false,
                   !history.restrictedIDs.contains(id), window[i][0].text.utf8.count <= 1024 else { continue }
