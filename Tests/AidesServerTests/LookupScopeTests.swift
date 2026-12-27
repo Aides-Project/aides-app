@@ -5,6 +5,25 @@ import Testing
 @testable import AidesServer
 
 struct LookupScopeTests {
+    @Test func missingEvidenceIsAConditionNotARequestToIgnoreIt() {
+        #expect(LookupScope("Show my agreed sample. If you have no record of my choice, ask me.") == .standard)
+        #expect(LookupScope("If you have no record of the choice, do not open any documents.").canDiscover == false)
+        #expect(LookupScope("Do not open records. What did we agree?").canDiscover == false)
+    }
+
+    @Test(arguments:["Open Missing.md in this workspace.","Read Standard.md and Missing.md.",
+                     "Only use Standard.md. Do not consult Standard.md."])
+    func unresolvedNamesCannotFallThrough(_ question:String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root,question:question,manual:false)
+        var turn = try await f.session()
+        #expect(f.pin.basis?.documents.isEmpty == true)
+        #expect(turn.catalog.resources.isEmpty && !turn.needsLookup)
+        try await turn.fallback(latest:fixedState(f.state))
+        #expect(f.audit.physicalReads.isEmpty)
+    }
+
     @Test(arguments:["How many minutes are in an hour?", "今天星期几？", "Proofread: ‘Review the Standard document.’",
                      "Compare 240 with 90. Which is greater?", "请比较橙色和黄色。",
                      "Check this phrase for typos: Standard reports a problem.", "Read this line and fix spelling: Standard.",
