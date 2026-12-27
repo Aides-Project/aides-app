@@ -71,6 +71,17 @@ struct TaskContext {
                 }
             }
         }
+        // A preamble can be the actual request (for example, to edit
+        // the text below). Never extract its embedded task or decision
+        // without that context. A short original fits as one unit, and
+        // an oversized one is omitted by the usual quote budget.
+        if let first = result.first, !text.drop(while: \.isWhitespace).hasPrefix(first.1) {
+            let hasAnchor = result.contains { kind, _ in
+                if case .field = kind { return false }
+                return true
+            }
+            return hasAnchor ? [(.boundary("framed"), text)] : []
+        }
         return result
     }
 
