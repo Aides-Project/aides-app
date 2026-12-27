@@ -184,6 +184,7 @@ struct SidebarListRow<Content: View>: View {
     let rowActions: SidebarRowActions?
     let labelHelp: String
     let action: () -> Void
+    var shortcut: SidebarPageShortcut? = nil
     @ViewBuilder let content: () -> Content
 
     @ViewState private var isHovering = false
@@ -195,7 +196,7 @@ struct SidebarListRow<Content: View>: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Button(action: action) {
+            let button = Button(action: action) {
                 content()
                     .desktopUIFont(.body, weight: selected ? .medium : .regular)
                     .foregroundStyle(selected ? palette.selection.foreground : palette.text.color)
@@ -209,6 +210,12 @@ struct SidebarListRow<Content: View>: View {
             .help(labelHelp)
             .focused($focusedControl, equals: .row)
             .accessibilityAddTraits(selected ? .isSelected : [])
+
+            if let shortcut {
+                button.focusable(true, interactions: .activate).modifier(shortcut)
+            } else {
+                button
+            }
 
             if let rowActions {
                 HStack(spacing: 3) {

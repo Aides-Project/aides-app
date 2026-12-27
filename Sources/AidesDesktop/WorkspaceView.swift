@@ -90,6 +90,17 @@ struct WorkspaceView: View {
         }
     }
 
+    private func selectPage(_ page: AreaDestination, in area: UUID, lease: WorkspaceRouteLease, manage: Bool) {
+        guard lease == routeLease, currentArea?.id == area, !showsSettings, !showsChatSearch,
+              !errorBlocked, let client = active?.client, page.matches(client, in: area) else { return }
+        if manage {
+            guard let installation = page.installation else { return }
+            areaEditor = AreaEditor(id: area, reset: lease.reset, installation: installation)
+        } else if navigation.page != .component(page.id) {
+            navigation.show(.component(page.id))
+        }
+    }
+
     private func requestSetupPage(_ area: UUID, _ page: WorkspacePage) {
         guard readyForInstall, workspace.state.areas.contains(where: { $0.id == area }) else { return }
         route(.openArea(area, page))
@@ -313,7 +324,9 @@ struct WorkspaceView: View {
         workspaceWithAlerts
             .sheet(item: $areaEditor, onDismiss: resumeRoute) { editor in
                 if editor.reset == workspace.workspaceResetRevision {
-                    ContextSettingsSheet(workspace: workspace, area: editor.id, browse: {
+                    ContextSettingsSheet(workspace: workspace, area: editor.id,
+                                         installationID: editor.installation?.id,
+                                         generation: editor.installation?.generation, browse: {
                         guard lease == routeLease, areaEditor == editor else { return }
                         routeQueue.enqueue(.components(nil), lease: lease)
                     })
@@ -479,7 +492,7 @@ struct WorkspaceView: View {
             let menuLocation = navigation.location
             HStack {
                 Spacer()
-                Menu {
+                DesktopActionMenu {
                     if let area = currentArea {
                         Button(L10n.text("Dashboard")) {
                             guard lease == routeLease else { return }
@@ -487,8 +500,12 @@ struct WorkspaceView: View {
                         }
                         ForEach(pages) { page in
                             Button(page.name) {
-                                guard lease == routeLease, pages.contains(where: { $0.id == page.id }) else { return }
-                                showPage(.component(page.id), in: area.id)
+                                selectPage(page, in: area.id, lease: lease, manage: false)
+                            }
+                            if page.installation != nil, navigation.page == .component(page.id) {
+                                Button(AreaFeatureShortcut.title) {
+                                    selectPage(page, in: area.id, lease: lease, manage: true)
+                                }
                             }
                         }
                         Button(L10n.text("Activity")) {
@@ -518,6 +535,7 @@ struct WorkspaceView: View {
                         .lineLimit(1).desktopUIFont(.callout)
                         .foregroundStyle(palette.glyph.color)
                 }
+                .controlSize(.small)
                 .frame(maxWidth: 220, alignment: .trailing)
                 .help(currentArea?.name ?? L10n.text("Home"))
                 .accessibilityIdentifier("compact-pages")
@@ -635,12 +653,15 @@ struct WorkspaceView: View {
 
     private var listSidebar: some View {
         let location = navigation.location
+        let lease = routeLease
         let area = currentArea.map { area in
             ChatSidebarArea(
                 id: area.id, name: area.name,
                 projects: workspace.state.projects.filter { $0.areaID == area.id },
                 legacyProjects: workspace.state.projects.filter { $0.areaID == nil },
                 workspace: workspace, pages: pages, current: navigation.page, show: { showPage($0, in: area.id) },
+                openPage: { selectPage($0, in: area.id, lease: lease, manage: false) },
+                managePage: { selectPage($0, in: area.id, lease: lease, manage: true) },
                 activity: activity, collapsedPages: $navigation.collapsedPages, collapsedProjects: $navigation.collapsedProjects,
                 openSettings: { showPage(.areaSettings, in: area.id) },
                 newProject: { creationSheet = .project(area.id) },
@@ -992,6 +1013,7 @@ struct WorkspaceView: View {
     private struct AreaEditor: Hashable, Identifiable {
         let id: UUID
         let reset: Int
+        var installation: ContextInstallation?
     }
 
     private enum CreationSheet: Hashable, Identifiable {

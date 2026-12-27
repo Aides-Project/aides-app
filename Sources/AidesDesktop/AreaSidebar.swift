@@ -10,6 +10,8 @@ struct ChatSidebarArea {
     let pages: [AreaDestination]
     let current: WorkspacePage?
     let show: (WorkspacePage) -> Void
+    let openPage: (AreaDestination) -> Void
+    let managePage: (AreaDestination) -> Void
     let activity: SidebarActivity
     @Binding var collapsedPages: Set<UUID>
     @Binding var collapsedProjects: Set<UUID>
@@ -83,10 +85,9 @@ struct AreaSidebar: View {
                 .accessibilityValue(L10n.text(showsPages ? "Expanded" : "Collapsed"))
                 if showsPages {
                     ForEach(area.pages) { page in
-                        SidebarListRow(selected: area.current == .component(page.id), rowActions: nil,
-                                       labelHelp: page.source, action: { area.show(.component(page.id)) }) {
-                            Label(page.name, systemImage: "rectangle.split.1x2")
-                        }.accessibilityIdentifier("component-page-" + page.id)
+                        VStack(alignment: .leading, spacing: 4) {
+                            pageRow(page)
+                        }.id(page.installation)
                     }
                 }
             }
@@ -113,6 +114,36 @@ struct AreaSidebar: View {
                     collapsed: area.$collapsedProjects,
                     newChat: { newChat(project.id) }, archiveChat: archiveChat, openChat: openChat)
             }
+        }
+    }
+
+    @ViewBuilder private func pageRow(_ page: AreaDestination) -> some View {
+        let selected = area.current == .component(page.id)
+        let show = { area.openPage(page) }
+        let manage = { area.managePage(page) }
+        let shortcut = page.installation == nil ? nil :
+            SidebarPageShortcut(title: AreaFeatureShortcut.title, show: show, manage: manage)
+        SidebarListRow(selected: selected, rowActions: nil, labelHelp: page.source, action: show, shortcut: shortcut) {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: page.title)
+                    if let qualifier = page.qualifier {
+                        Text(verbatim: qualifier)
+                            .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
+                            .lineLimit(2).truncationMode(.middle)
+                    }
+                }
+            } icon: {
+                Image(systemName: "rectangle.split.1x2")
+            }
+        }.accessibilityIdentifier("component-page-" + page.id)
+        if selected, shortcut != nil {
+            Button(AreaFeatureShortcut.title, action: manage)
+                .desktopLink()
+                .desktopUIFont(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 8)
+                .accessibilityIdentifier("component-page-manage-" + page.id)
         }
     }
 }
