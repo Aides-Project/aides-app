@@ -726,14 +726,24 @@ struct TurnSession: Sendable {
             uses.insert(.recentChoice(message.id, revision, message.role, message.text))
             lines.append(message.role.rawValue + " · " + message.text)
         }
-        // This is the same verified decision required by readBarrier.
-        // Its ceiling constrains all later requests, including a second
-        // proposal after a smaller page and after a checkpoint restore.
-        if conditions?.prior == true, clues.contains(where: { $0.id == lastUser.id }) {
-            conditions?.restrictPage(RecallPolicy.direct(lastUser.text), operations: catalog.operations)
-        }
+        restrictPriorPage(in: uses)
         displayed.formUnion(uses)
         return lines
+    }
+
+    private func priorDecision(in uses: Set<SourceUse>) -> String? {
+        guard let user = history.planningTurns.last?.first, ReadConditions.decision(user.text),
+              let revision = history.planningRevision(user.id),
+              uses.contains(.recentChoice(user.id, revision, .user, user.text)) else { return nil }
+        return user.text
+    }
+
+    // Rebuild the same ceiling from the verified original on restore,
+    // before opening a single record. Never trust a saved model argument.
+    private mutating func restrictPriorPage(in uses: Set<SourceUse>) {
+        if conditions?.prior == true, let text = priorDecision(in: uses) {
+            conditions?.restrictPage(RecallPolicy.direct(text), operations: catalog.operations)
+        }
     }
 
     private static func sharesChoiceEnding(_ first: String, _ next: String) -> Bool {
@@ -755,11 +765,7 @@ struct TurnSession: Sendable {
     private var readBarrier: ReadBarrier {
         guard let conditions else { return .ready }
         if conditions.forbidden { return .denied }
-        if conditions.prior {
-            guard let user = history.planningTurns.last?.first, ReadConditions.decision(user.text),
-                  let revision = history.planningRevision(user.id),
-                  consulted.contains(.recentChoice(user.id, revision, .user, user.text)) else { return .missing }
-        }
+        if conditions.prior && priorDecision(in: consulted) == nil { return .missing }
         guard conditions.method || selection?.skill != nil else { return .ready }
         guard let skill = requestedMethod else { return .missing }
         let id = skill.binding.id
@@ -1719,6 +1725,7 @@ extension TurnSession {
         try access.validate(uses, verifyFiles: false, in: state)
         var restored = self
         restored.consulted = uses
+        restored.restrictPriorPage(in: uses)
         for skill in catalog.skills where uses.contains(skill.use(.directory)) { restored.expose(skill) }
         for doc in catalog.resources where uses.contains(doc.use(.directory)) { restored.expose(doc) }
         for read in record.operations {
