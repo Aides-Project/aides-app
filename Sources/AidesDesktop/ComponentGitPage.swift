@@ -56,7 +56,7 @@ struct GitPage {
     }
 
     /// A blank status in a compact table otherwise looks like an affirmative
-    /// label ("Staged · Unstaged M"). Do not modify the row used by actions.
+    /// staging label. Do not modify the row used by actions.
     func column(_ original: PageColumn, in node: ComponentJSON) -> PageColumn {
         guard let sourceID, node.text("source") == sourceID,
               ["index","worktree"].contains(original.key) else { return original }
@@ -120,8 +120,13 @@ struct GitStatusLine: View {
             VStack(alignment:.leading, spacing:6) {
                 Label(clean ? L10n.text("Working tree clean") : L10n.text("Uncommitted changes"),
                       systemImage: clean ? "checkmark.circle" : "pencil.circle")
-                Text(verbatim: head.isEmpty ? L10n.text("No commits yet") : "HEAD · " + head)
-                    .desktopCodeFont().textSelection(.enabled).foregroundStyle(DesktopSecondary())
+                if head.isEmpty {
+                    Text(L10n.text("No commits yet")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                } else {
+                    DisclosureGroup(ccText("Current commit", "当前提交")) {
+                        NativePanelFact("HEAD", head).textSelection(.enabled)
+                    }
+                }
                 if let reason = git.restriction {
                     Label(reason, systemImage:"lock").foregroundStyle(DesktopSecondary())
                 }

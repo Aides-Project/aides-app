@@ -76,6 +76,7 @@ struct ComponentSystemMonitor: View {
     @ViewState private var onScreen = false
     @ViewState private var inViewport = false
     @ViewState private var restart = UUID()
+    @ViewState private var displayed: SystemMonitorSession?
     @ViewState private var page: ComponentPage?
     @ViewState private var data: [String: ComponentJSON] = [:]
     @ViewState private var failure: String?
@@ -88,7 +89,7 @@ struct ComponentSystemMonitor: View {
     }
 
     private var destination: String? {
-        guard binding.text("kind") == "widget", let entry = page?.content["target"]?.stringValue,
+        guard displayed != nil, displayed == session, binding.text("kind") == "widget", let entry = page?.content["target"]?.stringValue,
               ComponentPage.destination(entry, from: binding, in: client.pages("view")) != nil else { return nil }
         return entry
     }
@@ -113,11 +114,11 @@ struct ComponentSystemMonitor: View {
                 }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(active == nil || (page == nil && failure == nil))
             }.buttonStyle(.plain)
             if let active {
-                Text(L10n.text("Device · \(workspace.deviceLabel(active.target.device))"))
+                Label(workspace.deviceLabel(active.target.device), systemImage: "desktopcomputer")
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
-                if let failure {
+                if displayed == active, let failure {
                     Text(failure).foregroundStyle(DesktopWarning()).textSelection(.enabled)
-                } else if let page {
+                } else if displayed == active, let page {
                     ComponentRenderer(page: page, data: SystemMetricDisplay.values(data, page: page),
                         state: $fields, result: nil, perform: { _,_ in },
                         navigate: { _ = navigate($0) }, binding: binding, refresh: { restart = UUID() })
@@ -133,17 +134,20 @@ struct ComponentSystemMonitor: View {
         .background { MonitorWindowVisibility { onScreen = $0 }.allowsHitTesting(false).accessibilityHidden(true) }
         .onScrollVisibilityChange(threshold: 0.001) { inViewport = $0 }
         .task(id: active) {
+            guard !Task.isCancelled, session == active else { return }
             clear()
             guard let active else { return }
             do {
                 try await active.poll(client: client, binding: binding, current: { session == active }) { loaded, data in
                     if page == nil { fields = loaded.content["state"] ?? .object([:]) }
+                    displayed = active
                     page = loaded
                     self.data = data
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, session == active else { return }
                 clear()
+                displayed = active
                 failure = L10n.error(error.localizedDescription)
             }
         }
@@ -151,6 +155,7 @@ struct ComponentSystemMonitor: View {
     }
 
     private func clear() {
+        displayed = nil
         page = nil
         data = [:]
         fields = .object([:])

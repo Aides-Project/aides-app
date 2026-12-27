@@ -7,13 +7,7 @@ struct ComponentLogPanel: View {
     let binding: ComponentJSON
     let alias: String
     let navigate: (String) -> Bool
-    // Host identity is trusted Aides copy, independent of the package language.
-    private let localization = DesktopLocalization.shared
-    private var hostLabel: String {
-        let language = localization.language
-        if host { return L10n.lookup("Workspace host", language: language) + " · " + L10n.lookup("This Mac", language: language) }
-        return workspace.deviceLabel(workspace.files.board.host)
-    }
+    private var hostLabel: String { workspace.deviceLabel(workspace.files.board.host) }
     @ViewState var reader = ComponentLogReader()
     @ViewState private var onScreen = false
     @ViewState private var inViewport = false
@@ -36,7 +30,7 @@ struct ComponentLogPanel: View {
     }
     @ViewState private var approved: PairedRead?
     private var pairedRead: PairedRead? {
-        guard !workspace.isLocalMode, workspace.componentAccountChannel == .remote,
+        guard connected, !workspace.isLocalMode, workspace.componentAccountChannel == .remote,
               let session = ChatSession(workspace), let target = workspace.files.board.host else { return nil }
         return PairedRead(session:session,epoch:client.epoch,target:target,binding:binding)
     }
@@ -59,7 +53,7 @@ struct ComponentLogPanel: View {
         let token = reader.ticket
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                if widget, let target = reader.page?.content["target"]?.stringValue,
+                if widget, active != nil, reader.session == active, let target = reader.page?.content["target"]?.stringValue,
                    client.pageDestination(target, from: binding) != nil {
                     Button { _ = navigate(target) } label: { heading }.help(L10n.text("Open view"))
                 } else { heading }
@@ -81,12 +75,10 @@ struct ComponentLogPanel: View {
                     if widget, let row = reader.summary?.items("items").first,
                        let window = try? ComponentLogReader.window(in: binding) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(verbatim: (messages.message("ui.log.window") ?? "Recent lines") + " · " + String(window))
-                                .desktopUIFont(.callout)
                             Text(verbatim: row["errors"]?.printable ?? "").desktopUIFont(.largeTitle, weight: .semibold)
                             Text(messages.message("widget.count") ?? "Errors and fatal events").desktopUIFont(.body)
-                            Text((messages.message("widget.time") ?? "Sampled at (UTC)") + " · " + row.text("asOf"))
-                                .desktopUIFont(.caption).fixedSize(horizontal: false, vertical: true)
+                            NativePanelFact(messages.message("ui.log.window") ?? "Recent lines", String(window))
+                            NativePanelFact(messages.message("widget.time") ?? "Sampled at (UTC)", row.text("asOf"))
                         }.accessibilityElement(children: .combine)
                     } else if !widget {
                         Label(hostLabel, systemImage: "desktopcomputer")
@@ -99,14 +91,15 @@ struct ComponentLogPanel: View {
                 if let pairedRead, pairedRead != approved {
                     Text(verbatim: hostLabel).desktopUIFont(.callout)
                     Button(L10n.text("View redacted logs on this device")) { approved = pairedRead }
-                        .accessibilityIdentifier("logs-paired-read")
+                        .buttonStyle(.desktopFlatProminent).accessibilityIdentifier("logs-paired-read")
                 } else {
-                    Text(!connected ? L10n.text("Offline") : L10n.text("Check the binding"))
+                    Text(!connected ? ccText("Check the workspace connection.", "请检查工作区连接。") : L10n.text("Check the binding"))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.desktopFlat)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(widget ? "log-summary" : "log-viewer")
         .background { MonitorWindowVisibility { onScreen = $0 }.allowsHitTesting(false).accessibilityHidden(true) }
@@ -140,7 +133,7 @@ private struct ComponentLogControls: View {
                     Label(label("partial", "Some lines were skipped"), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
                 }
-                if reader.loaded && reader.rows.isEmpty {
+                if reader.loaded && !reader.busy && reader.rows.isEmpty {
                     Text(label("none", "No matches on this page")).foregroundStyle(DesktopSecondary())
                 } else if !reader.rows.isEmpty {
                     ComponentLogRows(reader: reader, messages: messages, current: current)
@@ -196,10 +189,10 @@ private struct ComponentLogControls: View {
                         .desktopInput().accessibilityLabel(label("from", "From"))
                     TextField(label("to", "Through"), text: $reader.filter.to)
                         .desktopInput().accessibilityLabel(label("to", "Through"))
-                    Text(messages.message("help.time") ?? "ISO 8601 · 2026-01-01T08:00:00+08:00")
+                    Text(messages.message("help.time") ?? "ISO 8601 (2026-01-01T08:00:00+08:00)")
                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     Stepper(value: $reader.filter.limit, in: 1...100) {
-                        Text((messages.message("field.limit") ?? "Lines") + " · " + String(reader.filter.limit))
+                        NativePanelFact(messages.message("field.limit") ?? "Lines", String(reader.filter.limit))
                     }
                 }.padding(.top, 6)
             }
@@ -211,10 +204,7 @@ private struct ComponentLogControls: View {
     }
 
     private var controls: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack { buttons }.fixedSize()
-            VStack(alignment: .leading) { buttons }
-        }.buttonStyle(.desktopFlat)
+        NativePanelActions { buttons }
     }
 
     @ViewBuilder private var buttons: some View {
@@ -307,14 +297,20 @@ private struct ComponentLogRows: View {
         let level = ComponentLogFilter.levels.contains(row.level)
             ? messages.message("ui.log." + row.level) ?? row.level : ""
         let line = (messages.message("column.line") ?? "Line") + " " + String(row.line)
-        let info = [line, level, row.time, row.source].filter { !$0.isEmpty }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 4) {
             Divider()
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: info).desktopUIFont(.caption, weight: .medium)
-                        .foregroundStyle(detail).fixedSize(horizontal: false, vertical: true)
                     Text(verbatim: row.message).desktopCodeFont().fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if !level.isEmpty { Text(verbatim: level).desktopUIFont(.caption, weight: .medium) }
+                        Text(verbatim: line)
+                        if !row.time.isEmpty { Text(verbatim: row.time) }
+                    }.desktopUIFont(.caption).foregroundStyle(detail).fixedSize(horizontal: false, vertical: true)
+                    if !row.source.isEmpty {
+                        Text(verbatim: row.source).desktopUIFont(.caption).foregroundStyle(detail)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
@@ -324,7 +320,7 @@ private struct ComponentLogRows: View {
                     Button { reader.copy(id, current: current()) } label: {
                         Label(title, systemImage: reader.copied == id ? "checkmark" : "doc.on.doc")
                     }.labelStyle(.iconOnly).buttonStyle(.desktopFlat).help(title)
-                        .accessibilityLabel(title + " · " + line).accessibilityIdentifier("log-copy-" + String(row.line))
+                        .accessibilityLabel(title).accessibilityValue(line).accessibilityIdentifier("log-copy-" + String(row.line))
                 }
             }
         }

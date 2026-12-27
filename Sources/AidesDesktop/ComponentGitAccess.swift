@@ -87,7 +87,7 @@ struct ComponentGitPicker: View {
                     draft.changeRepository(revoke: false)
                 }
             }
-            .disabled(picking != nil)
+            .buttonStyle(.desktopFlat).disabled(picking != nil)
             .preference(key: SettingsBusyKey.self, value: picking != nil)
             .onDisappear { picking?.cancel(); picking = nil }
             .accessibilityIdentifier("git-choose-folder")
@@ -99,12 +99,21 @@ struct ComponentGitPicker: View {
                 draft.changeRepository(revoke:false)
             }.accessibilityIdentifier("git-choose-folder")
         }
-        if let name = directory?.path ?? remote?.name {
-            Text(verbatim: name).textSelection(.enabled).desktopUIFont(.caption)
-        } else if !draft.value.text("directoryName").isEmpty && !draft.value.flag("revokeDirectory") {
-            Button(L10n.text("Revoke folder access") + " · " + draft.value.text("directoryName"), role: .destructive) {
-                draft.changeRepository(revoke: true)
-            }.accessibilityIdentifier("git-revoke-folder")
+        if let directory {
+            Label(directory.lastPathComponent, systemImage: "folder")
+            DisclosureGroup(ccText("Full path", "完整路径")) {
+                Text(verbatim: directory.path).textSelection(.enabled).desktopUIFont(.caption)
+            }
+        } else if let remote {
+            Label(remote.name, systemImage: "folder")
+            NativePanelFact(L10n.text("Resource device"), workspace.deviceLabel(remote.scope.target))
+        } else if !draft.value.text("directoryName").isEmpty {
+            Label(draft.value.text("directoryName"), systemImage: "folder")
+            if !draft.value.flag("revokeDirectory") {
+                Button(L10n.text("Revoke folder access"), role: .destructive) {
+                    draft.changeRepository(revoke: true)
+                }.buttonStyle(.desktopFlat).accessibilityIdentifier("git-revoke-folder")
+            }
         }
         if draft.value.flag("revokeDirectory") {
             Text(L10n.text("Saving revokes repository access and clears all operations.")).desktopUIFont(.callout)
