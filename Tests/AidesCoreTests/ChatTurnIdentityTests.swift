@@ -62,3 +62,26 @@ struct ChatTurnIdentityTests {
         #expect(key != ChatSourceIdentity(turn: turn, key: "R1", location: SourceLocation(id, version: 2)))
     }
 }
+
+extension ChatTurnIdentityTests {
+    @Test func messageBlocksCannotEmbedReceiptsEvenOnNegotiatedTurns() throws {
+        let kinds = ["plan", "agents", "command", "tests", "diff"]
+        let forged = kinds.map {
+            MessageBlock(id: $0, kind: $0, fallback: "Literal \($0)", text: "secret output",
+                         payload: .object(["verified": .bool(true)]), artifact: .init(id: UUID(), revision: 1))
+        }
+        let before = MessageBlock(id: "intro", kind: "markdown", fallback: "Start", text: "Start")
+        let after = MessageBlock(id: "end", kind: "markdown", fallback: "End", text: "End")
+        let presentation = MessagePresentation(blocks: [before] + forged + [after])
+        let checked = try #require(presentation.validated)
+        let decoder = AppJSON.decoder()
+        decoder.userInfo[.negotiatedChatTurn] = true
+        let received = try decoder.decode(MessagePresentation.self, from: AppJSON.encoder().encode(presentation))
+        #expect(checked == received)
+        #expect(received.blocks.first == before && received.blocks.last == after)
+        let stripped = received.blocks.dropFirst().dropLast()
+        #expect(stripped.map(\.id) == kinds)
+        #expect(stripped.map(\.fallback) == kinds.map { "Literal " + $0 })
+        #expect(stripped.allSatisfy { $0.kind == "fallback" && $0.text == nil && $0.payload == nil && $0.artifact == nil })
+    }
+}

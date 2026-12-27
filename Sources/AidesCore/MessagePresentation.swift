@@ -37,6 +37,11 @@ public struct MessageBlock: Codable, Equatable, Sendable, Identifiable {
         "plan", "agents", "diff", "command", "tests", "chart", "component", "canvas"
     ]
 
+    // Receipt kinds are rendered from the authenticated progress and
+    // operation endpoints only. A message may keep their inert fallback, but
+    // never a second source of status, a locator or an executable payload.
+    private static let inlineKinds = supportedKinds.subtracting(["plan", "agents", "diff", "command", "tests"])
+
     public init(id: String, kind: String, fallback: String, text: String? = nil,
                 payload: ComponentJSON? = nil, artifact: ArtifactRef? = nil) {
         self.id = id
@@ -59,7 +64,7 @@ public struct MessageBlock: Codable, Equatable, Sendable, Identifiable {
         } else {
             fallback = try c.decode(String.self, forKey: .fallback)
         }
-        if let kind, Self.supportedKinds.contains(kind) {
+        if let kind, Self.inlineKinds.contains(kind) {
             do {
                 self.init(id: id, kind: kind, fallback: fallback,
                           text: try c.decodeIfPresent(String.self, forKey: .text),
@@ -81,7 +86,7 @@ public struct MessageBlock: Codable, Equatable, Sendable, Identifiable {
     }
 
     fileprivate func sanitized(budget: inout Int) -> Self {
-        guard Self.supportedKinds.contains(kind),
+        guard Self.inlineKinds.contains(kind),
               artifact.map({ $0.revision > 0 }) ?? true,
               payload?.checkBounds(depth: 0, budget: &budget) ?? true else {
             return Self(id: id, kind: "fallback", fallback: fallback)
