@@ -210,11 +210,17 @@ struct ComponentDataSettings: View {
         }
     }
 
+    private func reviewTarget(_ dataset: ComponentJSON) -> [String] {
+        AreaDataReview.target(area: areaName, dataset: dataset,
+                              host: workspace.deviceLabel(workspace.files.board.host, includeHost: false))
+    }
+
     private func delete(_ dataset: ComponentJSON) {
         guard let scope else { return }
         confirmation = ComponentConfirmation(title: L10n.text("Permanently delete this dataset?"),
-            summary: areaName + " · " + dataset.fieldName + " · " + dataset.fieldID + "\n" +
-                L10n.text("All records and imported copies will be lost."),
+            summary: (reviewTarget(dataset) + [
+                L10n.text("All records and imported copies will be lost.")
+            ]).joined(separator: "\n"),
             button: L10n.text("Delete"), destructive: true) {
             try scope.check(workspace, client: client)
             try await client.changeData("deleteDataset", ["dataset": .string(dataset.fieldID)], at: revision)
@@ -225,8 +231,11 @@ struct ComponentDataSettings: View {
         guard let id = UUID(uuidString: row.fieldID), let collection = UUID(uuidString: set.fieldID),
               let version = row["version"]?.intValue, let scope else { return }
         confirmation = ComponentConfirmation(title: L10n.text("Remove copy?"),
-            summary: areaName + " · " + set.fieldName + " · " + row.fieldName + " · v\(version)\n" +
-                L10n.text("The workspace copy and its references will be removed. The original file is unchanged."),
+            summary: (reviewTarget(set) + [
+                AreaDataReview.field(L10n.text("File"), row.fieldName),
+                AreaDataReview.field(L10n.text("Version"), String(version)),
+                L10n.text("The workspace copy and its references will be removed. The original file is unchanged.")
+            ]).joined(separator: "\n"),
             button: L10n.text("Remove"), destructive: true) {
             try scope.check(workspace, client: client)
             try await workspace.editDocuments(.deleteCopy(collection, id, version), client: client, revision: revision)
@@ -240,7 +249,11 @@ struct ComponentDataSettings: View {
             let preview = try await client.requestData("migrationPreview", request)
             try scope.check(workspace, client: client)
             let migration = preview["migration"]
-            var lines = [areaName, dataset.fieldName + " · " + dataset.fieldID, item.trustedPackageLabel]
+            var lines = reviewTarget(dataset)
+            if let previous = client.installations.first(where: { $0.fieldID == dataset.text("manager") }) {
+                lines.append(AreaDataReview.field(ccText("Current manager", "当前管理组件"), previous.componentName))
+            }
+            lines += AreaDataReview.manager(item)
             if let migration {
                 guard let from = migration["from"]?.intValue, let to = migration["to"]?.intValue,
                       !migration.strings("changes").isEmpty else { throw ServerError.invalidResponse }
@@ -248,7 +261,9 @@ struct ComponentDataSettings: View {
                 lines.append(contentsOf: migration.strings("changes"))
                 lines.append(L10n.text("The changes apply to a verified copy. Reconnect bindings after the upgrade."))
             } else if !preview.flag("compatible") { throw ServerError.invalidResponse }
-            lines.append(L10n.text("The previous manager will lose write access."))
+            if !dataset.text("manager").isEmpty {
+                lines.append(L10n.text("The previous manager will lose write access."))
+            }
             confirmation = ComponentConfirmation(
                 title: migration == nil ? L10n.text("Change manager?") : L10n.text("Upgrade this dataset?"),
                 summary: lines.joined(separator: "\n"),
@@ -267,10 +282,12 @@ struct ComponentDataSettings: View {
             let protected = workspace.files.protected
             let snapshot = try await Task.detached { try AreaRestoreSnapshot.read(url, protected: protected) }.value
             try scope.check(workspace, client: client)
-            let lines = [workspace.importDeviceSummary + " · " + areaName,
-                         url.lastPathComponent + " · " + snapshot.data.fieldName,
-                         L10n.text("Records") + " · \(snapshot.records)",
-                         L10n.text("Imported copies") + " · \(snapshot.copies)",
+            let lines = [workspace.importDeviceSummary,
+                         AreaDataReview.field(L10n.text("Area"), areaName),
+                         AreaDataReview.field(L10n.text("File"), url.lastPathComponent),
+                         AreaDataReview.field(L10n.text("Dataset"), snapshot.data.fieldName),
+                         AreaDataReview.field(L10n.text("Records"), String(snapshot.records)),
+                         AreaDataReview.field(L10n.text("Imported copies"), String(snapshot.copies)),
                          L10n.text("Restoring creates a separate dataset. Existing data stays unchanged.")]
             confirmation = ComponentConfirmation(title: L10n.text("Restore this dataset?"),
                 summary: lines.joined(separator: "\n"), button: L10n.text("Restore")) {
@@ -327,7 +344,9 @@ extension LocalImport {
     func copyImpact(existing: [ComponentJSON]) -> String {
         let names = Set(existing.map(\.fieldName))
         return files.keys.sorted().map { name in
-            name + (names.contains(name) ? " · " + L10n.text("Replaces previous copy and invalidates old references") : "")
+            names.contains(name)
+                ? AreaDataReview.field(L10n.text("Replaces previous copy and invalidates old references"), name)
+                : AreaDataReview.field(L10n.text("File"), name)
         }.joined(separator: "\n")
     }
 }

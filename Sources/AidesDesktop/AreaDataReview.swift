@@ -35,6 +35,37 @@ struct AreaDataScope: Equatable {
     }
 }
 
+/// Alerts and system panels only accept plain text. Keep field labels and
+/// user-supplied values separate so a name cannot add its own review lines.
+enum AreaDataReview {
+    static func field(_ label: String, _ value: String) -> String {
+        let singleLine = value.split(whereSeparator: \.isNewline).joined(separator: " ")
+        return label + ccText(": ", "：") + singleLine
+    }
+
+    static func target(area: String, dataset: ComponentJSON, host: String) -> [String] {
+        [field(L10n.text("Workspace host"), host),
+         field(L10n.text("Area"), area),
+         field(L10n.text("Dataset"), dataset.fieldName),
+         field(ccText("Dataset ID", "数据集 ID"), dataset.fieldID)]
+    }
+
+    static func manager(_ item: ComponentJSON) -> [String] {
+        let origin = item.isOfficial ? L10n.text("Official") :
+            (item.text("source") == "local" ? L10n.text("Local") : L10n.text("Community"))
+        var lines = [field(ccText("New manager", "新管理组件"), item["manifest"]?.fieldName ?? item.componentName)]
+        if let version = item["manifest"]?["version"]?.stringValue {
+            lines.append(field(L10n.text("Version"), version))
+        }
+        lines.append(field(L10n.text("Source"), origin))
+        if item.text("source") == "github" {
+            lines.append(field(L10n.text("Repository"), item.text("repository")))
+        }
+        lines.append(field(L10n.text("Installation"), item.fieldID))
+        return lines
+    }
+}
+
 struct AreaRestoreSnapshot: Sendable {
     let data: ComponentJSON
     let records: Int
@@ -101,7 +132,7 @@ enum AreaDatasetFormat: String {
 
     @MainActor func exportPanel(dataset: ComponentJSON) -> NSSavePanel {
         let panel = NSSavePanel()
-        panel.title = L10n.text("Export") + " · " + dataset.fieldName
+        panel.title = AreaDataReview.field(L10n.text("Export"), dataset.fieldName)
         panel.allowedContentTypes = [type]
         panel.nameFieldStringValue = "Dataset-" + String(dataset.fieldID.prefix(8)) + "." + rawValue
         return panel
