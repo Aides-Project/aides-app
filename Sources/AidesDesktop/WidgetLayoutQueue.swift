@@ -221,6 +221,12 @@ final class WidgetLayoutQueue {
                 announce(request, in: result.grid)
             } catch {
                 guard queue.first?.requestID == request.requestID else { return }
+                if error is CancellationError || Task.isCancelled {
+                    // The transport reports a replaced or disconnected lease
+                    // this way. No follow-up request may cross to its successor.
+                    client.invalidate()
+                    return
+                }
                 // A lost reply was already queried on the original lease by
                 // change(). Never replay it or silently overwrite another edit.
                 guard let current = WidgetLayoutSnapshot(client), current.sameLayout(as: base) else {
@@ -250,7 +256,8 @@ final class WidgetLayoutQueue {
         case .restore: ccText("Move undone.", "已撤销移动。")
         }
         if let item = grid[request.id], !item.hidden, let p = item.position {
-            text += ccText(" Row \(p.row + 1), column \(p.column + 1).", "第 \(p.row + 1) 行，第 \(p.column + 1) 列。")
+            text += " " + WidgetGalleryCard.specification(item.size)
+            text += ccText(", row \(p.row + 1), column \(p.column + 1).", "，第 \(p.row + 1) 行，第 \(p.column + 1) 列。")
         }
         AccessibilityNotification.Announcement(text).post()
     }
