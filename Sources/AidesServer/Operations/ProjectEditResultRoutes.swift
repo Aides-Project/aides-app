@@ -6,19 +6,19 @@ func registerProjectEditResults(_ api: RoutesBuilder, service: AidesService) {
     let results = api.grouped("tasks", ":id", "edit-results")
     results.get { request in
         try await service.editResultResponse(request) { run, device in
-            try await service.store.editResult(run, device: device).summary
+            try await service.store.routedEditResult(run, device: device).summary
         }
     }
     results.post("decision") { request in
         try await service.editResultResponse(request) { run, device in
             let decision = try decode(ProjectEditReviewRequest.self, request)
-            return try await service.store.editResult(run, device: device, command: .decide(decision)).summary
+            return try await service.store.routedEditResult(run, device: device, command: .decide(decision)).summary
         }
     }
     results.post("reverse") { request in
         try await service.editResultResponse(request) { run, device in
             let reverse = try decode(ProjectEditReverseRequest.self, request)
-            return try await service.store.editResult(run, device: device, command: .reverse(reverse)).summary
+            return try await service.store.routedEditResult(run, device: device, command: .reverse(reverse)).summary
         }
     }
     results.get(":revision", ":file", ":offset") { request in
@@ -26,7 +26,7 @@ func registerProjectEditResults(_ api: RoutesBuilder, service: AidesService) {
             guard let revision = request.parameters.get("revision", as: Int.self), revision > 0,
                   let file = request.parameters.get("file", as: UUID.self),
                   let offset = request.parameters.get("offset", as: Int.self), offset >= 0 else { throw Abort(.badRequest) }
-            let page = try await service.store.editResult(run, device: device, page: (revision, file, offset))
+            let page = try await service.store.routedEditResult(run, device: device, page: (revision, file, offset))
             guard let detail = page.detail else { throw Abort(.notFound) }
             return detail
         }
@@ -73,6 +73,7 @@ extension StateStore where State == ServerState {
         let gateway = OperationGateway(registry: ComponentRegistry(workspace: storageDirectory))
         let scope = try ProjectEditResultScope(run: run, device: device, state: state, gateway: gateway)
         let grant = scope.grant
+        guard grant.remoteSelection == nil else { throw Abort(.forbidden) }
         let result = try ProjectEditJournal.access(directory: storageDirectory, workspace: grant.workspace,
                                                     create: false) { journal -> ProjectEditResultResponse in
             var batches = try journal.batches(project: grant.project).filter { $0.grant == grant }
