@@ -699,28 +699,30 @@ struct TurnSession: Sendable {
     }
 
     var lookupFormat: String {
-        let stop = #"Return only {"action":"answer"} if done, blocked, missing a choice or uncertain."#
         let responses = Set(offers.map(\.op))
-        var lines = [stop]
+        var lines = ["Next step only. Output one JSON object. Choose exactly ONE form. Never combine them."]
         switch readBarrier {
         case .denied, .missing:
-            return #"No request allowed. Return only {"action":"answer"}."#
+            return #"Next step only. No request permitted. Return {"action":"answer"}."#
         case .load:
             if offers.isEmpty {
                 lines.append(#"Find the requested method with {"requests":[{"op":"search_skills","query":"<topic>"}]}."#)
             } else {
-                lines.append(#"Otherwise load it with {"requests":[{"op":"load_skill","handle":"<copy>"}]}."#)
+                lines.append(#"To load the method use {"requests":[{"op":"load_skill","handle":"<copy>"}]}."#)
             }
         case .supplement:
-            lines.append(#"Otherwise open it with {"requests":[{"op":"read_resource","handle":"<copy>"}]}."#)
+            lines.append(#"To open the supplement use {"requests":[{"op":"read_resource","handle":"<copy>"}]}."#)
         case .ready:
             if !loaded.isEmpty { lines.append("Use loaded guidance within user limits. Do not reload it.") }
-            if checked.contains(where: { !$0.automatic && $0.operation == .read_operation && $0.outcome == .hit }) {
-                lines.append("Data received. Stop unless a distinct requested step is still missing. Do not repeat a completed read.")
+            let received = checked.contains { !$0.automatic && $0.operation == .read_operation && $0.outcome == .hit }
+            if received {
+                lines.append("The previous read returned evidence. Do not repeat it. Stop unless a different request is still needed.")
             }
-            if responses.contains("read_operation") {
+            if received && offers.count == 1, responses.contains("read_operation") {
+                lines.append(#"Only for another required input use {"requests":[{"op":"read_operation","handle":"<copy>","input":{}}]} with its listed fields."#)
+            } else if responses.contains("read_operation") {
                 if simpleLimit {
-                    lines.append(#"To read {"requests":[{"op":"read_operation","handle":"<copy>","input":{"limit":N}}]}. Replace N with the requested integer."#)
+                    lines.append(#"To continue: {"requests":[{"op":"read_operation","handle":"<copy>","input":{"limit":N}}]}. Replace N with the requested integer. Respect user limits and loaded guidance."#)
                 } else {
                     lines.append(#"To read {"requests":[{"op":"read_operation","handle":"<copy>","input":{}}]}. Fill input using listed fields. Write integers as numbers."#)
                 }
@@ -734,11 +736,12 @@ struct TurnSession: Sendable {
             if responses.contains("read_resource") {
                 lines.append(#"For a hit or supplement {"requests":[{"op":"read_resource","handle":"<copy>"}]}."#)
             }
-            if lines.count == 1 || offers.isEmpty {
-                lines.append(#"Otherwise use {"requests":[{"op":"<listed operation>","query":"<topic>"}]}. Replace query with the operation's listed fields when different."#)
+            if responses.isDisjoint(with:["read_operation","invoke_operation","load_skill","read_resource"]) {
+                lines.append(#"To continue use {"requests":[{"op":"<listed operation>","query":"<topic>"}]}. Replace query with the operation's listed fields when different."#)
             }
         }
-        if !offers.isEmpty { lines.append("Copy only a handle value from offers. Never use a label.") }
+        if !offers.isEmpty { lines.append("Copy only the handle value.") }
+        lines.append(#"If complete, blocked or uncertain return {"action":"answer"}."#)
         return lines.joined(separator:"\n")
     }
 
