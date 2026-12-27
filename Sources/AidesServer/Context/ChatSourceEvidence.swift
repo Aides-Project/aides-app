@@ -6,21 +6,23 @@ extension ServerState {
     /// sentence-level provenance. Model-placed citations are list entries.
     func citationTrace(_ trace: ContextTrace, task: UUID, device: UUID) -> ChatCitationTrace {
         var anchors = [String: String]()
+        var displayPins = [String: String]()
         if ChatProjection.available, ChatProjection.enabled, context.mail[task] == nil,
            let chat = context.requests[task]?.scope.chatID,
            let message = app.chats.first(where: { $0.id == chat })?.messages.first(where: {
                $0.id == task && $0.role == .assistant
            }), let blocks = message.presentation?.blocks {
             let keys = Set(trace.sources.filter { $0.kind == .reference }.map(\.id))
-            for block in blocks where block.kind == "markdown" && block.id.hasPrefix("src1:") {
+            for block in blocks where block.id.hasPrefix("src1:") {
                 let parts = block.id.split(separator: ":", omittingEmptySubsequences: false)
-                guard parts.count == 4, parts[3] == "summary" || parts[3] == "excerpt",
-                      keys.contains(String(parts[1])),
+                guard parts.count == 4, keys.contains(String(parts[1])),
                       canDisplayReplySource(block, chat: chat, task: task, device: device) else { continue }
+                displayPins[block.id] = String(parts[1])
+                guard block.kind == "markdown", parts[3] == "summary" || parts[3] == "excerpt" else { continue }
                 anchors[block.id] = String(parts[1])
             }
         }
-        return ChatCitationTrace(trace: trace, anchors: anchors)
+        return ChatCitationTrace(trace: trace, anchors: anchors, displayPins: displayPins)
     }
 
     /// The ordinary citation gateway has already validated the locator and

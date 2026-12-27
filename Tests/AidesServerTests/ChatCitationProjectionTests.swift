@@ -26,6 +26,12 @@ struct ChatCitationProjectionTests {
         }
         let active = try index(fixture.state)
         #expect(active.anchors.count == 2)
+        let blocks = try #require(message.presentation?.blocks).filter { $0.id.hasPrefix("src1:") }
+        let pins = try #require(active.displayPins)
+        #expect(Set(pins.keys) == Set(blocks.map(\.id)))
+        #expect(Set(blocks.map(\.kind)).isSuperset(of: ["code", "math", "markdown", "table"]))
+        let decoded = try JSONDecoder().decode(ChatCitationTrace.self, from: JSONEncoder().encode(active))
+        #expect(decoded.displayPins == pins)
         let key = try #require(active.anchors.first { $0.key.hasSuffix(":excerpt") }?.value)
         let source = try #require(active.trace.sources.first { $0.id == key })
         #expect(source.location.id == fixture.other.id)
@@ -43,13 +49,20 @@ struct ChatCitationProjectionTests {
         changed = fixture.state
         changed.context.requests[task]?.attemptID = UUID()
         #expect(try index(changed).anchors.isEmpty)
+        #expect(try index(changed).displayPins?.isEmpty == true)
         #expect(throws: StorageError.self) { try gateway.citation(task, key: key, device: device, in: changed) }
         changed = fixture.state
         changed.documents?.removeAll { $0.id == fixture.other.id }
         let revoked = try index(changed)
         #expect(Array(revoked.anchors.values) == [summary])
+        #expect(revoked.displayPins == pins.filter { $0.value != key })
         #expect(!revoked.trace.sources.contains { $0.id == key })
         #expect(throws: StorageError.self) { try gateway.citation(task, key: key, device: device, in: changed) }
+        changed = fixture.state
+        changed.documents?.removeAll { $0.id == fixture.source.first.id }
+        let lostTable = try index(changed)
+        #expect(lostTable.displayPins == pins.filter { $0.value != summary })
+        #expect(Array(lostTable.anchors.values) == [key])
     }
 
     @Test func oldHostsAndModelAssertionsSupplyNoSentenceLinks() async throws {
@@ -66,6 +79,7 @@ struct ChatCitationProjectionTests {
         #expect(live.anchors.isEmpty)
         let old = try JSONDecoder().decode(ChatCitationTrace.self, from: JSONEncoder().encode(trace))
         #expect(old.anchors.isEmpty)
+        #expect(old.displayPins == nil)
         #expect(old.trace.sources.map(\.id) == trace.sources.map(\.id))
     }
 }
