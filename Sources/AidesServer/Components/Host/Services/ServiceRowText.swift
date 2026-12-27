@@ -12,6 +12,11 @@ enum ServiceRowText {
         fields.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
+    static func recordSource(binding: String?, account: String?, shortID: String) -> String {
+        let labels = [binding, account == binding ? nil : account].compactMap { $0 }.filter { !$0.isEmpty }
+        return qualified(labels.joined(separator: " / "), by: shortID)
+    }
+
     static func fileDetails(_ modified: String, bytes: Int?) -> String {
         details([modified, bytes.map { "\($0) B" } ?? ""])
     }

@@ -147,8 +147,8 @@ final class RecordEvidence: @unchecked Sendable {
         }
         let cloud = connector.eligible && (!apple || config["apple"]?["cloud"] == .bool(true))
         let accountStamp = try account.map { try TaskBasis.fingerprint($0) }
-        let bindingLabel = [config["name"]?.stringValue, account?["name"]?.stringValue,
-                            String(connector.id.uuidString.prefix(8))].compactMap { $0 }.joined(separator:" · ")
+        let bindingLabel = ServiceRowText.recordSource(binding: config["name"]?.stringValue,
+            account: account?["name"]?.stringValue, shortID: String(connector.id.uuidString.prefix(8)))
         var offers = [CJ](), issued = [Entry]()
         var remaining = 512_000
         for keys in groups.prefix(4) {
@@ -172,7 +172,8 @@ final class RecordEvidence: @unchecked Sendable {
                     operation:operation,execution:execution,rowID:id,version:row["version"]?.intValue,projected:projection,cloudEligible:eligible,
                     label:label,text:text,expires:now.addingTimeInterval(600)))
                 let identity = try row["version"]?.intValue.map { "v" + String($0) } ?? String(TaskBasis.fingerprint(projection).prefix(12))
-                offers.append(.object(["details":.string([bindingLabel,id,identity].joined(separator:" · ")),"index":.int(index),"token":.id(token),"fields":.array(keys.map(CJ.string)),
+                let details = ServiceRowText.details([bindingLabel, ServiceRowText.qualified(id, by: identity)])
+                offers.append(.object(["details":.string(details),"index":.int(index),"token":.id(token),"fields":.array(keys.map(CJ.string)),
                     "preview":.string(text),"label":.string(label),"eligible":.bool(eligible)]))
             }
         }

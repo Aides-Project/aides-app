@@ -102,3 +102,14 @@ extension ServiceRowTextTests {
         #expect(csv.contains("CC BY 4.0"))
     }
 }
+
+extension ServiceRowTextTests {
+    @Test func recordOfferKeepsSourceAndRowIdentitySeparate() {
+        let binding = "Notes · 笔记", code = "1234ABCD"
+        let source = ServiceRowText.recordSource(binding: binding, account: "Work", shortID: code)
+        let record = ServiceRowText.qualified("row · one", by: "v2")
+        #expect(ServiceRowText.details([source, record]) == "Notes · 笔记 / Work (1234ABCD)\nrow · one (v2)")
+        #expect(ServiceRowText.recordSource(binding: binding, account: binding, shortID: code) == "Notes · 笔记 (1234ABCD)")
+        #expect(ServiceRowText.recordSource(binding: nil, account: "", shortID: code) == code)
+    }
+}
