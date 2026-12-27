@@ -173,7 +173,7 @@ struct HomeAgentSettingsView: View {
             clearing = false
         }
         .toggleStyle(.switch)
-        .disabled(busy)
+        .disabled(busy || workspace.home.isRechecking)
         .safeAreaInset(edge: .bottom) {
             if let failure {
                 Text(verbatim: failure).foregroundStyle(DesktopWarning()).padding(.vertical, 8)
@@ -198,7 +198,7 @@ struct HomeAgentSettingsView: View {
 
     private func perform(_ action: HomeAgentAction) {
         let lease = WorkspaceRouteLease(workspace)
-        guard !busy, workspace.home.snapshot?.workspaceID == action.workspaceID else { return }
+        guard !busy, !workspace.home.isRechecking, workspace.home.snapshot?.workspaceID == action.workspaceID else { return }
         busy = true
         failure = nil
         cleared = false

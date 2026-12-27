@@ -67,3 +67,18 @@ extension HomeAgentItem {
         return run
     }
 }
+
+extension WorkspaceNavigation {
+    /// Claim only after the window is available and the fresh device
+    /// projection still contains the exact version selected by the host.
+    @MainActor mutating func openHomeNotice(_ item: HomeAgentItem, home: HomeAgentClient, workspace: UUID?,
+                                           reader: HomeAgentReading, ready: Bool) -> Bool {
+        guard ready, !home.isRechecking, let current = home.snapshot,
+              current.workspaceID == workspace, current.items.contains(item),
+              (item.expiresAt ?? .distantFuture) > .now, home.consumeSelection(item) else { return false }
+        openHome()
+        reader.reply(to: item, in: current)
+        reader.expanded = .init(item)
+        return true
+    }
+}

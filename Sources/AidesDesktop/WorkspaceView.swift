@@ -237,7 +237,8 @@ struct WorkspaceView: View {
     }
 
     private var homeSelectionReady: Bool {
-        readyForInstall && !showsSettings && !showsChatSearch && !errorBlocked && homeProject == nil
+        readyForInstall && !workspace.home.isRechecking && !showsSettings && !showsChatSearch &&
+            !errorBlocked && homeProject == nil
     }
 
     private func resumeHomeSelection() {
@@ -254,13 +255,12 @@ struct WorkspaceView: View {
             }
             .environment(\.homeReview, homeReview)
             .onReceive(NotificationCenter.default.publisher(for: HomeAgentClient.selected)) { note in
-                guard homeSelectionReady, presentation.receivesCommands,
-                      let item = note.object as? HomeAgentItem, let snapshot = workspace.home.snapshot,
-                      snapshot.workspaceID == workspace.currentWorkspaceID, snapshot.items.contains(item),
-                      workspace.home.consumeSelection(item) else { return }
-                showHome()
-                homeReading.reply(to: item, in: snapshot)
-                homeReading.expanded = .init(item)
+                guard let item = note.object as? HomeAgentItem,
+                      navigation.openHomeNotice(item, home: workspace.home, workspace: workspace.currentWorkspaceID,
+                                                reader: homeReading, ready: homeSelectionReady && presentation.receivesCommands)
+                else { return }
+                homeReview.clear()
+                documentRequest = nil
             }
             .onChange(of: workspace.home.pendingSelection, initial: true) { resumeHomeSelection() }
             .onChange(of: homeSelectionReady) { resumeHomeSelection() }

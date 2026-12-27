@@ -16,6 +16,18 @@ struct HomeAgentPage: View {
     @ViewState private var removing: UUID?
     @ViewState private var order: [String]?
     @ViewState private var readingBelowTop = false
+    @ViewState private var contentHeight: CGFloat = 0
+    @ViewState private var settled = LayoutState()
+    private var checking: Bool { workspace.home.isRechecking }
+
+    /// Only shape, never cached text, during an authorization refresh.
+    private struct LayoutState: Equatable {
+        var quiet = false
+        var hasItems = false
+        var hasConversations = false
+        var archived = false
+    }
+
     private var metrics: ChatReadingMetrics { ChatReadingMetrics(type) }
     private var visible: Bool { mounted && active && !covered && !reading.history && !reading.managing }
     private var session: WorkspaceRouteLease { WorkspaceRouteLease(workspace) }
@@ -99,16 +111,21 @@ struct HomeAgentPage: View {
 
     private func page(_ snapshot: HomeAgentSnapshot) -> some View {
         let conversation = reading.conversation(in: snapshot)
-        let quiet = snapshot.items.isEmpty && snapshot.snoozed.isEmpty && !selected &&
-            !reading.history && !reading.managing && snapshot.settings.pausedUntil == nil
+        let shape = checking ? settled : LayoutState(
+            quiet: snapshot.items.isEmpty && snapshot.snoozed.isEmpty && !selected &&
+                !reading.history && !reading.managing && snapshot.settings.pausedUntil == nil,
+            hasItems: !snapshot.items.isEmpty, hasConversations: !snapshot.conversations.isEmpty,
+            archived: conversation?.archived == true)
         return VStack(spacing: 0) {
-            header(snapshot).padding(.top, 24)
-            if quiet {
+            header(shape).padding(.top, 24)
+            if shape.quiet {
                 Spacer()
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        if reading.history {
+                        if checking {
+                            Color.clear.frame(height: contentHeight).accessibilityHidden(true)
+                        } else if reading.history {
                             history(snapshot)
                         } else if reading.managing {
                             management(snapshot)
@@ -121,13 +138,16 @@ struct HomeAgentPage: View {
                             overview(snapshot)
                         }
                     }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if !checking { contentHeight = height }
+                    }
                     .scrollTargetLayout()
                     .frame(maxWidth: metrics.columnWidth, alignment: .leading)
                     .padding(.horizontal, 28)
                     .padding(.vertical, 24)
                     .frame(maxWidth: .infinity)
                 }
-                .scrollPosition(reading.scroll)
+                .scrollPosition(checking ? .constant(reading.scroll.wrappedValue) : reading.scroll)
                 .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 2 } action: { _, below in
                     readingBelowTop = below
                 }
@@ -138,12 +158,14 @@ struct HomeAgentPage: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 28)
             }
-            if !reading.history && !reading.managing && conversation?.archived != true {
+            if !reading.history && !reading.managing && !shape.archived {
                 composer(snapshot)
             }
-            if quiet { Spacer() }
+            if shape.quiet { Spacer() }
         }
-        .onChange(of: snapshot.items.map(\.id), initial: true) { _, ids in
+        .onChange(of: shape, initial: true) { _, layout in settled = layout }
+        .onChange(of: checking ? nil : snapshot.items.map(\.id), initial: true) { _, current in
+            guard let ids = current else { return }
             if order == nil || (!focus.isFocused && reading.expanded == nil && !selected && !readingBelowTop) { order = ids }
         }
         .confirmationDialog(L10n.text("Delete Home conversation?"), isPresented: Binding(
@@ -154,13 +176,13 @@ struct HomeAgentPage: View {
         } message: { _ in Text(L10n.text("The original task and ordinary chats will stay in place.")) }
     }
 
-    private func header(_ snapshot: HomeAgentSnapshot) -> some View {
+    private func header(_ shape: LayoutState) -> some View {
         let showBack = reading.history || reading.managing || selected
         return HStack(spacing: 10) {
             if showBack {
                 Button { reading.overview() } label: { Label(L10n.text("Back to Home"), systemImage: "chevron.left") }
                     .desktopLink().accessibilityIdentifier("home-agent-back")
-            } else if !snapshot.items.isEmpty {
+            } else if shape.hasItems {
                 Text(L10n.text("Needs attention")).desktopUIFont(.title3, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
             }
@@ -172,7 +194,7 @@ struct HomeAgentPage: View {
                 }
                 .desktopLink()
                 .accessibilityIdentifier("home-agent-drafts")
-            } else if !reading.history && !snapshot.conversations.isEmpty {
+            } else if !reading.history && shape.hasConversations {
                 Button {
                     reading.managing = false
                     reading.history = true
@@ -400,7 +422,7 @@ struct HomeAgentPage: View {
 
     private func composer(_ snapshot: HomeAgentSnapshot) -> some View {
         let destination = reading.target
-        let allowed = reading.valid(in: snapshot) && !sending && !reading.draft.trimmed.isEmpty
+        let allowed = !checking && reading.valid(in: snapshot) && !sending && !reading.draft.trimmed.isEmpty
         return ChatComposerCard(focused: focus.isFocused) {
             if selected {
                 HStack {
@@ -447,7 +469,7 @@ struct HomeAgentPage: View {
 private extension HomeAgentPage {
     func handle(_ event: HomeAgentRow.Event, item: HomeAgentItem, snapshot: HomeAgentSnapshot) {
         let ref = HomeAgentReading.Reference(item)
-        guard let live = workspace.home.snapshot, live.workspaceID == snapshot.workspaceID,
+        guard !checking, let live = workspace.home.snapshot, live.workspaceID == snapshot.workspaceID,
               (live.items + live.snoozed).contains(where: ref.matches) else { return }
         switch event {
         case .expand:
@@ -501,7 +523,7 @@ private extension HomeAgentPage {
 
     func perform(_ action: HomeAgentAction, accepted: @escaping @MainActor (HomeAgentSnapshot) -> Void = { _ in }) {
         let lease = session
-        guard mounted, !covered, workspace.home.snapshot?.workspaceID == action.workspaceID else { return }
+        guard mounted, !covered, !checking, workspace.home.snapshot?.workspaceID == action.workspaceID else { return }
         reading.failure = nil
         Task {
             guard session == lease else { return }
@@ -516,7 +538,7 @@ private extension HomeAgentPage {
     }
 
     func submit(_ destination: HomeAgentReading.Target) {
-        guard mounted, !covered, !sending, reading.target == destination,
+        guard mounted, !covered, !checking, !sending, reading.target == destination,
               focus.field?.hasMarkedText() != true,
               let snapshot = workspace.home.snapshot, let action = reading.question(in: snapshot) else { return }
         guard (action.question?.count ?? 0) <= 4096 else {
