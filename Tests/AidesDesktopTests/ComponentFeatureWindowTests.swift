@@ -14,7 +14,14 @@ struct ComponentFeatureWindowTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_FEATURE_WINDOW_DIR"] != nil))
     func skillIsVisibleAlongsideGroupedServiceApproval() async throws {
-        _ = NSApplication.shared
+        let app = NSApplication.shared
+        // Prompt SwiftUI to construct this process's accessibility tree, even
+        // though the test window is never ordered onto the user's screen.
+        let application = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &windows) != .success {
+            app.finishLaunching()
+        }
         let folder = URL(fileURLWithPath: try #require(root))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let suite = "AidesFeatureWindow-" + UUID().uuidString
@@ -30,6 +37,23 @@ struct ComponentFeatureWindowTests {
                 }
             }
         }
+    }
+
+    private func accessibleTexts(in view: NSView, window: NSWindow) -> Set<String> {
+        let application = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &windows)
+        _ = view.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
+        var nodes = [view as AnyObject]
+        var seen = Set<ObjectIdentifier>()
+        var texts = Set<String>()
+        while let node = nodes.popLast(), seen.count < 800 {
+            guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+            if let label = node.accessibilityLabel?() { texts.insert(label) }
+            if let value = (node as? NSAccessibilityProtocol)?.accessibilityValue() as? String { texts.insert(value) }
+            nodes += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+        }
+        return texts
     }
 
     private func capture(theme: DesktopTheme, dark: Bool, prefs: UserDefaults, folder: URL) async throws {
@@ -48,7 +72,9 @@ struct ComponentFeatureWindowTests {
         let lookup = JSON.object(["id": .string("lookup"), "name": .string(ccText("Search public videos", "搜索公开视频")),
                                   "connection": .string("stream"), "selected": .bool(true),
                                   "available": .bool(false), "reason": .string("account")])
-        let connector = JSON.object(["operations": .array([lookup]), "connections": .array([service])])
+        let declaration = JSON.object(["id": .string("stream"), "origin": .string("https://example.com")])
+        let operation = lookup.updating("execution", .object(["adapter": .string("host")]))
+        let connector = JSON.object(["operations": .array([operation]), "connections": .array([declaration])])
         let item = JSON.object(["id": .string(id), "generation": .string(UUID().uuidString),
                                 "memberAreas": .array([.string(area.id.uuidString)]), "manifest": manifest,
                                 "source": .string("local"), "connectors": .object(["stream": connector])])
@@ -57,6 +83,7 @@ struct ComponentFeatureWindowTests {
                                      "area": .string(area.id.uuidString)])
         let catalog = JSON.object(["activationVersion": .number(1), "featureSwitchVersion": .number(1), "revision": .number(2),
                                    "workspaceID": .string(UUID().uuidString), "memberships": .bool(true),
+                                   "connections": .array([]), "accountAccess": .object([:]),
                                    "areaEnabled": .bool(true), "installations": .array([item]), "bindings": .array([installed])])
         var toggled = false
         let client = ComponentClient(area: area.id) { request in
@@ -77,12 +104,22 @@ struct ComponentFeatureWindowTests {
             return JSON.object(request).updating("featureSwitchVersion", .number(1)).updating("digest", .string("preview")).updating("entries", .array([blocked, active, waiting]))
         }
         await client.refresh()
+        let host = ComponentAccountAccess(pairedCallbacks: true, profiles: [], availability: "missingReview")
+        let access = ComponentCapabilityServices.resolve(host, item: item, entry: "stream")
+        #expect(ComponentAccountDraft.declarations(connector) == [declaration])
+        #expect(access == .approval)
+        let actions = ComponentSourceActions(item: item, entry: "stream", client: client, canConnect: access.allowsNewAccount)
+        #expect(!actions.needsVerification && !actions.connect && !actions.addSource)
+        let incomplete = ComponentClient(area: area.id) { _ in catalog.updating("connections", nil) }
+        await incomplete.refresh()
+        let missing = ComponentSourceActions(item: item, entry: "stream", client: incomplete, canConnect: true)
+        #expect(missing.needsVerification && !missing.connect && !missing.addSource)
         let target = try #require(ComponentSetupTarget(item, device: device, reset: workspace.workspaceResetRevision))
         let typography = DesktopTypography(ui: dark ? 20 : 13)
         let size = CGSize(width: dark ? 350 : 740, height: 570)
         let body = Form {
             ComponentActivationSection(workspace: workspace, client: client, item: item, target: target, open: nil,
-                                       services: ComponentCapabilityServices(["stream": .approval]), pending: [])
+                                       services: ComponentCapabilityServices(["stream": access]), pending: [])
         }
         .formStyle(.desktopSettings)
         .frame(width: size.width, height: size.height)
@@ -104,11 +141,18 @@ struct ComponentFeatureWindowTests {
             if let control = parent as? NSSwitch { return [control] }
             return parent.subviews.flatMap { switches($0) }
         }
-        for _ in 0..<20 {
+        let approval = dark ? "等待服务方批准" : "Waiting for service approval"
+        let unknown = dark ? "无法核实服务状态。" : "Could not verify service access."
+        var texts = Set<String>()
+        for _ in 0..<40 {
             try await Task.sleep(for: .milliseconds(50))
             view.layoutSubtreeIfNeeded()
-            if switches(view).count >= 3 { break }
+            if switches(view).count < 3 { continue }
+            texts = accessibleTexts(in: view, window: window)
+            if texts.contains(approval) { break }
         }
+        #expect(texts.contains(approval))
+        #expect(!texts.contains(unknown))
         #expect(!window.isVisible)
         let controls = switches(view)
         #expect(controls.count == 3)
