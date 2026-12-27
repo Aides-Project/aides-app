@@ -55,6 +55,39 @@ struct DeviceFilePlanPresentationTests {
         #expect(!DeviceFilePlanPresentation.blocksNewPlan(plan, run: UUID()))
     }
 
+    @Test func failedBatchUsesConfirmedPerFileOutcomes() {
+        let folder = grant
+        let steps = ["Draft.pdf", "Research.pdf", "Guide.pdf"].map {
+            FileStep(name: $0, folder: "PDF", conflict: $0 == "Draft.pdf")
+        }
+        let basis = FileBasis(run: UUID(), caller: caller, origin: caller, grant: folder, policy: nil,
+                              action: .organize, steps: steps)
+        var plan = FileTicket(basis, fingerprint: "fixture")
+        func review(readFailed: Bool = false) -> DeviceFilePlanPresentation {
+            .init(plan, profile: nil, readFailed: readFailed)
+        }
+
+        plan.status = .failed
+        plan.outcomes = [.skipped, .failed, .done]
+        #expect(review().partialFailure)
+        #expect(review().label == ccText("Partially completed", "部分完成"))
+        #expect(!review().canApprove && !review().canCancel)
+        #expect(review(readFailed: true).label == L10n.text("Unknown"))
+        plan.outcomes = [.done, .failed, .done]
+        #expect(review().label == ccText("Partially completed", "部分完成"))
+        plan.outcomes = [.done, .failed]
+        #expect(review().label == L10n.text("Unknown"))
+        plan.outcomes = [.skipped, .failed, .failed]
+        #expect(!review().partialFailure && review().label == L10n.text("Failed"))
+
+        plan.status = .dispatched
+        plan.outcomes = [.done, .failed, .ready]
+        #expect(!review().partialFailure && review().label == L10n.text("In progress"))
+        plan.status = .unknown
+        plan.outcomes = [.done, .failed, .unknown]
+        #expect(!review().partialFailure && review().label == L10n.text("Result unknown"))
+    }
+
     @Test func exactReadPathAndMarkdownGuard() {
         let source = FileEntry("Doc · 1.md", stamp: "fixture")
         #expect(DeviceFilePlanPresentation.path(.init(source: source, name: source.name)) == source.name)

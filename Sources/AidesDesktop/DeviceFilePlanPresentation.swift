@@ -38,6 +38,14 @@ struct DeviceFilePlanPresentation {
             ticket.basis.action == .read && ticket.basis.caller == device && ticket.outcomes == [.done]
     }
 
+    // The host marks the whole batch failed if any step failed, even
+    // when other steps already changed files on the target Mac.
+    var partialFailure: Bool {
+        !uncertain && ticket.status == .failed && ticket.outcomes.contains(.done) &&
+            ticket.outcomes.contains(.failed) &&
+            ticket.outcomes.allSatisfy { $0 == .done || $0 == .failed || $0 == .skipped }
+    }
+
     var label: String {
         if uncertain { return L10n.text("Unknown") }
         if ticket.status == .unknown { return L10n.text("Result unknown") }
@@ -46,6 +54,7 @@ struct DeviceFilePlanPresentation {
             // The gateway also uses denied for cancellation and expired plans.
             return ccText("Stopped", "已停止")
         }
+        if partialFailure { return ccText("Partially completed", "部分完成") }
         if ticket.status == .verified && ticket.outcomes.contains(.skipped) {
             return ticket.outcomes.contains(.done) ? ccText("Partially completed", "部分完成") : L10n.text("Skipped")
         }

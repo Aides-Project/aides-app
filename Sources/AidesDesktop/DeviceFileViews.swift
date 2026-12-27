@@ -379,7 +379,14 @@ struct FileReview: View {
             } else if b.action == .read {
                 Text(L10n.text("Send up to 64 KiB to the host for a private preview. No model access."))
             }
-            if b.steps.contains(where: \.conflict) {
+            if state.partialFailure {
+                Text(ticket.outcomes.contains(.skipped)
+                     ? ccText("Existing files were skipped. Check only the failed items on the target Mac.",
+                              "同名文件已跳过。请在目标 Mac 上只核对失败项。")
+                     : ccText("Check the failed items on the target Mac. Don’t repeat completed steps.",
+                              "请在目标 Mac 上核对失败项，避免重复处理已完成的文件。"))
+                    .foregroundStyle(DesktopWarning())
+            } else if b.steps.contains(where: \.conflict) {
                 if ticket.status == .pending && !ticket.outcomes.contains(.ready) {
                     Text(ccText("All destinations already exist. Cancel this plan to choose another name.",
                                 "目标名称已存在。请取消计划后换一个名称。")).foregroundStyle(DesktopWarning())
