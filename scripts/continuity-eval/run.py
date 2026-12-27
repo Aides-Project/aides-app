@@ -46,6 +46,12 @@ def export(args):
     planning = args.mode == "plan"
     probe = "OfflinePlanningProbe" if planning else "OfflineContinuityExport"
     src = (HERE / ("Planning.swift" if planning else "Export.swift")).read_text()
+    materials = args.mode == "materials"
+    if materials:
+        probe = "OfflineMaterialsProbe"
+        src = (HERE / "Materials.swift").read_text()
+        if args.classic:
+            src = re.sub(r"// BEGIN NEW.*?// END NEW", "", src, flags=re.S)
     repo = args.repo.resolve()
     if args.archive_revision:
         roots = {Path("/private/tmp")}
@@ -67,12 +73,28 @@ def export(args):
         if not path.exists() or path.resolve() != path:
             raise SystemExit("Missing or redirected Aides package path: " + child)
     lock = args.lock.resolve(strict=True)
-    cases = [expand(row) for row in load(args.cases)]
+    cases = load(args.cases)
+    if materials:
+        fixtures = args.synthetic_dir.resolve(strict=True)
+        if not any(root in fixtures.parents for root in (Path("/private/tmp"), Path(tempfile.gettempdir()).resolve())):
+            raise SystemExit("Only synthetic fixtures in a temporary directory are supported.")
+        for case in cases:
+            name = case["file"]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}\.[A-Za-z0-9]{1,8}", name):
+                raise SystemExit("Use a single synthetic filename.")
+            path = fixtures / name
+            if (path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > 128 << 20
+                    or hashlib.sha256(path.read_bytes()).hexdigest() != case.get("sha256")):
+                raise SystemExit("Missing or changed synthetic fixture.")
+    else:
+        cases = [expand(row) for row in cases]
     assert len(set(row["id"] for row in cases)) == len(cases)
     target = repo / "Tests/AidesServerTests" / (probe + ".swift")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         save(directory / "input.json", cases)
+        if materials:
+            save(directory / "root.json", str(fixtures))
         if planning and args.script:
             save(directory / "script.json", load(args.script))
         body = src.replace("__SYNTHETIC_DIRECTORY__", json.dumps(tmp, ensure_ascii=False))
@@ -130,7 +152,8 @@ def observe(args):
             for index in variants:
                 row = indexed[index][key]
                 now = time.monotonic()
-                response = call(binary, row["text"])
+                response = (call(binary, row["text"]) if row["text"] and not row.get("images")
+                            else {"status": "unavailable"})
                 result["rows"].append(dict(variant=index, id=key[0], window=key[1],
                                            ms=round((time.monotonic() - now) * 1000), result=response))
                 print(index, *key, response["status"], flush=True)
@@ -180,12 +203,16 @@ def main():
     os.umask(0o077)
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(required=True, dest="mode")
-    for mode in ("export", "plan"):
+    for mode in ("export", "plan", "materials"):
         x = sub.add_parser(mode)
         x.add_argument("--repo", type=Path, required=True)
         x.add_argument("--archive-revision", help="Full declared SHA for an isolated git archive")
         x.add_argument("--lock", type=Path, default=HERE.parents[3] / "with-aides-lock")
-        x.add_argument("--cases", type=Path, default=HERE / ("plans.json" if mode == "plan" else "cases.json"))
+        x.add_argument("--cases", type=Path, required=mode == "materials",
+                       default=HERE / ("plans.json" if mode == "plan" else "cases.json"))
+        if mode == "materials":
+            x.add_argument("--synthetic-dir", type=Path, required=True)
+            x.add_argument("--classic", action="store_true", help="Use pre-04b file selection")
         if mode == "plan":
             x.add_argument("--script", type=Path, help="Use fixed protocol replies instead of the on-device model")
         x.add_argument("--out", type=Path, required=True)
