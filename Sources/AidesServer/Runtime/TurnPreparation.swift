@@ -55,9 +55,13 @@ struct TurnPreparation: Sendable {
             }
             return direct
         }
-        if pin.selection?.analysisDocuments != nil, pin.projectWork == nil, pin.editIntent == nil,
-           pin.selection?.analysisConnector == nil {
-            return try await analyze(pin, model: model, state: state, base: base)
+        if pin.selection?.analysisDocuments != nil {
+            // Reject incompatible device actions before any project side
+            // effects. Recheck authority and budget at worker dispatch.
+            _ = try analysisSources(pin, model: model, state: state)
+            if pin.projectWork == nil, pin.editIntent == nil, pin.selection?.analysisConnector == nil {
+                return try await analyze(pin, model: model, base: base)
+            }
         }
         if pin.selection?.canvasRevision != nil {
             return try state.canvasRevisionPlan(claim: claim, model: model, base: base, directory: gateway.host.directory)

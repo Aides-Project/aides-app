@@ -100,8 +100,7 @@ private extension AnalysisWorkerProgress.Assignment {
 }
 
 extension TurnPreparation {
-    func analyze(_ pin: ContextRequest, model: ModelProfile, state: ServerState, base: ModelContext) async throws -> ContextPlan {
-        _ = try analysisSources(pin, model: model, state: state)
+    func analyze(_ pin: ContextRequest, model: ModelProfile, base: ModelContext) async throws -> ContextPlan {
         let latest: @Sendable () async -> ServerState = { [store = gateway.store] in await store.snapshot() }
         var turn: TurnSession
         do {
@@ -119,11 +118,14 @@ extension TurnPreparation {
         return plan
     }
 
-    private func analysisSources(_ pin: ContextRequest, model: ModelProfile, state: ServerState) throws -> [UUID] {
+    func analysisSources(_ pin: ContextRequest, model: ModelProfile, state: ServerState) throws -> [UUID] {
         let target = pin.deviceTurn?.target
         let boundCheck = pin.projectWork != nil && model.kind.isLocal && target == pin.deviceTurn?.host
+        // A sealed project edit may explicitly name its own grantor without
+        // requesting a host check. The workers receive no file capability.
+        let withoutCheck = pin.projectWork == nil && (target == nil || target == pin.editIntent?.target)
         guard useLoop, pin.basis != nil, pin.deviceTurn?.action == nil, pin.deviceTurn?.clarify != true,
-              boundCheck || (pin.projectWork == nil && target == nil),
+              boundCheck || withoutCheck,
               pin.handoffDigest == nil, pin.sensitiveReply == nil,
               state.context.mail[pin.taskID] == nil, state.agentReceipts(pin.taskID).isEmpty,
               let selection = pin.selection, let ids = selection.analysisDocuments,

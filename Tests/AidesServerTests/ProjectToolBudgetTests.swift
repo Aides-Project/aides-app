@@ -27,6 +27,7 @@ struct ProjectToolBudgetTests {
 extension ProjectToolBudgetTests {
     enum Scenario: CaseIterable {
         case twoWithFirstFragment, oneWithSecondFragment, twoWithSecondFragment
+        case explicitEditTarget, wrongTarget, separateDeviceAction
     }
 
     /// Exercise admission, project dispatch, actual file writes and document
@@ -72,18 +73,32 @@ extension ProjectToolBudgetTests {
         selection.documents = docs
         selection.approved = docs
         selection.analysisDocuments = docs
-        let heading = scenario == .twoWithFirstFragment ? "First heading" : "Last heading"
-        let input = NewMessage(text: "Edit daily.md to replace \(heading) with Updated heading. Delegate checks of the selected documents.",
+        let heading = scenario == .oneWithSecondFragment || scenario == .twoWithSecondFragment ? "Last heading" : "First heading"
+        let target: UUID? = switch scenario {
+        case .explicitEditTarget, .separateDeviceAction: f.owner
+        case .wrongTarget: f.peer
+        default: nil
+        }
+        var prompt = "Edit daily.md to replace \(heading) with Updated heading. Delegate checks of the selected documents."
+        if scenario == .separateDeviceAction { prompt += " Include steps to list files." }
+        let input = NewMessage(text: prompt,
                                modelID: model.id, approveCloud: false, cloudPreferenceRevision: nil,
                                computerObservation: nil, attachments: nil, toolkitResourceID: nil,
-                               toolkitMailAccountID: nil, selection: selection, requestID: UUID())
+                               toolkitMailAccountID: nil, selection: selection, targetDevice: target, requestID: UUID())
         _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
             try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
         }
         let claim = try #require(try await store.claimQueuedReply())
         let id = claim.run.id
         let pin = try #require(await store.snapshot().context.requests[id])
-        try #require(pin.editIntent != nil && pin.selection?.analysisDocuments == docs)
+        try #require(pin.projectWork == nil && pin.selection?.analysisDocuments == docs)
+        try #require(pin.deviceTurn?.target == target)
+        try #require(pin.deviceTurn?.action == (scenario == .separateDeviceAction ? .list : nil))
+        if scenario == .wrongTarget {
+            try #require(pin.editIntent == nil && pin.editBlock == .target)
+        } else {
+            try #require(pin.editIntent?.target == f.owner)
+        }
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, _ in
                 let context = request.context
@@ -117,7 +132,12 @@ extension ProjectToolBudgetTests {
         let current = await store.snapshot()
         let run = try #require(current.runs.first { $0.id == id })
         let progress = try await f.service.taskProgress(id, after: 0, deviceID: f.owner)
-        if scenario == .twoWithSecondFragment {
+        if scenario == .wrongTarget || scenario == .separateDeviceAction {
+            #expect(result == .waiting && progress.summary?.reason == .approvalChanged)
+            #expect(current.consumedLookups(for: id) == 0 && current.app.metrics.requests == 0)
+            #expect(progress.summary?.workers == nil)
+            #expect(try Data(contentsOf: file) == Data(before.utf8))
+        } else if scenario == .twoWithSecondFragment {
             #expect(result == .waiting && run.summary().projectEditPlanningIssue == .limit)
             #expect(current.consumedLookups(for: id) == 1 && current.app.metrics.requests == 1)
             #expect(progress.summary?.workers == nil)
