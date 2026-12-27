@@ -2,6 +2,17 @@ import AidesCore
 import AppKit
 import SwiftUI
 
+/// A feature filter may temporarily remove a source from the SwiftUI tree.
+/// The settings page retains its draft, including the in-flight create flag.
+struct ComponentEntryDraft {
+    var collection = AreaCollectionDraft()
+    var creating = false
+    var dataset: String?
+    var schemaID = ""
+    var expanded = false
+    var dirty: Bool { !collection.name.isEmpty || !schemaID.isEmpty }
+}
+
 struct ComponentEntrySettings: View {
     let workspace: Workspace
     let client: ComponentClient
@@ -14,6 +25,8 @@ struct ComponentEntrySettings: View {
     let edit: (ComponentJSON?) -> Void
     var services = ComponentCapabilityServices()
     var pending: [ComponentJSON]?
+    var storedDraft: Binding<ComponentEntryDraft>? = nil
+    var inline = false
     private struct AccountRequest: Identifiable {
         let id = UUID()
         let revision: Int
@@ -21,11 +34,13 @@ struct ComponentEntrySettings: View {
     @ViewState private var creatingAccount: AccountRequest?
     @ViewState private var connected: UUID?
     @Environment(\.accountNavigation) private var accounts
-    @ViewState private var collection = AreaCollectionDraft()
-    @ViewState private var creatingCollection = false
-    @ViewState private var newDatasetID: String?
+    @ViewState private var localDraft = ComponentEntryDraft()
     @FocusState private var editingCollection: Bool
-    @ViewState private var schemaID = ""
+    private var draftBinding: Binding<ComponentEntryDraft> { storedDraft ?? $localDraft }
+    private var draft: ComponentEntryDraft {
+        get { draftBinding.wrappedValue }
+        nonmutating set { draftBinding.wrappedValue = newValue }
+    }
 
     private var bound: [ComponentJSON] {
         client.bindings.filter { $0.text("installation") == item.fieldID &&
@@ -39,8 +54,10 @@ struct ComponentEntrySettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text(verbatim: kind == "connector" ? item.sourceTitle(entry) : item.displayName(kind, entry)).desktopUIFont(.body, weight: .semibold)
-                .fixedSize(horizontal: false, vertical: true)
+            if !inline {
+                Text(verbatim: kind == "connector" ? item.sourceTitle(entry) : item.displayName(kind, entry))
+                    .desktopUIFont(.body).fixedSize(horizontal: false, vertical: true)
+            }
             if !entry.text("description").isEmpty {
                 Text(verbatim: item.componentCopy.message(kind + "." + entry.fieldID + ".description") ?? entry.text("description"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
@@ -70,8 +87,8 @@ struct ComponentEntrySettings: View {
         .buttonStyle(.desktopFlat)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("component-entry-" + item.fieldID + "-" + kind + "-" + entry.fieldID)
-        .preference(key: SettingsDraftKey.self, value: !collection.name.isEmpty || !schemaID.isEmpty)
-        .preference(key: SettingsBusyKey.self, value: creatingCollection)
+        .preference(key: SettingsDraftKey.self, value: draft.dirty)
+        .preference(key: SettingsBusyKey.self, value: draft.creating)
         .sheet(item: $creatingAccount) { request in
             ComponentAccountEditor(workspace: workspace, client: client, revision: request.revision, item: item, entry: entry,
                                    connected: { if creatingAccount?.id == request.id { connected = $0 } })
@@ -225,16 +242,17 @@ struct ComponentEntrySettings: View {
         Button(label) { edit(nil) }
             .accessibilityIdentifier("add-binding-" + item.fieldID + "-" + kind + "-" + entry.fieldID)
         if let schemas = connector?.items("datasets"), !schemas.isEmpty {
-            if collection.isEditing {
-                newCollection(schemas).disabled(creatingCollection)
+            if draft.collection.isEditing {
+                newCollection(schemas).disabled(draft.creating)
             } else {
-                if let newDatasetID, let saved = client.datasets.first(where: { $0.fieldID == newDatasetID }) {
+                if let newDatasetID = draft.dataset, let saved = client.datasets.first(where: { $0.fieldID == newDatasetID }) {
                     Text(verbatim: ccText("Created “\(saved.fieldName)” in Area data.", "已在领域数据中新建“\(saved.fieldName)”。"))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                 }
                 Button(ccText("New collection", "新建集合")) {
-                    newDatasetID = nil
-                    collection.begin()
+                    draft.dataset = nil
+                    draft.collection.begin()
+                    editingCollection = true
                 }
             }
         }
@@ -246,25 +264,25 @@ struct ComponentEntrySettings: View {
                 SettingsDetail(L10n.text("Workspace host"), value: workspace.deviceLabel(workspace.files.board.host, includeHost: false))
             }
             if schemas.count > 1 {
-                DesktopPicker(L10n.text("Data structure"), selection: $schemaID,
+                DesktopPicker(L10n.text("Data structure"), selection: draftBinding.schemaID,
                     options: [DesktopOption("", L10n.text("None"))] + schemas.map {
                         DesktopOption($0.fieldID, ComponentConfiguration.choiceLabel($0, in: schemas))
                     }, placeholder: L10n.text("Unavailable"))
             }
-            TextField(L10n.text("Collection name"), text: $collection.name)
-                .desktopInput(.name).focused($editingCollection).onAppear { editingCollection = true }
+            TextField(L10n.text("Collection name"), text: draftBinding.collection.name)
+                .desktopInput(.name).focused($editingCollection)
                 .onSubmit(createDataset)
-            if collection.tooLong {
+            if draft.collection.tooLong {
                 Text(L10n.text("Use up to 120 characters.")).foregroundStyle(DesktopWarning())
             }
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel")) {
-                    collection.cancel()
-                    schemaID = ""
+                    draft.collection.cancel()
+                    draft.schemaID = ""
                 }
                 Button(L10n.text("Create"), action: createDataset)
                     .buttonStyle(.desktopFlatProminent)
-                    .disabled(collection.title == nil || (schemas.count > 1 && schemaID.isEmpty))
+                    .disabled(draft.collection.title == nil || (schemas.count > 1 && draft.schemaID.isEmpty))
             }
         }
     }
@@ -286,24 +304,24 @@ struct ComponentEntrySettings: View {
     }
 
     private func createDataset() {
-        guard let area = client.area, !creatingCollection, !client.busy, client.revision == revision,
-              client.canUseComponents(for: item), let title = collection.title,
+        guard let area = client.area, !draft.creating, !client.busy, client.revision == revision,
+              client.canUseComponents(for: item), let title = draft.collection.title,
               let schemas = connector?.items("datasets"),
-              let schema = schemas.count == 1 ? schemas.first : schemas.first(where: { $0.fieldID == schemaID })
+              let schema = schemas.count == 1 ? schemas.first : schemas.first(where: { $0.fieldID == draft.schemaID })
         else { return }
-        creatingCollection = true
+        draft.creating = true
         let session = ChatSession(workspace)
         Task {
-            defer { creatingCollection = false }
+            defer { draft.creating = false }
             do {
                 let result = try await client.change("createDataset", [
                     "area": .string(area.uuidString), "name": .string(title), "schema": .string(schema.fieldID),
                     "installation": .string(item.fieldID), "entry": .string(entry.fieldID)
                 ], at: revision)
                 guard session == ChatSession(workspace) else { return }
-                newDatasetID = result["dataset"]?.stringValue
-                collection.created(title)
-                schemaID = ""
+                draft.dataset = result["dataset"]?.stringValue
+                draft.collection.created(title)
+                draft.schemaID = ""
             } catch {
                 if session == ChatSession(workspace) { self.error = L10n.error(error.localizedDescription) }
             }
