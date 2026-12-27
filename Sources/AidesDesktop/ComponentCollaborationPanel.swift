@@ -74,6 +74,7 @@ private struct TravelPlanner: View {
     @ViewState private var maps = ""
     @ViewState private var notice = ""
     @ViewState private var work: Task<Void, Never>?
+    @ViewState private var reviewingAction = false
     @ViewState private var waiting: Value?
     @ViewState private var reviewing: Value?
     @ViewState private var purpose: Purpose?
@@ -117,6 +118,7 @@ private struct TravelPlanner: View {
                 if work != nil { ProgressView().controlSize(.small) }
                 Spacer()
                 Button(L10n.text("Done")) { dismiss() }.keyboardShortcut(.cancelAction)
+                    .disabled(reviewingAction)
             }
             if !notice.isEmpty { Text(verbatim:notice).foregroundStyle(DesktopSecondary()) }
             if current {
@@ -137,6 +139,7 @@ private struct TravelPlanner: View {
         }
         .padding(20).frame(minWidth:460, idealWidth:600, maxWidth:720, minHeight:400, idealHeight:575)
         .buttonStyle(.desktopFlat)
+        .interactiveDismissDisabled(reviewingAction)
         .privacySensitive()
         .environment(\.selectionSource, Value.null)
         .onChange(of: current) { if !$1 { dismiss() } }
@@ -144,12 +147,21 @@ private struct TravelPlanner: View {
         .task(id: expiry) {
             guard !messages.isEmpty || draft != nil else { return }
             try? await Task.sleep(for: .seconds(180))
-            if !Task.isCancelled { clearMail() }
+            if !Task.isCancelled {
+                clearMail()
+                notice = title("The temporary comparison expired. Choose a source again.", "临时比较已过期，请重新选择来源。")
+            }
         }
         .fileImporter(isPresented: $chosenFile, allowedContentTypes: [.plainText]) { result in
-            guard let file = try? result.get(), current else { return }
+            guard current else { return }
+            guard case .success(let file) = result else {
+                if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
+                    notice = title("Couldn’t open that copy. Choose a local UTF-8 text file.", "无法打开副本，请选择本机 UTF-8 文本文件。")
+                }
+                return
+            }
             clearMail()
-            launch {
+            launch(kind: .file) {
                 let scoped = file.startAccessingSecurityScopedResource()
                 defer { if scoped { file.stopAccessingSecurityScopedResource() } }
                 let attributes = try file.resourceValues(forKeys: [.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
@@ -187,7 +199,7 @@ private struct TravelPlanner: View {
 
     @ViewBuilder private var plans: some View {
         Button(trips.isEmpty ? title("Load active trips", "载入未归档行程") : L10n.text("Reload")) {
-            launch { try await loadTrips() }
+            launch(kind: .read) { try await loadTrips() }
         }.buttonStyle(.desktopFlatProminent)
         if !trips.isEmpty {
             DesktopPicker(title("Trip", "行程"), selection: $trip, options:
@@ -195,7 +207,7 @@ private struct TravelPlanner: View {
             .onChange(of: trip) { _, choice in
                 clearMail()
                 item = ""; items = []; revision = nil; maps = ""; weather = ""
-                if !choice.isEmpty { launch { try await loadItems(choice) } }
+                if !choice.isEmpty { launch(kind: .read) { try await loadItems(choice) } }
             }
         }
         if !items.isEmpty {
@@ -218,7 +230,7 @@ private struct TravelPlanner: View {
                     TextField(title("From YYYY-MM-DD", "起日 YYYY-MM-DD"),text:$after).desktopInput()
                     TextField(title("Before YYYY-MM-DD", "止日（不含）YYYY-MM-DD"),text:$before).desktopInput()
                 }.onChange(of:[after,before]) { clearMail() }
-                Button(title("Find mail", "查邮件")) { launch { try await find(mailbox) } }
+                Button(title("Find mail", "查邮件")) { launch(kind: .read) { try await find(mailbox) } }
                 ForEach(messages, id:\.fieldID) { message in
                     Button {
                         launch {
@@ -236,7 +248,10 @@ private struct TravelPlanner: View {
                 }
             }
         } else { Text(title("No eligible mailbox. You can still enter a booking by hand.", "没有可用的邮箱。仍可手填预订。")) }
-        Button(title("Choose an authorized text copy…", "选择有权保留的文本副本…")) { chosenFile = true }
+        Button(title("Choose a text copy…", "选择文本副本…")) { chosenFile = true }
+        Text(title("Use a UTF-8 file up to 64 KiB that you may keep. Review changes before saving them to this trip.",
+                   "请选择你有权保留的 UTF-8 文本文件，最大 64 KiB。复核变更后才会保存到本行程。"))
+            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         if let draft, let revision {
             Text(verbatim:draft.changes.joined(separator:"\n"))
             if let input = try? draft.input(revision:revision) {
@@ -323,11 +338,14 @@ private struct TravelPlanner: View {
 }
 
 private extension TravelPlanner {
-    func launch(_ action: @escaping @MainActor () async throws -> Void) {
+    enum RequestKind { case read, file, review }
+
+    func launch(kind: RequestKind = .review, _ action: @escaping @MainActor () async throws -> Void) {
         guard work == nil, current else { return }
         notice = ""
+        reviewingAction = kind == .review
         work = Task { @MainActor in
-            defer { work = nil }
+            defer { work = nil; reviewingAction = false }
             do {
                 try Task.checkCancellation()
                 try await action()
@@ -341,7 +359,17 @@ private extension TravelPlanner {
                 default: notice = title("Check the confirmation fields and time zones or enter them manually.", "请核对确认单字段和时区，或手工填写。")
                 }
             } catch {
-                if !Task.isCancelled { notice = unknown }
+                guard !Task.isCancelled else { return }
+                switch kind {
+                case .review:
+                    notice = unknown
+                    item = ""; trip = ""; revision = nil; items = []; trips = []; clearMail()
+                case .read:
+                    notice = ExternalServiceState.operationError(error)
+                case .file:
+                    notice = title("Couldn’t read that copy. Choose another local UTF-8 text file.",
+                                   "无法读取副本，请选择另一个本机 UTF-8 文本文件。")
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 import AidesCore
 import AppKit
+import SwiftUI
 import UniformTypeIdentifiers
 
 enum IWorkFiles {
@@ -47,11 +48,11 @@ enum IWorkFiles {
     }
 
     @MainActor
-    private final class Skip: NSObject {
+    private final class Skip {
         weak var panel: NSOpenPanel?
         var skipped = false
 
-        @objc func skip() {
+        func skip() {
             skipped = true
             panel?.cancel(nil)
         }
@@ -74,8 +75,9 @@ enum IWorkFiles {
         let helper = Skip()
         if let skip {
             helper.panel = panel
-            let button = NSButton(title: L10n.lookup(skip), target: helper, action: #selector(Skip.skip))
-            button.sizeToFit()
+            let button = NSHostingView(rootView: Button(L10n.lookup(skip)) { helper.skip() }
+                .buttonStyle(.desktopFlat).desktopWindowStyle(accessory: true))
+            button.setFrameSize(button.fittingSize)
             panel.accessoryView = button
             panel.isAccessoryViewDisclosed = true
         }
