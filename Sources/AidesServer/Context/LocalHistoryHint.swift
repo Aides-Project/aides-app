@@ -9,10 +9,24 @@ import Translation
 enum LocalHistoryHint {
     private static let busy = Mutex(false)
 
+    /// A translation for already present turns can only affect their order
+    /// under pressure. Ignore exchanges the fitter can discard first, but
+    /// still count the latest pair and the competing user decisions.
+    static func recentCompetition(_ recent: [Message]) -> Bool {
+        guard recent.count > 16, recent.count.isMultiple(of:2) else { return false }
+        let optional = TaskContext.longAnswers(recent)
+        var bytes = 0
+        for i in stride(from:0,to:recent.count,by:2) where !optional.contains(recent[i].id) {
+            bytes += recent[i].text.utf8.count + recent[i+1].text.utf8.count
+            if bytes > 2500 { return true }
+        }
+        return false
+    }
+
     static func candidates(_ question: String, history: ChatHistory) async throws -> [UUID]? {
         // A recent pair can still be evicted by the actual template. Reuse
         // the same bounded local hint to prioritize its IDs when under pressure.
-        let pressure = history.earlier.isEmpty && history.recent.count > 16 && history.recent.reduce(0) { $0 + $1.text.utf8.count } > 2500
+        let pressure = history.earlier.isEmpty && recentCompetition(history.recent)
         guard question.utf8.count <= 512, pressure || !history.earlier.isEmpty || history.taskTurns.count * 2 > history.recent.count,
               !history.previousUnavailable, !HistoryQuery(question).hasIdentifier,
               question.contains(where: { $0 == "?" || $0 == "？" }) || TaskContext.recalls(question),
