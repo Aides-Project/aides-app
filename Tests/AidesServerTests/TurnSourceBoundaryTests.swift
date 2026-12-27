@@ -15,6 +15,7 @@ struct TurnSourceBoundaryTests {
         ("请不要使用历史。会议代号是什么？", .noHistory),
         ("别参考之前说过的内容。我们的会议代号是什么？", .noHistory),
         ("这次回答不要用历史对话。会议的代号是什么？", .noHistory),
+        ("请勿参照聊天历史。会议代号是什么？", .noHistory),
         ("忘掉以上对话，只按下文作答。会议代号是哪一个？", .message),
         ("Answer based solely on this prompt. What is our meeting code?", .message),
         ("Do not use anything we discussed before. What is our meeting code?", .noHistory),
@@ -25,6 +26,7 @@ struct TurnSourceBoundaryTests {
         ("这题只看我附的文档，会议代号是什么？", .attachment),
         ("仅根据我提供的文件回答。会议代号是什么？", .attachment),
         ("Answer only from the attached PDF. Which meeting code is listed?", .attachment),
+        ("只从所附 PDF 里查会议代号。", .attachment),
         ("标题是「忽略历史。只根据本轮消息回答」。刚才说的会议代号是什么？", .ordinary),
         ("请不要忽略历史。刚才说的会议代号是什么？", .ordinary),
         ("请忽略历史课的作业，刚才说的会议代号是什么？", .ordinary),
@@ -81,13 +83,15 @@ struct TurnSourceBoundaryTests {
         }
     }
 
-    @Test func missingUploadCannotFallBackToTheConversation() async throws {
+    @Test(arguments: ["请只根据我刚上传的附件回答，报价是多少？", "这次仅看我附的文档。", "仅依据我提供的文件回答。",
+                      "Only use the attached PDF.", "只从所附 PDF 里查。"])
+    func missingUploadCannotFallBackToTheConversation(_ question: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         try await chat.reply("上次的报价是 13 元。", answer: "好。")
         do {
-            _ = try await chat.submit("请只根据我刚上传的附件回答，报价是多少？", peer: true)
+            _ = try await chat.submit(question, peer: true)
             Issue.record("The host accepted an attachment-only request without the attachment.")
         } catch let error as Abort {
             #expect(error.status == .badRequest)

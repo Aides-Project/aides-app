@@ -140,7 +140,7 @@ enum RecallPolicy: String, Codable, Sendable {
     /// only exclusion checks and never adds a positive request to read.
     static func vetoText(_ direct: String) -> String {
         direct.replacingOccurrences(
-            of:#"(?:不要|请勿|别|不必)忽略|\b(?:do not|don['’]t|never) (?:ignore|disregard)\b"#,
+            of:#"(?:不要|请勿|别|不必)忽略|\b(?:do not|don['’]t|never|not to) (?:ignore|disregard)\b"#,
             with:" ",options:[.regularExpression,.caseInsensitive])
     }
 
@@ -148,11 +148,12 @@ enum RecallPolicy: String, Codable, Sendable {
         func matches(_ pattern: String, in value: String) -> Bool {
             value.range(of:pattern,options:[.caseInsensitive,.regularExpression]) != nil
         }
-        let subject = #"(?:记忆|过去的?信息|以前的记录|历史记录|\b(?:memor(?:y|ies)|(?:(?:my|saved) notes?|saved facts?)|(?:prior|earlier|previous|past) (?:information|context|notes?)|history)\b)"#
+        let memory = #"(?:记忆|过去的?信息|以前的记录|\b(?:memor(?:y|ies)|(?:(?:my|saved) notes?|saved facts?)|(?:prior|earlier|previous|past) (?:information|context|notes?))\b)"#
         let veto = #"(?:不要|不许|不用|不必|禁止|请勿|别|无需|忽略|不使用|\b(?:do not|don['’]t|never|without|no|ignore)\b)"#
-        let material = #"\s*(?:(?:这[份个些张]|本次|本|我发的|以下)\s*)?(?:(?:所选|选[择中])的?(?:材料|资料|附件|文档|文件)|附件|文档|文件)(?!名)"#
-        let english = #"(?:documents?|files?|attachments?|selection|selected (?:material|sources?))\b"#
-        let only = #"(?:只|仅)(?:能|可)?(?:限于?|以|用|使用|按|根据|依据|概括|看|查看|读|总结|参考|分析|核对|基于)"# + material +
+        let attached = #"(?:我?(?:刚{1,2})?(?:发|上传|附|提供)的|所附)\s*"#
+        let material = #"\s*(?:\#(attached)pdfs?\b|(?:\#(attached))?(?:(?:这[份个些张]|本次|本|以下)\s*)?(?:(?:所选|选[择中])的?(?:材料|资料|附件|文档|文件)|附件|文档|文件)(?!名))"#
+        let english = #"(?:documents?|files?|attachments?|attached pdfs?|selection|selected (?:material|sources?))\b"#
+        let only = #"(?:只|仅)(?:能|可)?(?:限于?|以|用|使用|从|按|根据|依据|概括|看|查看|读|总结|参考|分析|核对|基于)"# + material +
             #"|以"# + material + #"\s*(?:作)?为唯一(?:来源|依据)|\b(?:(?:only|just|solely|exclusively)\s+(?:(?:use|using|from|in|on|summarize|analyze|the|this|my|these|attached|selected)\s+){0,5}"# +
             english + #"|"# + english + #"\s+(?:only|alone|in isolation|as (?:the )?(?:sole|only) source)\b)"#
         let compare = #"(?:结合|沿用|对照|根据|参照)(?:本?项目的?|我[们的]*)?(?:记忆|上次|之前|以往|已保存)|\b(?:using|use|apply|against|with|compare to)\s+(?:(?:my|our|the|project)\s+)*(?:saved|prior|previous|last|memor(?:y|ies))\b"#
@@ -161,12 +162,20 @@ enum RecallPolicy: String, Codable, Sendable {
         // Apply the exclusion to the whole chat only when the chat itself
         // is the object, not a topic within it or a quoted instruction.
         // The user may put the object before the prohibition in Chinese.
-        let conversation = #"(?:上文|聊天记录|(?:以上|前面|之前|上次|先前|以前|过去)的?(?:(?:任何|所有|全部)的?)?(?:聊天|对话|消息)|\b(?:(?:prior|earlier|previous|past) (?:messages?|chats?|conversations?)|what (?:I|we) (?:said|wrote) (?:earlier|previously))\b)"#
-        let negative = "(?:" + veto + #"|不参考|\bdisregard\b)"#
-        let whole = negative + #"[^，。！？,;；.!?\n]{0,40}"# + conversation +
+        let prior = #"(?:以上|前面|之前|上次|先前|以前|过去)"#
+        let turns = #"(?:prior|earlier|previous|past) (?:messages?|chats?|conversations?|turns?)"#
+        let discussion = #"(?:what|anything) (?:I|we) (?:said|wrote|discussed) (?:earlier|previously|before)"#
+        let conversation = #"(?:上文|(?:聊天|对话)(?:记录|历史)|历史记录|(?:历史|\#(prior))的?(?:(?:任何|所有|全部)的?)?(?:聊天|对话|消息)|\#(prior)说过的(?:内容|话)|\b(?:history|\#(turns)|\#(discussion))\b)"#
+        let negative = "(?:" + veto + #"|不参考|忘掉|\b(?:disregard|use nothing from)\b)"#
+        // Bare 历史 must be the complete object, not the beginning of a
+        // subject like 历史课 or the suffix of an unrelated topic's history.
+        let action = #"(?:再)?(?:参考|使用|考虑|查看|结合|查阅?|搜索)?"#
+        let history = negative + action + #"\s*历史(?=\s*(?:[，。！？,;；.!?\n]|$))"#
+        let whole = history + #"|\bleave (?:the |our )?\#(turns) out\b|"# +
+            negative + #"[^，。！？,;；.!?\n]{0,40}"# + conversation +
             #"(?:(?:中|里)?的?(?:任何|所有|全部)的?(?:内容|信息|消息|记录))?"# +
             #"(?!\s*(?:中|里|关于|的|(?:提[及到]|所述)的(?!(?:全部|任何|所有))|\b(?:about|regarding|on|containing|that|which)\b))|"# +
-            conversation + #"(?:都|全部)?\s*"# + negative + #"(?:再)?(?:参考|使用|考虑|查看|结合|查阅?|搜索)?"#
+            conversation + #"(?:都|全部)?\s*"# + negative + action
         // Scope belongs to a direct positive clause. "Do not only use
         // the attachment" is a comparison, not a restriction.
         let affirmative = direct.replacingOccurrences(
@@ -175,11 +184,11 @@ enum RecallPolicy: String, Codable, Sendable {
         let help = #"^\s*(?:(?:请问)?(?:如何|怎样|怎么)\s*(?:只|仅)|how (?:can|do|would) (?:i|we) (?:use only|only use)\b)"#
         if matches(only,in:affirmative) && !matches(help,in:affirmative) {
             self = .selectedOnly
-        } else if matches(veto + #"[^，。！？,;.!?\n]{0,40}"# + subject,in:explicit) || matches(whole,in:explicit) {
+        } else if matches(veto + #"[^，。！？,;.!?\n]{0,40}"# + memory,in:explicit) || matches(whole,in:explicit) {
             self = .excluded
         } else if direct.utf8.count <= 2048, matches(compare,in:direct) {
             self = .compare
-        } else if direct != text && matches(subject,in:text) && !matches(subject,in:direct) {
+        } else if direct != text && matches(memory,in:text) && !matches(memory,in:direct) {
             self = .excluded
         } else {
             self = .standard
@@ -210,7 +219,7 @@ enum LookupScope: String, Codable, Sendable {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
         let veto = #"(?:禁止|不(?:允许|要|可|准|得|用|必|希望|需要|是让)|没有让|请勿|(?<!分)别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
-        let exclusive = #"(?:只|仅)(?:用|以|使用|根据|按|看|基于)我?(?:发的?|这|本)(?:一?条|则)(?:消息|信息|提供|内容)|\b(?:use only|only use|based (?:solely|only) on|using only) (?:this|the current) message\b"#
+        let exclusive = #"(?:只|仅)(?:用|以|使用|根据|依据|按|看|基于)(?:下文|我?(?:发的?|这|本)(?:一?[条轮]|则)的?(?:消息|信息|提供|内容))|\b(?:use only|only use|based (?:solely|only) on|using only) (?:this|the current) (?:message|prompt)\b"#
         let lookup = #"(?:查[询找阅看]?|核对|对照|检索|搜索|打开|读取?|访问|\b(?:look(?:ing)?|search(?:ing)?|check(?:ing)?|verif(?:y|ying)|consult(?:ing)?|open(?:ing)?|read(?:ing)?|pull|inspect|access(?:ing)?)\b)"#
         let use = #"(?:使用|用|调(?:用)?|执行|\b(?:us(?:e|ing)|call(?:ing)?|invok(?:e|ing)|run(?:ning)?)\b)"#
         let assets = #"(?:资料库|知识库|文件|文档|材料|附件|\b(?:library|files?|documents?|attachments?)\b)"#
