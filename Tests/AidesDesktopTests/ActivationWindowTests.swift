@@ -122,25 +122,13 @@ final class ActivationWindowTests: XCTestCase {
                         // PlatformSwitch may return false after delivering the
                         // action. Press once, then verify the grant on both peers.
                         XCTAssertEqual(toggle.state, .on)
+                        XCTAssertFalse(toggle.isHiddenOrHasHiddenAncestor)
+                        XCTAssertTrue(toggle.isEnabled)
                         _ = toggle.accessibilityPerformPress()
                         return
                     }
                     if match.accessibilityPerformPress?() == true { return }
-                    // DisclosureGroup exposes a frame, but some SwiftUI versions
-                    // don't implement AXPress on its group. Dispatch a local
-                    // click only inside this disposable window.
-                    if identifier == "activation-permissions" {
-                        let frame = window.convertFromScreen(try XCTUnwrap(match.accessibilityFrame?()))
-                        let point = NSPoint(x: frame.minX + 27, y: frame.midY)
-                        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                            let event = try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: point,
-                                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                windowNumber: window.windowNumber, context: nil, eventNumber: 1,
-                                clickCount: 1, pressure: 1))
-                            window.sendEvent(event)
-                        }
-                        return
-                    }
+
                 }
             } while ContinuousClock.now < deadline
             try capture("failed-" + stage)
@@ -150,8 +138,9 @@ final class ActivationWindowTests: XCTestCase {
         try await press("setup-area-" + area.uuidString, stage: "area")
         try await Task.sleep(for: .milliseconds(500))
         if ProcessInfo.processInfo.environment["AIDES_LIMIT"] == "1" {
-            try await press("activation-permissions", stage: "collapsed")
-            try await press("activation-connector:calendar-schedule", stage: "expanded")
+            // A feature must be accessible immediately without opening
+            // advanced permissions or the source editor first.
+            try await press("activation-connector:calendar-schedule", stage: "visible-features")
             try await Task.sleep(for: .milliseconds(350))
         }
         try await press("activation-confirm", stage: "preview")

@@ -17,6 +17,42 @@ struct ComponentSettings: View {
     @Environment(\.desktopPalette) private var palette
     @Environment(\.componentSetupFooter) private var parentFooter
     @ViewState private var primary: ActivationFooterAction?
+    @ViewState private var dirty = false
+    @ViewState private var featureListReady = false
+    @ViewState private var positioned: UUID?
+    @Environment(\.areaFeatureRequest) private var featureRequest
+    @ViewState private var access: Access?
+
+    private struct Stamp: Equatable {
+        let installation: String?
+        let generation: String?
+        let epoch: UUID
+        let connection: Int
+        let activity: UUID
+    }
+
+    private struct Access {
+        let stamp: Stamp
+        let services: ComponentCapabilityServices
+        let pending: [ComponentJSON]?
+    }
+
+    private var stamp: Stamp {
+        Stamp(installation: selection?.installation, generation: selection?.generation, epoch: client.epoch,
+              connection: workspace.connectionRevision, activity: client.activityStamp)
+    }
+
+    private var currentAccess: Access? { access?.stamp == stamp ? access : nil }
+
+    private func refreshAccess(_ request: Stamp) async {
+        guard request == stamp, let detail else { return }
+        let pending = try? await CenterAreaStatus.pending(client)
+        guard !Task.isCancelled, stamp == request else { return }
+        access = Access(stamp: request, services: ComponentCapabilityServices(), pending: pending)
+        let services = await ComponentCapabilityServices.load(item: detail.item, client: client, workspace: workspace)
+        guard !Task.isCancelled, stamp == request, client.installations.contains(detail.item) else { return }
+        access = Access(stamp: request, services: services, pending: pending)
+    }
 
     init(workspace: Workspace, areaID: UUID? = nil, projectID: UUID? = nil, installationID: String? = nil,
          setup: ComponentSetupTarget? = nil, accountsFor: ComponentJSON? = nil,
@@ -54,22 +90,17 @@ struct ComponentSettings: View {
         let visible = current ?? (loading ? previous : nil)
         let covered = editing != nil || loading
         ZStack {
-            Form {
-                if let warning = error ?? client.message {
-                    Text(verbatim: warning).foregroundStyle(DesktopWarning()).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let visible {
-                    areaDetail(visible)
-                } else if let revision = client.revision {
-                    otherContents(revision)
-                }
-                Button(L10n.text("Reload")) {
-                    error = nil
-                    Task { await client.refresh(force: true); client.activityChanged() }
-                }
+            ScrollViewReader { reader in
+                settingsForm(visible)
+                    .onPreferenceChange(ComponentFeaturesReadyKey.self) { featureListReady = $0 }
+                    .onPreferenceChange(SettingsDraftKey.self) { dirty = $0 }
+                    .onChange(of: featureListReady && !covered ? featureRequest : nil, initial: true) { _, request in
+                        guard let request, positioned != request else { return }
+                        positioned = request
+                        guard !dirty, editing == nil else { return }
+                        reader.scrollTo("area-features", anchor: .top)
+                    }
             }
-            .formStyle(.desktopSettings)
             .environment(\.componentSetupFooter, true)
             .transformPreference(ActivationFooterKey.self) { action in
                 if covered { action = nil }
@@ -91,6 +122,7 @@ struct ComponentSettings: View {
             }
             if loading { ProgressView() }
         }
+        .task(id: stamp) { await refreshAccess(stamp) }
         .onPreferenceChange(ActivationFooterKey.self) { primary = $0 }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !parentFooter, !covered, let primary, primary.target == current?.target,
@@ -142,7 +174,28 @@ struct ComponentSettings: View {
         } message: { Text(verbatim: $0.summary) }
     }
 
+    private func settingsForm(_ visible: Detail?) -> some View {
+        Form {
+            if let warning = error ?? client.message {
+                Text(verbatim: warning).foregroundStyle(DesktopWarning()).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let visible {
+                areaDetail(visible)
+            } else if let revision = client.revision {
+                otherContents(revision)
+            }
+            Button(L10n.text("Reload")) {
+                error = nil
+                Task { await client.refresh(force: true); client.activityChanged() }
+            }
+        }
+        .formStyle(.desktopSettings)
+    }
+
     private func reset() {
+        access = nil
+        positioned = nil
         confirmation = nil
         error = nil
         editing = nil
@@ -168,25 +221,35 @@ struct ComponentSettings: View {
 
     @ViewBuilder private func areaDetail(_ detail: Detail) -> some View {
         let item = detail.item
+        let services = currentAccess?.services ?? ComponentCapabilityServices()
+        let pending = currentAccess?.pending
+        let paused = client.isPaused(item)
+        let active = detail.enabled && !paused
+        let area = workspace.state.areas.first { $0.id == client.area }
         Section {
-            let name = workspace.state.areas.first { $0.id == client.area }?.name
-            let status = CenterAreaStatus.resolve(item, client: client)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(verbatim: [name, status.label].compactMap { $0 }.joined(separator: " · "))
-                    .desktopUIFont(.body, weight: .medium).fixedSize(horizontal: false, vertical: true)
-                Text(verbatim: item.componentSummary).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            if detail.joined, let area {
+                SettingsPairLayout {
+                    ComponentPauseControl(client: client, package: item, workspace: workspace)
+                    AreaComponentRemovalButton(client: client, area: area, item: item, workspace: workspace)
+                }
+                .disabled(dirty)
+            } else if !detail.joined {
+                Text(verbatim: item.componentSummary)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
             }
-        } header: {
-            ComponentSectionHeader(item: item, title: item.settingsLabel)
+            if !detail.enabled {
+                Text(L10n.text("Components are paused in this Area."))
+            } else if !detail.activation && !paused {
+                Text(CenterAreaStatus.verified(item, client: client, pending: pending).label)
+            }
         }
         .preference(key: ActivationMembershipKey.self, value: detail.joined)
-        if !detail.enabled {
-            Text(L10n.text("Components are paused in this Area."))
-        } else if detail.activation, let target = detail.target {
-            ComponentActivationSection(workspace: workspace, client: client, item: item, target: target, open: open)
+        if active, detail.activation, let target = detail.target {
+            ComponentActivationSection(workspace: workspace, client: client, item: item, target: target, open: open,
+                                       services: services, pending: pending)
                 .id(target.generation)
-        } else if !detail.activation {
+        } else if active && !detail.activation {
             if client.supportsActivation {
                 Text(L10n.text("Set up this existing package manually.")).foregroundStyle(DesktopSecondary())
             } else { LegacyActivationNotice() }
@@ -202,29 +265,44 @@ struct ComponentSettings: View {
             } else { Text(L10n.text("Update the App Server to manage Area components.")) }
         }
         if detail.joined {
-            let rows = ComponentSettingsEntry.list(in: item)
-            ForEach(["connector", "view", "skill", "widget"], id: \.self) { kind in
-                let group = rows.filter { $0.kind == kind }
-                if !group.isEmpty {
-                    Section {
-                        ForEach(group) { row in
-                            ComponentEntrySettings(workspace: workspace, client: client, revision: detail.revision, item: item,
-                                entry: row.definition, kind: row.kind, confirmation: $confirmation, error: $error,
-                                edit: { existing in
-                                    editing = ComponentBindingSession(client: client, revision: detail.revision, item: item,
-                                        entry: row.definition, kind: row.kind, existing: existing)
-                                    if editing == nil { error = L10n.text("Reload before saving.") }
-                                })
-                        }
-                    } header: { DesktopSectionHeader(ComponentSettingsEntry.label(kind)) }
-                    .disabled(!detail.enabled)
+            if !active {
+                PausedComponentFeatures(item: item, client: client, workspace: workspace)
+            } else if detail.activation {
+                DisclosureGroup(ccText("Sources and advanced settings", "来源与高级设置")) {
+                    bindingGroups(detail, services: services, pending: pending)
                 }
+            } else {
+                bindingGroups(detail, services: services, pending: pending)
+                    .disabled(!active)
             }
         }
         DisclosureGroup(L10n.text("Package details")) {
             item.packageDetails
         }
     }
+
+    @ViewBuilder private func bindingGroups(_ detail: Detail, services: ComponentCapabilityServices,
+                                             pending: [ComponentJSON]?) -> some View {
+        let item = detail.item
+        let rows = ComponentSettingsEntry.list(in: item)
+        ForEach(["connector", "view", "skill", "widget"], id: \.self) { kind in
+            let group = rows.filter { $0.kind == kind }
+            if !group.isEmpty {
+                Section {
+                    ForEach(group) { row in
+                        ComponentEntrySettings(workspace: workspace, client: client, revision: detail.revision, item: item,
+                            entry: row.definition, kind: row.kind, confirmation: $confirmation, error: $error,
+                            edit: { existing in
+                                editing = ComponentBindingSession(client: client, revision: detail.revision, item: item,
+                                    entry: row.definition, kind: row.kind, existing: existing)
+                                if editing == nil { error = L10n.text("Reload before saving.") }
+                            }, services: services, pending: pending)
+                    }
+                } header: { DesktopSectionHeader(ComponentSettingsEntry.label(kind)) }
+            }
+        }
+    }
+
 }
 
 struct ComponentConfirmation {
@@ -407,9 +485,7 @@ struct ComponentSources: View {
                             let name = workspace.state.areas.first { $0.id.uuidString == id }?.name ?? id
                             return name
                         }.sorted()
-                        let host = workspace.files.board.host.map { workspace.deviceLabel($0, includeHost: false) }
-                        let scope = workspace.isLocalMode ? ccText("This Mac", "这台 Mac") : host ?? ccText("Remote Mac", "远程 Mac")
-                        let summary = [item.trustedPackageLabel, scope] + areas + [
+                        let summary = [item.trustedPackageLabel, workspace.componentHostName] + areas + [
                             ccText("This removes the component, connections, bindings and automations from all Areas. Datasets and imported copies remain in the workspace. Revoke third-party access separately with the provider.",
                                    "将从所有领域移除该组件、连接、绑定和自动化。数据集与导入的副本保留在工作区。如需撤销第三方授权，请前往服务商处操作。")
                         ]

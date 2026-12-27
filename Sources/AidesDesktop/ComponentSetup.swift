@@ -270,12 +270,13 @@ struct ComponentNextStep: View {
         let pages = active.filter { $0.text("kind") == "view" && !client.pagePresentation($0).needsReview }
         let widgets = active.filter { $0.text("kind") == "widget" && !client.pagePresentation($0).needsReview }
         if !active.isEmpty, client.areaEnabled, let package = client.installations.first(where: target.matches),
-           client.isMember(package) {
+           client.isMember(package), !client.isPaused(package) {
             Section {
                 SettingsActions {
                     ForEach(pages, id: \.fieldID) { page in
                         Button(L10n.text("Open \(client.entryTitle(page))")) {
-                            guard client.pages("view").contains(page) else { return }
+                            guard client.isMember(package), !client.isPaused(package),
+                                  client.pages("view").contains(page) else { return }
                             open(.component(page.fieldID))
                         }.accessibilityIdentifier("activation-open-" + page.fieldID)
                     }
@@ -285,13 +286,10 @@ struct ComponentNextStep: View {
                     if widgets.contains(where: { $0["widgetLayout"]?.flag("hidden") != true }) {
                         Button(L10n.text("Open Dashboard")) { open(.dashboard) }
                     }
-                    if pages.isEmpty && widgets.isEmpty {
-                        if active.contains(where: { $0.text("kind") == "skill" }) {
-                            Text(L10n.text("Type / in a new chat in this Area to choose a skill."))
-                        }
-                        if active.contains(where: { $0.text("kind") == "connector" }) {
-                            Button(L10n.text("Open Activity")) { open(.activity) }
-                        }
+                    if pages.isEmpty && widgets.isEmpty && active.contains(where: { $0.text("kind") == "skill" }) {
+                        Text(L10n.text("Type / in a new chat in this Area to choose a skill."))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
