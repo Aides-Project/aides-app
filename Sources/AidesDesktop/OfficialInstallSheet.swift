@@ -5,6 +5,33 @@ extension EnvironmentValues {
     @Entry var reviewOfficialComponent: Binding<OfficialInstallRequest?> = .constant(nil)
 }
 
+/// Localized display text never becomes the package identity, a declaration
+/// or part of the installation request. The signed entry remains the fallback.
+struct OfficialInstallCopy: Equatable {
+    let name: String
+    let summary: String
+
+    init(entry: ComponentJSON, projection: ComponentJSON?, locale: String) {
+        let candidates = projection?.items("entries").filter { $0.fieldID == entry.fieldID } ?? []
+        guard projection?.text("locale") == locale, candidates.count == 1, let copy = candidates.first,
+              entry.text("repository") == "Aides-Project/comp-" + entry.fieldID,
+              CenterMedia.matches(copy, entry: entry) else {
+            name = entry.fieldName
+            summary = entry.text("description")
+            return
+        }
+        let title = copy.text("name").trimmed
+        let description = copy.text("summary").trimmed
+        name = title.isEmpty ? entry.fieldName : title
+        summary = description.isEmpty ? entry.text("description") : description
+    }
+}
+
+private struct OfficialMediaKey: Equatable {
+    let request: OfficialArtworkRequest?
+    let locale: String
+}
+
 struct OfficialInstallSheet: View {
     let workspace: Workspace
     let target: OfficialInstallRequest
@@ -83,7 +110,7 @@ struct OfficialInstallSheet: View {
             await checkRevision()
         }
         .environment(\.componentArtworkPending, loading || writing || (artwork != nil && artwork != resolvedArtwork))
-        .task(id: artwork) {
+        .task(id: OfficialMediaKey(request: artwork, locale: ccText("en", "zh"))) {
             guard !Task.isCancelled else { return }
             guard let artwork else {
                 // load() owns the new binding until the verified ticket is published.
@@ -111,20 +138,25 @@ struct OfficialInstallSheet: View {
     }
 
     private var summary: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let entry = artworkEntry
+        let copy = review?.entry.map {
+            OfficialInstallCopy(entry: $0, projection: entry != nil && !verificationLost ? media.index : nil,
+                                locale: ccText("en", "zh"))
+        }
+        return VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 13) {
-                        CenterArt(entry: artworkEntry, kind: "color", size: 32, fallback: review?.entry?.componentSymbol)
+                        CenterArt(entry: entry, kind: "color", size: 32, fallback: review?.entry?.componentSymbol)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             ViewThatFits(in: .horizontal) {
                                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                    headingText
+                                    headingText(copy)
                                     versionText
                                 }.fixedSize(horizontal: true, vertical: false)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    headingText
+                                    headingText(copy)
                                     versionText
                                 }
                             }
@@ -145,7 +177,7 @@ struct OfficialInstallSheet: View {
                             Text(L10n.error(review.index.text("reason"))).foregroundStyle(DesktopWarning())
                             Text(L10n.text("Catalog issued at \(review.index.text("issuedAt"))")).desktopUIFont(.caption)
                         }
-                        if let item = review.entry { details(item, in: review) }
+                        if let item = review.entry, let copy { details(item, in: review, copy: copy) }
                     }
                 }
                 .desktopUIFont(.body)
@@ -201,14 +233,15 @@ struct OfficialInstallSheet: View {
         .accessibilityIdentifier("official-review")
     }
 
-    private var heading: String {
-        let name = review?.entry?.fieldName ?? target.id
-        guard installed == nil, let review, review.request != nil else { return name }
-        return ccText("\(review.actionLabel) \(name)?", "\(review.actionLabel)\(name)？")
-    }
-
-    private var headingText: some View {
-        Text(verbatim: heading).desktopUIFont(.title3, weight: .semibold).accessibilityAddTraits(.isHeader)
+    private func headingText(_ copy: OfficialInstallCopy?) -> some View {
+        let name = copy?.name ?? target.id
+        let heading: String
+        if installed == nil, let review, review.request != nil {
+            heading = ccText("\(review.actionLabel) \(name)?", "\(review.actionLabel)\(name)？")
+        } else {
+            heading = name
+        }
+        return Text(verbatim: heading).desktopUIFont(.title3, weight: .semibold).accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder private var versionText: some View {
@@ -234,7 +267,7 @@ struct OfficialInstallSheet: View {
     }
 
     @ViewBuilder
-    private func details(_ item: ComponentJSON, in review: OfficialReview) -> some View {
+    private func details(_ item: ComponentJSON, in review: OfficialReview, copy: OfficialInstallCopy) -> some View {
         let previous = client.installations.first { $0["id"] == review.request?["installation"] }
         let capabilities = item.items("capabilities")
         let changes = previous.flatMap { OfficialCapabilityChanges(installed: $0, proposed: capabilities) }
@@ -242,8 +275,8 @@ struct OfficialInstallSheet: View {
             $0["manifest"]?.fieldID == target.id && (!$0.isOfficial || $0["repositoryID"] != item["repositoryID"])
         }
 
-        if !item.text("description").isEmpty {
-            Text(verbatim: item.text("description")).desktopContentFont()
+        if !copy.summary.isEmpty {
+            Text(verbatim: copy.summary).desktopContentFont()
         }
         VStack(alignment: .leading, spacing: 8) {
             ReviewField(title: workspace.isLocalMode ? L10n.text("Local workspace") : ccText("Remote workspace", "远程工作区"),
@@ -268,7 +301,7 @@ struct OfficialInstallSheet: View {
         if !capabilities.isEmpty || previous != nil {
             permissionDetails(capabilities, changes: changes)
         }
-        technicalDetails(item, in: review, separate: separate)
+        technicalDetails(item, in: review, separate: separate, copy: copy)
     }
 
     private func impactSummary(_ impact: ComponentImpact) -> some View {
@@ -385,9 +418,16 @@ struct OfficialInstallSheet: View {
         }.desktopUIFont(.callout)
     }
 
-    private func technicalDetails(_ item: ComponentJSON, in review: OfficialReview, separate: [ComponentJSON]) -> some View {
+    private func technicalDetails(_ item: ComponentJSON, in review: OfficialReview, separate: [ComponentJSON],
+                                  copy: OfficialInstallCopy) -> some View {
         DisclosureGroup(L10n.text("Technical details")) {
             VStack(alignment: .leading, spacing: 8) {
+                if copy.name != item.fieldName {
+                    SettingsDetail(ccText("Signed name", "签名目录名称"), value: item.fieldName)
+                }
+                if !item.text("description").isEmpty, copy.summary != item.text("description") {
+                    SettingsDetail(ccText("Signed description", "签名目录说明"), value: item.text("description"))
+                }
                 SettingsDetail(ccText("Host address", "主机地址"), value: workspace.address)
                 SettingsDetail(ccText("Workspace ID", "工作区标识"), value: review.index.text("workspaceID"))
                 if review.status != "incompatible", !item.text("minAidesVersion").isEmpty {

@@ -130,3 +130,53 @@ extension OfficialInstallPresentationTests {
         #expect(ComponentImpact([proposed]).resourceNames == [ccText("Documents", "文档")])
     }
 }
+
+extension OfficialInstallPresentationTests {
+    @MainActor @Test func weatherReviewUsesBoundLocalizedSeedWithoutChangingTheSignedRequest() async throws {
+        let seed = try #require(await CenterSeed.load(locale: "zh"))
+        let row = try #require(seed.index.items("entries").first { $0.fieldID == "weather" })
+        let entry = row.updating("name", .string("Weather")).updating("summary", nil)
+            .updating("description", .string("Signed description"))
+            .updating("repository", .string("Aides-Project/comp-weather"))
+            .updating("capabilities", .array([.object(["effects": .array([.string("read"), .string("outbound")])])]))
+        let fixture = MediaFixture()
+        let catalog = fixture.catalog.updating("revision", .number(7)).updating("schemaVersion", .number(1))
+            .updating("registryVersion", .number(2)).updating("cached", .bool(false))
+            .updating("entries", .array([entry]))
+            .updating("selections", .object(["weather": .object(["status": .string("installable")])]))
+        let review = try OfficialReview(index: catalog, target: .init(id: "weather"),
+                                        device: try #require(UUID(uuidString: fixture.device)), installations: [], revision: 7)
+        let media = CenterMedia(pipeline: fixture.media.pipeline)
+        defer { media.reset() }
+        await media.prepare(locale: "zh")
+        await media.bind(client: fixture.client, catalog: catalog, locale: "zh", preloadDiscovery: false)
+        let localized = OfficialInstallCopy(entry: entry, projection: media.index, locale: "zh")
+        #expect(localized.name == "天气")
+        #expect(localized.summary == row.text("summary"))
+        #expect(!localized.summary.isEmpty)
+        #expect(OfficialInstallCopy(entry: entry, projection: media.index, locale: "en").name == "Weather")
+        #expect(review.request?["catalogEntry"] == entry)
+        #expect(fixture.requests.isEmpty)
+        fixture.client.invalidate()
+        let expired = OfficialInstallCopy(entry: entry, projection: media.index, locale: "zh")
+        #expect(expired.name == "Weather" && expired.summary == "Signed description")
+    }
+
+    @MainActor @Test func reviewCopyRejectsConflictingOrInexactDisplayRows() {
+        let fixture = MediaFixture()
+        let entry = fixture.signed.updating("name", .string("Calendar")).updating("description", .string("Signed"))
+        let row = fixture.projected.updating("name", .string("日历")).updating("summary", .string("管理日程"))
+        func copy(_ rows: [ComponentJSON]) -> OfficialInstallCopy {
+            OfficialInstallCopy(entry: entry, projection: .object(["locale": .string("zh"), "entries": .array(rows)]),
+                                locale: "zh")
+        }
+        let fallback = copy([])
+        #expect(copy([row]).name == "日历")
+        #expect(copy([row, row]) == fallback)
+        #expect(copy([row.updating("summary", .string(" "))]).summary == "Signed")
+        #expect(copy([row.updating("name", nil)]).name == "Calendar")
+        for key in ["id", "ownerID", "repositoryID", "version", "commit", "digest", "minAidesVersion"] {
+            #expect(copy([row.updating(key, .string("different"))]) == fallback)
+        }
+    }
+}
