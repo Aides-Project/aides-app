@@ -20,8 +20,6 @@ struct MermaidGraphic: View {
                 let path = Path(roundedRect: group.rect, cornerRadius: 14)
                 context.fill(path, with: .color(palette.shade.color))
                 context.stroke(path, with: .color(stroke.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-                let point = CGPoint(x: group.rect.midX, y: group.rect.minY + 10 + group.title.size.height / 2)
-                title(group.title, at: point, in: &context)
             }
             for link in layout.links {
                 var path = Path()
@@ -33,6 +31,14 @@ struct MermaidGraphic: View {
                     let n = link.points.count
                     arrow(link.points[n - 1], from: link.points[n - 2], in: &context)
                 }
+            }
+            // Sequence lifelines run behind loop/branch headings.
+            for group in layout.groups {
+                let point = CGPoint(x: group.rect.midX, y: group.rect.minY + 10 + group.title.size.height / 2)
+                let box = CGRect(x: point.x - group.title.size.width / 2, y: group.rect.minY + 10,
+                                 width: group.title.size.width, height: group.title.size.height)
+                context.fill(Path(box), with: .color(palette.shade.color))
+                title(group.title, at: point, in: &context)
             }
             for link in layout.links {
                 if let label = link.label {

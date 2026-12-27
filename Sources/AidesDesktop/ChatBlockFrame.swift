@@ -29,6 +29,10 @@ struct ChatBlockFrame<Content: View>: View {
         self.content = content
     }
 
+    // Both renderers manage a pan/zoom viewport. A second scrollable
+    // 960-point canvas would hide the right side on compact windows.
+    private var fitsViewport: Bool { context.block.kind == "chart" || context.block.kind == "mermaid" }
+
     var body: some View {
         // Moving an NSHostingView to a sheet also tears down its SwiftUI
         // state. Keep this exact subtree alive, including its selection,
@@ -57,7 +61,7 @@ struct ChatBlockFrame<Content: View>: View {
                 return .handled
             }
             .onKeyPress(keys: [.leftArrow, .rightArrow]) { event in
-                guard buttonFocused, open, context.block.kind != "chart", event.modifiers.isEmpty,
+                guard buttonFocused, open, !fitsViewport, event.modifiers.isEmpty,
                       let target = widths.page(from: anchor.horizontal, forward: event.key == .rightArrow) else {
                     return .ignored
                 }
@@ -67,9 +71,7 @@ struct ChatBlockFrame<Content: View>: View {
 
             ScrollView(.horizontal) {
                 content(open ? context.expanded : context)
-                    // Charts already pan and zoom inside their own axes. A
-                    // second, wider viewport would crop the selected mark.
-                    .frame(width: widths.content(expanded: open, fit: context.block.kind == "chart"),
+                    .frame(width: widths.content(expanded: open, fit: fitsViewport),
                            alignment: .leading)
             }
             .scrollPosition($pan)

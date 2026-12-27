@@ -6,9 +6,10 @@ struct ChatMermaidBlock: View {
     let context: ChatBlockContext
 
     var body: some View {
-        if let source = context.block.text, !source.isEmpty,
+        if context.isCurrent, let source = context.block.text, !source.isEmpty,
            context.block.payload == nil, context.block.artifact == nil {
-            ChatMermaidView(source: source, expanded: context.isExpanded, canExport: { context.isCurrent })
+            ChatMermaidView(source: source, expanded: context.isExpanded, offersSourceCopy: true,
+                            canExport: { context.isCurrent })
         } else {
             context.fallback
         }
@@ -20,6 +21,7 @@ struct ChatMermaidBlock: View {
 struct ChatMermaidView: View {
     let source: String
     var expanded = false
+    var offersSourceCopy = false
     var canExport: @MainActor () -> Bool = { true }
 
     @Environment(\.desktopTypography) private var typography
@@ -28,7 +30,7 @@ struct ChatMermaidView: View {
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopAccent) private var accent
     @ViewState private var result: Result<MermaidLayout, MermaidDiagram.Failure>?
-    @ViewState private var showSource = false
+    @ViewState private var width: CGFloat = 0
     @ViewState private var camera = MermaidCamera()
     @ViewState private var panel: NSSavePanel?
     @ViewState private var failed = false
@@ -45,37 +47,42 @@ struct ChatMermaidView: View {
         VStack(alignment: .leading, spacing: 8) {
             switch result {
             case .success(let layout):
-                ViewThatFits(in: .horizontal) {
-                    HStack { mode; Spacer(minLength: 6); controls(layout) }
-                    VStack(alignment: .leading) { mode; controls(layout) }
+                if layout.simplePath == nil || expanded {
+                    controls(layout)
+                        .padding(.horizontal, 10).padding(.top, 6)
                 }
-                if showSource { code } else { graphic(layout) }
+                interactive(graphic(layout), layout: layout)
             case .failure(let issue):
-                HStack {
-                    Text(verbatim: reason(issue)).desktopUIFont(.callout)
-                    Spacer()
-                    copy
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: reason(issue)).desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: reason(issue)))
+                    interactive(code.focusable(), layout: nil)
                 }
-                code
+                .padding(12)
             case nil:
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 252)
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 80)
             }
             if copyFailed {
                 Text(verbatim: label("Couldn’t copy the source. Check access.", "无法复制源码，请检查访问权限。"))
-                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                    .desktopUIFont(.caption).foregroundStyle(DesktopWarning()).padding([.horizontal, .bottom], 10)
             } else if failed {
                 Text(verbatim: label("Could not export. Check access and choose a new filename.",
                                      "导出失败，请检查访问权限并选择新文件名。"))
-                    .desktopUIFont(.caption).foregroundStyle(.secondary)
+                    .desktopUIFont(.caption).foregroundStyle(.secondary).padding([.horizontal, .bottom], 10)
+            } else if saved, !expanded, case .success(let layout) = result, layout.simplePath != nil {
+                Text(verbatim: label("PNG saved", "已保存 PNG")).desktopUIFont(.caption).padding([.horizontal, .bottom], 10)
             }
         }
-        .padding(10)
-        .background(palette.shade.color, in: .rect(cornerRadius: 12))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.surface.color)
+        .clipShape(.rect(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.edge.color) }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .task(id: source) {
             cancel()
             result = nil
             camera = MermaidCamera()
-            showSource = false
             failed = false
             copyFailed = false
             saved = false
@@ -91,44 +98,67 @@ struct ChatMermaidView: View {
         catch { return .failure(error) }
     }
 
-    private var mode: some View {
-        let title = showSource ? label("Show diagram", "查看图解") : label("Show source", "查看源码")
-        return Button {
-            showSource.toggle()
-        } label: {
-            Label(title, systemImage: showSource ? "point.3.connected.trianglepath.dotted" : "chevron.left.forwardslash.chevron.right")
-        }
-        .desktopLink()
-        .desktopUIFont(.callout)
-        .fixedSize()
-        .accessibilityLabel(Text(verbatim: title))
-    }
+    private var fitTitle: String { label("Fit diagram", "适应窗口") }
+    private var zoomInTitle: String { label("Zoom in", "放大") }
+    private var zoomOutTitle: String { label("Zoom out", "缩小") }
+    private var exportTitle: String { label("Export PNG…", "导出 PNG…") }
 
     private func controls(_ layout: MermaidLayout) -> some View {
-        SettingsActions {
+        SettingsActions(alignment: .trailing) {
             HStack(spacing: 4) {
-                if !showSource {
-                    action(label("Zoom out", "缩小"), "minus.magnifyingglass") { camera.zoom(0.8) }
-                    action(label("Fit diagram", "适应窗口"), "arrow.down.right.and.arrow.up.left") {
-                        camera = MermaidCamera()
-                    }
-                    action(label("Zoom in", "放大"), "plus.magnifyingglass") { camera.zoom(1.25) }
-                }
-                copy
+                action(zoomOutTitle, "minus.magnifyingglass") { camera.zoom(0.8) }
+                action(fitTitle, "arrow.down.right.and.arrow.up.left") { camera = MermaidCamera() }
+                action(zoomInTitle, "plus.magnifyingglass") { camera.zoom(1.25) }
             }
-            Button(saved ? label("PNG saved", "已保存 PNG") : label("Export PNG…", "导出 PNG…")) { export(layout) }
+            Button(saved ? label("PNG saved", "已保存 PNG") : exportTitle) { export(layout) }
                 .disabled(panel != nil)
+                .accessibilityLabel(Text(verbatim: exportTitle))
         }
     }
 
-    private var copy: some View {
-        action(label("Copy Mermaid source", "复制 Mermaid 源码"), "doc.on.doc") {
-            failed = false
-            guard canExport() else { copyFailed = true; return }
-            let board = NSPasteboard.general
-            board.clearContents()
-            copyFailed = !board.setString(source, forType: .string)
+    // Fences already own a copy command. For structured diagrams one set
+    // of actions serves both the contextual menu and the VoiceOver rotor.
+    @ViewBuilder private func actions(_ layout: MermaidLayout?) -> some View {
+        if offersSourceCopy {
+            Button(label("Copy source", "复制源码"), action: copySource)
         }
+        if let layout, layout.simplePath != nil, !expanded {
+            Button(zoomOutTitle) { camera.zoom(0.8) }
+            Button(fitTitle) { camera = MermaidCamera() }
+            Button(zoomInTitle) { camera.zoom(1.25) }
+            Button(exportTitle) { export(layout) }.disabled(panel != nil)
+        }
+    }
+
+    private func interactive(_ content: some View, layout: MermaidLayout?) -> some View {
+        content
+            .contextMenu { actions(layout) }
+            .accessibilityActions { actions(layout) }
+            .onKeyPress(keys: ["c", "+", "=", "-", "0"], phases: .down) { key in
+                if key.key == "c", key.modifiers == .command, offersSourceCopy, layout != nil {
+                    copySource()
+                    return .handled
+                }
+                guard layout != nil, key.modifiers.subtracting(.shift).isEmpty else { return .ignored }
+                switch key.key {
+                case "+", "=": camera.zoom(1.25)
+                case "-": camera.zoom(0.8)
+                case "0": camera = MermaidCamera()
+                default: return .ignored
+                }
+                return .handled
+            }
+    }
+
+    private func copySource() {
+        failed = false
+        copyFailed = !Self.copy(source, to: .general, canExport: canExport)
+    }
+
+    static func copy(_ source: String, to board: NSPasteboard, canExport: () -> Bool) -> Bool {
+        guard canExport() else { return false }
+        board.clearContents()
+        return board.setString(source, forType: .string)
     }
 
     private func action(_ name: String, _ symbol: String, perform: @escaping () -> Void) -> some View {
@@ -139,14 +169,25 @@ struct ChatMermaidView: View {
     }
 
     private var code: some View {
-        ScrollView([.horizontal, .vertical]) {
-            Text(verbatim: source).desktopCodeFont().textSelection(.enabled)
-                .fixedSize().padding(.vertical, 6)
-        }.frame(maxWidth: .infinity, minHeight: 84, idealHeight: expanded ? 480 : 232, maxHeight: expanded ? 600 : 320)
+        let metrics = ChatReadingMetrics(typography)
+        let spacing = ChatReadingMetrics.extraLineSpacing(
+            font: .monospacedSystemFont(ofSize: metrics.codeSize, weight: .regular), target: metrics.codeLineHeight)
+        let lines = source.lazy.filter(\.isNewline).prefix(32).count + 1
+        let height = min(expanded ? 600 : 320, ceil(metrics.codeLineHeight * CGFloat(lines)) + 14)
+        let plain = Text(verbatim: source).desktopCodeFont().lineSpacing(spacing).fixedSize().padding(.vertical, 6)
+        return ScrollView([.horizontal, .vertical]) {
+            if canExport() { plain.textSelection(.enabled) } else { plain }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
     }
 
-    private func graphic(_ layout: MermaidLayout) -> some View {
-        GeometryReader { proxy in
+    private func graphic(_ original: MermaidLayout) -> some View {
+        let scale = ChatReadingMetrics(typography).scale
+        let layout = original.forReading(width: width, scale: scale)
+        let natural = ceil(layout.size.height * scale)
+        let height = layout.simplePath != nil ? min(520, natural) : expanded ? 500 : min(320, max(156, natural))
+        return GeometryReader { proxy in
             let size = proxy.size
             let pose = camera.pose(layout.size, viewport: size, font: typography.contentSize,
                                    drag: drag, magnification: magnification)
@@ -158,34 +199,49 @@ struct ChatMermaidView: View {
                 .simultaneousGesture(MagnifyGesture().updating($magnification) { value, zoom, _ in
                     zoom = value.magnification
                 }.onEnded { camera.zoom($0.magnification) })
-                .focusable()
-                .onMoveCommand { direction in
-                    switch direction {
-                    case .up: camera.pan(CGSize(width: 0, height: 42))
-                    case .down: camera.pan(CGSize(width: 0, height: -42))
-                    case .left: camera.pan(CGSize(width: 42, height: 0))
-                    case .right: camera.pan(CGSize(width: -42, height: 0))
-                    default: break
-                    }
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: accessibleDiagram(layout.diagram)))
-                .accessibilityHint(Text(verbatim: label("Drag or use arrow keys to pan.", "拖动或按方向键平移。")))
-        }.frame(height: expanded ? 500 : min(320, max(156, layout.size.height)))
+        }
+        .frame(height: height)
+        .focusable()
+        .onMoveCommand { direction in
+            switch direction {
+            case .up: camera.pan(CGSize(width: 0, height: 42))
+            case .down: camera.pan(CGSize(width: 0, height: -42))
+            case .left: camera.pan(CGSize(width: 42, height: 0))
+            case .right: camera.pan(CGSize(width: -42, height: 0))
+            default: break
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: accessibleDiagram(layout.diagram)))
+        .accessibilityHint(Text(verbatim: label("Drag or use arrows to pan. Use + and − to zoom, 0 to fit.",
+                                               "拖动或按方向键平移，按加减键缩放，按 0 适应窗口。")))
     }
 
     private func accessibleDiagram(_ diagram: MermaidDiagram) -> String {
-        let nodes = diagram.nodes.map { node in
+        let order = diagram.simplePath ?? Array(diagram.nodes.indices)
+        let nodes = order.map { index in
+            let node = diagram.nodes[index]
             if let group = node.group { return diagram.groups[group] + label(", ", "，") + node.label }
             return node.label
         }
-        let edges = diagram.edges.map { edge in
-            let connector = edge.startArrow
-                ? (edge.endArrow ? " ↔ " : " ← ")
-                : (edge.endArrow ? " → " : " — ")
-            return diagram.nodes[edge.from].label + connector + diagram.nodes[edge.to].label + " " + edge.label
+        let kind = switch diagram.kind {
+        case .flow: label("Flowchart", "流程图")
+        case .sequence: label("Sequence diagram", "时序图")
+        case .architecture: label("Architecture diagram", "架构图")
         }
-        return (["Mermaid"] + nodes + edges).joined(separator: "\n")
+        if diagram.simplePath != nil {
+            return kind + "\n" + nodes.joined(separator: label(" then ", "，然后"))
+        }
+        let edges = diagram.edges.enumerated().map { i, edge in
+            let connector = edge.startArrow
+                ? (edge.endArrow ? label(" connects both ways to ", " 双向连接 ") : label(" receives from ", " 接收自 "))
+                : (edge.endArrow ? label(" to ", " 指向 ") : label(" connects to ", " 连接 "))
+            let section = diagram.sections.first(where: { $0.first == i }).map { $0.title + "\n" } ?? ""
+            let from = diagram.nodes[edge.from].label
+            let to = diagram.nodes[edge.to].label
+            return section + from + connector + to + " " + edge.label
+        }
+        return ([kind] + nodes + edges).joined(separator: "\n")
     }
 
     private func reason(_ error: MermaidDiagram.Failure) -> String {
@@ -246,7 +302,12 @@ struct MermaidCamera {
 
     func pose(_ image: CGSize, viewport: CGSize, font: CGFloat, drag: CGSize = .zero,
               magnification: CGFloat = 1) -> (scale: CGFloat, translation: CGSize) {
-        let fit = min(font / 16, viewport.width / image.width, viewport.height / image.height)
+        var fit = min(font / 16, viewport.width / image.width, viewport.height / image.height)
+        // A rounded-up ratio can otherwise turn a fitted axis into a
+        // pannable one and make centering depend on the previous offset.
+        if image.width * fit > viewport.width || image.height * fit > viewport.height {
+            fit = fit.nextDown
+        }
         let scale = min(5, fit * min(32, max(0.5, factor * magnification)))
         func position(_ extent: CGFloat, within available: CGFloat, offset: CGFloat) -> CGFloat {
             let margin = (available - extent * scale) / 2
