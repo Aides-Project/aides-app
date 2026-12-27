@@ -10,6 +10,7 @@ struct HomeAgentPage: View {
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var type
     @Environment(\.appearsActive) private var active
+    @Environment(\.chatMessageNavigation) private var chatNavigation
     @ViewState private var focus = ChatComposerFocus()
     @ViewState private var mounted = false
     @ViewState private var removing: UUID?
@@ -322,6 +323,37 @@ struct HomeAgentPage: View {
                 .lineSpacing(ChatReadingMetrics.extraLineSpacing(font: .systemFont(ofSize: metrics.bodySize),
                                                                 target: metrics.bodyLineHeight))
                 .textSelection(.enabled)
+            if let tasks = turn.tasks {
+                ForEach(tasks) { task in
+                    if let chat = workspace.state.chats.first(where: { $0.id == task.chatID }),
+                       task.link(in: workspace.state) != nil {
+                        Button {
+                            openCitation(task, in: conversation.id)
+                        } label: {
+                            Label(L10n.text("Open task in \(chatTitle(chat))"), systemImage: "arrow.up.right")
+                                .multilineTextAlignment(.leading)
+                        }
+                        .desktopLink()
+                        .accessibilityIdentifier("home-agent-task-source")
+                    } else {
+                        Text(L10n.text("This item is no longer available."))
+                            .foregroundStyle(palette.secondary.color)
+                    }
+                }
+            }
+        }
+    }
+
+    private func openCitation(_ task: HomeAgentTaskReference, in id: UUID) {
+        guard let current = workspace.home.snapshot,
+              let request = reading.openTask(task, conversation: id, in: current) else { return }
+        perform(request) { updated in
+            guard mounted, !covered, reading.openTask(task, conversation: id, in: updated) != nil else { return }
+            guard let link = task.link(in: workspace.state), let chatNavigation else {
+                reading.failure = L10n.text("This item is no longer available.")
+                return
+            }
+            chatNavigation.open(link)
         }
     }
 

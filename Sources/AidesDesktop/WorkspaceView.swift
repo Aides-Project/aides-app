@@ -780,9 +780,8 @@ struct WorkspaceView: View {
               let snapshot = workspace.home.snapshot, snapshot.items.contains(item),
               snapshot.workspaceID == workspace.currentWorkspaceID, let session = ChatSession(workspace) else { return }
         let state = workspace.state
-        if let id = item.chatID, let task = item.taskID,
-           let destination = WorkspaceLocation.searchDestination(chat: id, in: state),
-           let run = state.tasks.first(where: { $0.id == task && $0.chatID == id && $0.status == .waiting }) {
+        if let id = item.chatID, let run = item.sourceTask(in: state),
+           let destination = WorkspaceLocation.searchDestination(chat: id, in: state) {
             navigate(to: destination)
             selectChat(id)
             if item.receiptID != nil { homeReview.request(item) }

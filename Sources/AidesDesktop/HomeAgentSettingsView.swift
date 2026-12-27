@@ -9,6 +9,7 @@ extension HomeAgentItem.Kind {
         case .connection: L10n.text("Connection issues")
         case .meeting: L10n.text("Schedule changes")
         case .automation: L10n.text("Automation issues")
+        case .dependency: L10n.text("Changes from another Area")
         }
     }
 }

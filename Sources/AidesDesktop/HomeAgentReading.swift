@@ -121,6 +121,7 @@ extension HomeAgentItem {
             if count == 1 { return L10n.text("An automation needs a connection restored") }
             return L10n.text("\(count) automations need the same connection restored")
         case .automation: return L10n.text("An automation didn’t finish normally")
+        case .dependency: return L10n.text("Another Area paused an automation")
         }
     }
 
@@ -131,6 +132,7 @@ extension HomeAgentItem {
         case .waiting: L10n.text("Open the task to see what it needs to continue.")
         case .connection: L10n.text("Review the connection in account settings. Check each automation after reconnecting.")
         case .automation: L10n.text("Check its latest result before trying again.")
+        case .dependency: L10n.text("The pause was confirmed. Return to the original task to decide what comes next?")
         }
     }
 
@@ -140,6 +142,7 @@ extension HomeAgentItem {
         case .waiting: L10n.text("Open task")
         case .connection: L10n.text("View connection")
         case .automation: L10n.text("Open Activity")
+        case .dependency: L10n.text("Open original task")
         }
     }
 
@@ -166,6 +169,8 @@ extension HomeAgentItem {
         case .waiting: return L10n.text("The task is paused for your input. Reading it here won’t resume it.")
         case .connection: return L10n.text("The connection needs authorization again. The affected automations share this connection.")
         case .automation: return L10n.text("The workspace recorded an issue. Open Activity to check the result.")
+        case .dependency:
+            return L10n.text("The receiving Area confirmed the pause requested by this task. The automation is still paused.")
         }
     }
 }

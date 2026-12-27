@@ -33,3 +33,37 @@ extension ComponentReceipts {
         }
     }
 }
+
+extension HomeAgentReading {
+    /// The answer, the requesting conversation, and the exact citation must
+    /// still belong together when the host returns from its source check.
+    func openTask(_ task: HomeAgentTaskReference, conversation id: UUID,
+                  in snapshot: HomeAgentSnapshot) -> HomeAgentAction? {
+        guard !history, !managing, snapshot.settings.enabled,
+              let thread = conversation(in: snapshot), thread.id == id,
+              thread.turns.contains(where: { $0.tasks?.contains(task) == true }) else { return nil }
+        var request = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .openTask)
+        request.conversationID = id
+        request.task = task
+        return request
+    }
+}
+
+extension HomeAgentTaskReference {
+    func link(in state: AppState) -> HandoffNotice.Destination? {
+        let target = HandoffNotice.Destination(chat: chatID, message: messageID)
+        guard let run = state.tasks.first(where: { $0.id == taskID }),
+              run.chatID == chatID, run.inputMessageID == messageID,
+              ChatMessageNavigation.resolve(target, in: state) != nil else { return nil }
+        return target
+    }
+}
+
+extension HomeAgentItem {
+    func sourceTask(in state: AppState) -> RunSummary? {
+        guard let chatID, let taskID, WorkspaceLocation.searchDestination(chat: chatID, in: state) != nil,
+              let run = state.tasks.first(where: { $0.id == taskID }), run.chatID == chatID,
+              run.status == (kind == .dependency ? .completed : .waiting) else { return nil }
+        return run
+    }
+}
