@@ -39,7 +39,7 @@ package struct ProjectEditFolderChange: Codable, Equatable, Sendable {
             guard previous != nil, ticket == nil, access == nil else { throw ChatAttachmentFileError.invalidPath }
         } else {
             guard let access, previous != nil || ticket != nil else { throw ChatAttachmentFileError.invalidPath }
-            try access.validate()
+            try access.validateForGrant()
         }
     }
 }
@@ -50,7 +50,7 @@ extension ProjectEditAccess {
     package static func selection(_ value: ComponentJSON?) throws -> Self {
         guard let value else { throw ChatAttachmentFileError.invalidPath }
         let access = try JSONDecoder().decode(Self.self, from: JSONEncoder().encode(value))
-        try access.validate()
+        try access.validateForGrant()
         guard try ComponentJSON.encoding(access) == value else { throw ChatAttachmentFileError.invalidPath }
         return access
     }

@@ -36,6 +36,21 @@ package struct ProjectEditAccess: Codable, Equatable, Sendable {
         }
     }
 
+    /// An earlier v1 workspace can contain a one-way grant. Keep its exact
+    /// scope readable and revocable, but never issue another such grant.
+    package func validateForGrant() throws {
+        try validate()
+        guard operations.allSatisfy(hasInverse) else { throw ChatAttachmentFileError.invalidPath }
+    }
+
+    private func hasInverse(_ kind: ProjectEditKind) -> Bool {
+        switch kind {
+        case .create: operations.contains(.delete)
+        case .delete: operations.contains(.create)
+        case .modify, .move: operations.contains(kind)
+        }
+    }
+
     /// Directory and file identity still have to be verified at the executor.
     package func includes(_ path: String) -> Bool {
         guard recursive || !path.contains("/"), Self.isRelative(path) else { return false }
@@ -47,6 +62,12 @@ package struct ProjectEditAccess: Codable, Equatable, Sendable {
     }
 
     package func allows(_ kind: ProjectEditKind, path: String, destination: String? = nil) -> Bool {
+        hasInverse(kind) && coversRecord(kind, path: path, destination: destination)
+    }
+
+    /// Read-only scope check for receipts written by an earlier v1 executor.
+    /// A forward permission alone cannot authorize a new write or review.
+    package func coversRecord(_ kind: ProjectEditKind, path: String, destination: String? = nil) -> Bool {
         guard mode != .readOnly, operations.contains(kind), includes(path),
               (kind == .move) == (destination != nil) else { return false }
         return destination.map(includes) ?? true

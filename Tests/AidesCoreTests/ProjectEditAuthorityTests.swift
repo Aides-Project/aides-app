@@ -12,7 +12,7 @@ struct ProjectEditAuthorityTests {
         #expect(!limited.allows(.move, path: "a", destination: "LIB/内测/b"))
         #expect(limited.allows(.move, path: "lib/a", destination: "b"))
         #expect(!limited.allows(.modify, path: "a", destination: "b"))
-        let flat = ProjectEditAccess(mode: .direct, recursive: false, operations: [.create])
+        let flat = ProjectEditAccess(mode: .direct, recursive: false, operations: [.create, .delete])
         #expect(flat.allows(.create, path: "report.txt"))
         #expect(!flat.allows(.modify, path: "report.txt"))
         #expect(!flat.includes("lib/report.txt"))
@@ -31,6 +31,34 @@ struct ProjectEditAuthorityTests {
         }
         #expect(throws: (any Error).self) {
             try ProjectEditAccess(mode: .direct, recursive: true, exclusions: ["one", "One"]).validate()
+        }
+    }
+
+    @Test func oneWayGrantsCannotBeIssuedOrUsedToWrite() throws {
+        for mode in [ProjectEditMode.ask, .direct] {
+            for kind in [ProjectEditKind.create, .delete] {
+                let legacy = ProjectEditAccess(mode: mode, recursive: true, operations: [kind, .modify])
+                let encoded = try ComponentJSON.encoding(legacy)
+                let restored = try JSONDecoder().decode(ProjectEditAccess.self, from: JSONEncoder().encode(encoded))
+                try restored.validate()
+                #expect(restored == legacy)
+                #expect(!restored.allows(kind, path: "docs/report.txt"))
+                #expect(restored.allows(.modify, path: "docs/report.txt"))
+                #expect(!restored.permits(.init(mode: mode, recursive: true, operations: [.create, .delete])))
+                #expect(throws: (any Error).self) { try ProjectEditAccess.selection(encoded) }
+                let change = ProjectEditFolderChange(area: UUID(), target: UUID(), previous: UUID(),
+                                                     ticket: nil, access: legacy)
+                #expect(throws: (any Error).self) { try change.validate() }
+            }
+            for kinds: [ProjectEditKind] in [[.modify], [.move], [.create, .delete]] {
+                let access = ProjectEditAccess(mode: mode, recursive: true, operations: kinds)
+                let selected = try ProjectEditAccess.selection(ComponentJSON.encoding(access))
+                #expect(selected == access)
+                for kind in ProjectEditKind.allCases {
+                    let destination = kind == .move ? "archive/report.txt" : nil
+                    #expect(access.allows(kind, path: "docs/report.txt", destination: destination) == kinds.contains(kind))
+                }
+            }
         }
     }
 

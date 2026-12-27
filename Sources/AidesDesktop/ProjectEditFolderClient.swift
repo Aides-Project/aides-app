@@ -97,7 +97,7 @@ struct ProjectEditFolderDraft {
         access != (baseline?.access ?? ProjectEditAccess(mode: .readOnly, recursive: false))
     }
 
-    var valid: Bool { (try? access.validate()) != nil }
+    var valid: Bool { (try? access.validateForGrant()) != nil }
 
     mutating func invalidate() {
         if selected != nil { requiresSelection = true }

@@ -81,6 +81,7 @@ extension ServerState {
         let revision = UUID()
         let replacement: ProjectEditGrant?
         if let access {
+            try access.validateForGrant()
             guard let chosen = root ?? old?.root,
                   root != nil || old?.grantor == target else { throw ProjectIO.changed }
             let folder: String
