@@ -364,6 +364,43 @@ struct TaskContext {
 }
 
 extension TaskContext {
+    /// A short acknowledgement can repeat the topic in the language of
+    /// the question without repeating the fact. Use it only to locate
+    /// its own original pair. It cannot authenticate a value or action.
+    mutating func retainMatchedExchange(_ question: String, in history: ChatHistory,
+                                        recent: Set<UUID>, ranked: [UUID]) {
+        guard !clarify, question.utf8.count <= 512, recent.count > 8 || !ranked.isEmpty,
+              !Self.continues(question), !Self.startsScope(question) else { return }
+        let subject = HistoryQuery(String(question.prefix { !"?？".contains($0) }))
+        guard subject.searchTerms.count >= 2, !subject.hasIdentifier else { return }
+        let occupied = Set(quotes.map(\.original.id)).union(suppressed).union(retained)
+        let turns = history.taskTurns
+        var best: (index: Int, score: Int)?
+        for i in turns.indices.reversed() {
+            let user = turns[i][0], reply = turns[i][1]
+            guard user.text.utf8.count <= 512, reply.text.utf8.count <= 384,
+                  !occupied.contains(user.id), !occupied.contains(reply.id),
+                  !ranked.contains(user.id), !history.restrictedIDs.contains(reply.id),
+                  let grant = history.localPairs[user.id], !grant.derived, grant.reply == reply.id,
+                  ranked.contains(reply.id) || (recent.contains(user.id) && recent.contains(reply.id)) else { continue }
+            var terms = [String]()
+            let score = subject.score(RecallPolicy.direct(reply.text), matches:&terms)
+            guard score > (best?.score ?? 0),
+                  terms.count >= 3 || terms.filter({ $0.count >= 4 }).count >= 2 else { continue }
+            best = (i,score)
+        }
+        guard let i = best?.index, !turns[i...].contains(where: { Self.startsScope($0[0].text) }) else { return }
+        let user = turns[i][0], reply = turns[i][1]
+        if recent.contains(user.id) {
+            retained.insert(user.id)
+        } else if quotes.count <= 4,
+                  quotes.reduce(0, { $0 + $1.text.utf8.count }) + user.text.utf8.count + reply.text.utf8.count <= Self.budget {
+            suppressed.insert(reply.id)
+            quotes.append(.init(original:user, text:user.text, score:8))
+            quotes.append(.init(original:reply, text:reply.text, score:8, position:"task/pair"))
+        }
+    }
+
     /// Even when the chat fits the byte cap, the actual template can be
     /// smaller. Tag already accepted pairs for the existing removal order.
     /// This never authorizes a history lookup or copies text into a block.

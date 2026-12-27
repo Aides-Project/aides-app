@@ -133,6 +133,9 @@ extension TurnSession {
                         }
                     }
                 }
+                if !gap, key == nil {
+                    task.retainMatchedExchange(question, in: history, recent: recentIDs, ranked: ranked)
+                }
                 retained = task.retained
                 if !gap, recent.count >= 4, task.quotes.isEmpty, ranked.isEmpty {
                     let originals = TaskContext.authoredRevision(question, turns: history.taskTurns)
