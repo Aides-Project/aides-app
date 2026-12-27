@@ -369,7 +369,9 @@ struct TurnSession: Sendable {
                 if let scope = additional.scope { combined.scope = combined.scope?.intersection(scope) ?? scope }
                 if let limit = additional.rowCeiling { combined.rowCeiling = min(combined.rowCeiling ?? limit, limit) }
             }
+            let narrowed = combined.scope != conditions?.scope
             conditions = combined
+            if narrowed && needsLookup { exposeOperations(for: current.entries.last?.direct ?? question) }
         }
         return current
     }
@@ -518,17 +520,7 @@ struct TurnSession: Sendable {
             }
         }
         if needsLookup {
-            if componentStore != nil && !usedWorkspace {
-                let ranked = catalog.ranked(question, all: true)
-                // Include the entry point for an explicitly selected local
-                // file binding even when unrelated operation names rank higher.
-                if local {
-                    for item in ranked.filter({ $0.explicit && $0.fileExecution?["action"] == .string("list") }).prefix(3) {
-                        expose(item)
-                    }
-                }
-                for op in ranked.prefix(8) { expose(op) }
-            }
+            exposeOperations(for: question)
             let methods = catalog.skills.filter { !$0.binding.manual && !loaded.contains($0.binding.id) }
             for skill in methods.sorted(by: { rank($0.entry.searchable) > rank($1.entry.searchable) }).prefix(methods.count > 12 ? 6 : 12) {
                 expose(skill)
@@ -744,6 +736,22 @@ struct TurnSession: Sendable {
         return question.range(of:pair,options:[.regularExpression,.caseInsensitive]) != nil &&
             question.range(of:#"不|别|勿|禁止|除|假如|示例|翻译|\b(?:no|not|never|don['’]t|except|without|exclude|if|example|translate)\b"#,
                            options:[.regularExpression,.caseInsensitive]) == nil
+    }
+
+    // Cap the eligible directory, not the global ranking. A narrowed
+    // request can otherwise lose every permitted handle to excluded peers.
+    private mutating func exposeOperations(for query: String) {
+        guard componentStore != nil, !usedWorkspace else { return }
+        let scope = conditions?.scope
+        var ranked = catalog.ranked(query, all: true, binding: scope?.count == 1 ? scope?.first : nil)
+        if let scope { ranked.removeAll { !scope.contains($0.binding.id) } }
+        // Preserve the dedicated entry point for selected local file lists.
+        if local {
+            for item in ranked.filter({ $0.explicit && $0.fileExecution?["action"] == .string("list") }).prefix(3) {
+                expose(item)
+            }
+        }
+        for op in ranked.prefix(8) { expose(op) }
     }
 
     private mutating func expose(_ op: ComponentContextRead) {
@@ -995,6 +1003,7 @@ struct TurnSession: Sendable {
                 if let (skill,name) = supplements[entry.handle], presented.contains(skill.use(.supplement(name))) { return false }
                 if !mailSources.isEmpty { return entry.target.map(mailSources.contains) == true }
                 if usedWorkspace && [.read_operation,.invoke_operation,.search_operations].contains(entry.operation) { return false }
+                if conditions?.readOnly == true && entry.operation == .invoke_operation { return false }
                 if let scope = conditions?.scope { return entry.target.map(scope.contains) == true }
                 return true
             }
