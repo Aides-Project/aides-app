@@ -93,6 +93,7 @@ struct SelectionText: View {
 final class SelectionTextView: NSTextView {
     var actions: SelectionMenu?
     var canCopy: @MainActor () -> Bool = { true }
+    weak var paragraphs: ChatParagraphSelection?
     var footnote: ((URL) -> Void)?
     var inlineBackground: NSColor?
 
@@ -128,8 +129,29 @@ final class SelectionTextView: NSTextView {
         return ChatMathSelection.expanded(textStorage, selectedRange())
     }
 
+    override func mouseDown(with event: NSEvent) {
+        if paragraphs?.track(event, in: self) != true { super.mouseDown(with: event) }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if paragraphs?.spansFields == true { paragraphs?.clear() }
+        super.keyDown(with: event)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned, paragraphs?.spansFields == true { paragraphs?.clear() }
+        return resigned
+    }
+
     override func copy(_ sender: Any?) {
         guard canCopy(), actions?.context?.active() != false else { return }
+        if let paragraphs, paragraphs.spansFields {
+            guard let window, let text = paragraphs.text(in: window) else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            return
+        }
         guard let source = selectedMathSource else { super.copy(sender); return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(source, forType: .string)
@@ -137,6 +159,12 @@ final class SelectionTextView: NSTextView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         guard canCopy() else { return nil }
+        if paragraphs?.spansFields == true {
+            let menu = NSMenu()
+            let copy = menu.addItem(withTitle: L10n.text("Copy"), action: #selector(copy(_:)), keyEquivalent: "")
+            copy.target = self
+            return menu
+        }
         let base: NSMenu?
         if let actions, SelectionMenu.excerpt(self) != nil { base = actions.menu(nil, in: self) }
         else { base = super.menu(for: event) }
@@ -184,6 +212,13 @@ private struct SelectionTextField: NSViewRepresentable {
         if view.actions?.memory?.fields !== actions.memory?.fields {
             view.actions?.memory?.fields.remove(view)
             actions.memory?.fields.add(view)
+        }
+        let group = !codeColors && rich != nil && actions.source == nil && context.environment.chatParagraphIndex != nil
+            ? context.environment.chatParagraphGroup : nil
+        if group !== view.paragraphs {
+            view.paragraphs?.remove(view)
+            view.paragraphs = group
+            group?.register(view)
         }
         view.actions = actions
         view.canCopy = canCopy
@@ -258,10 +293,20 @@ private struct SelectionTextField: NSViewRepresentable {
         }
         view.hasMath = !replacements.isEmpty
         guard !view.attributedString().isEqual(to:value) else { return }
-        let previous = view.string.utf8.elementsEqual(value.string.utf8) ? view.selectedRange() : NSRange(location:0,length:0)
+        let sameText = view.string.utf8.elementsEqual(value.string.utf8)
+        if !sameText { view.paragraphs?.clear() }
+        let previous = sameText ? view.selectedRange() : NSRange(location:0,length:0)
         view.textStorage?.setAttributedString(value)
         context.coordinator.set(value)
         view.setSelectedRange(previous)
+    }
+
+    static func dismantleNSView(_ view: SelectionTextView, coordinator: ChatTextMeasurement) {
+        view.paragraphs?.remove(view)
+        view.actions?.memory?.fields.remove(view)
+        view.actions = nil
+        view.footnote = nil
+        view.canCopy = { false }
     }
 
     func makeCoordinator() -> ChatTextMeasurement { ChatTextMeasurement() }

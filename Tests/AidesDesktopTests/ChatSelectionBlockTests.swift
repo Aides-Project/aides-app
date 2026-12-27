@@ -57,4 +57,51 @@ struct ChatSelectionBlockTests {
         #expect(!revoked.items.contains { $0.identifier?.rawValue == "aides.selection.card" })
         #expect(grant.requests.isEmpty)
     }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_SELECTION_NATIVE"] == "1"))
+    func continuousSelectionFollowsReadingOrderAndCodeWrapsWithoutRewriting() async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 320, height: 560),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let source = "\tlet x = " + String(repeating: "ab", count: 42) + "\r\n\r\n"
+        let body = VStack(alignment: .leading) {
+            ChatMarkdownView(source: "First\n\n中文\n\nThird")
+            ChatCodeView(source: source, syntax: .swift, streaming: false)
+        }
+        .chatSelectionGroup(UUID())
+        .frame(width: 260)
+        .environment(\.desktopTypography, DesktopTypography(ui: 15, code: 22, content: 16))
+        .environment(\.selectionContext, SelectionContext(workspace: Workspace(preview: true), workspaceID: nil,
+                                                       client: nil, ask: nil, active: { true }))
+        let root = NSHostingView(rootView: body)
+        window.contentView = root
+        for _ in 0..<5 {
+            root.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        func fields(_ view: NSView) -> [SelectionTextView] {
+            if let text = view as? SelectionTextView { return [text] }
+            return view.subviews.flatMap { fields($0) }
+        }
+        let views = fields(root)
+        let first = try #require(views.first { $0.string == "First" })
+        let middle = try #require(views.first { $0.string == "中文" })
+        let last = try #require(views.first { $0.string == "Third" })
+        let code = try #require(views.first { $0.string.utf8.elementsEqual(source.utf8) })
+        #expect(code.bounds.width < 260 && code.bounds.height > 120)
+        #expect(code.paragraphs == nil)
+        #expect((code.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize == 22)
+        let group = try #require(first.paragraphs)
+        group.select(from: first, offset: 1, through: last, end: 4)
+        #expect(group.text(in: window) == "irst\n\n中文\n\nThir")
+        group.select(from: last, offset: 4, through: first, end: 1)
+        #expect(group.text(in: window) == "irst\n\n中文\n\nThir")
+        middle.canCopy = { false }
+        #expect(group.text(in: window) == nil)
+        group.clear()
+        #expect(first.selectedRange().length == 0)
+        #expect(last.selectedRange().length == 0)
+    }
 }

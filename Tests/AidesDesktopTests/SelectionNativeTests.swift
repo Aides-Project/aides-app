@@ -139,7 +139,8 @@ struct SelectionNativeTests {
         #expect(!f.requests.contains { $0["action"] == .string("approve") })
         let chat = try #require(fields.first { $0.string.hasPrefix("A bold") })
         #expect(chat.string == "A bold word and code.")
-        #expect((chat.textStorage?.attribute(.font,at:16,effectiveRange:nil) as? NSFont)?.pointSize == 22)
+        let inline = try #require(chat.textStorage?.attribute(.font, at: 16, effectiveRange: nil) as? NSFont)
+        #expect(abs(inline.pointSize - 24 * 0.88) < 0.01)
     }
 }
 

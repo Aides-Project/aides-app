@@ -82,10 +82,10 @@ extension View {
     }
 
     func chatReadingSection(_ index: Int) -> some View {
-        modifier(ChatReadingMarker(message: nil))
+        modifier(ChatReadingMarker(message: nil)).environment(\.chatParagraphIndex, index)
     }
 
     func chatSelectionGroup(_ message: UUID) -> some View {
-        modifier(ChatReadingMarker(message: message))
+        modifier(ChatReadingMarker(message: message)).modifier(ChatParagraphOwner())
     }
 }
