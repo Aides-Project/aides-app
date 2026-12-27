@@ -49,28 +49,51 @@ struct ReadConditions: Sendable {
         let veto = matches(noRead)
         guard veto || matches(#"\bonly\b|[只仅](?:读|查|看)"#) else { return }
         let clauses = text.split(whereSeparator: { "，,。.!！？?；;\n".contains($0) })
-        guard clauses.count <= 32, text.utf8.count <= 2048 else { forbidden = veto; return }
-        let labels = Dictionary(grouping: operations, by: \.component)
-        // A unique short label may narrow the set, never resolve an account.
-        let heads = Dictionary(grouping: labels.keys) { $0.split(separator: " ").first?.lowercased() ?? "" }
+        guard clauses.count <= 32, text.utf8.count <= 2048 else { forbidden = veto || !operations.isEmpty; return }
+        // Operations of one binding share a scope. Never merge two different
+        // sources that reuse an ID, even if only one of their labels matches.
+        var bindings = [UUID: ComponentContextRead]()
+        for op in operations {
+            let id = op.binding.id
+            if let old = bindings[id] {
+                let a = old.binding, b = op.binding
+                guard a.area == b.area, a.component == b.component, a.kind == b.kind, a.entry == b.entry,
+                      a.version == b.version, a.generation == b.generation, old.component == op.component,
+                      old.choiceTitle == op.choiceTitle, old.explicit == op.explicit else { forbidden = true; return }
+            } else { bindings[id] = op }
+        }
+        let labels = Dictionary(grouping: bindings.values) { $0.component.trimmingCharacters(in: .whitespaces).lowercased() }
+        let heads = Dictionary(grouping: labels.keys) { $0.split(separator: " ").first ?? "" }
         var allowed = Set<UUID>(), excludedIDs = Set<UUID>()
         for clause in clauses {
-            let excluded = clause.range(of: noRead, options: [.regularExpression,.caseInsensitive]) != nil
-            let named = labels.filter { name, _ in
+            let body = clause.lowercased()
+            let excluded = body.range(of: noRead, options: .regularExpression) != nil
+            guard excluded || body.contains(/\b(?:check|read|inspect|open)\b|[读查看]/) else { continue }
+            var partial = false
+            let named = labels.filter { name, sources in
                 guard !name.isEmpty else { return false }
-                if clause.localizedCaseInsensitiveContains(name) { return true }
-                guard let head = name.split(separator: " ").first?.lowercased(),
-                      head.count >= 3, heads[head]?.count == 1, head.allSatisfy({ $0.isASCII && $0.isLetter })
+                if body.contains(name) {
+                    partial = true
+                    let literal = NSRegularExpression.escapedPattern(for: name)
+                    return body.range(of: #"(?<![\w-])"# + literal + #"(?![\w-]|\s+\d)"#, options: .regularExpression) != nil
+                }
+                // A short form can only narrow an explicit choice or exclude a source.
+                guard let head = name.split(separator: " ").first, head.count >= 3,
+                      head.allSatisfy({ $0.isASCII && $0.isLetter }),
+                      body.range(of: #"(?<![\w-])"# + String(head) + #"(?![\w-])"#, options: .regularExpression) != nil
                 else { return false }
-                return clause.range(of: "(?<![a-z0-9_-])" + head + "(?![a-z0-9_-])",
-                                    options: [.regularExpression,.caseInsensitive]) != nil
+                partial = true
+                return heads[head]?.count == 1 && (excluded || sources.contains(where: \.explicit)) &&
+                    body.range(of: #"(?<![\w-])"# + String(head) + #"\s*(?:only|的.*)?$"#, options: .regularExpression) != nil
             }
             if excluded {
                 if named.isEmpty { forbidden = true; return }
                 excludedIDs.formUnion(named.values.joined().map { $0.binding.id })
-            } else if clause.range(of: #"\b(?:check|read|inspect|open)\b|[读查看]"#,
-                                   options: [.regularExpression,.caseInsensitive]) != nil {
-                allowed.formUnion(named.values.joined().map { $0.binding.id })
+            } else if partial {
+                guard named.count == 1, let sources = named.values.first else { forbidden = true; return }
+                let candidates = sources.count == 1 ? sources : sources.filter(\.explicit)
+                guard candidates.count == 1, let source = candidates.first else { forbidden = true; return }
+                allowed.insert(source.binding.id)
             }
         }
         allowed.subtract(excludedIDs)
