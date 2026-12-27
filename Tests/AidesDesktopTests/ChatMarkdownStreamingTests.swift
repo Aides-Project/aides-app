@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import Foundation
 import Testing
 @testable import AidesDesktop
@@ -68,5 +70,65 @@ struct ChatMarkdownStreamingTests {
         #expect(anchor.update(rows(160, 422), enabled: true, inset: 0) == 174)
         #expect(anchor.update(rows(130, 422), enabled: false, inset: 0) == nil)
         #expect(anchor.update([], enabled: true, inset: 0) == nil)
+    }
+}
+
+@MainActor
+private final class AnchorFixture: ObservableObject {
+    @Published var position = ScrollPosition(idType: UUID.self)
+    @Published var height: CGFloat = 110
+    let chat = UUID()
+    let rows = [UUID(), UUID(), UUID(), UUID()]
+}
+
+private struct AnchorTranscript: View {
+    @ObservedObject var model: AnchorFixture
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(model.rows.indices, id: \.self) { index in
+                    Color.gray.frame(height: index == 0 ? model.height : 260)
+                        .chatReadingSection(index)
+                        .chatSelectionGroup(model.rows[index])
+                }
+            }.coordinateSpace(name: ChatReadingSpace.transcript)
+        }
+        .contentMargins(.top, 40, for: .scrollContent)
+        .scrollPosition($model.position)
+        .chatReadingAnchor(chat: model.chat, position: $model.position, enabled: true, headerHeight: 40)
+    }
+}
+
+extension ChatMarkdownStreamingTests {
+    @MainActor
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TIMELINE_SCALE"] == "1"))
+    func nativeResizeAboveTheReaderKeepsTheSameParagraphOffset() async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 300, height: 280),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let model = AnchorFixture()
+        let root = NSHostingView(rootView: AnchorTranscript(model: model))
+        window.contentView = root
+        func settle() async throws {
+            for _ in 0..<6 {
+                root.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        func scrollView(_ node: NSView) -> NSScrollView? {
+            if let scroll = node as? NSScrollView { return scroll }
+            return node.subviews.compactMap { scrollView($0) }.first
+        }
+        try await settle()
+        let field = try #require(scrollView(root))
+        model.position.scrollTo(y: 160)
+        try await settle()
+        let y = field.contentView.bounds.minY
+        try #require(y > 110)
+        model.height += 50
+        try await settle()
+        #expect(abs(field.contentView.bounds.minY - y - 50) < 1)
     }
 }
