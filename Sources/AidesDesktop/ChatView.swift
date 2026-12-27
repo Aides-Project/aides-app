@@ -720,7 +720,7 @@ private struct ChatTimelineScrolling: ViewModifier {
         let hasTimeline = !turns.userMessages.isEmpty
         content
             .onPreferenceChange(ChatOpenBlockKey.self) { open in
-                if open { followsLatestReply = false }
+                if open { stopFollowing() }
             }
             .contentMargins(.top, headerHeight, for: .scrollContent)
             .contentMargins(.leading, hasTimeline ? ChatTimelineRail.gutter : 0, for: .scrollContent)
@@ -743,9 +743,9 @@ private struct ChatTimelineScrolling: ViewModifier {
             .scrollPosition($scrollPosition)
             .chatReadingAnchor(chat: chat, position: $scrollPosition,
                                enabled: !followsLatestReply && !isScrollingManually && scrubHeight == nil,
-                               headerHeight: headerHeight, stopFollowing: { followsLatestReply = false })
+                               headerHeight: headerHeight, stopFollowing: stopFollowing)
             .environment(\.chatMarkdownJump, { location in
-                followsLatestReply = false
+                stopFollowing()
                 scroll.scrollTo(location, anchor: .center)
             })
             .task(id: jump?.id) {
@@ -756,15 +756,32 @@ private struct ChatTimelineScrolling: ViewModifier {
                 scrollPosition.scrollTo(id: pending.link.message, anchor: .center)
                 jump = nil
             }
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                max(0, geometry.contentSize.height - geometry.containerSize.height
-                    + geometry.contentInsets.top + geometry.contentInsets.bottom)
-            } action: { _, height in
-                scrollableHeight = height
-                // An asynchronous block may replace its placeholder after
-                // the tail message has already arrived.
-                if followsLatestReply, !isScrollingManually, height > 0 {
-                    scrollPosition.scrollTo(edge: .bottom)
+            .onScrollGeometryChange(for: Viewport.self) { geometry in
+                Viewport(height: max(0, geometry.contentSize.height - geometry.containerSize.height
+                    + geometry.contentInsets.top + geometry.contentInsets.bottom), nearEnd: Self.isNearEnd(geometry),
+                         offset: geometry.contentOffset.y + geometry.contentInsets.top)
+            } action: { previous, current in
+                if previous.height == current.height, previous.nearEnd != current.nearEnd, scrubHeight == nil {
+                    // Keyboard, AX and direct clip-view scrolling can change
+                    // the offset without delivering a gesture phase.
+                    if current.nearEnd {
+                        followsLatestReply = true
+                    } else {
+                        // Replace the edge with the actual point before an
+                        // offscreen block's new height can drag it back.
+                        if !isScrollingManually, scrollPosition.edge == .bottom {
+                            scrollPosition.scrollTo(y: current.offset)
+                        }
+                        stopFollowing()
+                    }
+                }
+                // Content growth moves the bottom away from a stationary
+                // reader. Follow it only if they were already at the end.
+                if scrollableHeight != current.height {
+                    scrollableHeight = current.height
+                    if followsLatestReply, !isScrollingManually, current.height > 0 {
+                        scrollPosition.scrollTo(edge: .bottom)
+                    }
                 }
             }
             .overlay {
@@ -786,7 +803,9 @@ private struct ChatTimelineScrolling: ViewModifier {
                             let animation: Animation? = animate && !reduceMotion && visibleMessages.contains(id)
                                 ? .easeOut(duration: 0.16) : nil
                             withAnimation(animation) {
-                                scroll.scrollTo(id, anchor: .top)
+                                // Replace the bottom edge in the bound position too.
+                                // A proxy-only jump snaps back on the next resize.
+                                scrollPosition.scrollTo(id: id, anchor: .top)
                             }
                         },
                         scrub: { fraction in
@@ -800,11 +819,6 @@ private struct ChatTimelineScrolling: ViewModifier {
                     .padding(.top, headerHeight)
                     .padding(.bottom, 12)
                 }
-            }
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                Self.isNearEnd(geometry)
-            } action: { _, nearEnd in
-                if isScrollingManually { followsLatestReply = nearEnd }
             }
             .onScrollPhaseChange { _, phase, context in
                 switch phase {
@@ -822,6 +836,17 @@ private struct ChatTimelineScrolling: ViewModifier {
                     scrollPosition.scrollTo(edge: .bottom)
                 }
             }
+    }
+
+    private struct Viewport: Equatable {
+        let height: CGFloat
+        let nearEnd: Bool
+        let offset: CGFloat
+    }
+
+    private func stopFollowing() {
+        followsLatestReply = false
+        if scrollPosition.edge == .bottom { scrollPosition = ScrollPosition(idType: UUID.self) }
     }
 
     private func toggleBookmark(_ id: UUID) {
