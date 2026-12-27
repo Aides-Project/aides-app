@@ -131,6 +131,12 @@ extension ServerState {
         return basis.automaticEpochs == request.scope.path.map { automaticEpochs?[$0] }
     }
 
+    static func isAcknowledgement(_ text: String) -> Bool {
+        guard text.utf8.count <= 64 else { return false }
+        let short = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
+        return TurnSession.isGreeting(short) || ["继续", "好", "好的", "行", "往下", "接着说", "continue", "go on", "ok", "okay"].contains(short)
+    }
+
     mutating func maintainMemory(_ work: Run) {
         guard let turn = context.summaries[work.id], context.forgotten[turn.user] == nil,
               let request = context.requests[work.id], context.notes[work.id] == nil,
@@ -138,6 +144,11 @@ extension ServerState {
               let message = app.chats.first(where: { $0.id == turn.chatID })?.messages.first(where: { $0.id == turn.user }),
               Self.safeNote(message.text) else { return }
         let candidate = message.text.range(of: #"(?i)^(记住|请记住|remember\b|以后这个项目)"#, options: .regularExpression) != nil
+        if !candidate {
+            guard !Self.isAcknowledgement(message.text),
+                  !context.notes.values.contains(where: { !$0.automatic && $0.scope == .chat(turn.chatID) &&
+                      $0.type == .goal && $0.topic == "latest" && $0.status == .confirmed }) else { return }
+        }
         var note = ContextNote(scope: .chat(turn.chatID), type: candidate ? .decision : .goal,
                                topic: candidate ? "" : "latest", value: turn.excerpt, source: turn.user)
         note.id = work.id
@@ -175,6 +186,9 @@ struct NoteSource: ContextSource {
                         text: note.value, eligible: note.eligible, expires: note.expires).items(in: scope, purpose: purpose, budget: budget)
                     continue
                 }
+                // Automatic goal previews duplicate chat originals. They can be
+                // stale even when a recent clue happens to match the subject.
+                if note.automatic && note.type == .goal { continue }
                 if let source = note.source, excluded.contains(source) && note.automatic { continue }
                 let score = ContextBuilder.score(question, in: note.topic + " " + note.value)
                 guard score > 0 else { continue }
