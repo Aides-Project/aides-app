@@ -108,7 +108,7 @@ struct AutomationResultParityTests {
         }
         denied { $0.workspaceID = UUID() }
         denied { $0.app.devices.removeAll { $0.id == reader } }
-        denied { $0.components.pausedAreas = [f.binding.area] }
+        denied { $0.components.areaMembers = [:] }
         denied { $0.components.datasets[f.dataset] = nil }
         denied { $0.components.settings[f.binding.id] = nil }
         denied { $0.bindings?[0].version += 1 }

@@ -380,7 +380,7 @@ extension PersonalWorkflowTests {
 }
 
 extension PersonalWorkflowTests {
-    @Test func disabledAreaStopsScheduledRefreshAndDatedReminders() async throws {
+    @Test func pausedAreaMigrationStopsScheduledRefreshAndDatedReminders() async throws {
         try await PersonalWorkspace.run { f, root, _ in
             let habits = try await f.binding(.connector, "habits")
             let rss = try await f.binding(.connector, "rss")
@@ -431,7 +431,10 @@ extension PersonalWorkflowTests {
             try #require(updated.result?["items"]?.list.count == 2)
             let readings = try String(contentsOf: calls, encoding: .utf8)
             #expect(readings == "/feed \n")
-            try await f.manage("areaEnabled", ["area": .id(f.area), "workspaceID": .id(workspace), "enabled": .bool(false)])
+            try await f.service.store.update { [area = f.area] state in
+                try state.disablePausedRules(in: area, installations: nil, now: .now)
+                try state.recoverAutomations()
+            }
             let next = max(first, morning) + 86400
             try await tick(next)
             let stopped = try await poll(next)
@@ -446,7 +449,7 @@ extension PersonalWorkflowTests {
             for id in [notice.id, refresh.id] {
                 let old = try before.automation(#require(before.components.rules[id]))
                 let current = try after.automation(#require(after.components.rules[id]))
-                #expect(current.enabled && current.spent == old.spent && current.pending.isEmpty)
+                #expect(!current.enabled && current.status == .paused && current.spent == old.spent && current.pending.isEmpty)
                 #expect(current.result == nil && current.notification?.items.isEmpty != false)
             }
             #expect(before.components.datasets.mapValues(\.revision) == after.components.datasets.mapValues(\.revision))

@@ -17,8 +17,8 @@ extension ServerState {
         case "runRule":
             let request = try payload.identifier("requestID")
             key = "manual-" + request.uuidString
-            // Area or component pause can leave an idle rule's version and
-            // budget untouched. Fence new requests against the reviewed catalog
+            // A changed catalog can leave the rule and its budget untouched.
+            // Fence new requests against the reviewed catalog
             // inside this transaction, after checking grants and known replays.
             if rule.events.contains(where: { $0.key == key }) {
                 return .object(["status": .string("duplicate")])
