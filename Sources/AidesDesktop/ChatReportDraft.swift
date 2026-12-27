@@ -47,6 +47,14 @@ final class ChatReportDraft {
         return Selection(cover: image?.reference, canvas: work?.reference, plan: work?.plan)
     }
 
+    /// A fresh download must not extend the lifetime of a previous
+    /// selection. Callers still verify the exact selection before writing.
+    func deadline(for context: ChatBlockContext) -> Date? {
+        guard let choice = selection(for: context) else { return .distantPast }
+        return [context.lifetime.expiresAt, choice.canvas == nil ? nil : estimate?.expiresAt,
+                choice.cover == nil ? nil : cover?.expiresAt].compactMap { $0 }.min()
+    }
+
     func selectCover(context: ChatBlockContext, reference: ArtifactRef, expiresAt: Date?) {
         guard context.isCurrent, context.message.role == .assistant,
               let page = ChatGallerySequence.items(from: context.block, in: context.message)
