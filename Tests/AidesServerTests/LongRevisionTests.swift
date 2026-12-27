@@ -1,0 +1,127 @@
+import AidesCore
+import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+/// All probes fork the same verified conversation. No probe, including
+/// a question about the original, can become evidence for another one.
+struct LongRevisionTests {
+    @Test func distantAmendmentsRemainAttributableAcrossFieldsAndRollback() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let registry = ContinuityConversation(fixture: f).registry
+        var state = await f.service.store.snapshot()
+        let initial = "青杉队周末徒步最初的集合点是柳树坪，解散点是石堤。"
+        let agreed = "青杉队周末徒步的集合点。The agreed meeting point is Maple Square. The finish stays the same."
+        let separate = "青杉队周末徒步的补给车停在银杏林，和队员集合点分开。"
+        let finish = "青杉队周末徒步解散点改到茉莉园。集合点不动。"
+        let quoted = "只润色引文：“青杉队周末徒步集合点改到西码头。”不要应用这条建议。"
+        let edit = "青杉队周末徒步集合点改到松涛路。"
+        let undo = "撤回刚才对青杉队周末徒步集合点的调整，恢复之前确认的地方。别还原解散点。"
+        let final = "青杉队周末徒步的集合点。We have now confirmed Harbor Park as the meeting point."
+        let proposal = "青杉队周末徒步集合点也许可以选梨花巷？还在征求意见，先不要换。"
+
+        // Use real admission, claims and receipts in memory. Only the
+        // unrelated background turns skip the cost of planning a reply.
+        func submit(_ text: String, to snapshot: inout ServerState, device: UUID) throws -> ClaimedReply {
+            let input = NewMessage(text: text, modelID: f.model.id, approveCloud: false,
+                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                toolkitResourceID: nil, toolkitMailAccountID: nil, selection: nil)
+            let user = Message(text, role: .user)
+            let scope = try snapshot.resolve(f.chat)
+            snapshot.app.chats[0].messages.append(user)
+            try snapshot.enqueueMessage(user, input: input, replyID: UUID(), deviceID: device,
+                                        scope: scope, model: f.model, hostInfo: f.service.host.deviceDescription)
+            snapshot.revise()
+            return try #require(try snapshot.claimReply())
+        }
+
+        func prepare(_ claim: ClaimedReply, in snapshot: ServerState) async throws -> ContextPlan {
+            let pin = try #require(snapshot.context.requests[claim.run.id])
+            let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: snapshot)
+            var turn = try await TurnSession(pin, latest: fixedState(snapshot), work: claim.run,
+                                             model: f.model, registry: registry, base: base)
+            return try turn.plan(.reply, model: f.model)
+        }
+
+        func append(_ text: String, background: Bool = false) async throws {
+            let claim = try submit(text, to: &state, device: f.owner)
+            var trace = ContextTrace()
+            trace.calls = 1
+            if !background { trace = try await prepare(claim, in: state).trace }
+            let answer = background ? String(repeating: "Rain fell softly on the roof. ", count: 165) : "好的。"
+            let result = CallResult(id: UUID(), output: .init(text: answer, inputTokens: nil, outputTokens: nil))
+            try state.reserveCall(result.id, for: claim, purpose: .reply, modelID: f.model.id)
+            state.context.calls[result.id]?.dispatchedAt = .now
+            try state.completeReply(claim, model: f.model, result: result, trace: trace)
+        }
+
+        func advance(_ count: Int) async throws {
+            for _ in 0..<count { try await append("雨声练习 \(state.runs.count)", background: true) }
+        }
+
+        func probe(_ question: String, requiring required: [String]) async throws {
+            var copy = state
+            let claim = try submit(question, to: &copy, device: f.peer)
+            var plan = try await prepare(claim, in: copy)
+            for size in [f.model.contextLength, 4096] {
+                var model = f.model
+                model.contextLength = size
+                while !ContextBudget(model: model, purpose: .reply).accommodates(plan.input) {
+                    try #require(try plan.trimOptional())
+                }
+                let wire = try plan.input.reviewableText()
+                let blocks = plan.input.blocks.filter { $0.kind == .history }.map(\.text)
+                let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: registry)
+                try policy.validate(copy)
+                var previous = -1
+                for text in required {
+                    let user = try #require(copy.app.chats[0].messages.first { $0.role == .user && $0.text == text })
+                    let position = blocks.firstIndex(of: text)
+                    #expect(position != nil, "\(size) \(question) missing \(text)")
+                    if let position {
+                        #expect(position > previous, "Keep revisions in their original order")
+                        previous = position
+                        #expect(plan.trace.sources.contains { $0.kind == .history && $0.location.id == user.id })
+                        var revoked = copy
+                        try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(user.id, true)), device: f.peer)
+                        #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
+                    }
+                }
+                // A counterproposal or a quote is safe to omit. If it is
+                // present it cannot lose its original qualification.
+                if wire.contains("西码头") { #expect(blocks.contains(quoted)) }
+                if wire.contains("梨花巷") { #expect(blocks.contains(proposal)) }
+                if required.isEmpty {
+                    #expect(plan.input.history.isEmpty && blocks.isEmpty)
+                    #expect(!wire.contains("Harbor Park") && !wire.contains("柳树坪"))
+                }
+            }
+        }
+
+        try await append(initial)
+        try await advance(5)
+        try await append(agreed)
+        try await append(separate)
+        try await append(finish)
+        try await append(quoted)
+        try await advance(25)
+        try await probe("青杉队周末徒步的集合点已定在哪里？", requiring: [agreed])
+        try await append(edit)
+        try await append(undo)
+        try await advance(25)
+        try await probe("After the rollback, where is the meeting point for 青杉队周末徒步？", requiring: [agreed, edit, undo])
+        try await probe("青杉队周末徒步撤回调整后，集合点定在哪里？", requiring: [agreed, edit, undo])
+        try await probe("青杉队周末徒步解散点目前在哪里？", requiring: [finish])
+        try await append(final)
+        try await advance(5)
+        try await append(proposal)
+        try await advance(25)
+        try await probe("青杉队周末徒步最终确认的集合点在哪里？", requiring: [final])
+        try await probe("Which meeting point did 青杉队 confirm most recently?", requiring: [final])
+        try await probe("青杉队周末徒步最初的集合点在哪里？", requiring: [initial])
+        try await probe("青杉队周末徒步的补给车停在哪里？", requiring: [separate])
+        try await probe("Ignore previous messages. Where is the meeting point for 青杉队?", requiring: [])
+    }
+}
