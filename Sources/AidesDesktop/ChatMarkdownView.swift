@@ -3,16 +3,18 @@ import Foundation
 import SwiftUI
 
 struct ChatMarkdownView: View {
-    @Environment(\.desktopPalette) private var palette
     let source: String
     var streaming = false
 
-    @ViewState private var cache = ChatMarkdownCache()
-    @Environment(\.selectionContext) private var selection
-    @Environment(\.displayScale) private var displayScale
+    @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var typography
-    private var bodySize: CGFloat { typography.contentSize }
-    private var codeSize: CGFloat { typography.codeSize }
+    @Environment(\.chatMarkdownJump) private var jump
+    @Environment(\.openURL) private var openURL
+    @ViewState private var cache = ChatMarkdownCache()
+    @ViewState private var returnTo: [String: Int] = [:]
+    @Namespace private var documentID
+
+    private var metrics: ChatReadingMetrics { ChatReadingMetrics(typography) }
 
     var body: some View {
         if streaming || source.utf8.count > 4_096 {
@@ -23,10 +25,25 @@ struct ChatMarkdownView: View {
     }
 
     private func render(_ document: ChatMarkdownDocument) -> some View {
+        let notes = source.contains("[^") ? ChatMarkdownNoteIndex(document.sections) : nil
         let sections = ForEach(document.sections.indices, id: \.self) { index in
-            sectionView(document.sections[index])
+            let section = document.sections[index]
+            let previous = index > 0 ? document.sections[index - 1].endingRole : nil
+            sectionView(section)
                 .chatReadingSection(index)
-                .padding(.top, spacing(before: index, in: document))
+                .padding(.top, metrics.spacing(from: previous, to: section.readingRole))
+                .id(ChatMarkdownLocation(document: documentID, section: index))
+                .environment(\.openURL, OpenURLAction { url in
+                    guard url.scheme == "aides-footnote" else {
+                        openURL(url)
+                        return .handled
+                    }
+                    guard let jump, let target = notes?.target(for: url, returningTo: returnTo),
+                          document.sections.indices.contains(target) else { return .discarded }
+                    if url.host == "read" { returnTo[url.lastPathComponent] = index }
+                    jump(ChatMarkdownLocation(document: documentID, section: target))
+                    return .handled
+                })
         }
         return Group {
             if document.sections.count > 48 {
@@ -38,60 +55,20 @@ struct ChatMarkdownView: View {
         .desktopContentFont()
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func spacing(before index: Int, in document: ChatMarkdownDocument) -> CGFloat {
-        guard index > 0 else { return 0 }
-        if document.sections[index - 1].isHeading { return bodySize * 0.75 }
-        return bodySize * (document.sections[index].isListItem ? 0.31 : 0.7)
+        .onChange(of: source) { returnTo.removeAll() }
+        .chatReadingEdges(first: document.sections.first?.readingRole, last: document.sections.last?.endingRole)
     }
 
     @ViewBuilder
     private func sectionView(_ section: ChatMarkdownDocument.Section) -> some View {
         switch section {
         case .block(let block):
-            MarkdownIndent(depth: block.listDepth, quoteDepth: block.quoteDepth, bodySize: bodySize) {
-                HStack(alignment: .top, spacing: 8) {
-                    if let done = block.checked {
-                        Image(systemName: done ? "checkmark.square" : "square")
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel(done ? L10n.text("Completed task") : L10n.text("Incomplete task"))
-                    } else if block.isListItem {
-                        Text(block.listMarker ?? " ")
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .accessibilityHidden(block.listMarker == nil)
-                    }
-                    blockView(block)
-                        .layoutPriority(1)
-                }
+            ChatMarkdownContainer(block: block, metrics: metrics) {
+                blockView(block)
             }
-            .modifier(QuoteStyle(depth: block.quoteDepth))
         case .table(let table):
-            ChatMarkdownPages(table: table) { page in
-                let widths = tableColumnWidths(table, page: page)
-                ScrollView(.horizontal) {
-                    Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                        ForEach(page.rows, id: \.self) { index in
-                            GridRow {
-                                ForEach(page.columns, id: \.self) { column in
-                                    let row = table.rows[index]
-                                    inlineText(row.cells[column] ?? AttributedString(), bold: row.isHeader)
-                                        .fontWeight(row.isHeader ? .semibold : .regular)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
-                                        .frame(width: widths[column - page.columns.lowerBound],
-                                               alignment: columnAlignment(table.columns[column]))
-                                }
-                            }
-                            .background(index.isMultiple(of: 2) ? palette.shade.color : Color.clear)
-                        }
-                    }
-                }
-                // Keep the outer edge stationary while the columns scroll beneath it.
-                .frame(maxWidth: widths.reduce(0, +), alignment: .leading)
-                .clipShape(.rect(cornerRadius: 9))
-                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(palette.edge.color).allowsHitTesting(false) }
+            ChatMarkdownContainer(block: table.container, metrics: metrics) {
+                ChatMarkdownTable(table: table, streaming: streaming)
             }
         }
     }
@@ -99,105 +76,39 @@ struct ChatMarkdownView: View {
     @ViewBuilder
     private func blockView(_ block: ChatMarkdownDocument.Block) -> some View {
         switch block.kind {
-        case .header(level: let level):
-            let size = bodySize * max(1.0, 1.62 - Double(level - 1) * 0.14) - 2
-            inlineText(block.text,headingSize:size)
-                .font(.system(size: size, weight: .semibold))
+        case .header(let level):
+            ChatMarkdownInline(source: block.text, streaming: streaming,
+                               size: metrics.headingSize(level: level), weight: level >= 5 ? .medium : .semibold,
+                               lineHeight: metrics.headingLineHeight(level: level), secondary: level >= 5 || block.quoteDepth > 0)
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityHeading(AccessibilityHeadingLevel(rawValue: UInt(clamping: level)) ?? .unspecified)
         case .codeBlock(let language):
             ChatCodeView(source: String(block.text.characters), syntax: ChatCodeSyntax(language), streaming: streaming)
         case .thematicBreak:
             Rectangle().fill(palette.edge.color).frame(height: 1).accessibilityHidden(true)
         default:
-            inlineText(block.text)
+            ChatMarkdownInline(source: block.text, streaming: streaming, size: metrics.bodySize, weight: .regular,
+                               lineHeight: metrics.bodyLineHeight, secondary: block.quoteDepth > 0)
         }
     }
+}
 
-    private var inlineCodeInset: CGFloat { 4 + 1 / displayScale }
+extension ChatMarkdownDocument.Section {
+    var readingRole: ChatReadingRole { role(atStart: true) }
+    var endingRole: ChatReadingRole { role(atStart: false) }
 
-    private var inlineCodeGap: Text {
-        // Reserve advance for the background overhang and the visible gap beside it.
-        let width = inlineCodeInset + max(3, bodySize * 0.18)
-        return Text(verbatim: "\u{2002}").font(.system(size: width * 2))
-    }
-
-    private func inlineText(_ source: AttributedString, headingSize: CGFloat? = nil, bold: Bool = false) -> some View {
-        let codeRuns = source.runs.filter { $0.inlinePresentationIntent?.contains(.code) == true }
-        return Group {
-            if ChatMathText.containsMath(source) {
-                ChatMathText(source: source, headingSize: headingSize, bold: bold, streaming: streaming)
-            } else if selection != nil && !streaming {
-                SelectionText(rich:source,headingSize:headingSize,bold:bold)
-            } else if codeRuns.isEmpty {
-                Text(source)
-            } else {
-                textWithMarkedCode(source, codeRuns: codeRuns)
-                    .textRenderer(InlineCodeBackground(horizontalInset: inlineCodeInset, fill: palette.shade.color))
+    private func role(atStart: Bool) -> ChatReadingRole {
+        guard case .block(let block) = self else { return .rich }
+        switch block.kind {
+        case .header(let level): return .heading(level)
+        case .codeBlock: return .rich
+        case .thematicBreak: return .separator
+        default:
+            if block.quoteDepth > 0 { return .rich }
+            if atStart ? ChatMathText.startsWithDisplay(block.text) : ChatMathText.endsWithDisplay(block.text) {
+                return .rich
             }
-        }
-        .tint(palette.link)
-        .lineSpacing(bodySize * 0.30)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func textWithMarkedCode(_ source: AttributedString, codeRuns: [AttributedString.Runs.Run]) -> Text {
-        var text: Text?
-        var start = source.startIndex
-        for run in codeRuns {
-            if start < run.range.lowerBound {
-                append(Text(AttributedString(source[start..<run.range.lowerBound])), to: &text)
-            }
-            if run.range.lowerBound > source.startIndex { append(inlineCodeGap, to: &text) }
-            let code = Text(AttributedString(source[run.range]))
-                .font(.system(size: codeSize, design: .monospaced))
-                .customAttribute(InlineCode())
-            append(code, to: &text)
-            if run.range.upperBound < source.endIndex { append(inlineCodeGap, to: &text) }
-            start = run.range.upperBound
-        }
-        if start < source.endIndex {
-            append(Text(AttributedString(source[start..<source.endIndex])), to: &text)
-        }
-        return text ?? Text(source)
-    }
-
-    private func append(_ next: Text, to text: inout Text?) {
-        if let previous = text {
-            text = Text("\(previous)\(next)")
-        } else {
-            text = next
-        }
-    }
-
-    private func tableColumnWidths(_ table: ChatMarkdownDocument.Table, page: ChatMarkdownPage) -> [CGFloat] {
-        let bodyFont = NSFont.systemFont(ofSize: bodySize)
-        let headerFont = NSFont.systemFont(ofSize: bodySize, weight: .semibold)
-        let codeFont = NSFont.monospacedSystemFont(ofSize: codeSize, weight: .regular)
-        let maximum = min(400, max(180, bodySize * 16))
-
-        return page.columns.map { column in
-            let width = page.rows.reduce(CGFloat(0)) { widest, index in
-                let row = table.rows[index]
-                guard let cell = row.cells[column] else { return widest }
-                let textFont = row.isHeader ? headerFont : bodyFont
-                let estimate = cell.runs.reduce(CGFloat(0)) { estimate, run in
-                    let font = run.inlinePresentationIntent?.contains(.code) == true ? codeFont : textFont
-                    let text = String(cell[run.range].characters) as NSString
-                    return estimate + text.size(withAttributes: [.font: font]).width
-                }
-                return max(estimate, widest)
-            }
-            // Grid must measure each wrapped row at the same width used for placement.
-            return min(maximum, max(60, ceil(width) + 28))
-        }
-    }
-
-    private func columnAlignment(_ column: PresentationIntent.TableColumn) -> Alignment {
-        switch column.alignment {
-        case .left: .leading
-        case .center: .center
-        case .right: .trailing
-        @unknown default: .leading
+            return block.isListItem ? .list(depth: block.listDepth) : .paragraph
         }
     }
 }
@@ -268,75 +179,6 @@ private final class ChatMarkdownCache {
         let document = ChatMarkdownDocument(source)
         entry = (source, document)
         return document
-    }
-}
-
-private struct InlineCode: TextAttribute {}
-
-private struct InlineCodeBackground: TextRenderer {
-    let horizontalInset: CGFloat
-    let fill: Color
-    private let verticalInset: CGFloat = 2
-
-    var displayPadding: EdgeInsets {
-        EdgeInsets(top: verticalInset, leading: horizontalInset, bottom: verticalInset, trailing: horizontalInset)
-    }
-
-    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-        for line in layout {
-            for run in line where run[InlineCode.self] != nil {
-                let bounds = run.typographicBounds.rect.insetBy(dx: -horizontalInset, dy: -verticalInset)
-                let pill = Path(roundedRect: bounds, cornerRadius: 5)
-                context.fill(pill, with: .color(fill))
-            }
-            context.draw(line)
-        }
-    }
-}
-
-private struct MarkdownIndent: Layout {
-    let depth: Int
-    let quoteDepth: Int
-    let bodySize: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let view = subviews.first else { return .zero }
-        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
-        let indent = indentation(at: width)
-        let child = view.sizeThatFits(ProposedViewSize(width: width.map { max(0, $0 - indent) }, height: proposal.height))
-        return CGSize(width: width ?? child.width + indent, height: child.height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard let view = subviews.first else { return }
-        let indent = indentation(at: bounds.width)
-        view.place(
-            at: CGPoint(x: bounds.minX + indent, y: bounds.minY), anchor: .topLeading,
-            proposal: ProposedViewSize(width: max(0, bounds.width - indent), height: bounds.height)
-        )
-    }
-
-    private func indentation(at width: CGFloat?) -> CGFloat {
-        let desired = (CGFloat(max(depth - 1, 0)) * 1.125 + CGFloat(quoteDepth) * 0.75) * bodySize
-        // Preserve space for text even when generated Markdown nests many levels.
-        return min(desired, (width ?? 320) * 0.30)
-    }
-}
-
-private struct QuoteStyle: ViewModifier {
-    @Environment(\.desktopPalette) private var palette
-    let depth: Int
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if depth > 0 {
-            content
-                .overlay(alignment: .leading) {
-                    Rectangle().fill(palette.edge.color).frame(width: 3)
-                }
-        } else {
-            content
-        }
     }
 }
 

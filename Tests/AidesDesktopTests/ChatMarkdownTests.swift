@@ -187,4 +187,52 @@ struct ChatMarkdownTests {
         #expect(String(body[2].text.characters) == "[^注]: single")
         #expect(String(body[3].text.characters) == "[^注]: fenced\n")
     }
+
+    @Test func readingEdgesUseTheSameRulesAcrossLazyThresholds() {
+        let lead = """
+        ## 标题
+
+        Body
+
+        - one
+          - two
+          - three
+
+        > quote
+
+        ---
+
+        #### Lower
+
+        $$x+1$$ follows
+
+        Last $$x+2$$
+        """
+        let normal = ChatMarkdownDocument(lead)
+        let long = ChatMarkdownDocument(lead + String(repeating: "\n\n" + String(repeating: "文", count: 32), count: 50))
+        let roles: [ChatReadingRole] = [.heading(2), .paragraph, .list(depth: 1), .list(depth: 2), .list(depth: 2),
+                                        .rich, .separator, .heading(4), .rich, .paragraph]
+        #expect(normal.sections.map(\.readingRole) == roles)
+        #expect(long.sections.prefix(roles.count).map(\.readingRole) == roles)
+        #expect(normal.sections.last?.endingRole == .rich)
+        let m = ChatReadingMetrics(bodySize: 16)
+        let gaps = zip(normal.sections, normal.sections.dropFirst()).map {
+            m.spacing(from: $0.endingRole, to: $1.readingRole)
+        }
+        #expect(gaps == [8, 8, 6, 4, 16, 16, 16, 8, 12])
+    }
+
+    @Test func orderedMarkersGrowWithoutShiftingContinuationOrCrushingText() {
+        for size in [CGFloat(11), 16, 28] {
+            let one = ChatMarkdownIndent([.ordered(digits: 1)], bodySize: size)
+            let three = ChatMarkdownIndent([.ordered(digits: 3)], bodySize: size)
+            #expect(one.advances[0] >= 1.8 * size)
+            #expect(one.advances[0] < three.advances[0])
+            let deep = ChatMarkdownIndent([.ordered(digits: 3), .quote, .unordered, .unordered], bodySize: size)
+            let offsets = deep.offsets(width: 200)
+            #expect(offsets[4] <= 72.01)
+            #expect(abs(offsets[4] - offsets[3] - 1.48 * size) < 0.01)
+            #expect(deep.offsets(width: 704)[1] == three.advances[0])
+        }
+    }
 }
