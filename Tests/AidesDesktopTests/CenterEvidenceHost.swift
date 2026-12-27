@@ -14,6 +14,13 @@ import Testing
     private let device = UUID()
     let workspaceID = UUID()
     private let registry: ComponentJSON
+    private let verifiedAt: Date
+    var inValidityWindow: Bool {
+        guard let issued = try? Date(registry.text("issuedAt"), strategy: .iso8601),
+              let expires = try? Date(registry.text("expiresAt"), strategy: .iso8601) else { return false }
+        return issued.timeIntervalSince(verifiedAt) <= 300 && verifiedAt < expires && Date() < expires
+            && expires > issued && expires.timeIntervalSince(issued) <= 14 * 86_400
+    }
     private let feed: URL?
     private var copies = [String: ComponentJSON]()
     private var selections = Payload()
@@ -40,6 +47,7 @@ import Testing
         let verifier = try Curve25519.Signing.PublicKey(rawRepresentation: key)
         try #require(envelope.text("keyId") == "aides-registry-2026")
         try #require(verifier.isValidSignature(signature, for: bytes))
+        verifiedAt = Date()
         registry = try decoder.decode(ComponentJSON.self, from: bytes)
         self.feed = feed
         try #require(registry["schemaVersion"] == .number(2))
@@ -132,10 +140,13 @@ import Testing
                 result["registryVersion"] = .number(2)
                 result["catalogRevision"] = registry["revision"]
                 result["issuedAt"] = registry["issuedAt"]
-                result["checkedAt"] = registry["issuedAt"]
+                // Never extend an archived snapshot or report its issue time as a successful fetch.
+                let cached = mode == .cached || !inValidityWindow
+                result["expiresAt"] = registry["expiresAt"]
+                result["checkedAt"] = cached ? .null : .string(verifiedAt.ISO8601Format())
                 result["entries"] = mode == .empty ? .array([]) : registry["entries"]
                 result["selections"] = .object(mode == .empty ? [:] : selections)
-                result["cached"] = .bool(mode == .cached)
+                result["cached"] = .bool(cached)
                 if mode != .legacy { result["centerVersion"] = .number(1) }
                 if artwork != nil { result["artworkVersion"] = .number(1) }
             case "updates":

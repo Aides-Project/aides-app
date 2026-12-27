@@ -22,6 +22,7 @@ import Testing
         var type = DesktopTypography()
         var mode = CenterEvidenceHost.Mode.normal
         var review = false
+        var namedHost = false
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_CENTER_REGISTRY"] != nil &&
@@ -43,12 +44,21 @@ import Testing
             let initial = CenterModel(workspace: reference.workspace, client: reference.client())
             await initial.load()
             try #require(!initial.entries.isEmpty)
-            if feed != nil {
+            if feed != nil && reference.inValidityWindow {
                 #expect(initial.daily.count == 6)
                 #expect(initial.topics.count == 3)
                 #expect(initial.feature?.fieldID == "weather")
             }
             var scenes = Self.scenes
+            if reference.inValidityWindow {
+                scenes.append(Scene(name: "history-installed", page: .installed, component: "library", tab: .history))
+                scenes.append(Scene(name: "history-available", component: "github", tab: .history, language: .english))
+                scenes.append(Scene(name: "art-review", component: "art", language: .english,
+                                    width: 688, height: 646, review: true, namedHost: true))
+            } else {
+                // Expired signed snapshots are still useful to inspect read-only states.
+                scenes.removeAll { $0.review || $0.mode == .missingImages }
+            }
             for (offset, topic) in initial.topics.enumerated() {
                 scenes.append(Scene(name: "topic-\(offset + 1)", page: .topic(topic.fieldID)))
             }
@@ -66,6 +76,11 @@ import Testing
                 defer { defaults.setVolatileDomain(original, forName: domain) }
                 local.language = scene.language
                 let host = try CenterEvidenceHost(snapshot: registry, feed: feed, mode: scene.mode)
+                if scene.namedHost {
+                    let remote = PairedDevice(name: "Studio")
+                    host.workspace.state.devices = [remote]
+                    host.workspace.files.board.host = remote.id
+                }
                 let client = host.client()
                 let output = folder.appending(path: scene.name + ".png")
                 let media = scene.mode == .missingImages
@@ -88,6 +103,18 @@ import Testing
                 if let id = scene.component {
                     let item = try #require(model.entries.first { $0.shortID == id })
                     model.open(item, tab: scene.tab)
+                    if scene.tab == .history {
+                        let entry = try #require(item.entry)
+                        let detail = await media.detail(for: entry)
+                        let rows = CenterDetailHistory.releases(for: item, detail: detail, in: model)
+                        let current = host.inValidityWindow && scene.mode != .cached
+                        #expect(rows.filter(\.latest).map(\.id) == (current ? [entry.text("version")] : []))
+                        let installed = item.installation?["manifest"]?.text("version")
+                        #expect(rows.filter(\.installed).map(\.id) == (installed.map { [$0] } ?? []))
+                        if scene.page == .installed {
+                            #expect(rows.contains { $0.installed && $0.latest == current && $0.id == entry.text("version") })
+                        }
+                    }
                 }
                 let center = WorkspaceComponents(workspace: host.workspace, review: .constant(nil),
                                                  client: client, model: model)
@@ -112,6 +139,7 @@ import Testing
             Scene(name: "weather", component: "weather"),
             Scene(name: "permissions", component: "weather", tab: .permissions),
             Scene(name: "history", component: "weather", tab: .history),
+            Scene(name: "history-cached", page: .installed, component: "library", tab: .history, mode: .cached),
             Scene(name: "review", width: 480, height: 510, review: true),
             Scene(name: "update-review", component: "calendar", width: 480, height: 510, review: true),
             Scene(name: "installed", page: .installed),
@@ -120,6 +148,10 @@ import Testing
             Scene(name: "join", page: .installed, component: "pdf", tab: .manage),
             Scene(name: "updates", page: .updates),
             Scene(name: "sources", page: .sources),
+            Scene(name: "sources-en", page: .sources, language: .english, namedHost: true),
+            Scene(name: "sources-cached", page: .sources, mode: .cached, namedHost: true),
+            Scene(name: "narrow-installed", page: .installed, language: .english, width: 550, height: 720,
+                  dark: true, type: .init(ui: 18), namedHost: true),
             Scene(name: "dark", dark: true, accent: .orange),
             Scene(name: "narrow", width: 550, height: 720, dark: true, accent: .orange),
             Scene(name: "narrow-weather", component: "weather", width: 550, height: 720),
