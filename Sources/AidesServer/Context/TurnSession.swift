@@ -248,6 +248,9 @@ struct TurnSession: Sendable {
     private typealias Point = VerifiedEvidence.Point
     private typealias Read = VerifiedEvidence.Read
     private var checked = [Read]()
+    // A transient fact about a verified local storage page. Never infer
+    // that the user's remaining goals, methods or sources are satisfied.
+    private var pageReceipt: (fingerprint: String, count: Int, limit: Int, partial: Bool)?
     private var advertised = Set<String>()
     private let suffix: String
     private let actionSuffix: String
@@ -842,7 +845,13 @@ struct TurnSession: Sendable {
             lines.append(#"To open the supplement use {"requests":[{"op":"read_resource","handle":"<copy>"}]}."#)
         case .ready:
             if !loaded.isEmpty { lines.append("Use loaded guidance within user limits. Do not reload it.") }
-            let received = checked.contains { !$0.automatic && $0.operation == .read_operation && $0.outcome == .hit }
+            let last = checked.last
+            let received = last?.automatic == false && last?.operation == .read_operation &&
+                last?.outcome == .hit && gaps.isEmpty
+            if received, let page = pageReceipt, page.fingerprint == last?.fingerprint,
+               offers.count == 1, responses.contains("read_operation") {
+                return #"Return {"action":"answer"} if the page suffices or you are blocked or uncertain. Only for a distinct unmet requirement return {"requests":[{"op":"read_operation","handle":"<copy>","input":{}}]}. Use listed fields within user limits. Never repeat a read."#
+            }
             if received {
                 lines.append("The previous read returned evidence. Do not repeat it. Stop unless a different request is still needed.")
             }
@@ -974,7 +983,11 @@ struct TurnSession: Sendable {
         var lines = ops + workspaceDirectory + unavailable + results + evidence
         for read in checked where !read.automatic {
             let name = display(read)
-            lines.append(read.operation.rawValue + (name.isEmpty ? "" : " " + name) + ": " + read.outcome.rawValue)
+            var status = read.operation.rawValue + (name.isEmpty ? "" : " " + name) + ": " + read.outcome.rawValue
+            if let page = pageReceipt, page.fingerprint == read.fingerprint, read.outcome == .hit {
+                status += " (returned \(page.count), limit \(page.limit)" + (page.partial ? ", partial collection)" : ")")
+            }
+            lines.append(status)
         }
         if !gaps.isEmpty {
             lines.append("Missing evidence: " + gaps.values.map { display($0).isEmpty ? $0.operation.rawValue : display($0) }.sorted().joined(separator: ", "))
@@ -1487,6 +1500,11 @@ struct TurnSession: Sendable {
         let destination = local && operation.fileExecution?["capability"] == .string("file") &&
             operation.fileExecution?["action"] == .string("list") && projection?.planning["directory"]?.stringValue != nil
         let empty = !destination && (value["items"]?.arrayValue?.isEmpty == true || value == .null || value == .array([]))
+        if local, !empty, !partial, !operation.mutatingAction, ReadConditions.pagedList(operation),
+           let limit = input["limit"]?.intValue, let count = value["items"]?.arrayValue?.count,
+           count > 0, count <= limit, let total = value["total"]?.intValue, total >= count {
+            pageReceipt = (key, count, limit, total > count)
+        }
         let text = partial ? excerpt + " [partial result]" : excerpt
         add(.reference, location, operation.title, text, use:operation.dependency, score:50)
         return Read(operation:.read_operation, target:target, fingerprint:key, outcome:empty ? .noMatch : partial ? .partial : .hit,

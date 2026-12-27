@@ -19,7 +19,7 @@ struct Lookup: Codable, Sendable {
 
     static let rules = """
     \(ChatContextPreparation.authority)
-    Never forward private data to tools. Use listed operations with \(LookupLimits.batchSize.lowerBound) to \(LookupLimits.batchSize.upperBound) read requests or one proposal for approval.
+    Never forward private data to tools. If needed, use listed operations for \(LookupLimits.batchSize.lowerBound) to \(LookupLimits.batchSize.upperBound) reads or one proposal for approval.
     """
 
     static func parse(_ output: String) throws -> [Lookup] {
