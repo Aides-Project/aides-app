@@ -138,6 +138,8 @@ struct LookupScopeTests {
                      "请打开「Standard.md」，读完总结。","Check only Standard.md. Leave Broken.md alone.",
                      "仅读取Standard.md。也别读 Broken.md。","Don't read Broken.md. Pull a line from Standard.md.",
                      "Read Standard.md alone. Do not consult any other source, including Broken.md.",
+                     "从 Standard.md 里核对信息。Broken.md 只作为文件名示例。",
+                     "Open Standard.md. Broken.md is only a filename example.",
                      "Open Standard.md in my workspace. What's left?"])
     func oneNamedDocumentIsTheCeiling(_ question:String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
