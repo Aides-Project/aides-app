@@ -41,7 +41,7 @@ struct SystemReminderList: Equatable, Sendable {
             let safe = string.components(separatedBy: .controlCharacters).joined(separator: " ")
             return String(decoding: safe.utf8.prefix(110), as: UTF8.self)
         }
-        return "\(display(source)) · \(display(title)) · \(resource(call).prefix(6))"
+        return "\(display(source)) › \(display(title)) (\(resource(call).prefix(6)))"
     }
 }
 

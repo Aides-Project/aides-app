@@ -122,7 +122,7 @@ actor AppleDictionaryReader {
 
 extension AppleDictionaryResult {
     var sourceLabel: String {
-        found ? L10n.lookup("System dictionary · first match") : L10n.lookup("Enabled macOS dictionaries")
+        found ? ccText("First match in the system dictionary", "系统词典的首个匹配") : L10n.lookup("Enabled macOS dictionaries")
     }
 
     /// Show as verbatim text, never Markdown or HTML.

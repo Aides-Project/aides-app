@@ -103,10 +103,10 @@ final class ApplePhotosAdapter: NSObject, AppleServiceAdapter {
             do { try await request.check() } catch { choice.stopAccessingSecurityScopedResource(); throw error }
             let entry = try await PhotosFiles.folder(choice, access: access)
             folder = entry
-            labels.append((entry.cloud ? "iCloud · " : "") + entry.name)
+            labels.append((entry.cloud ? "iCloud › " : "") + entry.name)
         }
         let grant = try PhotosGrant(request, album: album, destination: destination, folder: folder, vision: vision)
-        let label = labels.joined(separator: " · ")
+        let label = labels.joined(separator: ", ")
         guard label.utf8.count <= 256 else { throw AppleFailure.tooLarge }
         try await request.check()
         if let album { try await library.check(album, asset: nil) }

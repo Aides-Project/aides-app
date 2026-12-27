@@ -175,7 +175,7 @@ final class AppleFileRoots {
         case .synced: L10n.lookup("Synced folder on this Mac")
         }
         return AppleSourceSelection(resourceID: record.grant.resource.uuidString,
-                                    label: "\(record.identity.name) · \(source)")
+                                    label: "\(record.identity.name) (\(source))")
     }
 
     func withRoot(_ request: AppleServiceRequest,
@@ -277,7 +277,7 @@ enum AppleFilePicker {
         panel.allowsMultipleSelection = false
         panel.title = L10n.lookup("Choose a file location on this Mac")
         panel.message = L10n.lookup("Choose one file or folder. A folder includes its subfolders.") +
-            "\n" + request.invocation.component + " · " + labels.joined(separator: ", ")
+            "\n" + request.invocation.component + "\n" + labels.joined(separator: ", ")
         let location = AppleFileLocationSelection()
         let accessory = NSHostingView(rootView: AppleFileLocationAccessory(selection: location))
         accessory.setFrameSize(accessory.fittingSize)

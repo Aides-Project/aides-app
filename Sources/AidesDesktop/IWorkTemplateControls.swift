@@ -42,7 +42,7 @@ struct IWorkTemplateRows: View {
                     .disabled(!controls.source.create)
                 }
                 if let next = list.next {
-                    Text(verbatim: (copy?.message("ui.template_next") ?? "Next offset") + " · \(next)")
+                    Text(verbatim: (copy?.message("ui.template_next") ?? "Next offset") + " \(next)")
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
             }

@@ -55,13 +55,13 @@ final class AppleCalendarAdapter: AppleServiceAdapter {
         guard provider.access == access else { throw AppleFailure.revoked }
 
         func displayLabel(_ source: EventCalendar) -> String {
-            if virtual { return L10n.lookup("System calendar · Add only") }
-            let suffix = source.writable ? "" : " · " + L10n.lookup("Read only")
+            if virtual { return ccText("Add to the system calendar only", "仅向系统日历添加日程") }
+            let suffix = source.writable ? "" : " (" + L10n.lookup("Read only") + ")"
             func clean(_ value: String) -> String {
                 String(value.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
                     .trimmingCharacters(in: .whitespacesAndNewlines).calendarPrefix(92)
             }
-            return L10n.lookup("Calendar") + " · " + clean(source.source) + " › " + clean(source.title) + suffix
+            return clean(source.source) + " › " + clean(source.title) + suffix
         }
         let options = sources.map(displayLabel)
         let index = try await picker.choose(options, writeOnly: virtual, expires: request.expires)

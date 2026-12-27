@@ -104,7 +104,7 @@ final class AppleNotesAdapter: AppleServiceAdapter {
         let key = try await handles(true)
         try await request.check()
         let resource = try key.resource(selected.scope, for: request.invocation)
-        return AppleSourceSelection(resourceID: resource, label: L10n.lookup("Apple Notes") + " · " + selected.label)
+        return AppleSourceSelection(resourceID: resource, label: L10n.lookup("Apple Notes") + " › " + selected.label)
     }
 
     func execute(_ request: AppleServiceRequest) async throws -> ComponentJSON {

@@ -104,7 +104,7 @@ struct RemindersExecutionTests {
         #expect(await store.grants == 0)
         let selection = try await choose()
         #expect(picker.labels.count == 2)
-        #expect(selection.label.hasPrefix("iCloud · Tasks"))
+        #expect(selection.label.hasPrefix("iCloud › Tasks"))
         #expect(selection.resourceID == fixture.cloud.resource(fixture.call("list")))
         #expect(await store.grants == 1)
         picker.selected = -1

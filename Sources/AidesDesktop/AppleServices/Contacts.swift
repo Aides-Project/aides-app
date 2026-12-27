@@ -48,7 +48,7 @@ final class AppleContactsAdapter: AppleServiceAdapter {
             let labels = sources.enumerated().map { index, source in
                 let name = source.name.components(separatedBy: .controlCharacters).joined(separator: " ")
                 let kind = L10n.lookup(source.kind)
-                return "\(index + 1) · \(kind)" + (name.isEmpty ? "" : " — " + String(name.prefix(48)))
+                return "\(index + 1). \(kind)" + (name.isEmpty ? "" : " — " + String(name.prefix(48)))
             }
             try await request.check()
             guard current === worker, [.authorized, .limited].contains(store.access) else { throw AppleFailure.revoked }

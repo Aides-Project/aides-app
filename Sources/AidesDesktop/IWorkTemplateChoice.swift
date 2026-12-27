@@ -59,7 +59,7 @@ struct IWorkTemplateList: Equatable {
         let id: String
         let name: String
         let position: Int
-        var title: String { "\(position) · \(name)" }
+        var title: String { "\(position). \(name)" }
     }
     let rows: [Row]
     let next: Int?

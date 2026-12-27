@@ -41,9 +41,9 @@ enum IWorkFiles {
         for entry in [record.document, record.image, record.folder].compactMap({ $0 }) {
             var name = entry.name
             while name.utf8.count > 63 { name.removeLast() }
-            labels.append((entry.cloud ? "iCloud · " : "") + name + (name == entry.name ? "" : "…"))
+            labels.append((entry.cloud ? "iCloud › " : "") + name + (name == entry.name ? "" : "…"))
         }
-        return AppleSourceSelection(resourceID: record.grant.resource.uuidString, label: labels.joined(separator: " · "))
+        return AppleSourceSelection(resourceID: record.grant.resource.uuidString, label: labels.joined(separator: ", "))
     }
 
     @MainActor

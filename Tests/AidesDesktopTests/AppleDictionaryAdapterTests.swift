@@ -107,13 +107,13 @@ struct AppleDictionaryAdapterTests {
             let known = AppleDictionaryResult(term: "apple", definition: "A [fruit]")
             localization.language = .english
             #expect(known.message == "A [fruit]")
-            #expect(known.sourceLabel == "System dictionary · first match")
+            #expect(known.sourceLabel == "First match in the system dictionary")
             #expect(missing.message.contains("Dictionary settings"))
             let english = try await select()
             #expect(english.label == "Enabled macOS dictionaries")
             localization.language = .simplifiedChinese
             #expect(known.message == "A [fruit]")
-            #expect(known.sourceLabel == "系统词典 · 首个匹配")
+            #expect(known.sourceLabel == "系统词典的首个匹配")
             #expect(missing.message.contains("未找到释义"))
             let chinese = try await select()
             #expect(chinese.label == "macOS 已启用的词典")

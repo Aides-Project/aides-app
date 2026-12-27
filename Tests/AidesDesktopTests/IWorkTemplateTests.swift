@@ -103,7 +103,7 @@ struct IWorkTemplateTests {
         #expect(choice.selected == nil)
         form.result = result
         let row = try #require(choice.list?.rows.last)
-        #expect(row.title == "22 · Report")
+        #expect(row.title == "22. Report")
         let injected = IWorkTemplateList.Row(id: "forged", name: row.name, position: row.position)
         #expect(!choice.select(injected, source: source, form: &form))
         form.result = result.updating("items", .array([a]))

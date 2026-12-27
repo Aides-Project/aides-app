@@ -149,7 +149,7 @@ final class AppleWeatherAdapter: AppleServiceAdapter {
         try verify(current)
         let handle = try AppleWeatherLocation.seal(place, for: call, key: key)
         let unit = place.fahrenheit ? "°F" : "°C"
-        return AppleSourceSelection(resourceID: handle, label: "Apple Weather · \(place.zone.identifier) · \(unit)")
+        return AppleSourceSelection(resourceID: handle, label: "Apple Weather (\(place.zone.identifier), \(unit))")
     }
 
     func execute(_ request: AppleServiceRequest) async throws -> ComponentJSON {
