@@ -5,6 +5,7 @@ extension PackageContract {
     func validatePage(_ body: CJ, path:String, entry:CJ, caller:String, definitions:[String:CJ], manifest:CJ) throws {
         try body.fields(NativePresentation.pageFields,path)
         try NativePresentation.validate(body)
+        try WidgetPresentation.validatePage(body, caller: caller, minimum: manifest["minAidesVersion"]?.stringValue)
         if !PlotPresentation.nodes(body).isEmpty, try Self.precedes(manifest.field("minAidesVersion"), "0.8.1") {
             throw StorageError("version: plots require a newer minimum host")
         }

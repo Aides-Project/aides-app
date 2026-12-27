@@ -35,6 +35,7 @@ package enum HostCapability: String, CaseIterable, Sendable {
     // Presentation only. Never acceptable as execution.capability.
     package static let plotView = "plotView"
     package static let chatSummary = "chatSummary"
+    package static let widgetPresentation = "widgetPresentation"
     static let chatFloor = [0, 8, 3]
     package static let chatMinimum = chatFloor.map(String.init).joined(separator: ".")
 
@@ -86,6 +87,9 @@ package enum HostCapability: String, CaseIterable, Sendable {
             result[driveView] = .number(Double(version))
             result[plotView] = .number(Double(version))
         }
+        if supportsHost(release, minimum: widgetsAndConnectorsFloor) {
+            result[widgetPresentation] = .number(Double(version))
+        }
         if supportsHost(release, minimum: chatFloor) {
             result[chatSummary] = .number(Double(version))
         }
@@ -111,7 +115,7 @@ package enum HostCapability: String, CaseIterable, Sendable {
             if key == ecosystemServices {
                 return value.intValue == ecosystemVersion && advertised?[key] == value
             }
-            return (HostCapability(rawValue: key) != nil || [driveView, plotView, chatSummary].contains(key)) &&
+            return (HostCapability(rawValue: key) != nil || [driveView, plotView, chatSummary, widgetPresentation].contains(key)) &&
                 value.intValue == version && advertised?[key] == value
         }
     }
