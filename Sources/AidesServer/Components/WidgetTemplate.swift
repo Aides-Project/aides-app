@@ -18,7 +18,8 @@ extension InstalledComponent {
     func widgetTemplate(_ body: CJ) -> CJ? {
         if body["widgetPresentation"] == nil {
             let size = WidgetGridSize.resolved(body["size"]?.stringValue)
-            return .object(["size": .string(size.rawValue)])
+            let kind = WidgetSampleKind.derive(page: body)
+            return .object(["size": .string(size.rawValue), "legacyKind": .string(kind.rawValue)])
         }
         guard let definitions, let minimum = manifest.minAidesVersion,
               NativePresentation.supported.contains(body["presentationVersion"]?.intValue ?? 0),

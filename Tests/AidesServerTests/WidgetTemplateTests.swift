@@ -23,10 +23,30 @@ struct WidgetTemplateTests {
         ])
     }
 
+    @Test func legacyTemplateContainsOnlyHostKindAndResolvedDefault() throws {
+        let (manifest, definitions) = try PackageContract(files: batch().files).validate()
+        let package = InstalledComponent(manifest: manifest, source: "fixture", hashes: [:], definitions: definitions)
+        let legacy = CJ.object([
+            "size": .string("historical"), "legacyKind": .string("unexpected"),
+            "state": .object(["name": .string("Private")]),
+            "layout": .array([.object(["type": .string("list"),
+                "fields": .array(["time", "date", "allDay"].map(CJ.string))])])
+        ])
+        let projected = try #require(package.widgetTemplate(legacy))
+        #expect(projected == .object(["size": .string("medium"), "legacyKind": .string("events")]))
+        #expect(try WidgetPresentation.parse(projected) == nil)
+        let invalid = CJ.object(["size": .string("medium"), "widgetPresentation": .null])
+        #expect(package.widgetTemplate(invalid) == nil)
+        var damaged = package
+        damaged.definitions?["locales/zh-Hans.json"] = .object(["sample.title": .string("https://invalid.example")])
+        let body = try #require(definitions["widgets/week.json"])
+        #expect(damaged.widgetTemplate(body) == nil)
+    }
+
     @Test func sampleRequiresNoBindingAndCannotReadHiddenPageOrChangeExistingLayout() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path])
+        let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path])
         let service = try await AidesService(host: host)
         let registry = ComponentRegistry(workspace: host.directory, testImports: true)
         let gateway = OperationGateway(registry: registry)
