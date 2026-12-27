@@ -81,7 +81,9 @@ struct DashboardGalleryTarget: Identifiable {
 }
 
 struct AreaDashboard: View {
-    @Environment(\.desktopPalette) private var palette
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accountNavigation) private var accountNavigation
+    @ViewState private var viewport: WidgetGridGeometry?
     let workspace: Workspace
     let area: Area
     let session: AreaSession
@@ -243,61 +245,100 @@ struct AreaDashboard: View {
     }
 
     private var dashboard: some View {
-        let visible = DashboardWidgetAccess.visible(client)
+        let layout = client.widgetLayout
+        let grid = layout.grid
+        let hasWidgets = (grid?.rows ?? 0) > 0
         let restricted = client.members.contains { client.isPaused($0) }
         return VStack(alignment: .leading, spacing: 20) {
             SettingsActions {
                 PageHeading(L10n.text("Dashboard"))
-                if !visible.isEmpty { editWidgets }
+                if hasWidgets { editWidgets }
+                if layout.canUndo {
+                    Button { layout.undo() } label: {
+                        Label(ccText("Undo move", "撤销移动"), systemImage: "arrow.uturn.backward")
+                    }
+                    .accessibilityIdentifier("undo-widget-move")
+                }
             }
-            if visible.isEmpty {
+            if let message = layout.message {
+                Text(verbatim: message).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let grid, hasWidgets {
+                if restricted { hostNotice }
+                if let viewport {
+                    let cards = DashboardGridCards(client)
+                    WidgetGridViewport(layout: layout, grid: grid, geometry: viewport, title: { cards.title($0) }) { item in
+                        widget(item, cards: cards)
+                    }
+                }
+            } else {
                 let state = DashboardEmptyState.resolve(client)
                 if restricted && state != .legacyRestriction && state != .unverified { hostNotice }
                 emptyState(state)
-            } else {
-                if restricted { hostNotice }
-                GeometryReader { geometry in
-                    let width: CGFloat = visible.contains { $0.widgetSize == "large" } ? 430 : 288
-                    let count = min(visible.count, max(1, Int((geometry.size.width + 16) / (width + 16))))
-                    let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 16, alignment: .top),
-                                        count: count)
-                    ScrollView {
-                        LazyVGrid(columns: columns, spacing: 16) {
-                            ForEach(visible, id: \.fieldID) { item in
-                                widget(item)
-                                    .frame(minHeight: item.widgetSize == "large" ? 285 :
-                                        item.widgetSize == "small" ? 105 : 175, alignment: .topLeading)
-                                    .padding(16)
-                                    .background(palette.shade.color, in: .rect(cornerRadius: 14))
-                                    .clipShape(.rect(cornerRadius: 14))
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 14)
-                                            .strokeBorder(palette.edge.color).allowsHitTesting(false)
-                                    }
-                            }
-                        }.padding(.bottom, 16)
-                    }
-                }
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // Measure even an empty dashboard, so the first placement uses the
+        // actual column count. Resizing never enqueues a layout transaction.
+        .onGeometryChange(for: WidgetGridGeometry.self) { [displayScale] proxy in
+            WidgetGridGeometry(width: proxy.size.width, scale: displayScale)
+        } action: { geometry in
+            viewport = geometry
+            layout.setColumns(geometry.columns)
         }
     }
 
-    @ViewBuilder private func widget(_ item: ComponentJSON) -> some View {
-        let installation = item.text("installation")
-        if DashboardWidgetAccess.needsRepair(item, in: client) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(verbatim: client.entryTitle(item)).desktopUIFont(.headline)
-                Text(client.mailWidget(item) == nil ? L10n.text("Check the source and page for this widget.") : MailWidget.setupHint)
-                    .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
-                Button(L10n.text("Repair")) { configure(installation) }
-                    .buttonStyle(.desktopFlat)
-                    .accessibilityIdentifier("repair-widget-" + item.fieldID)
-            }
-        } else {
-            panel(item)
-                .contextMenu {
-                    Button(L10n.text("Configure components")) { configure(installation) }
+    @ViewBuilder private func widget(_ item: WidgetGridItem, cards: DashboardGridCards) -> some View {
+        let title = cards.title(item.id)
+        switch cards.content(item.id) {
+        case .placing:
+            WidgetFace(model: .init(title: title, size: item.size, state: .loading,
+                                    message: ccText("Adding widget…", "正在添加小组件…")))
+        case .unavailable:
+            WidgetFace(model: .init(title: title, size: item.size, state: .denied))
+        case .repair(let binding):
+            repair(binding, title: title, size: item.size)
+                .widgetLayoutActions(layout: client.widgetLayout, item: item, title: title) {
+                    configure(binding.text("installation"))
                 }
+        case .live(let binding):
+            BoundComponentPanel(workspace: workspace, client: client, item: binding, inbox: nil,
+                                scroll: nil, daySelection: $daySelection, show: show, widgetTitle: title)
+                .environment(\.dashboardWidgetSize, item.size)
+                .widgetLayoutActions(layout: client.widgetLayout, item: item, title: title) {
+                    configure(binding.text("installation"))
+                }
+        }
+    }
+
+    @ViewBuilder private func repair(_ binding: ComponentJSON, title: String, size: WidgetGridSize) -> some View {
+        if let issue = client.accountIssue(for: binding), let accountNavigation,
+           workspace.currentWorkspaceID == issue.workspace {
+            Button {
+                guard client.accountIssue(for: binding) == issue, workspace.currentWorkspaceID == issue.workspace,
+                      workspace.isConnected, !workspace.hasPendingTransition else { return }
+                accountNavigation.open(issue.workspace, issue.connection)
+            } label: {
+                WidgetFace(model: .init(title: title, size: size, state: .setup,
+                                        message: issue.reason + "\n" + issue.displayLabel))
+            }
+            .buttonStyle(.plain)
+            .help(L10n.text("Manage connection…"))
+            .accessibilityHint(L10n.text("Manage connection…"))
+            .accessibilityIdentifier("manage-unavailable-connection")
+        } else {
+            let hint = client.mailWidget(binding) == nil
+                ? L10n.text("Check the source and page for this widget.") : MailWidget.setupHint
+            Button {
+                configure(binding.text("installation"))
+            } label: {
+                WidgetFace(model: .init(title: title, size: size, state: .setup, message: L10n.text("Repair")))
+            }
+            .buttonStyle(.plain)
+            .help(hint)
+            .accessibilityHint(hint)
+            .accessibilityIdentifier("repair-widget-" + binding.fieldID)
         }
     }
 
@@ -370,6 +411,7 @@ struct BoundComponentPanel: View {
     let scroll: ScrollViewProxy?
     @Binding var daySelection: WidgetDaySelection?
     let show: (WorkspacePage) -> Void
+    var widgetTitle: String? = nil
 
     private func route(_ target: String) -> ComponentNavigationRoute {
         .resolve(target, from: item, client: client, online: workspace.isConnected &&
@@ -377,7 +419,7 @@ struct BoundComponentPanel: View {
     }
 
     var body: some View {
-        let title = client.destinations(item.text("kind")).first { $0.id == item.fieldID }?.name ?? item.fieldName
+        let title = widgetTitle ?? client.destinations(item.text("kind")).first { $0.id == item.fieldID }?.name ?? item.fieldName
         let navigate: (String) -> Bool = { target in
             guard let id = client.pageDestination(target, from:item) else { return false }
             miroFocus?.stage(item,target:id,client:client,device:workspace.deviceID)
@@ -385,7 +427,7 @@ struct BoundComponentPanel: View {
             return true
         }
         if AnalyticsTileFocus.applies(item,client:client) {
-            AnalyticsTile(workspace:workspace,client:client,binding:item,title:client.entryTitle(item),navigate:navigate)
+            AnalyticsTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
                 .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if let issue = client.accountIssue(for:item) {
             VStack(alignment:.leading,spacing:10) {
