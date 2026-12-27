@@ -266,7 +266,7 @@ struct AreaDashboard: View {
             }
             if let grid, hasWidgets {
                 if restricted { hostNotice }
-                if let viewport {
+                if let viewport, viewport.columns == grid.columns {
                     let cards = DashboardGridCards(client)
                     WidgetGridViewport(layout: layout, grid: grid, geometry: viewport,
                                        title: { cards.title($0) }, canMove: { cards.canMove($0) }) { item in
@@ -288,6 +288,9 @@ struct AreaDashboard: View {
             viewport = geometry
             layout.setColumns(geometry.columns)
         }
+        // A different Area can occupy the very same frame. Give each lease
+        // its own initial measurement and discard the previous drag state.
+        .id(ObjectIdentifier(layout))
     }
 
     @ViewBuilder private func widget(_ item: WidgetGridItem, cards: DashboardGridCards) -> some View {
