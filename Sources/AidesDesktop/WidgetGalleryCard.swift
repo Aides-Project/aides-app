@@ -129,7 +129,7 @@ struct WidgetGalleryCard: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .focusable(true, interactions: .activate)
+        .focusable(true)
         .focusEffectDisabled()
         .focused($focused)
         .accessibilityFocused($reader)

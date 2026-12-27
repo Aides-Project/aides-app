@@ -42,6 +42,11 @@ struct WidgetGalleryViewTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_WIDGET_GALLERY"] == "1"))
     func nativeFaceAndBadgeKeyboardActivateOneButtonEach() async throws {
         _ = NSApplication.shared
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()),
+                                         kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
         let sample = WidgetGallerySample(generation: "1", title: "Calendar", size: .small,
                                          component: "calendar", entry: "agenda", template: nil,
                                          preferences: ["en"], tables: [:])
@@ -52,7 +57,7 @@ struct WidgetGalleryViewTests {
         }
         .environment(\.appearsActive, true)
         .frame(width: 184, height: 280, alignment: .topLeading)
-        let host = NSHostingView(rootView: card)
+        let host = GalleryInputHost(rootView: card)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 184, height: 280), styleMask: [.titled],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -89,4 +94,8 @@ struct WidgetGalleryViewTests {
             #expect(actions == before + 1)
         }
     }
+}
+
+private final class GalleryInputHost<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
