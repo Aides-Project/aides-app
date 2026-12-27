@@ -290,10 +290,10 @@ extension OperationGateway {
             // A projection is inert until the matching receipt commits.
             cache.record(task: claim.run.id, operation: op.id, fingerprint: proposal.fingerprint,
                          program: program, started: started, outcome: .exited,
-                         code: value.exitCode, output: value.output)
+                         code: value.exitCode, output: value.output, standardError: value.standardError)
             result.exitCode = value.exitCode
-            result.outputBytes = value.output.count
-            result.outputDigest = LocalImport.digest(value.output)
+            result.outputBytes = value.output.count + (value.standardError?.count ?? 0)
+            result.outputDigest = CommandOutputCache.digest(value.output, standardError: value.standardError)
         } else {
             result.artifact = try await store.performNative(proposal, permit: permit, claim: claim, model: model,
                                                             gateway: self)

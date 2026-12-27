@@ -17,6 +17,14 @@ final class CommandOutputCache: Sendable {
     static let lifetime = 300
     private static let capacity = 64
 
+    /// Bind the boundary as well as both streams. Older and VM receipts
+    /// with combined output retain their existing digest convention.
+    static func digest(_ output: Data, standardError: Data?) -> String {
+        guard let standardError else { return LocalImport.digest(output) }
+        let frame = Data("Aides-stdio-v1:\(output.count):".utf8)
+        return LocalImport.digest(frame + output + standardError)
+    }
+
     func record(task: UUID, operation: UUID, fingerprint: String, program: CommandDisplay.Program,
                 started: ContinuousClock.Instant, outcome: CommandDisplay.Outcome, code: Int32? = nil,
                 output: Data = Data(), standardError: Data? = nil) {
@@ -29,12 +37,12 @@ final class CommandOutputCache: Sendable {
         let stderr = CommandSnippet(complete ? standardError ?? Data() : Data())
         let display = CommandDisplay(id: operation, program: program, outcome: outcome,
             milliseconds: max(0, milliseconds), exitCode: code, output: stdout.text,
-            standardError: project ? nil : stderr.text, truncated: stdout.truncated || stderr.truncated,
+            standardError: standardError == nil ? nil : stderr.text, truncated: stdout.truncated || stderr.truncated,
             redacted: stdout.redacted || stderr.redacted, expiresAt: Date.now.addingTimeInterval(Double(Self.lifetime)),
             junit: project && complete ? JUnitReport.read(output, exitCode: code) : nil)
         let deadline = now + .seconds(Self.lifetime)
         let record = Record(task: task, fingerprint: fingerprint,
-            digest: project && complete ? LocalImport.digest(output) : nil, display: display, deadline: deadline)
+            digest: project && complete ? Self.digest(output, standardError: standardError) : nil, display: display, deadline: deadline)
         rows.withLock { records in
             if records.count >= Self.capacity, let oldest = records.min(by: { $0.value.deadline < $1.value.deadline }) {
                 records[oldest.key] = nil

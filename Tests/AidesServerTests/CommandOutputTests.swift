@@ -18,6 +18,22 @@ struct CommandOutputTests {
         #expect(large.text.utf8.count <= 4096 && large.truncated && !large.text.contains("abc"))
     }
 
+    @Test func twoStreamsHaveOneUnambiguousReceipt() {
+        let output = Data("abc".utf8)
+        #expect(CommandOutputCache.digest(output, standardError: nil) == LocalImport.digest(output))
+        #expect(CommandOutputCache.digest(output, standardError: Data()) !=
+                CommandOutputCache.digest(Data("a".utf8), standardError: Data("bc".utf8)))
+        let task = UUID(), command = UUID(), cache = CommandOutputCache()
+        cache.record(task: task, operation: command, fingerprint: "ok", program: .macCheck, started: .now,
+                     outcome: .exited, code: 1, output: output,
+                     standardError: Data((String(repeating: "failure\n", count: 600) + "token=secret").utf8))
+        let row = cache.read(command, task: task, fingerprint: "ok", now: .now)
+        #expect(row?.display.truncated == true)
+        #expect(row?.display.output == "abc")
+        #expect(row?.display.standardError?.contains("failure") == true)
+        #expect(row?.display.standardError?.contains("secret") == false)
+    }
+
     @Test func expiredOrSubstitutedReferencesGiveNoAccess() throws {
         let cache = CommandOutputCache()
         let task = UUID(), command = UUID()
@@ -72,8 +88,8 @@ struct CommandOutputTests {
         let next = try #require(try await service.store.claimQueuedReply())
         #expect(await execute(next) == .completed)
         let row = try #require(try await service.commandDisplays(task, request: display, device: f.owner).first)
-        #expect(row.exitCode == 2 && row.redacted && row.standardError == nil)
-        #expect(row.output.contains("clean-marker") && row.output.contains("from-stderr"))
+        #expect(row.exitCode == 2 && row.redacted && row.standardError?.contains("from-stderr") == true)
+        #expect(row.output.contains("clean-marker") && !row.output.contains("from-stderr"))
         #expect(!row.output.contains("sensitive") && !row.output.contains("/Users"))
         #expect(row.junit?.status == .missing)
         #expect(try await service.commandDisplays(task, request: copy, device: f.peer).first?.output == row.output)

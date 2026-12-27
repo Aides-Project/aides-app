@@ -5,6 +5,14 @@ import os
 struct SandboxResult: Sendable {
     let exitCode: Int32
     let output: Data
+    /// The VM wire format has only a combined stream.
+    let standardError: Data?
+
+    init(exitCode: Int32, output: Data, standardError: Data? = nil) {
+        self.exitCode = exitCode
+        self.output = output
+        self.standardError = standardError
+    }
 }
 
 enum SandboxError: Error, Equatable, Sendable {
@@ -94,9 +102,10 @@ private struct Seatbelt {
         guard write(fd, "ok\n", 3) == 3 else { throw SandboxError.unavailable }
         let result = try await execute(Data(probe.utf8), until: deadline, verify: verify)
         let text = String(decoding: result.output, as: UTF8.self)
+        let diagnostics = String(decoding: result.standardError ?? Data(), as: UTF8.self)
         guard result.exitCode != 0, text.contains("limits-ok\n"), !text.contains("forked"),
               ["sentinel", "write-probe", "/dev/tcp/127.0.0.1/1", "fork"].allSatisfy({
-                  text.contains($0 + ": Operation not permitted")
+                  diagnostics.contains($0 + ": Operation not permitted")
               }) else { throw SandboxError.unavailable }
     }
 
@@ -118,7 +127,13 @@ private enum SandboxProcess {
                     verify: @escaping @Sendable () async throws -> Void)
                     async throws -> SandboxResult {
         let feed = Pipe(), output = Pipe()
-        defer { try? output.fileHandleForReading.close() }
+        let diagnostics = virtualized ? nil : Pipe()
+        defer {
+            try? output.fileHandleForReading.close()
+            try? diagnostics?.fileHandleForReading.close()
+        }
+        let errors = diagnostics?.fileHandleForReading.fileDescriptor
+        if let errors, fcntl(errors, F_SETFL, O_NONBLOCK) != 0 { throw SandboxError.unavailable }
         let send = feed.fileHandleForWriting.fileDescriptor
         let receive = output.fileHandleForReading.fileDescriptor
         guard fcntl(send, F_SETFL, O_NONBLOCK) == 0, fcntl(send, F_SETNOSIGPIPE, 1) == 0,
@@ -131,7 +146,8 @@ private enum SandboxProcess {
         }
         try await verify()
         guard .now < deadline else { throw SandboxError.timedOut }
-        let pid = try launch(arguments, directory, feed.fileHandleForReading, output.fileHandleForWriting)
+        let pid = try launch(arguments, directory, feed.fileHandleForReading, output.fileHandleForWriting,
+                             diagnostics?.fileHandleForWriting)
         let child = Child(pid: pid, deadline: deadline, maxRSS: maxRSS)
         defer { child.finish() }
         if virtualized {
@@ -160,7 +176,8 @@ private enum SandboxProcess {
             try feed.fileHandleForWriting.close()
         }
         try output.fileHandleForWriting.close()
-        var data = Data()
+        try diagnostics?.fileHandleForWriting.close()
+        var data = Data(), errorData = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         return try await withTaskCancellationHandler {
             var nextCheck = ContinuousClock.now
@@ -171,16 +188,19 @@ private enum SandboxProcess {
                     nextCheck = .now + .milliseconds(50)
                 }
                 if let error = child.failure { throw error }
-                let n = read(receive, &buffer, buffer.count)
-                if n > 0 {
-                    guard data.count + n <= maxOutput else { throw SandboxError.exceededLimit }
-                    data.append(contentsOf: buffer.prefix(n))
-                } else if n == 0, let status = try child.poll() {
+                // Drain both pipes before waiting, including after the child
+                // exits. The same aggregate byte limit applies to both streams.
+                let n = try readChunk(receive, into: &data, buffer: &buffer, left: maxOutput - errorData.count)
+                let m = try errors.map {
+                    try readChunk($0, into: &errorData, buffer: &buffer, left: maxOutput - data.count)
+                } ?? 0
+                if n == 0, m == 0, let status = try child.poll() {
                     try await verify()
                     guard .now < deadline else { throw SandboxError.timedOut }
-                    return SandboxResult(exitCode: status, output: data)
-                } else {
-                    guard n == 0 || errno == EAGAIN || errno == EINTR else { throw SandboxError.unavailable }
+                    return SandboxResult(exitCode: status, output: data,
+                                         standardError: errors == nil ? nil : errorData)
+                }
+                if n <= 0 && m <= 0 {
                     try await Task.sleep(for: .milliseconds(8))
                 }
             }
@@ -189,7 +209,18 @@ private enum SandboxProcess {
         }
     }
 
-    private static func launch(_ arguments: [String], _ cwd: String, _ input: FileHandle, _ output: FileHandle)
+    private static func readChunk(_ fd: Int32, into data: inout Data, buffer: inout [UInt8], left: Int) throws -> Int {
+        let n = read(fd, &buffer, buffer.count)
+        guard n >= 0 || errno == EAGAIN || errno == EINTR else { throw SandboxError.unavailable }
+        if n > 0 {
+            guard data.count + n <= left else { throw SandboxError.exceededLimit }
+            data.append(contentsOf: buffer.prefix(n))
+        }
+        return n
+    }
+
+    private static func launch(_ arguments: [String], _ cwd: String, _ input: FileHandle,
+                               _ output: FileHandle, _ diagnostics: FileHandle?)
         throws -> pid_t {
         var actions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
@@ -210,7 +241,7 @@ private enum SandboxProcess {
               posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0) == 0,
               posix_spawn_file_actions_adddup2(&actions, input.fileDescriptor, 3) == 0,
               posix_spawn_file_actions_adddup2(&actions, output.fileDescriptor, 1) == 0,
-              posix_spawn_file_actions_adddup2(&actions, output.fileDescriptor, 2) == 0
+              posix_spawn_file_actions_adddup2(&actions, (diagnostics ?? output).fileDescriptor, 2) == 0
         else { throw SandboxError.unavailable }
         let environment: [String] = ["PATH=/bin:/usr/bin", "LC_ALL=C", "PWD=" + cwd]
         var args = arguments.map { strdup($0) }
