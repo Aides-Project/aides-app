@@ -461,6 +461,15 @@ struct TurnSession: Sendable {
 
     var lookupInstructions: String {
         var instructions = Lookup.rules
+        switch readBarrier {
+        case .missing, .denied:
+            return instructions + #"\#nNo requests permitted now. Return {"action":"answer"}."#
+        case .load:
+            return instructions + "\nOnly search_skills or load_skill is allowed. For a listed method use {\"requests\":[{\"op\":\"load_skill\",\"handle\":\"<s-handle>\"}]}."
+        case .supplement:
+            return instructions + "\nOnly read_resource is allowed. For the required supplement use {\"requests\":[{\"op\":\"read_resource\",\"handle\":\"<a-handle>\"}]}."
+        case .ready: break
+        }
         if !catalog.skills.isEmpty {
             if catalog.skills.contains(where: { !$0.binding.manual && !loaded.contains($0.binding.id) }) {
                 instructions += "\nTo load a listed method use {\"requests\":[{\"op\":\"load_skill\",\"handle\":\"<s-handle>\"}]}. No input field."
@@ -473,9 +482,9 @@ struct TurnSession: Sendable {
         if !usedWorkspace, !catalog.operations.isEmpty, componentStore != nil {
             instructions += """
 
-            A listed read tool needs no search. Format: {"requests":[{"op":"read_operation","handle":"<o-handle>","input":{}}]}.
-            Fill input with the required named fields from that tool only. Use JSON numbers for integers. Do not include the tool title.
-            An o-handle never belongs to read_workspace. Check needed methods first. Stop for a blocked target. A proposal is not a receipt.
+            For a listed read tool use {"requests":[{"op":"read_operation","handle":"<o-handle>","input":{}}]}.
+            Copy the o-handle. Inside input supply the required fields shown beside it. Use numbers for integers. No title or other fields.
+            Stop for a blocked target. A proposal is not a receipt.
             """
         }
         return instructions
@@ -578,6 +587,14 @@ struct TurnSession: Sendable {
         advertised.formUnion(handles.keys)
         advertised.formUnion(workspaceHandles.keys)
         let availableDirectory = usedWorkspace ? directory.filter { !$0.hasPrefix("o") } : directory
+        // Keep the directory visible but do not advertise unrelated protocols
+        // when this step can only establish an outstanding prerequisite.
+        switch readBarrier {
+        case .missing, .denied: ops = []
+        case .load: ops = ["search_skills(query)", "load_skill(handle)"]
+        case .supplement: ops = ["read_resource(supplement handle)"]
+        case .ready: break
+        }
         var lines = ops + workspaceDirectory + availableDirectory + results + evidence
         for read in checked where !read.automatic {
             let name = display(read)
