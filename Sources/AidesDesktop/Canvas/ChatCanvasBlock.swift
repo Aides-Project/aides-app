@@ -128,6 +128,7 @@ private struct ChatCanvasSurface: View {
     let context: ChatBlockContext
     let content: CanvasContent
     @Binding var expanded: Bool
+    @Environment(\.chatReportDraft) private var draft
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @Environment(\.desktopAccent) private var accent
@@ -141,13 +142,30 @@ private struct ChatCanvasSurface: View {
     private var player: ChatCanvasPlayer { content.player }
     private var document: CanvasDocument { player.document }
     private var work: CanvasWork { document.work }
+    private var weekly: Bool { context.block.id == "weekly-forecast" && player.initialPlan != nil }
+
+    private var priorPlan: WeeklyCanvasPlan? {
+        guard weekly, let choice = draft?.selection(for: context),
+              choice.canvas == context.block.artifact else { return nil }
+        return choice.plan
+    }
+
+    private var goals: WeeklyCanvasPlan? {
+        guard weekly else { return nil }
+        if !player.active && player.phase != .starting, let priorPlan { return priorPlan }
+        return player.displayedGoals
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Label(L10n.text("AI-generated interactive canvas"), systemImage: "rectangle.and.pencil.and.ellipsis")
-                    .desktopUIFont(.callout, weight: .semibold)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let goals {
+                    ChatWeeklyCanvasTitle(plan: goals)
+                } else {
+                    Label(L10n.text("AI-generated interactive canvas"), systemImage: "rectangle.and.pencil.and.ellipsis")
+                        .desktopUIFont(.callout, weight: .semibold)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer(minLength: 0)
                 if context.isExpanded {
                     Button(L10n.text("Done")) { expanded = false }
@@ -163,33 +181,66 @@ private struct ChatCanvasSurface: View {
                     .accessibilityIdentifier("canvas-expand")
                 }
             }
-            if !context.isExpanded { controls }
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if context.isExpanded { controls }
-                    details
-                    artwork.id(player.generation)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 4)
-                .padding(.horizontal, 4)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if height.isFinite, height > 0 { measuredHeight = min(420, ceil(height)) }
-                }
+            if let goals {
+                weeklyControls(goals)
+            } else {
+                general
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: context.isExpanded ? nil : previewHeight)
-            .onGeometryChange(for: Bool.self) { $0.size.width < 320 } action: { compact = $0 }
         }
         .desktopUIFont(.body)
+        .onChange(of: player.revision) { _, _ in
+            guard weekly, player.active, player.settled, let plan = WeeklyCanvasPlan(state: player.frame.state),
+                  context.isCurrent else { return }
+            draft?.selectPlan(context: context, plan: plan)
+        }
         .onChange(of: player.phase) { _, phase in
             if phase == .failed, context.isCurrent {
+                if weekly { draft?.clearPlan(context: context) }
                 AccessibilityNotification.Announcement(failureMessage).post()
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(context.isExpanded ? "canvas-expanded" : "canvas-inline")
+    }
+
+    @ViewBuilder private var general: some View {
+        if !context.isExpanded { controls }
+        Divider()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if context.isExpanded { controls }
+                details
+                artwork.id(player.generation)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 4)
+            .padding(.horizontal, 4)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if height.isFinite, height > 0 { measuredHeight = min(420, ceil(height)) }
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: context.isExpanded ? nil : previewHeight)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 320 } action: { compact = $0 }
+    }
+
+    private func weeklyControls(_ plan: WeeklyCanvasPlan) -> some View {
+        let generation = player.generation
+        return VStack(alignment: .leading, spacing: 10) {
+            ChatWeeklyCanvas(plan: plan, active: player.phase == .running) { key, value in
+                guard generation == player.generation, context.isCurrent,
+                      context.isExpanded == expanded else { return }
+                player.send(id: key, value: value)
+            }
+            controls
+            Text(priorPlan == nil
+                 ? ccText("Based on this week’s reading. Adjusting goals won’t change the log.",
+                          "按本周阅读时长试算，调整目标不会修改记录。")
+                 : ccText("Unsaved preview. Your reading log and saved files haven’t changed.",
+                          "未保存预览。阅读记录和已保存的文件保持不变。"))
+                .desktopUIFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     // Keep Retry and the version button in view when the chat follows the
@@ -258,21 +309,30 @@ private struct ChatCanvasSurface: View {
                 Button(L10n.text("Resume"), systemImage: "play", action: player.resume)
                     .accessibilityIdentifier("canvas-resume")
             }
-            Button(L10n.text("Restart canvas"), systemImage: "arrow.counterclockwise", action: player.start)
+            Button(L10n.text("Restart canvas"), systemImage: "arrow.counterclockwise") {
+                if weekly { draft?.clearPlan(context: context) }
+                player.start()
+            }
                 .labelStyle(.iconOnly).buttonStyle(DesktopIconButtonStyle()).help(L10n.text("Restart canvas"))
                 .accessibilityIdentifier("canvas-reset")
         } else if player.phase == .starting {
             ProgressView(L10n.text("Starting canvas…")).controlSize(.small)
         } else {
             Button(player.phase == .failed ? L10n.text("Retry") : L10n.text("Interact"),
-                   systemImage: "play", action: player.start)
+                   systemImage: "play") {
+                if weekly { player.startWeekly(restoring: priorPlan) }
+                else { player.start() }
+            }
                 .buttonStyle(.desktopFlatProminent)
                 .fixedSize()
                 .accessibilityIdentifier("canvas-start")
             Text(L10n.text("Preview")).desktopUIFont(.caption).foregroundStyle(.secondary)
         }
         if player.active || player.phase == .starting {
-            Button(L10n.text("Stop"), systemImage: "stop", action: player.stop)
+            Button(L10n.text("Stop"), systemImage: "stop") {
+                if weekly { draft?.clearPlan(context: context) }
+                player.stop()
+            }
                 .labelStyle(.iconOnly).buttonStyle(DesktopIconButtonStyle()).help(L10n.text("Stop"))
                 .accessibilityIdentifier("canvas-stop")
         }
@@ -280,14 +340,14 @@ private struct ChatCanvasSurface: View {
 
     private func manage(_ revision: UUID) -> some View {
         Group {
-            ChatCanvasVersions(context: context, document: document, state: player.frame.state)
+            if !weekly { ChatCanvasVersions(context: context, document: document, state: player.frame.state) }
             ChatCanvasTransfer(context: context, document: document, frame: player.frame,
                                imageReady: player.frame.scene == nil || (player.active && content.scene.ready),
                                savedFile: $savedFile) {
                 try await capture(revision: revision)
             }
         }
-        .disabled(!player.settled || !context.isCurrent)
+        .disabled(!player.settled || !context.isCurrent || (weekly && !player.active && priorPlan != nil))
     }
 
     @ViewBuilder private var artwork: some View {
@@ -340,8 +400,13 @@ private struct ChatCanvasSurface: View {
             data = try await content.drawing.png()
         } else {
             let layout = VStack(alignment: .leading, spacing: 14) {
-                Text(verbatim: work.title).desktopUIFont(.title3, weight: .semibold)
-                CanvasLayoutView(work: work, state: player.frame.state, send: { _, _ in })
+                if weekly, let plan = WeeklyCanvasPlan(state: player.frame.state) {
+                    ChatWeeklyCanvasTitle(plan: plan)
+                    ChatWeeklyCanvas(plan: plan, active: false, send: nil)
+                } else {
+                    Text(verbatim: work.title).desktopUIFont(.title3, weight: .semibold)
+                    CanvasLayoutView(work: work, state: player.frame.state, send: { _, _ in })
+                }
             }
             .padding(24).frame(width: 960, alignment: .leading)
             .foregroundStyle(palette.text.color)
