@@ -37,12 +37,15 @@ struct ProjectEditNativeTests {
         }
         let key = UserDefaults.argumentDomain
         let original = UserDefaults.standard.volatileDomain(forName: key)
-        defer { UserDefaults.standard.setVolatileDomain(original, forName: key) }
         try await DesktopLocalization.$shared.withValue(language) {
             for dark in [false, true] {
-                language.language = dark ? .simplifiedChinese : .english
-                let args = original.merging(["aides.language": language.language.rawValue]) { _, new in new }
+                // The argument domain also overrides named suites. Scope it to this window.
+                let target: AppLanguage = dark ? .simplifiedChinese : .english
+                let args = original.merging(["aides.language": target.rawValue]) { _, new in new }
                 UserDefaults.standard.setVolatileDomain(args, forName: key)
+                defer { UserDefaults.standard.setVolatileDomain(original, forName: key) }
+                language.language = target
+                #expect(language.language == target)
                 #expect(ProjectEditKind.modify.reviewTitle == (dark ? "替换文件内容" : "Replace contents"))
                 var decisions = [ProjectEditDecision]()
                 let context = ProjectEditContext(scope: workspace.state.projects.first { $0.id == plan.project }?.name,
