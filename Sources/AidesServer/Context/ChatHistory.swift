@@ -390,6 +390,91 @@ struct ChatHistory {
         return String(query[query.index(after:end)...])
     }
 
+    /// Follow a small group of user revisions in the already checked suffix.
+    /// A question alongside a correction is not itself a correction. Only
+    /// compare declarative parts, but always cite the entire original turn.
+    func relatedOriginals(_ question: String, at indices: [Int], anchors: [Int],
+                          amendment: (String) -> Bool) -> [Message] {
+        guard (2...5).contains(indices.count), !previousUnavailable, !TaskContext.historical(question),
+              let end = question.firstIndex(where: { "?？".contains($0) }),
+              let first = indices.first, let last = indices.last,
+              taskTurns.indices.contains(first), taskTurns.indices.contains(last), first < last,
+              last - first < 24, !taskTurns[first...last].contains(where:{ TaskContext.startsScope($0[0].text) })
+        else { return [] }
+        let subject = String(question[..<end])
+        let query = HistoryQuery(subject)
+        guard !query.hasIdentifier else { return [] }
+        struct Original {
+            let index: Int
+            let user: Message
+            let text: String
+            let words: HistoryQuery
+        }
+        var input = [Original]()
+        for i in indices {
+            let user = taskTurns[i][0]
+            guard user.text.utf8.count <= 512, let grant = localPairs[user.id], grant.updatedUserText == nil,
+                  !grant.usesMemory, !restrictedIDs.contains(user.id) || grant.parents?.isEmpty == false
+            else { return [] }
+            let text = RecallPolicy.direct(user.text).replacingOccurrences(
+                of:#"[^。？！.!?\n]*[？?]"#,with:" ",options:.regularExpression)
+            input.append(.init(index:i,user:user,text:text,words:HistoryQuery(text)))
+        }
+        // An isolated shared word, or similar codes in two unrelated
+        // messages, is not enough. Require corroboration by the originals.
+        let coded = input.indices.filter { input[$0].words.hasIdentifier }
+        guard !coded.isEmpty else { return [] }
+        func overlap(_ a: Int, _ b: Int) -> Int {
+            var words = [String]()
+            let score = input[a].words.score(input[b].text, matches:&words)
+            return words.count >= 2 || score >= 6 ? score : 0
+        }
+        func han(_ text: String) -> Set<Character> {
+            Set(text.filter { $0.unicodeScalars.first?.properties.isIdeographic == true })
+        }
+        var related = Set<Int>()
+        for i in coded {
+            let item = input[i]
+            let direct = anchors.contains(item.index) && query.score(item.text) > 0
+            let common: Set<Character> = direct ? [] : han(item.text).intersection(han(subject))
+            for j in input.indices where i != j && overlap(i,j) >= 4 {
+                // A rephrased single Han noun gets no search score. Only
+                // recover it with two independent query overlaps and the
+                // same character in another strongly related statement.
+                if direct || (input[j].words.hasIdentifier && (common.count >= 4 ||
+                    (common.count >= 3 && !common.isDisjoint(with:han(input[j].text))))) {
+                    related.formUnion([i,j])
+                }
+            }
+        }
+        for j in input.indices.dropFirst() {
+            let prior = input[j-1], current = input[j]
+            let answer = taskTurns[prior.index][1]
+            guard prior.index + 1 == current.index, order[current.user.id] == order[answer.id].map({ $0+1 }),
+                  (0...86400).contains(current.user.createdAt.timeIntervalSince(answer.createdAt)),
+                  current.user.text.utf8.count <= 240 else { continue }
+            // A quoted value has no force by itself. Reopen its original
+            // only with an independently matched user response referring
+            // to the surrounding (unquoted) description of that value.
+            if anchors.contains(current.index), query.score(current.text) >= 4, overlap(j-1,j) >= 4,
+               prior.text != prior.user.text, HistoryQuery(prior.user.text).hasIdentifier,
+               TaskContext.adjacentResponse(answer, reply:current.user) {
+                related.formUnion([j-1,j])
+            }
+            if related.contains(j-1), amendment(current.text) { related.insert(j) }
+            // A clarification question about a new value can be answered
+            // in the language of the initial request. Preserve the response
+            // with the value only when it also refers to the matched original.
+            if prior.words.hasIdentifier, !current.words.hasIdentifier, answer.text.hasSuffix("?") || answer.text.hasSuffix("？"),
+               TaskContext.adjacentResponse(answer,reply:current.user),
+               let anchor = coded.first(where:{ $0 < j-1 && anchors.contains(input[$0].index) &&
+                    query.score(input[$0].text) >= 4 && input[$0].words.score(current.text) >= 4 }) {
+                related.formUnion([anchor,j-1,j])
+            }
+        }
+        return input.indices.compactMap { related.contains($0) ? input[$0].user : nil }
+    }
+
     func search(_ query: String, automatic: Bool = false) -> [Message] {
         guard !earlier.isEmpty else { return [] }
         let match = HistoryQuery(query)
