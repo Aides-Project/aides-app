@@ -136,19 +136,25 @@ extension ServerState {
     /// The call may finish after cancellation. Account once, without adopting its text.
     @discardableResult
     mutating func receive(_ result: CallResult, for owner: AttemptToken) -> Bool {
-        guard workspaceID == owner.workspaceID, var record = context.calls[result.id],
+        receiveUsage(result.id, for: owner, inputTokens: result.output.inputTokens,
+                     outputTokens: result.output.outputTokens, networkBytes: result.output.networkBytes)
+    }
+
+    mutating func receiveUsage(_ id: UUID, for owner: AttemptToken, inputTokens: Int?,
+                               outputTokens: Int?, networkBytes: Int) -> Bool {
+        guard workspaceID == owner.workspaceID, var record = context.calls[id],
               record.taskID == owner.taskID, record.attemptID == owner.attemptID,
               record.dispatchedAt != nil, record.receivedAt == nil else { return false }
         record.receivedAt = .now
-        record.inputTokens = result.output.inputTokens
-        record.outputTokens = result.output.outputTokens
-        record.networkBytes = result.output.networkBytes
-        context.calls[result.id] = record
+        record.inputTokens = inputTokens
+        record.outputTokens = outputTokens
+        record.networkBytes = networkBytes
+        context.calls[id] = record
         context.replyRevision = app.revision + 1
         app.metrics.requests += 1
-        app.metrics.inputTokens += result.output.inputTokens ?? 0
-        app.metrics.outputTokens += result.output.outputTokens ?? 0
-        app.metrics.networkBytes += result.output.networkBytes
+        app.metrics.inputTokens += inputTokens ?? 0
+        app.metrics.outputTokens += outputTokens ?? 0
+        app.metrics.networkBytes += networkBytes
         return true
     }
 

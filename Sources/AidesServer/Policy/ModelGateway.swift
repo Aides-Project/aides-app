@@ -12,7 +12,8 @@ struct ModelGateway: Sendable {
     var completeBenchmarkReply = false
     #endif
 
-    func invoke(_ policy: DispatchPolicy, onText: @escaping @Sendable (String) async -> Void = { _ in }) async throws -> CallResult {
+    func invoke(_ policy: DispatchPolicy, localDraft: LocalReplyDraft? = nil,
+                onText: @escaping @Sendable (String) async -> Void = { _ in }) async throws -> CallResult {
         let snapshot = await store.snapshot()
         try policy.validate(snapshot)
         try policy.validateMaterial(snapshot)
@@ -36,11 +37,13 @@ struct ModelGateway: Sendable {
                 do { try LocalReview.validateDecision(review.output.text) } catch { throw ApprovalExpired(error) }
             }
         }
-        return try await perform(policy, model: model, input: plan.input, purpose: plan.purpose, onText: onText)
+        return try await perform(policy, model: model, input: plan.input, purpose: plan.purpose,
+                                 localDraft: localDraft, onText: onText)
     }
 
     private func perform(_ policy: DispatchPolicy, model: ModelProfile, input: ModelContext,
-                         purpose: ContextPurpose, onText: @escaping @Sendable (String) async -> Void = { _ in }) async throws -> CallResult {
+                         purpose: ContextPurpose, localDraft: LocalReplyDraft? = nil,
+                         onText: @escaping @Sendable (String) async -> Void = { _ in }) async throws -> CallResult {
         if purpose == .review { try CloudBoundary.validate(input, local: true) }
         let id = UUID()
         let guarded = client.checkingDispatch {
@@ -96,7 +99,24 @@ struct ModelGateway: Sendable {
                     requiresCompleteOutput: requireComplete,
                     prefersDirectLocalResponse: purpose == .reply && policy.plan.presentationOffer != nil)
                 if purpose == .reply { request.localCanvasHeader = policy.plan.presentationOffer?.creationHeader }
-                return try await guarded.generateStreaming(request, onText: onText)
+                if !requireComplete { request.localDraft = localDraft }
+                do {
+                    return try await guarded.generateStreaming(request, onText: onText)
+                } catch let usage as SupersededLocalDraft {
+                    guard request.localDraft?.isSuperseded == true else { throw ModelExecutionError.unexpectedResponse }
+                    try await store.update { state in
+                        guard state.receiveUsage(id, for: policy.claim.owner, inputTokens: usage.inputTokens,
+                                                 outputTokens: usage.outputTokens, networkBytes: 0) else {
+                            throw ObsoleteAttempt()
+                        }
+                        state.revise()
+                    }
+                    // Only a committed change in the current claim can
+                    // request a rewrite. Never manufacture a partial reply.
+                    try Task.checkCancellation()
+                    try policy.validate(await store.snapshot(), verifyFiles: false)
+                    throw ModelExecutionError.unexpectedResponse
+                }
             }
         } else {
             let request = try await request(for: policy, input: input, purpose: purpose)

@@ -136,14 +136,25 @@ actor AgentRuntime {
             // Only the final validated answer can safely expose these replies.
             let previewsText = !privateTurn && !plan.dependencies.mail && plan.presentationOffer == nil &&
                 !plan.checksPlainTotal && plan.chartClarification == nil
+            // Never interrupt planning, tools, private deliveries, a separate
+            // question or a negotiated response to hurry a replacement.
+            let canRetire = previewsText && model.kind == .mlx && plan.purpose == .reply &&
+                plan.sideQuestionID == nil && plan.canvasInput == nil && plan.input.attachments.isEmpty &&
+                plan.trace.calls == 1 && plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty &&
+                !plan.dependencies.deviceOperation && pin?.deviceTurn?.action == nil && pin?.deviceTurn?.target == nil &&
+                plan.dependencies.projectTool == nil && plan.dependencies.serviceReceipt == nil &&
+                claim.run.operationSeal == nil && claim.run.editSeal == nil && !claim.run.approvedCloud &&
+                pin?.projectWork == nil && pin?.editIntent == nil && pin?.sensitiveReply == nil &&
+                pin?.basis?.attachmentDigest == nil && (pin?.lookupCount ?? 0) == 0
+            let draft = canRetire ? LocalReplyDraft() : nil
             let stream = try await notifications.openStream(claim.owner, previewsText: previewsText,
-                                                            steeringSequence: plan.steering.sequence)
+                                                            steeringSequence: plan.steering.sequence, localDraft: draft)
             streamID = stream
             do {
                 let result: CallResult
                 do {
                     defer { streamID = nil }
-                    result = try await gateway.invoke(policy) { [weak self] delta in
+                    result = try await gateway.invoke(policy, localDraft: draft) { [weak self] delta in
                         if previewsText { await self?.append(delta, stream: stream) }
                     }
                 }

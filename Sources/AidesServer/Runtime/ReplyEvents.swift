@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import Foundation
 
 struct AttemptToken: Sendable, Hashable {
@@ -83,6 +84,7 @@ struct ReplyEvents: Sendable {
 /// memory and consumed exclusively by reply-preview.
 actor ReplyNotifications {
     private var events = ReplyEvents()
+    private var localDraft: LocalReplyDraft?
     private var owner: AttemptToken?
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var firstTextWaits: [UUID: Task<Void, Error>] = [:]
@@ -97,14 +99,19 @@ actor ReplyNotifications {
     }
 
     func supersede(_ token: AttemptToken, through sequence: Int) {
+        let visible = events.preview?.text.contains { !$0.isWhitespace } == true
         guard events.supersede(token, through: sequence) else { return }
+        if visible { localDraft?.supersede() }
+        localDraft = nil
         wakeFirstText()
         wake()
     }
 
-    func openStream(_ token: AttemptToken, previewsText: Bool = true, steeringSequence: Int = 0) throws -> UUID {
+    func openStream(_ token: AttemptToken, previewsText: Bool = true, steeringSequence: Int = 0,
+                    localDraft: LocalReplyDraft? = nil) throws -> UUID {
         guard let id = events.openStream(token, previewsText: previewsText, steeringSequence: steeringSequence)
         else { throw CancellationError() }
+        self.localDraft = localDraft
         if events.cursor != nil { wakeFirstText() } // empty replacement for a prior draft
         return id
     }
@@ -120,6 +127,7 @@ actor ReplyNotifications {
         guard owner == token, status.isTerminal || status == .waiting else { return }
         if events.cursor != nil { wakeFirstText() }
         events.end(token, status: status)
+        localDraft = nil
         owner = nil
         wake()
     }

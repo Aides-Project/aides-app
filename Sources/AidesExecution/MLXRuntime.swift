@@ -259,6 +259,7 @@ public actor MLXRuntime {
                 var hasContent = false
                 var completion: GenerateCompletionInfo?
                 var responseError: ModelExecutionError?
+                var superseded = false
                 for await event in events {
                     if Task.isCancelled { break }
                     switch event {
@@ -271,12 +272,19 @@ public actor MLXRuntime {
                         }
                         if !hasContent && chunk.contains(where: { !$0.isWhitespace }) { hasContent = true }
                         text += chunk
-                        await onText(chunk)
+                        if !superseded { await onText(chunk) }
                     case .info(let info):
                         completion = info
                     case .reasoning, .steering, .toolCall, .rejectedToolCall:
                         // Aides owns tool dispatch and only consumes model text here.
                         break
+                    }
+                    // Stop just the token loop. Drain the stream for the real
+                    // usage receipt and wait for outstanding GPU work below.
+                    if !superseded, completion == nil, responseError == nil,
+                       request.localDraft?.isSuperseded == true {
+                        superseded = true
+                        worker.cancel()
                     }
                 }
                 await worker.value
@@ -285,7 +293,10 @@ public actor MLXRuntime {
                 guard let completion, hasContent else {
                     throw ModelExecutionError.unexpectedResponse
                 }
-                if case .cancelled = completion.stopReason { throw ModelExecutionError.unexpectedResponse }
+                if case .cancelled = completion.stopReason {
+                    guard superseded else { throw ModelExecutionError.unexpectedResponse }
+                    throw SupersededLocalDraft(inputTokens: promptTokens, outputTokens: completion.generationTokenCount)
+                }
                 if case .length = completion.stopReason, request.requiresCompleteOutput {
                     throw ModelExecutionError.outputLimit
                 }

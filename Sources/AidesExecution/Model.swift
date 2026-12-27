@@ -1,5 +1,6 @@
 import AidesCore
 import Foundation
+import Synchronization
 
 public enum ModelProvider: String, Codable, Sendable {
     case stub
@@ -45,6 +46,20 @@ package struct PresentationHeader: Sendable {
     package var canvasPrefix: String { line + "\n" + #"{"summary":""# }
 }
 
+/// Owned by one local reply stream, never reused for its replacement.
+package final class LocalReplyDraft: Sendable {
+    private let retired = Mutex(false)
+    package init() {}
+    package var isSuperseded: Bool { retired.withLock { $0 } }
+    package func supersede() { retired.withLock { $0 = true } }
+}
+
+/// A stopped local worker reported its usage. No text can be adopted.
+package struct SupersededLocalDraft: Error {
+    package let inputTokens: Int
+    package let outputTokens: Int
+}
+
 public struct ModelRequest: Sendable {
     public let provider: ModelProvider
     public let endpoint: URL
@@ -62,6 +77,7 @@ public struct ModelRequest: Sendable {
     // truncation. Unlike strict tasks they do not require a transport error.
     let prefersDirectLocalResponse: Bool
     package var localCanvasHeader: PresentationHeader?
+    package var localDraft: LocalReplyDraft?
 
     public init(
         provider: ModelProvider, endpoint: URL, model: String, apiKey: String? = nil, context: ModelContext,
