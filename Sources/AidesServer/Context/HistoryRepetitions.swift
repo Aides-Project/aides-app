@@ -25,10 +25,15 @@ extension ChatHistory {
               let end = question.firstIndex(where: { "?？".contains($0) }) else { return [] }
         func asks(_ text: String) -> Bool { text.last == "?" || text.last == "？" }
         func numbered(_ text: String) -> Bool { text.utf8.contains { (48...57).contains($0) } }
-        let possible = taskTurns.lazy.filter {
-            $0[0].text.utf8.count <= 240 && asks($0[0].text) && $0[1].text.utf8.count <= 768 && numbered($0[1].text)
+        var prompts = Set<String>()
+        var numbers = 0
+        let possible = taskTurns.contains { turn in
+            let prompt = turn[0].text
+            guard prompt.utf8.count <= 240, asks(prompt), turn[1].text.utf8.count <= 768 else { return false }
+            if numbered(turn[1].text) { numbers += 1 }
+            return numbers > 1 || !prompts.insert(prompt).inserted
         }
-        guard possible.prefix(2).count == 2 else { return [] }
+        guard possible else { return [] }
         let query = HistoryQuery(String(question[..<end]))
         guard !query.hasIdentifier, query.namesSubject else { return [] }
 
@@ -52,6 +57,7 @@ extension ChatHistory {
         var source: ReportSource?
         var anchor: (key: Substring, terms: Set<String>)?
         var latest = [Substring: Int]()
+        var lastQuestion: Int?
         var omitted = Set<UUID>()
         for i in taskTurns.indices {
             let user = taskTurns[i][0], answer = taskTurns[i][1]
@@ -59,6 +65,7 @@ extension ChatHistory {
             if source != origin {
                 source = origin
                 latest.removeAll()
+                lastQuestion = nil
                 anchor = nil
             }
             guard origin != nil else { continue }
@@ -69,6 +76,7 @@ extension ChatHistory {
                   !text.dropLast().contains(where: { ".。!！?？:：\n".contains($0) }),
                   RecallPolicy.direct(text) == text, !TaskContext.startsScope(text) else {
                 latest.removeAll()
+                lastQuestion = nil
                 anchor = nil
                 if text.utf8.count <= 512, !text.contains(where: { "?？".contains($0) }),
                    numbered(text), let key = value(text) {
@@ -76,9 +84,23 @@ extension ChatHistory {
                 }
                 continue
             }
-            guard let anchor, answer.text.utf8.count <= 768, numbered(answer.text),
-                  let key = value(answer.text), key != anchor.key,
-                  query.score(text) == 0 else { continue }
+            // An unrelated interjection between unchanged status checks
+            // contributes no independent corroboration. A different question
+            // about that subject, or a different answer, remains visible.
+            if query.score(text) > 0 {
+                if let previous = lastQuestion,
+                   taskTurns[previous][0].text.utf8.elementsEqual(text.utf8),
+                   taskTurns[previous][1].text.utf8.elementsEqual(answer.text.utf8) {
+                    omitted.formUnion(taskTurns[previous].map(\.id))
+                }
+                lastQuestion = i
+                latest.removeAll()
+                continue
+            }
+            guard answer.text.utf8.count <= 768 else { lastQuestion = nil; continue }
+            if lastQuestion != nil, query.score(answer.text) > 0 { lastQuestion = nil }
+            guard let anchor, numbered(answer.text),
+                  let key = value(answer.text), key != anchor.key else { continue }
             let shared = anchor.terms.intersection(overlap(answer.text))
             guard shared.count >= 2 || shared.contains(where: { $0.count >= 5 }) else { continue }
             if let prior = latest.updateValue(i, forKey: key) {
