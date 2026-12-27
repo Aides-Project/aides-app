@@ -19,7 +19,7 @@ struct FollowUpReplayTests {
         try await replay(sample, restart, invalidSide: true)
     }
 
-    @Test(arguments:["fieldName","fieldRequired","fieldChange","fieldPosition","fieldOther"],[false,true])
+    @Test(arguments:["fieldName","fieldRequired","fieldChange","fieldPosition","fieldDifferent","fieldOther"],[false,true])
     func fieldReminderDuringStreamingPreservesBothAnswers(_ sample: String, _ restart: Bool) async throws {
         try await replay(sample, restart, invalidSide: false)
     }
@@ -46,10 +46,11 @@ struct FollowUpReplayTests {
         case "reminder":
             question = "先回答光年是距离单位吗？"
             supplement = question + "再继续原清单，每步一句话。"
-        case "fieldName","fieldChange","fieldPosition":
+        case "fieldName","fieldChange","fieldPosition","fieldDifferent":
             question = "先回答 3 加 8 是多少？"
             supplement = question + "再继续原清单，记得" +
-                (sample == "fieldPosition" ? "首行" : "末行") + "的入场编号。" +
+                (sample == "fieldPosition" ? "首行" : "末行") +
+                (sample == "fieldDifferent" ? "的离场编号。" : "的入场编号。") +
                 (sample == "fieldChange" ? "改为英文，每行两个词。" : "")
         case "fieldRequired":
             question = "12 加 17 等于多少？"
@@ -73,7 +74,7 @@ struct FollowUpReplayTests {
             question = "How many wheels does a bicycle have?"
             supplement = "Side question: " + question
         }
-        let combined = !invalidSide && ["combined", "language", "brief", "fieldPosition", "fieldChange"].contains(sample)
+        let combined = !invalidSide && (["combined", "language", "brief"].contains(sample) || (field && !reminder))
         let afterDispatch = !invalidSide && (sample == "apples" || sample == "plain" || combined || reminder)
         let change = sample == "language" ? ["继续用中文。"] : sample == "brief" ? ["Then continue briefly."] : []
         let next = sample == "apples" ? "刚才插问的答案是什么？只答数字，没有依据答 NONE。" : "复述刚才插问的答复，然后给出清单里的编号。"
