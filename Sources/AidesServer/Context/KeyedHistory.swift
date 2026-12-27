@@ -111,6 +111,7 @@ struct KeyedHistory {
         return current
     }
     var range: Range<Int> { selected.range }
+    var lastMention: UUID? { selected.hits.count >= 2 ? selected.hits.last?.user.id : nil }
 
     var originals: [Message] {
         let segment = selected
