@@ -13,6 +13,8 @@ struct ComponentSettings: View {
     @ViewState private var error: String?
     @ViewState private var confirmation: ComponentConfirmation?
     @ViewState private var editing: ComponentBindingSession?
+    @ViewState private var gallery: ComponentGalleryTarget?
+    @Environment(\.insideWidgetGallery) private var insideWidgetGallery
     @ViewState private var performing = false
     @ViewState private var previous: Detail?
     @Environment(\.desktopPalette) private var palette
@@ -114,7 +116,7 @@ struct ComponentSettings: View {
             .transformPreference(ActivationFooterKey.self) { action in
                 if covered { action = nil }
             }
-            .managementFocusRestore(coveredBy: editing != nil)
+            .managementFocusRestore(coveredBy: editing != nil || gallery != nil)
             .opacity(hideForm ? 0 : 1)
             .accessibilityHidden(hideForm)
             .allowsHitTesting(!hideForm)
@@ -154,6 +156,15 @@ struct ComponentSettings: View {
             }
             previous = value
         }
+        .onChange(of: gallery.map { galleryArea($0) != nil }) { _, valid in
+            if valid == false { gallery = nil }
+        }
+        .sheet(item: $gallery) { target in
+            if let area = galleryArea(target) {
+                WidgetGallery(workspace: workspace, area: area, client: client,
+                              initialInstallationID: target.installation.id.uuidString)
+            }
+        }
         .onChange(of: client.revision) { confirmation = nil }
         .onChange(of: editing.map { loading || $0.isVisible(in: client) }) { _, valid in
             guard valid == false else { return }
@@ -189,6 +200,12 @@ struct ComponentSettings: View {
             }
             Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: { Text(verbatim: $0.summary) }
+    }
+
+    private func galleryArea(_ target: ComponentGalleryTarget) -> Area? {
+        guard let area = client.area, target.installation.valid(in: workspace),
+              target.matches(client: client, area: area, workspace: workspace.currentWorkspaceID) else { return nil }
+        return workspace.state.areas.first { $0.id == area }
     }
 
     private var featurePage: Bool {
@@ -251,6 +268,7 @@ struct ComponentSettings: View {
     }
 
     private func reset() {
+        gallery = nil
         clearEntryDrafts()
         access = nil
         positioned = nil
@@ -327,6 +345,21 @@ struct ComponentSettings: View {
             }
         }
         if query.isEmpty {
+            if !insideWidgetGallery, detail.joined, detail.enabled,
+               let target = detail.target, ComponentGalleryTarget.offersWidgets(item) {
+                Button {
+                    guard !dirty, !client.busy, !performing,
+                          let next = ComponentGalleryTarget(client: client, installation: target,
+                                                           workspace: workspace.currentWorkspaceID),
+                          galleryArea(next) != nil else { return }
+                    gallery = next
+                } label: {
+                    Label(ccText("Edit widgets", "编辑小组件"), systemImage: "slider.horizontal.3")
+                }
+                .buttonStyle(.desktopFlat)
+                .disabled(dirty)
+                .accessibilityIdentifier("setup-edit-widgets")
+            }
             DisclosureGroup(L10n.text("Package details")) {
                 item.packageDetails
             }
