@@ -57,6 +57,7 @@ struct ChatFollowUpButtons: View {
     let mode: ChatFollowUpMode
     let canSend: Bool
     let canStop: Bool
+    var allowedModes: [ChatFollowUpMode]? = nil
     let send: (ChatFollowUpMode) -> Void
     let stop: () -> Void
 
@@ -72,25 +73,29 @@ struct ChatFollowUpButtons: View {
             .accessibilityIdentifier("chat-follow-up-stop")
             .disabled(!canStop)
 
-            Button { send(mode.other) } label: {
-                Text(verbatim: mode.other.title + " ⌘↩")
-                    .desktopUIFont(.caption).fixedSize().padding(.horizontal, 4).frame(minHeight: 28)
+            if allowedModes?.contains(mode.other) != false {
+                Button { send(mode.other) } label: {
+                    Text(verbatim: mode.other.title + " ⌘↩")
+                        .desktopUIFont(.caption).fixedSize().padding(.horizontal, 4).frame(minHeight: 28)
+                }
+                .buttonStyle(ChatToolbarButtonStyle())
+                .keyboardShortcut(.return, modifiers:.command)
+                .accessibilityLabel(mode.alternateLabel)
+                .help(mode.alternateLabel)
+                .accessibilityIdentifier("chat-follow-up-alternate")
+                .disabled(!canSend)
             }
-            .buttonStyle(ChatToolbarButtonStyle())
-            .keyboardShortcut(.return, modifiers:.command)
-            .accessibilityLabel(mode.alternateLabel)
-            .help(mode.alternateLabel)
-            .accessibilityIdentifier("chat-follow-up-alternate")
-            .disabled(!canSend)
 
-            Button { send(mode) } label: {
-                Image(systemName: "paperplane.fill").desktopUIFont(.title3,weight:.semibold)
+            if allowedModes?.contains(mode) != false {
+                Button { send(mode) } label: {
+                    Image(systemName: "paperplane.fill").desktopUIFont(.title3,weight:.semibold)
+                }
+                .buttonStyle(ChatSendButtonStyle())
+                .accessibilityLabel(mode.sendLabel)
+                .help(mode.sendLabel)
+                .accessibilityIdentifier("chat-follow-up-send")
+                .disabled(!canSend)
             }
-            .buttonStyle(ChatSendButtonStyle())
-            .accessibilityLabel(mode.sendLabel)
-            .help(mode.sendLabel)
-            .accessibilityIdentifier("chat-follow-up-send")
-            .disabled(!canSend)
         }
     }
 }

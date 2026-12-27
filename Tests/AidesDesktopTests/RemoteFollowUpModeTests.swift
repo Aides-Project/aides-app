@@ -5,8 +5,8 @@ import Testing
 @testable import AidesDesktop
 
 extension FollowUpInteractionTests {
-    @Test(arguments: [false, true])
-    func remoteModeRestriction(_ cloud: Bool) async throws {
+    @Test(arguments: [false, true], [ChatFollowUpMode.steer, .queue])
+    func remoteModeRestriction(_ cloud: Bool, _ preference: ChatFollowUpMode) async throws {
         try #require(ProcessInfo.processInfo.environment["AIDES_CHAT_TIMELINE_LIVE"] != "1")
         let peer = try FollowWindowPeer(cloud: cloud)
         defer { peer.close() }
@@ -17,7 +17,7 @@ extension FollowUpInteractionTests {
         let suite = "AidesDesktopTests.remote-modes." + UUID().uuidString
         let prefs = try #require(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
-        prefs.set(ChatFollowUpMode.steer.rawValue, forKey: ChatFollowUpMode.preferenceKey)
+        prefs.set(preference.rawValue, forKey: ChatFollowUpMode.preferenceKey)
         let view = ChatTimelineFixture(workspace: peer.workspace, chat: peer.chat, windowPreferences: prefs)
         defer { view.window.close() }
         try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-follow-up-stop" }
@@ -33,10 +33,11 @@ extension FollowUpInteractionTests {
             if flags.contains(.command), view.window.performKeyEquivalent(with: event) { return }
             view.window.sendEvent(event)
         }
-        try submit([])
+        try submit(preference == .steer ? [] : .command)
         try await view.settle()
-        try #require(view.window.attachedSheet == nil && peer.attempts.isEmpty && field.string == draft)
-        try submit(.command)
+        try #require(view.window.attachedSheet == nil)
+        try #require(peer.attempts.isEmpty && field.string == draft)
+        try submit(preference == .queue ? [] : .command)
         if cloud {
             try await view.settle()
             #expect(view.window.attachedSheet == nil && peer.attempts.isEmpty && field.string == draft)

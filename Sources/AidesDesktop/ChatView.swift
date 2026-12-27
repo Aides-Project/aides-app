@@ -439,6 +439,8 @@ struct ChatView: View {
         let idle = active == nil && pendingReply == nil
         let target = active.flatMap(followUpTarget)
         let mode = followUpMode
+        // A host restriction must never silently turn Return into Queue.
+        let available = target?.allows(mode) == false ? mode.other : mode
         let submit: (ChatFollowUpMode) -> Void = { choice in
             if active != nil { sendFollowUp(to: target, mode: choice) }
             else if idle { sendDraft(approval) }
@@ -515,7 +517,7 @@ struct ChatView: View {
                 }
             }
             ChatComposerInput(
-                text: composerText, placeholder: target == nil ? L10n.text("Message Aides ...") : mode.placeholder,
+                text: composerText, placeholder: target == nil ? L10n.text("Message Aides ...") : available.placeholder,
                 fontSize: typography.contentSize, send: { submit(mode) },
                 sendAlternate: { submit(mode.other) }, focus: editor,
                 sources: active == nil && turnTarget != nil && !messageOnly ? sources : nil,
@@ -671,6 +673,8 @@ struct ChatView: View {
             message = L10n.text("Clear attachments and selections to send a text follow-up.")
         } else if target == nil {
             message = L10n.text("Follow-ups are unavailable for this task or message.")
+        } else if target?.allows(mode) == false {
+            message = mode.other.sendLabel + " ⌘↩"
         } else {
             message = mode.sendLabel + " ↩"
         }
@@ -685,7 +689,7 @@ struct ChatView: View {
         if let active {
             let session = ChatSession(workspace)
             ChatFollowUpButtons(mode: mode, canSend: target != nil && canSendFollowUp(retryID: nil),
-                                canStop: session != nil && !workspace.isWorking) {
+                                canStop: session != nil && !workspace.isWorking, allowedModes: active.followUpModes) {
                 sendFollowUp(to: target, mode: $0)
             } stop: {
                 Task {
@@ -869,7 +873,8 @@ struct ChatView: View {
     }
 
     private func sendFollowUp(to target: ChatFollowUpTarget?, mode: ChatFollowUpMode, retryID: UUID? = nil) {
-        guard let target, canSendFollowUp(retryID: retryID), followUpReview == nil, let session = ChatSession(workspace),
+        guard let target, target.allows(mode), target.current(in: workspace.state, workspace: workspace.currentWorkspaceID),
+              canSendFollowUp(retryID: retryID), followUpReview == nil, let session = ChatSession(workspace),
               editor.field?.hasMarkedText() != true else { return }
         if let event = NSApp.currentEvent, event.type == .keyDown && event.isARepeat { return }
         if !target.route.kind.isLocal {

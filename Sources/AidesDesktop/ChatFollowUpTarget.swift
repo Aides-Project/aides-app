@@ -11,6 +11,9 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
     let route: ChatModelRoute
     let cloudPreferenceRevision: Int?
     let expectedApproval: UUID?
+    private let allowedModes: [ChatFollowUpMode]?
+
+    func allows(_ mode: ChatFollowUpMode) -> Bool { allowedModes?.contains(mode) != false }
 
     static func firstUnfinished(in chat: UUID, state: AppState) -> RunSummary? {
         state.tasks.first {
@@ -35,6 +38,7 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
               route.modelID == task.modelID, chat.modelID == task.modelID,
               let current = Self.active(in: chat.id, state: state), task.id == current.id,
               current.modelID == task.modelID, current.followUpAttemptID == task.followUpAttemptID,
+              current.followUpModes == task.followUpModes, current.followUpModes?.isEmpty != true,
               let origin = current.inputMessageID, task.inputMessageID == origin,
               chat.messages.last(where: { $0.id == origin && $0.role == .user }) != nil else { return nil }
         self.workspaceID = workspaceID
@@ -42,6 +46,7 @@ struct ChatFollowUpTarget: Encodable, Equatable, Sendable {
         taskID = task.id
         originMessageID = origin
         attemptID = task.followUpAttemptID
+        allowedModes = current.followUpModes
         self.route = route
         cloudPreferenceRevision = route.kind.isLocal ? nil : state.settings.preferenceRevision
         expectedApproval = chat.projectID == nil ? nil : chat.approval?.version
@@ -116,7 +121,7 @@ final class ChatFollowUpReview: Identifiable {
     @MainActor private var consumed = false
 
     init?(target: ChatFollowUpTarget, mode: ChatFollowUpMode, text: String, session: ChatSession, retryID: UUID? = nil) {
-        guard !target.route.kind.isLocal, let method = target.route.method,
+        guard target.allows(mode), !target.route.kind.isLocal, let method = target.route.method,
               !text.trimmed.isEmpty, ModelContent.classify(text) == .ordinary else { return nil }
         self.target = target
         self.mode = mode
