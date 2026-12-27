@@ -208,9 +208,12 @@ struct ChatView: View {
                                     project: workspace.state.projects.first { $0.id == chat.projectID })
         let isWaiting = preview == nil && replies.hasDetachedPending
         let turns = ChatTimelineTurns(chat.messages)
-        // Include the final margin in the last message's scroll target. A
-        // lazy transcript's estimated bottom can be well past that message.
-        let bottomTarget = isWaiting || !replies.legacyErrors.isEmpty ? nil : messages.last?.id
+        // Target the last row to correct estimates for appended replies.
+        // Keep the margin outside deferred Markdown so its nested lazy
+        // paragraphs stay visible when they replace the placeholder.
+        let bottomTarget = isWaiting || !replies.legacyErrors.isEmpty ? nil : messages.last.flatMap { message in
+            usesDeferredMarkdown(message) ? nil : message.id
+        }
 
         return ScrollViewReader { scroll in
             ScrollView {
@@ -269,6 +272,15 @@ struct ChatView: View {
                 bottomTarget: bottomTarget, lastMessageID: chat.messages.last?.id,
                 tail: ChatReplyTail(messages.last), headerHeight: headerHeight
             ))
+        }
+    }
+
+    private func usesDeferredMarkdown(_ message: Message) -> Bool {
+        guard message.role == .assistant, ChatPresentationMode.enabled else { return false }
+        guard let presentation = message.presentation else { return ChatMarkdownView.usesDeferredLayout(message.text) }
+        return presentation.blocks.contains { block in
+            guard block.kind == "markdown", block.artifact == nil, let text = block.text else { return false }
+            return ChatMarkdownView.usesDeferredLayout(text)
         }
     }
 

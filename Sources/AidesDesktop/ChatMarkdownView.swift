@@ -16,8 +16,12 @@ struct ChatMarkdownView: View {
 
     private var metrics: ChatReadingMetrics { ChatReadingMetrics(typography) }
 
+    static func usesDeferredLayout(_ source: String) -> Bool {
+        source.utf8.count > 4_096
+    }
+
     var body: some View {
-        if source.utf8.count > 4_096 {
+        if Self.usesDeferredLayout(source) {
             ChatLongMarkdown(source: source, streaming: streaming, render: render)
         } else {
             render(cache.document(for: source, streaming: streaming))

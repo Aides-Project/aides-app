@@ -80,6 +80,36 @@ struct ChatReadingScrollTests {
         #expect(workspace.state.metrics.requests == 0)
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TIMELINE_SCALE"] == "1"),
+          arguments: [false, true])
+    func deferredReplyMountsItsLastParagraphAndCanJumpBack(structured: Bool) async throws {
+        let workspace = Workspace(preview: true)
+        workspace.state = AppState()
+        var chat = Chat(title: "Reading", role: .task)
+        let text = (1...384).map { "Reading \($0) · 阅读记录 **280** minutes, 40 minutes per day." }
+            .joined(separator: "\n\n")
+        let block = MessageBlock(id: "summary", kind: "markdown", fallback: "Summary", text: text)
+        let reply = Message(structured ? "Summary" : text, role: .assistant,
+                            presentation: structured ? .init(blocks: [block]) : nil)
+        if structured { try #require(reply.presentation != nil) }
+        chat.messages = [Message("Weekly notes", role: .user), reply]
+        workspace.state.chats = [chat]
+        let selection = SelectionContext(workspace: workspace, workspaceID: nil, client: nil, ask: nil, active: { true })
+        let view = ChatTimelineFixture(workspace: workspace, chat: chat, selection: selection)
+        defer { view.window.close() }
+        func visible(_ prefix: String) -> Bool {
+            view.find(SelectionTextView.self).contains { !$0.visibleRect.isEmpty && $0.string.hasPrefix(prefix) }
+        }
+        try await view.settle { visible("Reading 384 ") }
+        try await view.waitForElement {
+            $0.accessibilityIdentifier?() == "chat-timeline-rail" && $0.accessibilityPerformDecrement?() == true
+        }
+        try await view.settle { visible("Reading 1 ") }
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(visible("Reading 1 ") && !visible("Reading 384 "))
+        #expect(workspace.state.metrics.requests == 0)
+    }
+
     private func transcript(in view: ChatTimelineFixture) async throws -> NSScrollView {
         try await view.settle()
         let scroll = try #require(view.find(NSScrollView.self).max {
