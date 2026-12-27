@@ -98,12 +98,12 @@ struct MaterialMediaTests {
     @Test func aSharedTimeUnitNeverTurnsAnIntervalIntoItsLastInstant() throws {
         let expected = try MaterialTime(8,10)
         for draft in ["只看 8–10 秒，给我看屏上编号。","Only use 8–10 seconds.", "Look only at seconds 8–10.",
-                      "8秒至10秒", "8 到 10 秒", "from 8 to 10 s", "00:08–00:10", "8s-10s"] {
+                      "Only use 8 sec to 10 sec.", "8秒至10秒", "8 到 10 秒", "from 8 to 10 s", "00:08–00:10", "8s-10s"] {
             #expect(try MaterialTime.selection("",question:draft) == expected)
         }
         for draft in ["不要看 8–10 秒","ignore seconds 8–10","8–10 and 18–20 seconds",
                       "8-10秒或14秒","use ‘8–10 seconds’", "8 and 10 seconds", "from 8 minutes to 10 seconds",
-                      "8-10-12 seconds", "only at second 8", "只看第 8 秒"] {
+                      "8-10-12 seconds", "only at second 8", "只看第 8 秒", "只看八到十秒。", "从八到 10 秒", "7 sec. to 10 sec."] {
             #expect(throws: (any Error).self) { try MaterialTime.selection("",question:draft) }
             #expect(try MaterialTime.selection("8-10",question:draft) == expected)
         }
