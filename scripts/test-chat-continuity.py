@@ -52,8 +52,27 @@ def exercise(server, task_state=False):
             failed.append((name, deltas))
     fixture["require"](not failed, f"Continuity failures: {failed}")
     if task_state:
+        exercise_organization(clients[0], model)
         for prefix in ("中间进度", "过程记录"):
             exercise_task(server, clients, model, prefix)
+
+
+def exercise_organization(client, model):
+    for question, restricted in [
+        ("整理下面三句，写成一段。甲乙丙。", False),
+        ("同学已经整理好字卡，我们定在周五复习。", False),
+        ("Organize these ideas in a list. Red, blue, orange.", False),
+        ("I organized last week's event. We chose bright green.", False),
+        ("请整理这台 Mac 的桌面文件。", True),
+        ("Organize the files on this computer’s desktop.", True),
+    ]:
+        chat = str(uuid.uuid4()).upper()
+        client.post("/chats", {"id": chat, "title": "Synthetic", "role": "task"})
+        task = client.post(f"/chats/{chat}/messages", {"modelID": model, "text": question})["tasks"][-1]["id"]
+        fixture["wait_for_task"](client, task, "completed")
+        trace = client.request("GET", "/context/trace/" + task)
+        fixture["require"](trace["restricted"] == restricted and trace["calls"] == 1, f"Unexpected scope for {question}")
+    print("ordinary organization 4 and device operations 2 passed")
 
 
 def exercise_task(server, clients, model, prefix):
@@ -63,19 +82,20 @@ def exercise_task(server, clients, model, prefix):
     correction = "更正：数量改为十只，其他不变。"
     turns = [opening] + [prefix + " " + str(i) + " " + c * 880 for i, c in enumerate("一二三四五六七八九十甲乙丙丁戊己庚辛壬癸")]
     turns.insert(9, correction)
-    turns += ["继续。", "这是我们上次选好的方案，照着继续。", "按之前的安排继续", "往下。"]
+    turns += ["继续。", "这是我们上次选好的方案，照着继续。", "按之前的安排继续", "继续。", "接下来呢？", "往下。"]
+    follow = len(turns) - 6
     start = time.monotonic()
     for i, text in enumerate(turns):
-        if i == len(turns) - 4:
+        if i == follow:
             server.stop()
             server.start()
-        client = clients[int(i >= len(turns) - 4)]
+        client = clients[int(i >= follow)]
         task = client.post(f"/chats/{chat}/messages", {"modelID": model, "text": text})["tasks"][-1]["id"]
         fixture["wait_for_task"](client, task, "completed")
         trace = client.request("GET", "/context/trace/" + task)
         fixture["require"](trace["calls"] == 1 and "localHistory" not in trace, f"turn={i + 1} calls={trace['calls']} disclosed={'localHistory' in trace}")
         fixture["require"](all(s["label"] != "latest" for s in trace["sources"]), "Duplicated automatic goal")
-        if i >= len(turns) - 4:
+        if i >= follow:
             sources = [s for s in trace["sources"] if s["location"]["position"] == "task"]
             originals = [client.request("GET", f'/context/source/{task}/{s["id"]}')["text"] for s in sources]
             fixture["require"](originals == [opening, correction], "Lost original after restart")
