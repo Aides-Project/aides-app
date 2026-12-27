@@ -242,6 +242,7 @@ struct ComponentAccountEditor: View {
     @ViewState private var reload = UUID()
     @ViewState private var verifying = false
     @ViewState private var saving = false
+    @ViewState private var signInOwner = WorkspacePresentation()
     @ViewState private var signIn: Task<Void,Never>?
     @ViewState private var confirmDiscard = false
     @ViewState private var error: String?
@@ -568,6 +569,7 @@ struct ComponentAccountEditor: View {
         }
         .padding(12)
         .accountPanel(inline: finish != nil)
+        .background { WorkspaceWindowAnchor(owner: signInOwner) }
         .preference(key: SettingsDraftKey.self, value: dirty)
         .preference(key: SettingsBusyKey.self, value: busy || confirmDiscard)
         .managementFocusRestore(coveredBy: confirmDiscard)
@@ -855,6 +857,7 @@ struct ComponentAccountEditor: View {
     private func startSignIn() {
         guard !busy else { return }
         error = nil
+        let presentation = AppLinkBrowser.Presentation(signInOwner)
         signIn = Task {
             defer { signIn = nil; verifying = false }
             do {
@@ -865,7 +868,7 @@ struct ComponentAccountEditor: View {
                 let authorized = try await client.signIn(payload,at:revision,
                     profile:access?.pairedCallbacks == true ? profile : nil,
                     session:try ComponentOAuthSession.capture(workspace,id:id),
-                    exchanging:{ verifying = true }, connected: { receipt = $0 }) { NSWorkspace.shared.open($0) }
+                    presentation:presentation, exchanging:{ verifying = true }, connected: { receipt = $0 }) { NSWorkspace.shared.open($0) }
                 try Task.checkCancellation()
                 if authorized, let receipt {
                     connected(receipt)

@@ -335,7 +335,8 @@ final class ComponentClient {
     /// The host holds the verifier and credentials. A new host sends the
     /// browser to the initiating Mac, which returns the callback exactly once.
     func signIn(_ fields: Payload, at expected: Int, profile: ComponentJSON? = nil,
-                session: ComponentOAuthSession? = nil, exchanging: () -> Void = {},
+                session: ComponentOAuthSession? = nil, presentation: AppLinkBrowser.Presentation? = nil,
+                exchanging: () -> Void = {},
                 connected: (UUID) -> Void = { _ in }, open: (URL) -> Bool) async throws -> Bool {
         guard !busy, revision == expected, let workspace = catalog?["workspaceID"],
               fields["workspaceID"] == workspace, fields["method"] == .string("oauth"),
@@ -419,10 +420,10 @@ final class ComponentClient {
             let target: String?
             if appLink, profile?.fieldID == "xero" {
                 let signIn = try XeroSignIn(url: url, selected: fields["scopes"])
-                target = try await waitForResponse(lookup:lookup,session:session) { try await signIn.receive() }
+                target = try await waitForResponse(lookup:lookup,session:session) { try await signIn.receive(from: presentation) }
             } else if appLink {
                 let signIn = try TraktSignIn(url:url)
-                target = try await waitForResponse(lookup:lookup,session:session) { try await signIn.receive() }
+                target = try await waitForResponse(lookup:lookup,session:session) { try await signIn.receive(from: presentation) }
             } else {
                 guard open(url) else { throw ComponentAccountAccess.Failure.browser }
                 if let listener {

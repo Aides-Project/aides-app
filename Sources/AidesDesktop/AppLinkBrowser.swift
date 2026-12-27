@@ -4,6 +4,24 @@ import AuthenticationServices
 
 /// The callback endpoint and sanitized errors are fixed by the reviewed service.
 @MainActor final class AppLinkBrowser: NSObject, ASWebAuthenticationPresentationContextProviding {
+    /// Capture the initiating scene before waiting for the host. A new key
+    /// window or a replacement editor cannot take ownership of this request.
+    @MainActor final class Presentation {
+        private weak var owner: WorkspacePresentation?
+        private weak var original: NSWindow?
+
+        init(_ owner: WorkspacePresentation) {
+            self.owner = owner
+            original = owner.window
+        }
+
+        var window: NSWindow? {
+            guard let original, owner?.window === original, original.isVisible,
+                  original.attachedSheet == nil else { return nil }
+            return original
+        }
+    }
+
     let window: NSWindow
     private var session: ASWebAuthenticationSession?
     private var continuation: CheckedContinuation<URL,any Error>?
