@@ -41,7 +41,7 @@ extension RunFollowUp {
         return repeatsOriginal == true ? nil : request.change
     }
 
-    /// Only a direct restatement of the last complete requirement can
+    /// Only a direct restatement of an existing final requirement can
     /// leave an in-flight reply intact. Recheck on dispatch and replay.
     func repeatsRequirement(_ user: Message, in pin: ContextRequest) -> Bool {
         guard user.id == pin.origin, user.role == .user, pin.selection == nil,
@@ -51,18 +51,36 @@ extension RunFollowUp {
               }) == true,
               let basis = pin.basis, (try? TaskBasis.fingerprint(user)) == basis.originDigest,
               let change = separateRequest?.change else { return false }
-        return Self.alreadyRequired(change, in: user.text)
+        return Self.alreadyRequired(change, in: user.text) || Self.fieldReminder(change, in: user.text)
+    }
+
+    private static let statementEnds = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "。.!！"))
+
+    private static func lastInstruction(_ original: String) -> (before: Substring, line: String)? {
+        guard original.utf8.count <= 4096, RecallPolicy.direct(original) == original,
+              !original.contains(where: { ":：;；\n".contains($0) }) else { return nil }
+        let text = original.trimmingCharacters(in: statementEnds)
+        guard let last = text.split(whereSeparator: { "。.!！".contains($0) }).last else { return nil }
+        return (text[..<last.startIndex], last.trimmingCharacters(in: .whitespaces))
     }
 
     static func alreadyRequired(_ change: String, in original: String) -> Bool {
-        guard original.utf8.count <= 4096, RecallPolicy.direct(original) == original,
-              !original.contains(where: { ":：;；\n".contains($0) }) else { return false }
-        let ends = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "。.!！"))
-        let text = original.trimmingCharacters(in: ends)
-        let reminder = change.trimmingCharacters(in: ends)
-        guard !reminder.isEmpty, let last = text.split(whereSeparator: { "。.!！".contains($0) }).last,
-              last.trimmingCharacters(in: .whitespaces) == reminder else { return false }
-        return !text[..<last.startIndex].localizedCaseInsensitiveContains(reminder)
+        guard let original = lastInstruction(original) else { return false }
+        let reminder = change.trimmingCharacters(in: statementEnds)
+        return !reminder.isEmpty && original.line == reminder && !original.before.localizedCaseInsensitiveContains(reminder)
+    }
+
+    /// Require a single positioned value and an explicit second mention
+    /// making its field mandatory. Match a complete name from the original,
+    /// never just a shared suffix or the value of an unrelated field.
+    private static func fieldReminder(_ change: String, in original: String) -> Bool {
+        guard let note = change.wholeMatch(of: /(?:记得|不要省略)(首行|第一行|末行|最后一行|最后)的([\p{Han}]{2,12})[。！]?/),
+              let last = lastInstruction(original),
+              let rule = last.line.wholeMatch(of: /(首行|第一行|末行|最后一行)(?:写上|保留)(?:本次)?([\p{Han}]{2,12})\s+[\w-]{1,64}[，,]必须包含([\p{Han}]{2,12})/),
+              rule.output.2.hasSuffix(String(rule.output.3)), !last.before.contains(String(rule.output.3)),
+              note.output.2 == rule.output.2 || note.output.2 == rule.output.3 else { return false }
+        func first(_ position: Substring) -> Bool { position == "首行" || position == "第一行" }
+        return first(note.output.1) == first(rule.output.1)
     }
 
     private var separateRequest: (question: String, change: String?)? {
