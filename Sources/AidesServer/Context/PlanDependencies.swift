@@ -117,12 +117,13 @@ struct PlanDependencies: Sendable {
                   case let .history(id, _, _)? = uses.first else { return nil }
             ids.insert(id)
         }
-        var result = [UUID: String]()
+        guard let taskID else { return nil }
+        var replies = Set<UUID>()
         for id in ids {
             guard let pair = localPairs[id] else { return nil }
-            result[pair.reply] = pair.stamp
+            replies.insert(pair.reply)
         }
-        return result.isEmpty ? nil : result
+        return ChatHistory.LocalPair.links(replies, to: taskID, in: localPairs)
     }
 
     /// Validate from each actual dependency to the latest authorized object.
@@ -149,7 +150,9 @@ struct PlanDependencies: Sendable {
                                     validating: needed)
         try access.validate(needed, verifyFiles: verifyFiles, in: state)
         if let replayParents {
-            for (reply, stamp) in replayParents where access.history?.localPairs[reply]?.stamp != stamp {
+            guard let history = access.history,
+                  ChatHistory.LocalPair.links(Set(replayParents.keys), to: request.taskID,
+                                              in: history.localPairs, cutoff: request.cutoff) == replayParents else {
                 throw StorageError("A previous exchange changed. Review the message and send it again.")
             }
         }

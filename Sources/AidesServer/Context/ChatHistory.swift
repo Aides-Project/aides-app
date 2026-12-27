@@ -14,7 +14,7 @@ struct ChatHistory {
     struct LocalPair: Sendable {
         let reply: UUID
         let revision: Int
-        let stamp: String
+        private let stamp: String
         let parents: [UUID: String]?
         var derived: Bool { parents != nil }
 
@@ -40,7 +40,22 @@ struct ChatHistory {
             reply = task.id
             revision = end
             parents = trace.localHistory
-            stamp = LocalImport.digest(Data("\(user.id):\(task.inputDigest):\(end):\(answer.text)".utf8))
+            stamp = LocalImport.digest(Data("\(pin.deviceID):\(user.id):\(task.inputDigest):\(end):\(answer.text)".utf8))
+        }
+
+        /// Bind the whole set to its child. If one edge goes missing, the
+        /// remaining edges cannot independently authorize this response.
+        static func links(_ replies: Set<UUID>, to child: UUID, in pairs: [UUID: Self],
+                          cutoff: Int = .max) -> [UUID: String]? {
+            guard !replies.isEmpty, replies.count <= 511 + 8, !replies.contains(child) else { return nil }
+            let group = child.uuidString + replies.map(\.uuidString).sorted().joined()
+            let tag = LocalImport.digest(Data(group.utf8))
+            var result = [UUID: String]()
+            for id in replies {
+                guard let pair = pairs[id], pair.reply == id, pair.revision <= cutoff else { return nil }
+                result[id] = LocalImport.digest(Data((tag + pair.stamp).utf8))
+            }
+            return result
         }
     }
 
@@ -103,6 +118,8 @@ struct ChatHistory {
             } else if local && !state.legacy.blockedChats.contains(chat.id) && !knownOrigins.contains(user.id) && user.attachments?.isEmpty != false {
                 // Older imports have no work IDs. Never use these for cloud replay.
                 if let next, next.role == .assistant, !taskIDs.contains(next.id) {
+                    // A missing Run must not turn a known response into an import.
+                    guard state.context.requests[next.id] == nil, state.context.traces[next.id] == nil else { continue }
                     turns.append([user, next])
                 } else { legacy.append(user) }
             }
@@ -180,6 +197,7 @@ extension ServerState {
         guard task.chatID == request.scope.chatID, task.status == .completed else { return false }
         let prior = context.requests[task.id]
         let trace = context.traces[task.id]
+        guard prior != nil || task.authority == .historic else { return false }
         if let prior {
             guard prior.scope.workspaceID == request.scope.workspaceID,
                   prior.scope.path == request.scope.path, prior.origin == task.inputMessageID,
@@ -202,11 +220,8 @@ extension ServerState {
         guard local, let prior else { return false }
         if let links = trace.localHistory {
             guard candidate?.reply == task.id, trace.localReplayRevision == nil,
-                  !links.isEmpty, links.count <= 511 + 8,
-                  links.allSatisfy({ id, stamp in
-                      guard let pair = parents[id] else { return false }
-                      return pair.reply == id && pair.revision <= prior.cutoff && pair.stamp == stamp
-                  }) else { return false }
+                  ChatHistory.LocalPair.links(Set(links.keys), to: task.id, in: parents,
+                                              cutoff: prior.cutoff) == links else { return false }
         } else {
             guard trace.localReplayRevision == prior.scope.revision else { return false }
         }
@@ -216,7 +231,7 @@ extension ServerState {
         guard trace.localHistory != nil || !trace.sources.isEmpty else { return false }
         return trace.sources.allSatisfy { source in
             if source.kind == .history, let links = trace.localHistory, let pair = parents[source.location.id] {
-                return links[pair.reply] == pair.stamp
+                return links[pair.reply] != nil
             }
             guard source.kind == .instruction, let note = context.notes[source.location.id],
                   note.type == .instruction, note.expires == nil, note.version == source.location.version,
