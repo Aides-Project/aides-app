@@ -7,10 +7,10 @@ let enableSparkle = ProcessInfo.processInfo.environment["AIDES_ENABLE_SPARKLE"] 
 let enableMLX = ProcessInfo.processInfo.environment["AIDES_ENABLE_MLX"] != "0"
 
 var dependencies: [Package.Dependency] = [
-    .package(url: "https://github.com/apple/swift-nio.git", exact: "2.105.0"),
-    .package(url: "https://github.com/apple/swift-nio-ssl.git", exact: "2.37.6"),
-    .package(url: "https://github.com/vapor/vapor.git", exact: "4.115.1"),
-    .package(url: "https://github.com/swift-server/async-http-client.git", exact: "1.37.0")
+    .package(url: "https://github.com/apple/swift-nio.git", exact: "2.106.1"),
+    .package(url: "https://github.com/apple/swift-nio-ssl.git", exact: "2.39.1"),
+    .package(url: "https://github.com/vapor/vapor.git", exact: "4.122.4"),
+    .package(url: "https://github.com/swift-server/async-http-client.git", exact: "1.37.1")
 ]
 
 var desktopDependencies: [Target.Dependency] = [
@@ -23,9 +23,9 @@ var executionDependencies: [Target.Dependency] = ["AidesCore"]
 if enableMLX {
     dependencies += [
         .package(path: "Vendor/mlx-swift-lm"),
-        .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.33.0"),
+        .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.33.1"),
         .package(url: "https://github.com/huggingface/swift-transformers.git", exact: "1.4.0"),
-        .package(url: "https://github.com/huggingface/swift-jinja.git", exact: "3.3.0")
+        .package(url: "https://github.com/huggingface/swift-jinja.git", exact: "3.4.0")
     ]
     executionDependencies += [
         .product(name: "MLX", package: "mlx-swift"),
@@ -36,7 +36,7 @@ if enableMLX {
     ]
 }
 if enableSparkle {
-    dependencies.append(.package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.9.1"))
+    dependencies.append(.package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.11.1"))
     desktopDependencies.append(.product(name: "Sparkle", package: "Sparkle"))
 }
 
