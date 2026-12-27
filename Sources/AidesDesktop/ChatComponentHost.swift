@@ -196,9 +196,8 @@ extension ComponentClient {
         let candidates = pages("view") + bindings.filter {
             chatProjectContains($0) && $0.flag("enabled") && !pagePresentation($0).needsReview
         }
-        return candidates.filter { page in
-            !installations.contains { $0["id"] == page["installation"] && isPaused($0) }
-        }
+        let usable = Set(members.filter { $0.canJoinArea && canUseComponents(for: $0) }.map(\.fieldID))
+        return candidates.filter { usable.contains($0.text("installation")) }
     }
 
     /// Entry cards are a user-selected shortcut, never a way to fetch a View
@@ -326,9 +325,9 @@ private struct ChatComponentDestination: View {
 
     @ViewBuilder private var entries: some View {
         let items = client.chatEntries()
-        if !client.areaEnabled {
-            Text(ccText("Components are off in this Area. Turn them on in Area settings.",
-                        "此领域的组件已关闭，可前往领域设置开启。")).foregroundStyle(.secondary)
+        if !client.areaEnabled || (items.isEmpty && client.members.contains(where: { client.isPaused($0) })) {
+            Text(verbatim: ComponentClient.hostUpdateHint).foregroundStyle(.secondary)
+            Button(L10n.text("Reload")) { attempt += 1 }.desktopLink()
         } else if items.isEmpty {
             Text(L10n.text("No component shortcuts are available in this Area.")).foregroundStyle(.secondary)
         } else {
@@ -366,7 +365,7 @@ private struct ChatComponentDestination: View {
 
     private func load() async {
         guard active, !failed else { return }
-        await client.refresh()
+        await client.refresh(force: attempt > 0)
         guard !Task.isCancelled, active else { return }
         do {
             guard client.revision != nil else { throw ServerError.invalidResponse }

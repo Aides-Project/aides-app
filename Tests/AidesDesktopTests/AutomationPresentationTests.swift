@@ -7,7 +7,7 @@ import Testing
 struct AutomationPresentationTests {
     private let area = UUID()
 
-    private func client(paused: Bool = false, enabled: Bool = true) async -> ComponentClient {
+    private func client(paused: Bool = false, enabled: Bool = true, alwaysOn: Bool = false) async -> ComponentClient {
         let op = ComponentJSON.object(["id": .string("list"), "effects": .array([.string("read")]),
                                        "availability": .array([.string("automation")])])
         let package = ComponentJSON.object(["id": .string("app"), "memberAreas": .array([.string(area.uuidString)]),
@@ -17,8 +17,9 @@ struct AutomationPresentationTests {
             "installation": .string("app"), "area": .string(area.uuidString), "entry": .string("one"),
             "enabled": .bool(true), "operations": .array([.string("list")])])
         let catalog = ComponentJSON.object(["revision": .number(4), "installations": .array([package]),
-            "workspaceID": .string(UUID().uuidString), "memberships": .bool(true), "componentPause": .number(1),
+            "workspaceID": .string(UUID().uuidString), "memberships": .bool(true),
             "areaEnabled": .bool(enabled), "bindings": .array([source])])
+            .updating(alwaysOn ? "componentsAlwaysOn" : "componentPause", .number(1))
         let client = ComponentClient(area: area) { _ in catalog }
         await client.refresh(force: true)
         return client
@@ -37,7 +38,7 @@ struct AutomationPresentationTests {
         let otherMac = await client(paused: true)
         #expect(AreaRulePolicy.sources(in: otherMac).isEmpty)
         let paused = AutomationPresentation(rule, client: otherMac)
-        #expect(!paused.canRun && paused.next == nil && paused.blockage != nil)
+        #expect(!paused.canRun && paused.next == nil && paused.blockage == ComponentClient.hostUpdateHint)
         #expect(paused.canToggle)
         let off = rule.updating("configuredEnabled", .bool(false))
         #expect(!AutomationPresentation(off, client: otherMac).canToggle)
@@ -45,6 +46,16 @@ struct AutomationPresentationTests {
         #expect(changed.binding == nil && changed.next == nil && !changed.canRun)
         let areaPaused = AutomationPresentation(rule, client: await client(enabled: false))
         #expect(!areaPaused.canRun && !areaPaused.canToggle)
+        #expect(areaPaused.blockage == ComponentClient.hostUpdateHint)
+    }
+
+    @Test func migrationNeverPresentsAClosedRuleAsRunnableAfterItsSourceIsEnabled() async {
+        let active = await client(alwaysOn: true)
+        let off = rule.updating("enabled", .bool(false)).updating("configuredEnabled", .bool(false))
+            .updating("status", .string("paused"))
+        let display = AutomationPresentation(off, client: active)
+        #expect(display.canToggle && !display.canRun && display.next == nil)
+        #expect(display.blockage == nil && display.status == L10n.text("Paused"))
     }
 
     @Test func unknownAndExhaustedRunsNeverAdvertiseANextTrigger() async {

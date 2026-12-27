@@ -39,12 +39,12 @@ extension ComponentClient {
     /// No project-to-Area widening. Resolve both ends against the same live
     /// catalog. Neither an installation name nor a component's result is a grant.
     func selectionConnector(for page: ComponentJSON) -> ComponentJSON? {
-        guard supportsMembership, areaEnabled, project == nil, page.flag("enabled"),
+        guard supportsMembership, project == nil, page.flag("enabled"),
               page.text("kind") == "view", page.items("projects").isEmpty,
               bindings.contains(page), !pagePresentation(page).needsReview,
               catalog?.strings("unavailablePages").contains(page.fieldID) == false,
               let package = installations.first(where: { $0.fieldID == page.text("installation") }),
-              package.canJoinArea, isMember(package), !isPaused(package),
+              package.canJoinArea, isMember(package), canUseComponents(for: package),
               let connector = bindings.first(where: { $0.fieldID == page.text("connector") }),
               connector["version"] == page["connectorVersion"],
               [page,connector].allSatisfy({ item in

@@ -10,7 +10,7 @@ struct HealthReview: View {
 
     var body: some View {
         if let item = client.members.first(where: { $0["id"] == selected["installation"] }),
-           item["manifest"]?.fieldID == "health", client.areaEnabled, client.project == nil,
+           item["manifest"]?.fieldID == "health", client.canUseComponents(for: item), client.project == nil,
            client.chatProject == nil, !workspace.isPreview {
             let choices = HealthReviewChoice.candidates(client, item: item)
             VStack(alignment: .leading, spacing: 6) {
@@ -20,9 +20,7 @@ struct HealthReview: View {
                     }.buttonStyle(.desktopFlatProminent).disabled(choices.isEmpty).accessibilityIdentifier("health-review")
                     Button(ccText("Manage sources…", "管理来源…"), action: configure)
                 }
-                if client.isPaused(item) {
-                    Text(ccText("Health is paused in this Area.", "此领域已暂停健康组件。"))
-                } else if choices.isEmpty {
+                if choices.isEmpty {
                     Text(ccText("Connect a source and allow at least one health metric in this Area.",
                                 "请连接来源，并在此领域允许至少一项健康指标。")).foregroundStyle(DesktopSecondary())
                 }

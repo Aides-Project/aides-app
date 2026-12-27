@@ -11,7 +11,7 @@ struct AnalyticsComparison: View {
 
     var body: some View {
         if let item = client.members.first(where: { $0["id"] == selected["installation"] }),
-           item["manifest"]?.fieldID == "website-analytics", item.canJoinArea, client.areaEnabled,
+           item["manifest"]?.fieldID == "website-analytics", item.canJoinArea, client.canUseComponents(for: item),
            client.project == nil, client.chatProject == nil {
             let choices = AnalyticsChoice.candidates(client, item: item)
             NativeReportLine {
@@ -38,7 +38,7 @@ struct AnalyticsComparison: View {
 
 extension AnalyticsChoice {
     @MainActor static func candidates(_ client: ComponentClient, item: ComponentJSON) -> [Self] {
-        guard client.areaEnabled, !client.isPaused(item) else { return [] }
+        guard item.canJoinArea, client.members.contains(item), client.canUseComponents(for: item) else { return [] }
         var choices = [Self]()
         for page in client.pages("view") where page["installation"] == item["id"] {
             guard let connector = client.bindings.first(where: { $0["id"] == page["connector"] }),
