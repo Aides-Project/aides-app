@@ -4,13 +4,16 @@ import Testing
 
 struct ProjectEditFolderTests {
     @Test func selectionRequiresExactScope() throws {
-        let value = ProjectEditAccess(mode: .ask, recursive: true, exclusions: ["private/key", "notes"])
+        let value = ProjectEditAccess(mode: .ask, recursive: true, exclusions: ["private/remarks", "notes"])
         let raw = try ComponentJSON.encoding(value)
         #expect(try ProjectEditAccess.selection(raw) == value)
         var fields = try #require(raw.objectValue)
         fields["path"] = .string("/elsewhere")
         #expect(throws: (any Error).self) { try ProjectEditAccess.selection(.object(fields)) }
         fields["path"] = nil
+        fields["exclusions"] = .array([.string("private/key")])
+        #expect(throws: (any Error).self) { try ProjectEditAccess.selection(.object(fields)) }
+        fields["exclusions"] = raw["exclusions"]
         fields["mode"] = .string("readOnly")
         #expect(throws: (any Error).self) { try ProjectEditAccess.selection(.object(fields)) }
     }
