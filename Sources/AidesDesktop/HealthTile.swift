@@ -38,6 +38,9 @@ struct HealthTile: View {
     let navigate: (String) -> Bool
     @ViewState private var session = HealthTileSession()
     @ViewState private var visible = false
+    @Environment(\.dashboardWidgetSize) private var size
+    @Environment(\.dashboardWidgetPresentation) private var presentation
+    @Environment(\.dashboardWidgetTitle) private var dashboardTitle
     @Environment(\.scenePhase) private var phase
     @Environment(\.appearsActive) private var active
 
@@ -49,67 +52,48 @@ struct HealthTile: View {
 
     var body: some View {
         let available = choices
-        VStack(alignment:.leading,spacing:8) {
-            HStack {
-                Text(verbatim:title).desktopUIFont(.title3,weight:.semibold)
-                    .frame(maxWidth:.infinity,alignment:.leading)
-                ComponentSourceButton(workspace:workspace,client:client,binding:binding)
-            }
-            if !online {
-                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
-            } else if let first = available.first {
-                Text(verbatim:first.label).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                if foreground, let metric = session.metric,
-                   available.contains(where: { $0.metric == metric.rawValue }),
-                   let result = session.result, let deadline = session.deadline, deadline > .now {
-                    Text(metric.name).desktopUIFont(.headline)
-                    reading(result, metric:metric)
-                    if case .average = result {
-                        let until = deadline.formatted(.dateTime.locale(L10n.locale).hour().minute().second())
-                        Text(ccText("Hidden at \(until)", "将于 \(until) 隐藏"))
-                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                    }
-                    NativeReportLine {
-                        if result == .timedOut, let option = available.first(where: { $0.metric == metric.rawValue }) {
-                            Button(ccText("Try again", "重试")) { show(option,metric:metric) }
-                                .accessibilityIdentifier("health-tile-retry")
-                        }
-                        Button(actionTitle(result)) { session.clear() }
-                            .accessibilityIdentifier("health-tile-hide")
-                    }
-                } else {
-                    Label(ccText("Readings hidden", "读数已隐藏"), systemImage:"lock")
-                        .foregroundStyle(DesktopSecondary())
-                    Text(ccText("Choose a metric to show its 7-day average here for up to a minute.",
-                                "选择一项指标，临时显示近 7 天的均值，最多显示 1 分钟。"))
-                        .desktopUIFont(.callout)
-                    DesktopActionMenu(ccText("Show one metric", "显示单项指标")) {
-                        ForEach(available) { option in
-                            if let metric = HealthTileSession.Metric(rawValue:option.metric) {
-                                Button(metric.name) { show(option,metric:metric) }
-                                    .accessibilityIdentifier("health-tile-" + metric.rawValue)
+        let face = HealthTileFace(online: online, foreground: foreground, choices: available, session: session)
+        let model = face.model(title: dashboardTitle ?? title, size: size, presentation: presentation)
+        WidgetFace(model: model, open: online && destination != nil ? open : nil) {
+            ComponentSourceButton(workspace: workspace, client: client, binding: binding)
+            switch face {
+            case .hidden:
+                if let first = available.first {
+                    DesktopActionMenu(ccText("Metric", "指标")) {
+                        Section {
+                            ForEach(available) { option in
+                                if let metric = HealthTileSession.Metric(rawValue: option.metric) {
+                                    Button(metric.name) { show(option, metric: metric) }
+                                        .accessibilityIdentifier("health-tile-" + metric.rawValue)
+                                }
+                            }
+                        } header: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: first.label)
+                                Text(HealthTileFace.disclosure)
                             }
                         }
                     }
+                    .controlSize(.small)
                     .disabled(!foreground)
+                    .accessibilityLabel(ccText("Show one metric", "显示单项指标"))
                     .accessibilityIdentifier("health-tile-select")
                 }
-            } else {
-                Text(ccText("Enable a matching health view and allow a metric in Area Settings.",
-                            "请在领域设置中启用对应的健康页面并允许查看一项指标。"))
-                    .foregroundStyle(DesktopSecondary())
-            }
-            if online && destination != nil {
-                Button(L10n.text("Open view")) {
-                    session.clear()
-                    guard (try? client.visibleWidget(matching:binding)) != nil else { return }
-                    _ = navigate(provider)
+            case let .reading(option, metric, result, _):
+                if result == .timedOut {
+                    let retry = ccText("Try again", "重试")
+                    Button(retry, systemImage: "arrow.clockwise") { show(option, metric: metric) }
+                        .help(retry)
+                        .accessibilityIdentifier("health-tile-retry")
                 }
-                .accessibilityIdentifier("health-tile-open")
+                let action = actionTitle(result)
+                Button(action, systemImage: hideIcon(result)) { session.clear() }
+                    .help(action)
+                    .accessibilityIdentifier("health-tile-hide")
+            case .offline, .setup:
+                EmptyView()
             }
         }
-        .fixedSize(horizontal:false,vertical:true)
-        .buttonStyle(.desktopFlat)
         .onScrollVisibilityChange(threshold:0.01) { shown in
             visible = shown
             if !shown { session.clear() }
@@ -142,27 +126,81 @@ struct HealthTile: View {
         }
     }
 
-    @ViewBuilder private func reading(_ result: HealthTileSession.Result, metric: HealthTileSession.Metric) -> some View {
+    private func hideIcon(_ result: HealthTileSession.Result) -> String {
         switch result {
-        case .loading: ProgressView().controlSize(.small).accessibilityLabel(metric.name)
-        case .empty: Text(ccText("No measured days in the last 7 days.", "近 7 天没有可用的测量数据。"))
-        case .offline: Text(ExternalServiceState.offline.message)
-        case .denied: Text(ccText("Check access to this metric in Area Settings.",
-                                  "请在领域设置中检查此项指标的查看权限。"))
-        case .timedOut: Text(ccText("Reading timed out.", "读取超时。"))
-        case .rateLimited: Text(ccText("Request limit reached. Try again later.", "已达到请求上限，请稍后再试。"))
-        case .unavailable: Text(ccText("Reading unavailable. Check access in the view.", "读数不可用，请打开页面检查访问权限。"))
-        case let .average(value,days,partial,fetched):
-            NativeReportLine {
-                Text(verbatim:formatted(value,metric:metric)).desktopUIFont(.title2,weight:.semibold).monospacedDigit()
-                Text(ccText("Daily average", "日均值")).desktopUIFont(.callout)
+        case .loading: "xmark.circle"
+        case .average: "eye.slash"
+        default: "chevron.backward"
+        }
+    }
+
+    private func open() {
+        session.clear()
+        guard online, destination != nil, (try? client.visibleWidget(matching: binding)) != nil else { return }
+        _ = navigate(provider)
+    }
+}
+
+/// Derive this transient value on each render. A hidden, expired or revoked
+/// session never contributes measurements to either the face or its AX label.
+enum HealthTileFace {
+    case offline, setup, hidden
+    case reading(HealthReviewChoice, HealthTileSession.Metric, HealthTileSession.Result, Date)
+
+    @MainActor init(online: Bool, foreground: Bool, choices: [HealthReviewChoice],
+                    session: HealthTileSession, now: Date = .now) {
+        guard online else { self = .offline; return }
+        guard !choices.isEmpty else { self = .setup; return }
+        guard foreground, let metric = session.metric,
+              let option = choices.first(where: { $0.metric == metric.rawValue }),
+              let result = session.result, let deadline = session.deadline, deadline > now
+        else { self = .hidden; return }
+        self = .reading(option, metric, result, deadline)
+    }
+
+    static var disclosure: String {
+        ccText("Show a 7-day average for up to 1 min.", "临时显示近 7 天均值，最多 1 分钟。")
+    }
+
+    func model(title: String, size: WidgetGridSize, presentation: WidgetPresentation?) -> WidgetFaceModel {
+        func status(_ state: WidgetFaceState, _ text: String? = nil) -> WidgetFaceModel {
+            WidgetFaceModel(title: title, size: size, state: state, message: text, presentation: presentation)
+        }
+        switch self {
+        case .offline: return status(.offline)
+        case .setup:
+            return status(.setup, ccText("Enable a view and metric in Area Settings.",
+                                         "请在领域设置中启用健康页面并允许查看指标。"))
+        case .hidden:
+            return status(.setup, Self.disclosure)
+        case let .reading(option, metric, result, deadline):
+            switch result {
+            case .loading: return status(.loading, ccText("Reading \(metric.name)…", "正在读取\(metric.name)…"))
+            case .empty: return status(.empty, ccText("No measured days in the last 7 days.", "近 7 天没有测量数据。"))
+            case .offline: return status(.offline)
+            case .denied:
+                return status(.denied, ccText("Check metric access in Area Settings.", "请在领域设置中检查指标权限。"))
+            case .timedOut: return status(.error, ccText("Reading timed out.", "读取超时。"))
+            case .rateLimited:
+                return status(.error, ccText("Request limit reached. Try later.", "已达到请求上限，请稍后再试。"))
+            case .unavailable:
+                return status(.error, ccText("Unavailable. Check access in the view.", "读数不可用，请打开页面检查访问权限。"))
+            case let .average(value, days, partial, fetched):
+                let until = deadline.formatted(.dateTime.locale(L10n.locale).hour().minute().second())
+                let updated = fetched.formatted(.dateTime.locale(L10n.locale).hour().minute())
+                let summary = ccText("\(metric.name) avg. \(days)/7", "\(metric.name)日均值 \(days)/7 天")
+                let limit = presentation?.maxRows(for: size) ?? WidgetPresentation.rowLimit(for: size)
+                let hide = limit == 1 ? ccText("Hides at \(until)", "将于 \(until) 隐藏") : nil
+                let rows: [WidgetFaceRow] = [
+                    .init(title: summary, value: formatted(value, metric: metric), detail: hide),
+                    .init(title: ccText("Hidden at", "隐藏时间"), value: until),
+                    .init(title: ccText("Updated", "更新于"), value: updated),
+                    .init(title: ccText("Source", "来源"), value: option.label)
+                ]
+                return WidgetFaceModel(title: title, size: size, rows: rows,
+                                       message: partial ? ccText("Partial data", "部分数据") : nil,
+                                       presentation: presentation)
             }
-            let time = fetched.formatted(.dateTime.locale(L10n.locale).hour().minute())
-            NativeReportLine {
-                Text(ccText("Measured days \(days)/7", "有效天数 \(days)/7"))
-                Text(ccText("Updated \(time)", "更新于 \(time)"))
-            }.desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-            if partial { Text(ccText("Partial data", "部分数据")).foregroundStyle(DesktopWarning()) }
         }
     }
 
