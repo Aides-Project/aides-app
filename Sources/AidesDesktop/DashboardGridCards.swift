@@ -45,6 +45,13 @@ struct DashboardGridCards {
         return try? WidgetPresentation.parse(template)
     }
 
+    func canMove(_ id: String) -> Bool {
+        switch content(id) {
+        case .live, .repair: true
+        case .placing, .unavailable: false
+        }
+    }
+
     func content(_ id: String) -> Content {
         let layout = client.widgetLayout
         guard let item = layout.grid?[id], !item.hidden else { return .unavailable }

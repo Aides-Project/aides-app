@@ -82,6 +82,7 @@ struct DashboardGridSessionTests {
         }
         let normal = await load(row, page)
         #expect(DashboardGridCards(normal).content(id) == .live(page))
+        #expect(DashboardGridCards(normal).canMove(id))
         let restricted = await load(row.updating("placeholder", .bool(true)), page)
         #expect(DashboardGridCards(restricted).content(id) == .repair(page))
         let replaced = await load(row.updating("generation", .string(UUID().uuidString)), page)
@@ -93,6 +94,7 @@ struct DashboardGridSessionTests {
         #expect(DashboardGridCards(hidden).content(id) == .unavailable)
         #expect(hidden.widgetLayout.place(id, size: .small))
         #expect(DashboardGridCards(hidden).content(id) == .placing)
+        #expect(!DashboardGridCards(hidden).canMove(id))
         hidden.invalidate()
         #expect(DashboardGridCards(hidden).content(id) == .unavailable)
     }
