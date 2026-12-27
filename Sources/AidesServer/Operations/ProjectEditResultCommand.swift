@@ -33,22 +33,12 @@ enum ProjectEditResultCommand: Sendable {
                   request.sequence == batch.plan.sequence, request.fingerprint == batch.plan.fingerprint,
                   Set(request.selected).count == request.selected.count,
                   Set(request.selected).isSubset(of: batch.plan.items.map(\.id)) else { throw Abort(.conflict) }
-            if batch.action == .apply {
-                guard let validate = try gateway.prepareRunDecision(batch, decision: decision, device: device,
-                                                                     state: state, journal: journal) else { return }
-                try await store.executeHostBatch(&batch, decision: decision, device: device,
-                                                 gateway: gateway, journal: journal) { live in
-                    try recheck(live)
-                    try validate(live)
-                }
-            } else {
-                let proposed = decision.selected.isEmpty ? nil : try gateway.recheckReversal(
-                    batch, selected: decision.selected, setting: scope.history.setting, automatic: false, journal: journal)
-                try await store.executeHostBatch(&batch, decision: decision, device: device,
-                                                 gateway: gateway, journal: journal) { live in
-                    try recheck(live)
-                    try proposed?.check()
-                }
+            let prepare = batch.action == .apply ? gateway.prepareRunDecision : gateway.prepareReverseDecision
+            guard let validate = try prepare(batch, decision, device, state, journal) else { return }
+            try await store.executeHostBatch(&batch, decision: decision, device: device,
+                                             gateway: gateway, journal: journal) { live in
+                try recheck(live)
+                try validate(live)
             }
         case .reverse(let request):
             guard request.action != .apply, !request.selected.isEmpty,

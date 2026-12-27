@@ -68,25 +68,32 @@ extension OperationGateway {
     /// predecessor again: another run may have edited the same file during review.
     func decideReverseEdits(_ batch: inout ProjectEditBatch, decision: ProjectEditDecision,
                             device: UUID, state: ServerState, journal: ProjectEditJournal) throws {
+        guard let validate = try prepareReverseDecision(batch, decision: decision, device: device,
+                                                        state: state, journal: journal) else { return }
+        try executeBatch(&batch, decision: decision, device: device, state: state, journal: journal) {
+            try validate(state)
+        }
+    }
+
+    func prepareReverseDecision(_ batch: ProjectEditBatch, decision: ProjectEditDecision,
+                                device: UUID, state: ServerState, journal: ProjectEditJournal) throws
+        -> (@Sendable (ServerState) throws -> Void)? {
         let run = batch.plan.run
         let scope = try ProjectEditResultScope(run: run, device: device, state: state, gateway: self)
         guard scope.grant.remoteSelection == nil, scope.editable, journal.workspace == scope.grant.workspace, scope.contains(batch),
               batch.action != .apply, decision.id == batch.plan.id else { throw ProjectIO.changed }
         if let prior = batch.decision {
             guard prior == decision, batch.approver == device else { throw ProjectIO.changed }
-            return
+            return nil
         }
         guard scope.permitsReview(batch, state: state) else { throw ProjectIO.changed }
-        if decision.selected.isEmpty {
-            try executeBatch(&batch, decision: decision, device: device, state: state, journal: journal) {
-                try Task.checkCancellation()
-            }
-            return
+        let proposed = decision.selected.isEmpty ? nil : try recheckReversal(
+            batch, selected: decision.selected, setting: scope.history.setting, automatic: false, journal: journal)
+        return { live in
+            try Task.checkCancellation()
+            guard scope.permitsReview(batch, state: live) else { throw ProjectIO.changed }
+            try proposed?.check()
         }
-        let proposed = try recheckReversal(batch, selected: decision.selected, setting: scope.history.setting,
-                                           automatic: false, journal: journal)
-        try executeBatch(&batch, decision: decision, device: device, state: state,
-                         journal: journal, validate: proposed.check)
     }
 
     func recheckReversal(_ batch: ProjectEditBatch, selected: [UUID], setting: ApprovalSetting?,
