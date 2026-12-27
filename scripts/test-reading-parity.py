@@ -123,7 +123,7 @@ def send(caller, viewer, chat, model, text, *, legacy=False, expected="completed
 
 
 def old_server(binary):
-    with fixture(binary) as (_, _, _, clients):
+    with fixture(binary) as (root, server, proxy, clients):
         a, b, c = clients
         model = model_fixture(a)
         _, project_id, chat = project(clients, "Archive")
@@ -133,7 +133,8 @@ def old_server(binary):
         c(path, status=404)
         assert c.version is None
         assert not a(path.replace("edit-results", "edits"))["plans"]
-        print("PASS pre-edit server: no negotiation, new endpoints absent, original review route retained.")
+        print("PASS pre-edit server: no negotiation, new endpoints absent. Testing legacy approval fallback.")
+        base["exercise"](root, proxy, server, None, actors=clients)
 
 
 def reverse(result, action="undo", rows=None):

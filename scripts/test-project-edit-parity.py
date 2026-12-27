@@ -149,12 +149,13 @@ def host(a, helper, server):
     assert board["host"] == a.device
 
 
-def exercise(root, proxy, server, helper):
+def exercise(root, proxy, server, helper, *, actors=None):
     with ExitStack() as stack:
-        actors = [stack.enter_context(peer(root, proxy, server)) for _ in range(3)]
+        if actors is None:
+            actors = [stack.enter_context(peer(root, proxy, server)) for _ in range(3)]
+            host(actors[0], helper, server)
         assert len({p.device for p in actors}) == 3 and len({p.workspace for p in actors}) == 1
         a, b, c = actors
-        host(a, helper, server)
         model = a("/models", dict(name="Local", kind="mock", model="fixture", endpoint=""))["models"][-1]["id"]
         area, project, chat = uid(), uid(), uid()
         a("/areas", dict(id=area, name="Coding", icon="hammer"))
@@ -254,6 +255,8 @@ if __name__ == "__tls_peer__":
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions must be enabled")
     with tempfile.TemporaryDirectory(prefix="aides-project-parity-", dir="/private/tmp") as fixture:
         root = Path(fixture)
         server = tls["Server"](Path(sys.argv[1]).resolve(), root)
