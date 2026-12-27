@@ -31,7 +31,16 @@ struct FileLocationResolutionTests {
         state.bindings?[i].projects = []
         state.components.pausedAreas = [f.page.area]
         #expect(try locations().isEmpty)
-        state.components.pausedAreas = []
+        state.components.pausedAreas = nil
+        state.bindings?[i].enabled = false
+        #expect(try locations().isEmpty)
+        state.bindings?[i].enabled = true
+        #expect(try !locations().isEmpty)
+        let members = state.components.areaMembers
+        state.components.areaMembers = [:]
+        #expect(try locations().isEmpty)
+        state.components.areaMembers = members
+        #expect(try !locations().isEmpty)
         state.devices?.host = f.second
         #expect(try locations().isEmpty)
         #expect(throws:(any Error).self) {

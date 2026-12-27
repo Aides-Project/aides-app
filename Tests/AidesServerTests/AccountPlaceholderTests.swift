@@ -64,6 +64,11 @@ struct AccountPlaceholderTests {
         #expect(catalog["unavailablePages"]?.list == [.id(card.id)])
         state.components.pausedAreas = [f.area.id]
         #expect(try state.componentCatalog(.object(["area":.id(f.area.id)]))["unavailablePages"]?.list.isEmpty == true)
+        _ = try state.migratePausedComponents(registry:registry)
+        #expect(state.components.pausedAreas == nil && state.accounts.links[account]?.paused == true)
+        #expect(state.bindings?.first { $0.id == card.id }?.enabled == false)
+        #expect(state.components.widgetLayout?[card.id]?["name"] == .string("Course alerts"))
+        #expect(try state.componentCatalog(.object(["area":.id(f.area.id)]))["unavailablePages"]?.list.isEmpty == true)
     }
 
     @Test func pausedAutomationMasksLastResultAndDropsQueuedRuns() async throws {

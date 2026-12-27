@@ -167,7 +167,12 @@ extension ResourcePlatformTests {
         #expect(throws:(any Error).self) { try state.grantedDataset(foreign,execution:read) }
         state.components.pausedAreas = [area.id]
         #expect(throws:(any Error).self) { try state.grantedDataset(observer,execution:read) }
-        state.components.pausedAreas = []
+        state.components.pausedAreas = nil
+        var disabled = state
+        let i = try #require(disabled.bindings?.firstIndex { $0.id == observer.id })
+        disabled.bindings?[i].enabled = false
+        #expect(throws:(any Error).self) { try disabled.grantedDataset(observer,execution:read) }
+        #expect(try disabled.grantedDataset(manager,execution:write).id == right)
         state.uninstallComponent(writer)
         #expect(try state.grantedDataset(observer,execution:read).id == right)
         state.detach([observer.id])

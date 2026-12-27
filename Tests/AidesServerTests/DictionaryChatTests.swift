@@ -162,12 +162,16 @@ struct DictionaryChatTests {
         #expect(throws: (any Error).self) { try completed.chatCard(task: task, id: id, device: f.peer) }
         #expect(!String(decoding: try completed.workspaceSnapshot(), as: UTF8.self).contains(marker))
         #expect(try completed.workspaceRows().values.allSatisfy { !String(decoding: $0, as: UTF8.self).contains(marker) })
-        for change in ["revoke", "unbind", "pause", "uninstall"] {
+        for change in ["revoke", "unbind", "pause", "membership", "disable", "uninstall"] {
             var stale = completed
             switch change {
             case "revoke": stale.components.settings[binding.id] = nil
             case "unbind": stale.bindings?.removeAll { $0.id == binding.id }
             case "pause": stale.components.pausedAreas = [area]
+            case "membership": stale.components.areaMembers = [:]
+            case "disable":
+                let i = try #require(stale.bindings?.firstIndex { $0.id == binding.id })
+                stale.bindings?[i].enabled = false
             default: stale.installed?[binding.component] = nil
             }
             #expect(throws: (any Error).self) { try stale.chatCard(task: task, id: id, device: f.owner) }
