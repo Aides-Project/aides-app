@@ -78,7 +78,7 @@ struct ChatNativeTable: NSViewRepresentable {
                     view.addTableColumn(column)
                 }
                 view.rowHeight = ceil(layout.bodySize * 2.8)
-                view.resizeColumns()
+                view.resizeColumns(force: true)
             }
             let sort = value.sort.map { NSSortDescriptor(key: String($0.column), ascending: $0.order == .forward) }
             if view.sortDescriptors != sort { view.sortDescriptors = sort }
@@ -170,16 +170,20 @@ struct ChatNativeTable: NSViewRepresentable {
 
     final class Sheet: NSTableView {
         weak var coordinator: Coordinator?
+        private var measured: CGFloat = 0
 
         override func layout() {
             super.layout()
             resizeColumns()
         }
 
-        func resizeColumns() {
+        func resizeColumns(force: Bool = false) {
             guard let coordinator, let scroll = enclosingScrollView, scroll.contentSize.width > 0,
                   coordinator.layout.columns.count == tableColumns.count else { return }
-            let widths = coordinator.layout.widths(available: scroll.contentSize.width)
+            let width = floor(scroll.contentSize.width)
+            guard force || width != measured else { return }
+            measured = width
+            let widths = coordinator.layout.widths(available: width)
             let changed = tableColumns.map(\.width) != widths
             if changed {
                 for (column, width) in zip(tableColumns, widths) { column.width = width }
@@ -287,12 +291,12 @@ struct ChatNativeTable: NSViewRepresentable {
                 let content = NSRect(x: rect.minX + inset.leading + (right ? h : 0), y: h * 0.65,
                                      width: max(1, rect.width - inset.leading - inset.trailing - h), height: rect.height - h * 1.3)
                 title(column, index: index, coordinator).draw(with: content, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-                if let sort = table.sortDescriptors.first, sort.key == column.identifier.rawValue {
-                    let arrow = sort.ascending ? "↑" : "↓"
-                    let point = NSPoint(x: right ? content.minX - h : content.maxX, y: content.minY)
-                    (arrow as NSString).draw(at: point, withAttributes: [.font: NSFont.systemFont(ofSize: h),
-                                                                         .foregroundColor: NSColor(palette.secondary.color)])
-                }
+                let sort = table.sortDescriptors.first
+                let active = sort?.key == column.identifier.rawValue
+                let arrow = active ? (sort?.ascending == true ? "↑" : "↓") : "↕"
+                let point = NSPoint(x: right ? content.minX - h : content.maxX, y: content.minY + h * 0.15)
+                (arrow as NSString).draw(at: point, withAttributes: [.font: NSFont.systemFont(ofSize: h),
+                                                                     .foregroundColor: NSColor(palette.secondary.color)])
             }
             NSColor(palette.edge.mix(palette.secondary, 0.26).color).setFill()
             NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()

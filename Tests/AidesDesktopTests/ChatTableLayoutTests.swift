@@ -53,13 +53,6 @@ struct ChatTableLayoutTests {
             window.contentView = host
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(100))
-            func find(_ view: NSView) -> NSTableView? {
-                if let sheet = view as? NSTableView { return sheet }
-                for subview in view.subviews {
-                    if let sheet = find(subview) { return sheet }
-                }
-                return nil
-            }
             let sheet = try #require(find(host))
             let scroll = try #require(sheet.enclosingScrollView)
             let header = try #require(sheet.headerView)
@@ -69,5 +62,54 @@ struct ChatTableLayoutTests {
             heights.append(sheet.rect(ofRow: 1).height)
         }
         #expect(heights[0] > heights[1])
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TABLE_WINDOW"] == "1"))
+    func resizingPreservesSelectionAndScrollsOnlyColumns() async throws {
+        _ = NSApplication.shared
+        let source = try #require(ChatTable(columns: ["Date", "Long description", "Minutes"],
+                                            rows: [[.string("December 21"), .string("A long book title"), .number(42)]]))
+        var copies = 0
+        let view = ChatNativeTable(table: source, rows: source.project(filters: [:]), selected: .constant([0]),
+                                   sort: .constant([]), missing: "No value", copyRows: { copies += 1 },
+                                   menu: { _ in NSMenu() }, open: { _ in })
+        let host = NSHostingView(rootView: view.environment(\.desktopTypography, DesktopTypography(content: 28)))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 340),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        for width: CGFloat in [320, 960, 320] {
+            window.setContentSize(.init(width: width, height: 340))
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(60))
+            let sheet = try #require(find(host))
+            let header = try #require(sheet.headerView)
+            let scroll = try #require(sheet.enclosingScrollView)
+            #expect(sheet.selectedRowIndexes == IndexSet(integer: 0))
+            #expect(abs(host.frame.width - width) < 1)
+            if width == 320 {
+                #expect(sheet.bounds.width > width)
+                sheet.scrollColumnToVisible(2)
+                #expect(scroll.contentView.bounds.minX > 0)
+                #expect(abs((header.superview?.bounds.minX ?? 0) - scroll.contentView.bounds.minX) < 1)
+            } else {
+                #expect(abs(sheet.bounds.width - width) < 1)
+            }
+            #expect(window.makeFirstResponder(sheet))
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "c",
+                charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8))
+            #expect(sheet.performKeyEquivalent(with: event))
+        }
+        #expect(copies == 3)
+    }
+
+    private func find(_ view: NSView) -> NSTableView? {
+        if let sheet = view as? NSTableView { return sheet }
+        for subview in view.subviews {
+            if let sheet = find(subview) { return sheet }
+        }
+        return nil
     }
 }
