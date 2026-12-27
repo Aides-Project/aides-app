@@ -11,6 +11,13 @@ struct LookupScopeTests {
         #expect(LookupScope("Do not open records. What did we agree?").canDiscover == false)
     }
 
+    @Test func distributiveAdverbIsNotAnInstructionToStop() {
+        let text = "请分别查阅 左侧.md 和 右侧.md。"
+        #expect(LookupIntent(text).filenames == ["左侧.md","右侧.md"])
+        #expect(LookupScope(text).canDiscover)
+        #expect(LookupIntent("请别查阅 左侧.md。").filenames.isEmpty)
+    }
+
     @Test func explicitGuideDoesNotRequestUnrelatedFilesOrOperations() {
         let guide = LookupIntent("Follow the Inventory guide to decide the unit.")
         #expect(guide.methods && !guide.documents)

@@ -76,7 +76,7 @@ struct LookupIntent {
     /// can extend an explicit list only if it consists of names and joiners.
     private static func addresses(in clause:String, directive:Bool, listing:Bool) -> ([String],[String]) {
         let name = /[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}(?![a-z0-9_-])/
-        let body = clause.replacingOccurrences(of:#"^(?:请|只准|仅|先|接着|现在|我想让你)*(?:打开|读取?|查[找阅看]?|核对|比较|从)(?:本?项目的)?\s*"#,with:"",options:.regularExpression)
+        let body = clause.replacingOccurrences(of:#"^(?:请|只准|仅|先|接着|现在|分别|我想让你)*(?:打开|读取?|查[找阅看]?|核对|比较|从)(?:本?项目的)?\s*"#,with:"",options:.regularExpression)
         let list = listing && body.replacing(name,with:"").wholeMatch(of:/[\s、]*(?:(?:and|与|和|及)[\s、]*)?/) != nil
         let veto = body.firstMatch(of: /不要|不得|禁止|不需要|请勿|别|不属于|\b(?:never|without|not|don['’]t|nothing from|except|exclude|leave)\b/)
         var requested = [String](), excluded = [String]()
@@ -172,7 +172,7 @@ enum LookupScope: String, Codable, Sendable {
     init(_ original: String, limitedToNames: Bool = false) {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
-        let veto = #"(?:禁止|不(?:允许|要|可|准|得|用|必|希望|需要|是让)|没有让|请勿|别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
+        let veto = #"(?:禁止|不(?:允许|要|可|准|得|用|必|希望|需要|是让)|没有让|请勿|(?<!分)别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
         let exclusive = #"(?:只|仅)(?:用|以|使用|根据|按|看|基于)我?(?:发的?|这|本)(?:一?条|则)(?:消息|信息|提供|内容)|\b(?:use only|only use|based (?:solely|only) on|using only) (?:this|the current) message\b"#
         let lookup = #"(?:查[询找阅看]?|核对|对照|检索|搜索|打开|读取?|访问|\b(?:look(?:ing)?|search(?:ing)?|check(?:ing)?|verif(?:y|ying)|consult(?:ing)?|open(?:ing)?|read(?:ing)?|pull|inspect|access(?:ing)?)\b)"#
         let use = #"(?:使用|用|调(?:用)?|执行|\b(?:us(?:e|ing)|call(?:ing)?|invok(?:e|ing)|run(?:ning)?)\b)"#
