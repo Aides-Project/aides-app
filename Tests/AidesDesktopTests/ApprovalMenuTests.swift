@@ -226,37 +226,45 @@ private final class ApprovalTransport: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
+    private struct Delivery: Sendable {
+        let transport: ApprovalTransport
+        @MainActor func run() { transport.deliver() }
+    }
+
     override func startLoading() {
-        Task { @MainActor [self] in
-            guard let url = request.url, request.httpMethod == "POST", let host = url.host,
-                  host.hasSuffix(".example.invalid"), let device = UUID(uuidString: String(host.prefix(36))),
-                  let peer = Self.peers[device], let chat = peer.state.chats.first,
-                  url.path.hasPrefix("/api/v1/chats/" + chat.id.uuidString + "/") else { return }
-            do {
-                peer.posts.append(url.lastPathComponent)
-                if url.lastPathComponent == "approval" {
-                    let change = try JSONDecoder().decode(ChangeApproval.self, from: body())
-                    guard change.mode == .ask, change.previous == nil, change.followsProjectAccess == nil,
-                          !change.confirmed else { throw ServerError.invalidResponse }
-                    peer.state.chats[0].approval = ApprovalSetting(change.mode)
-                }
-                peer.state.revision += 1
-                let encoder = JSONEncoder()
-                encoder.dateEncodingStrategy = .custom { date, encoder in
-                    let formatter = ISO8601DateFormatter()
-                    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                    var box = encoder.singleValueContainer()
-                    try box.encode(formatter.string(from: date))
-                }
-                let data = try peer.reject ? encoder.encode(["reason": "Conflict"]) : encoder.encode(peer.state)
-                guard let reply = HTTPURLResponse(url: url, statusCode: peer.reject ? 409 : 200,
-                                                  httpVersion: nil, headerFields: nil) else { throw ServerError.invalidResponse }
-                client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocol(self, didLoad: data)
-                client?.urlProtocolDidFinishLoading(self)
-            } catch {
-                client?.urlProtocol(self, didFailWithError: error)
+        let delivery = Delivery(transport: self)
+        Task { @MainActor in delivery.run() }
+    }
+
+    @MainActor private func deliver() {
+        guard let url = request.url, request.httpMethod == "POST", let host = url.host,
+              host.hasSuffix(".example.invalid"), let device = UUID(uuidString: String(host.prefix(36))),
+              let peer = Self.peers[device], let chat = peer.state.chats.first,
+              url.path.hasPrefix("/api/v1/chats/" + chat.id.uuidString + "/") else { return }
+        do {
+            peer.posts.append(url.lastPathComponent)
+            if url.lastPathComponent == "approval" {
+                let change = try JSONDecoder().decode(ChangeApproval.self, from: body())
+                guard change.mode == .ask, change.previous == nil, change.followsProjectAccess == nil,
+                      !change.confirmed else { throw ServerError.invalidResponse }
+                peer.state.chats[0].approval = ApprovalSetting(change.mode)
             }
+            peer.state.revision += 1
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .custom { date, encoder in
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                var box = encoder.singleValueContainer()
+                try box.encode(formatter.string(from: date))
+            }
+            let data = try peer.reject ? encoder.encode(["reason": "Conflict"]) : encoder.encode(peer.state)
+            guard let reply = HTTPURLResponse(url: url, statusCode: peer.reject ? 409 : 200,
+                                              httpVersion: nil, headerFields: nil) else { throw ServerError.invalidResponse }
+            client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
         }
     }
 
