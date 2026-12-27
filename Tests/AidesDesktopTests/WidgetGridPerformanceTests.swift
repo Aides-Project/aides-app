@@ -123,6 +123,13 @@ struct WidgetGridPerformanceTests {
         }
     }
 
+    // A synthetic down must not claim keyboard focus from the user. Losing
+    // that focus between events would correctly cancel the production drag.
+    private final class Panel: NSPanel {
+        override var canBecomeKey: Bool { false }
+        override var canBecomeMain: Bool { false }
+    }
+
     @MainActor private final class Driver: NSObject {
         let window: NSWindow
         let cycle: Double
@@ -132,6 +139,9 @@ struct WidgetGridPerformanceTests {
         var rss = [UInt64]()
         var occluded = 0
         var failedEvent = false
+        var lostFocus = false
+
+        @objc func interrupted(_ notification: Notification) { lostFocus = true }
 
         init(window: NSWindow, rows: Int) {
             self.window = window
@@ -202,7 +212,7 @@ struct WidgetGridPerformanceTests {
         let layout = client.widgetLayout
         let initial = try #require(layout.grid)
         let root = Dashboard(layout: layout, session: session).desktopColors()
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 784, height: 384),
+        let panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 784, height: 384),
                             styleMask: [.nonactivatingPanel, .titled], backing: .buffered, defer: false, screen: screen)
         panel.title = "Widget drag test · \(count) · \(rate) Hz"
         panel.isReleasedWhenClosed = false
@@ -216,6 +226,12 @@ struct WidgetGridPerformanceTests {
         let initialMounted = session.mounted.count
         try #require(initialMounted > 0 && initialMounted < count && session.requests == ["catalog"])
         let driver = Driver(window: panel, rows: initial.rows)
+        let notifications = NotificationCenter.default
+        notifications.addObserver(driver, selector: #selector(Driver.interrupted),
+                                  name: NSWindow.didResignKeyNotification, object: panel)
+        notifications.addObserver(driver, selector: #selector(Driver.interrupted),
+                                  name: NSApplication.didResignActiveNotification, object: nil)
+        defer { notifications.removeObserver(driver) }
         let link = panel.displayLink(target: driver, selector: #selector(Driver.frame))
         defer { link.invalidate() }
         link.preferredFrameRateRange = .init(minimum: Float(rate), maximum: Float(rate), preferred: Float(rate))
@@ -232,10 +248,16 @@ struct WidgetGridPerformanceTests {
         try await Task.sleep(for: .milliseconds(100))
         try #require(session.requests == ["catalog"])
         driver.send(.leftMouseUp, 492, 292)
+        let interrupted = driver.lostFocus
         try await Task.sleep(for: .milliseconds(500))
         print("WidgetGridPerformance count=\(count) rate=\(rate) screenMax=\(screen.maximumFramesPerSecond)",
-              report, "initial=\(initialMounted) maxMounted=\(session.maxMounted) mounts=\(session.mounts)",
+              report, "focusLost=\(interrupted) initial=\(initialMounted) maxMounted=\(session.maxMounted) mounts=\(session.mounts)",
               "visited=\(session.visited.count) duringRequests=\(during) actions=\(session.requests)")
+        if interrupted {
+            try #require(session.requests == ["catalog"] && layout.grid == initial)
+            Issue.record("Focus loss cancelled the drag. Repeat with an uninterrupted desktop session.")
+            return
+        }
         try #require(session.visited.count > initialMounted && session.maxMounted <= 20)
         try #require(session.requests == ["catalog", "widgetLayout", "catalog"])
         try #require(!layout.busy && layout.canUndo && layout.grid != initial)
