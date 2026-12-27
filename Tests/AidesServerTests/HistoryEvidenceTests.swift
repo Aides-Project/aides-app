@@ -250,3 +250,62 @@ extension HistoryEvidenceTests {
         #expect(!plan.input.applicationInstructions.contains("Zephyr"))
     }
 }
+
+extension HistoryEvidenceTests {
+    @Test(arguments: [4, 5])
+    func compactEvidenceBeatsBulkyIrrelevantTurns(_ count: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let observation = "Riverside clearances: bay one H29, bay two Z15."
+        let caveat = "Riverside H29 was only a suggestion, not a verified receipt."
+        let original = try await chat.reply(observation, answer: "I would try H29.")
+        let qualification = try await chat.reply(caveat, answer: "Unconfirmed.")
+        for i in 0..<count {
+            try await chat.reply("Progress \(i)", answer: String(repeating: "log ", count: 1300) + String(i))
+        }
+        let claim = try await chat.submit("What was the original Riverside clearance and was it verified?")
+        var small = f.model
+        small.contextLength = 4096
+        let budget = ContextBudget(model: small, purpose: .reply)
+        var plan = try await chat.plan(claim)
+        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        let text = try plan.input.reviewableText()
+        #expect(text.contains(observation) && text.contains(caveat))
+        let sent = Set(plan.input.history.compactMap(\.sourceMessageID) + plan.trace.sources.map(\.location.id))
+        #expect(sent.contains(original.claim.origin) && sent.contains(qualification.claim.origin))
+        #expect(plan.input.history.count.isMultiple(of: 2))
+        let state = await chat.service.store.snapshot()
+        try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
+    }
+
+    @Test(arguments: [false, true])
+    func unlabelledEndExceptionOnAnEligibleLocalTurn(_ linked: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        if linked {
+            try await chat.reply("比较航标材质。", answer: "请指定范围")
+            try await shift(chat, 0)
+        }
+        let exception = "航标通常用 SX-81，南岸露台是例外，禁止使用 SX-81，必须用 LK-27。"
+        let body = String(repeating: "临时背景材料", count: 108) + "\n" + exception
+        let seed = try await chat.reply(body, answer: "收到")
+        #expect((seed.plan.trace.localHistory != nil) == linked)
+        try await shift(chat, 10)
+        let question = try await chat.submit("南岸露台应该用哪个？")
+        var plan = try await chat.plan(question)
+        let state = await chat.service.store.snapshot()
+        #expect(try plan.input.reviewableText().contains(exception))
+        var small = f.model
+        small.contextLength = 4096
+        let budget = ContextBudget(model: small, purpose: .reply)
+        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        #expect(try plan.input.reviewableText().contains(exception))
+        #expect(plan.trace.sources.contains { $0.location.id == seed.claim.origin })
+        let policy = DispatchPolicy(claim: question, model: f.model, plan: plan, registry: chat.registry)
+        var gone = state
+        gone.context.requests[seed.claim.run.id] = nil
+        #expect(throws: ApprovalExpired.self) { try policy.validate(gone) }
+    }
+}
