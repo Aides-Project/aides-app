@@ -7,17 +7,22 @@ enum ChatProjection {
     // a request. It never changes stored messages, ownership or retention.
     static let available = ProcessInfo.processInfo.environment["AIDES_DISABLE_PRESENTATION"] != "1"
 
-    // Only the display version is ambient. The requesting device always
+    // Only protocol support is ambient. The requesting device always
     // comes from the authenticated service argument, never a wire field.
     @TaskLocal static var enabled = false
     @TaskLocal static var turnEnabled = false
+    @TaskLocal static var projectEditEnabled = false
 
     static func withRequest(_ request: Request, respond: () async throws -> Response) async throws -> Response {
         let negotiated = available && request.headers[ChatPresentationProtocol.header] == [ChatPresentationProtocol.version]
         let turn = negotiated && request.headers[ChatPresentationProtocol.turnHeader] == [ChatPresentationProtocol.turnVersion]
+        let edits = request.headers[ProjectEditProtocol.header] == [ProjectEditProtocol.version]
         return try await $enabled.withValue(negotiated) {
             try await $turnEnabled.withValue(turn) {
-                let response = try await respond()
+                let response = try await $projectEditEnabled.withValue(edits) { try await respond() }
+                if edits {
+                    response.headers.replaceOrAdd(name: ProjectEditProtocol.header, value: ProjectEditProtocol.version)
+                }
                 if negotiated {
                     response.headers.replaceOrAdd(name: ChatPresentationProtocol.header, value: ChatPresentationProtocol.version)
                 }
