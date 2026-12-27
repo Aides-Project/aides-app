@@ -9,13 +9,15 @@ package struct MaterialOptions: Sendable {
     package let query: String
     package let range: String
     package let pixels: Bool
+    let focusRows: Bool
     package let language: String
     private let incompleteDraft: Bool
     private let remaining: Int
     package init(query: String, range: String = "", pixels: Bool = false, language: String = "en-US",
-                 contextLength: Int? = nil, existing: [ChatFileAttachment] = []) {
+                 contextLength: Int? = nil, existing: [ChatFileAttachment] = [], focusRows: Bool = true) {
         self.query = String(query.prefix(800))
         incompleteDraft = query.count > 800
+        self.focusRows = focusRows && query.count <= 800
         self.range = range.trimmingCharacters(in: .whitespacesAndNewlines)
         self.pixels = pixels
         self.language = language

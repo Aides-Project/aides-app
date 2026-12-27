@@ -43,7 +43,20 @@ extension SelectedMaterial {
             result.coverage.append("No text recognized. Try a closer crop or send pixels to a vision model.")
         }
         let budget = try options.previewBytes(images:options.pixels ? 1 : 0)
-        let shown = try selectedRows(rows.map(\.text),query:options.query,budget:budget)
+        let values = rows.map(\.text)
+        let shown: [Int]
+        if let focused = try matchingRows(values,options:options,budget:budget) {
+            shown = focused.indices
+            if focused.missing > 0 {
+                result.coverage.append("No exact OCR match for \(focused.missing) requested identifiers. Do not guess. Try a closer crop or review the full table.")
+            }
+            if !shown.isEmpty {
+                result.coverage.append("Exact matches and nearby labels only. Original row numbers: " +
+                    shown.map { String($0+1) }.joined(separator:", ") + ". Not for whole-table totals.")
+            }
+        } else {
+            shown = try selectedRows(values,query:options.query,budget:budget)
+        }
         result.text = shown.map { rows[$0].text }
         result.locations = shown.enumerated().map { "\($0.offset+1) · " + rows[$0.element].position }
         if result.text.count < rows.count {
@@ -57,6 +70,50 @@ extension SelectedMaterial {
             result.timing["encode"] = ms(encode)
         }
         return result
+    }
+
+    // Match an entire short identifier, never a substring in a neighbouring
+    // record. Leave broad, visual and aggregate questions on the normal path.
+    static func matchingRows(_ values: [String], options: MaterialOptions, budget: Int) throws -> (indices:[Int], missing:Int)? {
+        guard options.focusRows, !options.pixels, options.range.isEmpty, values.count > 12,
+              values.reduce(0,{ $0 + $1.utf8.count }) > 1200 else { return nil }
+        let query = options.query
+        guard query.range(of:#"全[表部页]|整[表页张]|所有|汇总|合计|总[数额计]|平均|统计|最[大小高低]|排序|图形|形状|颜色|色彩|\b(?:all|every|whole|entire|summari[sz]e|sum|count|total|average|highest|lowest|max(?:imum)?|min(?:imum)?|statistics|sort|shape|colou?r)\b"#,
+                          options:[.regularExpression,.caseInsensitive]) == nil else { return nil }
+        func keys(_ string: String) -> Set<String> {
+            let text = string.precomposedStringWithCompatibilityMapping.uppercased()
+            let tokens = text.matches(of:/[A-Z0-9]+(?:[-_][A-Z0-9]+)*/)
+            return Set(tokens.compactMap {
+                let value = $0.output
+                guard (3...40).contains(value.utf8.count), value.contains(where:\.isLetter),
+                      value.contains(where:\.isNumber) else { return nil }
+                return String(value)
+            })
+        }
+        let wanted = keys(query)
+        guard (1...3).contains(wanted.count) else { return nil }
+        var records = Set<Int>(), hits = Set<Int>(), missing = wanted
+        for (i,value) in values.enumerated() {
+            try Task.checkCancellation()
+            let found = keys(value)
+            if !found.isEmpty { records.insert(i) }
+            if !found.isDisjoint(with:wanted) { hits.insert(i); missing.subtract(found) }
+        }
+        // Don't shrink ordinary prose with an isolated reference. A failed
+        // lookup must not substitute a near match from the same column.
+        guard records.count >= values.count/2, let first = records.min() else { return nil }
+        if hits.isEmpty { return ([], missing.count) }
+        var selected = hits
+        selected.formUnion(0..<min(3,first))
+        let adjacent = query.range(of:#"相邻|上下行|前后|\b(?:adjacent|nearby|neighbou?ring|preceding|following)\b"#,
+                                   options:[.regularExpression,.caseInsensitive]) != nil
+        for i in hits {
+            for index in [i-1,i+1] where values.indices.contains(index) {
+                if adjacent || !records.contains(index) { selected.insert(index) }
+            }
+        }
+        guard selected.reduce(0,{ $0 + values[$1].utf8.count + 2 }) <= budget else { throw narrow }
+        return (selected.sorted(), missing.count)
     }
 
     static func selectedRows(_ rows:[String], query:String, budget:Int) throws -> [Int] {

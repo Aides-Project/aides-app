@@ -284,6 +284,10 @@ enum ChatFilePicker {
         stack.alignment = .leading
         stack.addArrangedSubview(range)
         if supportsImages && (kind == .pdf || kind == .video) { stack.addArrangedSubview(photos) }
+        let focus = NSButton(checkboxWithTitle:L10n.text("Focus on matching IDs in dense tables (text only)"),
+                             target:nil, action:nil)
+        focus.state = .on
+        if kind == .image && !query.isEmpty { stack.addArrangedSubview(focus) }
         let image = NSPopUpButton()
         if supportsImages && kind == .image {
             image.addItems(withTitles:[L10n.text("Recognized text only"),L10n.text("Image and recognized text"),
@@ -313,7 +317,7 @@ enum ChatFilePicker {
         let pixels = supportsImages && (photos.state == .on || image.indexOfSelectedItem == 1)
         let locale = language.indexOfSelectedItem == 1 ? "zh-CN" : language.indexOfSelectedItem == 0 ? "en-US" : ""
         return .review(MaterialOptions(query:query, range:range.stringValue, pixels:pixels, language:locale,
-                                      contextLength:contextLength, existing:existing))
+                                      contextLength:contextLength, existing:existing, focusRows:focus.state == .on))
     }
 
     private static func prepare(_ url: URL, options: MaterialOptions, parent: NSWindow) async throws -> MaterialReview? {
