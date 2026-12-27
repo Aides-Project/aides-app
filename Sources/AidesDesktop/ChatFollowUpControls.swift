@@ -6,6 +6,10 @@ extension ChatFollowUpMode {
         self == .steer ? L10n.text("Steer the current task") : L10n.text("Queue after the current task")
     }
 
+    var placeholder: String {
+        self == .steer ? L10n.text("Add a detail or ask a question…") : L10n.text("Describe the next task…")
+    }
+
     var alternateLabel: String {
         self == .steer ? L10n.text("Queue this message instead (⌘↩)") : L10n.text("Steer with this message instead (⌘↩)")
     }
@@ -131,23 +135,25 @@ struct ChatFollowUpReceipts: View {
                 .help(L10n.text("Review queued messages"))
                 .accessibilityIdentifier("chat-follow-up-queue")
                 if expanded {
-                    ScrollView {
-                        VStack(alignment:.leading,spacing:8) {
-                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                                HStack(alignment:.firstTextBaseline, spacing:8) {
-                                    Text(verbatim:"\(index+1).").monospacedDigit()
-                                    Text(verbatim:item.text).fixedSize(horizontal:false, vertical:true)
-                                        .textSelection(.enabled)
-                                    Spacer(minLength:0)
-                                    Button(L10n.text("Withdraw")) {
-                                        Task { await workspace.withdrawFollowUp(item) }
-                                    }
-                                    .desktopLink()
-                                    .accessibilityIdentifier("chat-follow-up-withdraw-" + item.id.uuidString)
-                                    .disabled(workspace.isWorking || ChatSession(workspace) == nil)
+                    let rows = VStack(alignment:.leading,spacing:8) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            HStack(alignment:.firstTextBaseline, spacing:8) {
+                                Text(verbatim:"\(index+1).").monospacedDigit()
+                                Text(verbatim:item.text).fixedSize(horizontal:false, vertical:true)
+                                    .textSelection(.enabled)
+                                Spacer(minLength:0)
+                                Button(L10n.text("Withdraw")) {
+                                    Task { await workspace.withdrawFollowUp(item) }
                                 }
+                                .desktopLink()
+                                .accessibilityIdentifier("chat-follow-up-withdraw-" + item.id.uuidString)
+                                .disabled(workspace.isWorking || ChatSession(workspace) == nil)
                             }
                         }
+                    }
+                    ViewThatFits(in:.vertical) {
+                        rows.fixedSize(horizontal:false,vertical:true)
+                        ScrollView { rows }
                     }.frame(maxHeight:120)
                 }
             }

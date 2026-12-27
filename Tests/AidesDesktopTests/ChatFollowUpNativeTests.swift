@@ -124,7 +124,10 @@ struct ChatFollowUpNativeTests {
                 #expect(picker.selectedSegment == (narrow ? 0 : 1))
                 #expect(picker.label(forSegment: 0) == (narrow ? "排队" : "Queue"))
                 #expect(picker.label(forSegment: 1) == (narrow ? "追加" : "Steer"))
-                #expect(root.bounds.contains(picker.convert(picker.bounds, to: root)))
+                let frame = picker.convert(picker.bounds, to: root)
+                #expect(root.bounds.contains(frame))
+                if narrow { #expect(frame.minX < root.bounds.midX) }
+                else { #expect(frame.minX > root.bounds.midX) }
                 picker.selectedSegment = narrow ? 1 : 0
                 try #require(picker.sendAction(picker.action, to: picker.target))
                 try await Task.sleep(for: .milliseconds(80))

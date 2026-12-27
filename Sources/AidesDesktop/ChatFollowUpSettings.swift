@@ -15,7 +15,9 @@ struct ChatFollowUpSettings: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 16) {
-                explanation.frame(minWidth: 200, maxWidth: .infinity, alignment: .leading)
+                // Measure the row with a wrapped explanation, not the
+                // unbroken single-line width of its longest translation.
+                explanation.frame(minWidth: 200, idealWidth: 240, maxWidth: .infinity, alignment: .leading)
                 choice
             }
             VStack(alignment: .leading, spacing: 8) {

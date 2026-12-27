@@ -464,7 +464,7 @@ struct ChatView: View {
                     .accessibilityIdentifier("chat-follow-up-waiting")
             }
             ChatComposerInput(
-                text: $draft, placeholder: target == nil ? L10n.text("Message Aides ...") : mode.sendLabel,
+                text: $draft, placeholder: target == nil ? L10n.text("Message Aides ...") : mode.placeholder,
                 fontSize: typography.contentSize, send: { submit(mode) },
                 sendAlternate: { submit(mode.other) }, focus: editor,
                 sources: active == nil && turnTarget != nil ? sources : nil,
@@ -554,8 +554,7 @@ struct ChatView: View {
                 .accessibilityIdentifier("chat-follow-up-discard")
             }
             .disabled(workspace.isWorking)
-            .buttonStyle(.plain)
-            .foregroundStyle(.tint)
+            .desktopLink()
         }
         .desktopUIFont(.callout)
         .frame(maxWidth: .infinity, alignment: .leading)
