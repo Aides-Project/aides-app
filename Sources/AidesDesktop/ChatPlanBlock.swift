@@ -1,7 +1,7 @@
 import AidesCore
 import SwiftUI
 
-/// A plan has exactly one owner, the progress row at the originating turn.
+/// A plan has exactly one owner, the authenticated progress row for its turn.
 /// Neither a model-authored block nor an old archive can mint a second row.
 struct ChatPlanBlock: View {
     let context: ChatBlockContext
@@ -84,30 +84,72 @@ enum PlanStage: Equatable {
     }
 }
 
+/// This is a count of verified operation receipts, never the count of
+/// documents examined (TaskProgress.verified) or of model-proposed steps.
+struct PlanProgress {
+    let verified: Int
+    let total: Int
+    let current: OperationPlan.Step?
+
+    init(_ plan: OperationPlan) {
+        let prefix = plan.steps.prefix { $0.status == .verified }
+        verified = prefix.count
+        total = plan.steps.count
+        current = plan.status.isTerminal ? nil : plan.steps.dropFirst(prefix.count).first
+    }
+}
+
 struct TaskOperationPlan: View {
     @Environment(\.desktopPalette) private var palette
+    @ViewState private var expanded = true
     let plan: OperationPlan
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(L10n.text("Task plan")).fontWeight(.medium)
-                .accessibilityAddTraits(.isHeader)
-            ForEach(plan.steps) { step in
-                let stage = PlanStage(step, run: plan.status)
+        let progress = PlanProgress(plan)
+        VStack(alignment: .leading, spacing: 8) {
+            Button { expanded.toggle() } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: stage.symbol)
-                        .frame(width: 16).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.text(step.action.label)).foregroundStyle(palette.text.color)
-                        Text(L10n.text(stage.title)).desktopUIFont(.caption)
-                    }
+                    Image(systemName: "checklist").frame(width: 16).accessibilityHidden(true)
+                    Text(L10n.text("Task plan")).fontWeight(.medium)
+                        .foregroundStyle(palette.text.color)
+                    Spacer(minLength: 0)
+                    Text(verbatim: "\(progress.verified) / \(progress.total)")
+                        .monospacedDigit().fixedSize()
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .desktopUIFont(.caption2).accessibilityHidden(true)
                 }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("task-plan-" + step.action.rawValue)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("task-plan-disclosure")
+            .accessibilityLabel(L10n.text("Task plan"))
+            .accessibilityValue(ccText("\(progress.verified) of \(progress.total) steps verified",
+                                       "已核验 \(progress.verified) 项，共 \(progress.total) 项"))
+            .accessibilityHint(expanded ? L10n.text("Hide steps") : L10n.text("Show steps"))
+            if expanded {
+                ForEach(plan.steps) { step in
+                    row(step, current: step.id == progress.current?.id)
+                }
+            } else if let step = progress.current {
+                // Even a previously collapsed plan must expose a new decision.
+                row(step, current: true)
             }
         }
         .desktopUIFont(.callout)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.leading, 14)
+    }
+
+    private func row(_ step: OperationPlan.Step, current: Bool) -> some View {
+        let stage = PlanStage(step, run: plan.status)
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: stage.symbol).frame(width: 16).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L10n.text(step.action.label))
+                    .fontWeight(current ? .medium : .regular).foregroundStyle(palette.text.color)
+                Text(L10n.text(stage.title)).desktopUIFont(.caption)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("task-plan-" + step.action.rawValue)
     }
 }

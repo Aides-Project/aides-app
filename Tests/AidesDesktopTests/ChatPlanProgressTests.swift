@@ -1,0 +1,34 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+struct ChatPlanProgressTests {
+    private func plan(_ status: WorkStatus, _ states: [OperationStatus?]) -> OperationPlan {
+        let event = TaskProgress(workspaceID: UUID(), taskID: UUID(), chatID: UUID(), originMessageID: UUID(),
+                                 attemptID: UUID(), sequence: 12, status: status,
+                                 phase: status == .completed ? .completed : .waiting,
+                                 verified: 95, missing: 7, date: .now)
+        return OperationPlan(event: event, steps: states.map {
+            .init(id: UUID(), action: .validate, status: $0)
+        })
+    }
+
+    @Test func onlyVerifiedReceiptPrefixContributesToTheCount() {
+        let waiting = plan(.waiting, [.verified, .pending, nil])
+        let progress = PlanProgress(waiting)
+        #expect(progress.total == 3)
+        #expect(progress.verified == 1)
+        #expect(progress.current == waiting.steps[1])
+        for receipt: OperationStatus in [.approved, .dispatched, .unknown, .failed, .denied] {
+            let stopped = PlanProgress(plan(.failed, [.verified, receipt, nil]))
+            #expect(stopped.verified == 1)
+            #expect(stopped.current == nil)
+        }
+        let outOfOrder = PlanProgress(plan(.waiting, [.pending, .verified]))
+        #expect(outOfOrder.verified == 0)
+        let complete = PlanProgress(plan(.completed, [.verified, .verified]))
+        #expect(complete.total == 2 && complete.verified == 2)
+        #expect(complete.current == nil)
+    }
+}
