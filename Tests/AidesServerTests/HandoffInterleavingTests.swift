@@ -6,13 +6,13 @@ import Testing
 
 struct HandoffInterleavingTests {
     enum Moment: Sendable {
-        case queuedQuestion, lateQuestion, progress, queue, expired, restricted
+        case queuedQuestion, lateQuestion, progress, queue, withdraw, expired, restricted
     }
 
     /// Keep the worker's real pre-search snapshot while a paired client
     /// commits an update. This exercises the handoff transaction without
     /// a timing dependency on a background thread or a live provider.
-    @Test(arguments: [Moment.queuedQuestion, .lateQuestion, .progress, .queue, .expired, .restricted])
+    @Test(arguments: [Moment.queuedQuestion, .lateQuestion, .progress, .queue, .withdraw, .expired, .restricted])
     func deliveryRechecksTheCandidateAndKeepsIndependentMessages(_ moment: Moment) async throws {
         let f = try await AutomationAuthorizationTests.Fixture()
         defer { f.dispose() }
@@ -39,11 +39,11 @@ struct HandoffInterleavingTests {
             let text = switch moment {
             case .queuedQuestion, .lateQuestion: "插问：" + question
             case .progress, .expired: "进度怎么样？"
-            case .queue, .restricted: "不要修改"
+            case .queue, .withdraw, .restricted: "不要修改"
             }
             let update = ChatFollowUpRequest(workspaceID: f.workspace, chatID: chat.id, taskID: task.id,
                 originMessageID: try #require(task.inputMessageID), attemptID: attempt, requestID: UUID(),
-                mode: moment == .queue ? .queue : .steer, text: text, expectedRoute: route, approveCloud: false)
+                mode: moment == .queue || moment == .withdraw ? .queue : .steer, text: text, expectedRoute: route, approveCloud: false)
             let ack = try await service.followUp(in: chat.id, input: update, deviceID: f.manager.id)
             let receipt = try #require(ack.chatFollowUps.first)
             #expect(receipt.taskID == task.id && receipt.mode == update.mode)
@@ -51,12 +51,20 @@ struct HandoffInterleavingTests {
         }
         if moment == .queuedQuestion { try await submit(nil) }
         let claim = try #require(try await store.claimQueuedReply())
+        if moment == .withdraw { try await submit(claim.owner.attemptID) }
         let registry = ComponentRegistry(workspace: service.host.directory)
         let operations = OperationGateway(registry: registry)
         let held = await store.snapshot()
         let candidate = try #require(try await operations.proposeHandoff(claim: claim, in: held))
         if moment != .queuedQuestion {
-            try await submit(claim.owner.attemptID)
+            if moment == .withdraw {
+                let queued = try #require(held.chatState(for: f.manager.id).chatFollowUps.first)
+                let undo = ChatFollowUpWithdrawal(workspaceID: f.workspace, chatID: chat.id, taskID: task.id,
+                    id: queued.id, queuedTaskID: try #require(queued.queuedTaskID))
+                _ = try await service.withdrawFollowUp(in: chat.id, input: undo, deviceID: f.manager.id)
+            } else {
+                try await submit(claim.owner.attemptID)
+            }
             if moment == .expired {
                 try await store.update { state in
                     state.components.rules[candidate.source.id] = nil
@@ -112,6 +120,7 @@ struct HandoffInterleavingTests {
             #expect(try await store.claimQueuedReply()?.run.id == receipt.queuedTaskID)
         } else {
             if moment == .progress { #expect(receipt.answer != nil && receipt.status == .applied) }
+            if moment == .withdraw { #expect(receipt.status == .withdrawn) }
             let target = try #require(try await store.claimQueuedReply())
             #expect(target.run.id == record.targetTaskID)
             let result = try await AreaHandoffExecution.run(target, gateway: gateway, registry: registry)
