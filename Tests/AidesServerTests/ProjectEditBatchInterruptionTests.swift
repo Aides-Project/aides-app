@@ -178,3 +178,78 @@ struct ProjectEditBatchInterruptionTests {
         }
     }
 }
+
+extension ProjectEditBatchInterruptionTests {
+    /// The helper process owns the real journal and disk. The in-process
+    /// relay lets the service commit cancellation just before permit two.
+    @Test func cancelledRemoteClaimCannotObtainTheNextPermit() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let names = ["one.md", "two.md", "three.md"]
+        let session = try await RemoteProjectEditRunTests.Session(f, mode: .direct,
+                                                                prompt: "Edit one.md, two.md and three.md")
+        let run = session.claim.run.id
+        let store = f.service.store
+        let folder = f.root.appending(path: "other/Project")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let original = Data("Day 1\r\nUntouched\n".utf8)
+        for name in names { try original.write(to: folder.appending(path: name)) }
+        let target = try await RemoteProjectEditRelayRunTests.Device(f, session, folder: folder)
+        let relay = Task {
+            let until = ContinuousClock.now + .seconds(15)
+            while !Task.isCancelled && ContinuousClock.now < until {
+                guard case let .job(job) = try await store.nextDeviceEdit(target.caller) else {
+                    try await Task.sleep(for: .milliseconds(5))
+                    continue
+                }
+                let request = RemoteEditDiskRequest(job: job, directory: target.storage, workspace: target.grant.workspace,
+                    area: target.grant.area, project: target.grant.project, target: target.caller.device,
+                    selection: target.selection, root: target.root, access: target.grant.binding.access)
+                let command = try AppJSON.decoder().decode(RemoteDiskCommand.self, from: job.payload)
+                if case .apply = command {
+                    var permits = 0
+                    let data = try await RemoteEditDiskProcess.exchange(request) { id, item, seal in
+                        try #require(id == job.id)
+                        permits += 1
+                        let call = RemoteEditCall.permit(id, item, seal)
+                        if permits == 1 {
+                            return try #require(try await store.deviceEditCall(call, caller: target.caller))
+                        }
+                        _ = try await f.service.cancelTask(run, deviceID: f.owner)
+                        await #expect(throws: (any Error).self) { try await store.deviceEditCall(call, caller: target.caller) }
+                        return .idle
+                    }
+                    #expect(permits == 2)
+                    let result = try AppJSON.decoder().decode(RemoteDiskPlan.self, from: data)
+                    return try #require(result.plan)
+                }
+                let data = try RemoteEditDisk(request).perform()
+                _ = try await store.deviceEditCall(.deliver(job.id, data), caller: target.caller)
+            }
+            throw ProjectIO.unavailable
+        }
+        do {
+            let offer = try await session.gateway.projectToolOffer(claim: session.claim, model: f.model, store: store)
+            let edits = (1...3).map { #"{"op":"modify","ref":"F\#($0)","old":"1","new":"2"}"# }
+            let proposal = #"{"offer":"\#(offer.nonce)","edits":[\#(edits.joined(separator: ","))]}"#
+            let commands = try offer.commands(from: proposal, run: run, intent: session.intent,
+                                              grant: session.grant, limitedTo: nil)
+            let operation = try ProjectToolEdit.operation(run: run)
+            await #expect(throws: (any Error).self) {
+                try await session.gateway.runProjectEdits(claim: session.claim, model: f.model, store: store,
+                                                          operation: operation, commands: commands)
+            }
+            let saved = try await relay.value
+            #expect(saved.items.map(\.status) == [.verified, .failed, .skipped])
+            for item in saved.items {
+                let expected = item.status == .verified ? Data("Day 2\r\nUntouched\n".utf8) : original
+                #expect(try Data(contentsOf: folder.appending(path: item.name)) == expected)
+                #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: item.name).path))
+            }
+        } catch {
+            relay.cancel()
+            _ = await relay.result
+            throw error
+        }
+    }
+}
