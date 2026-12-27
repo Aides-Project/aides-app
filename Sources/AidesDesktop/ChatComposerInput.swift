@@ -226,6 +226,22 @@ final class ComposerTextView: NSTextView {
     private(set) var typedCharacter: String?
     private(set) var editingModifiers: NSEvent.ModifierFlags?
     private(set) var repeatingKey = false
+
+    // AppKit may consume Command-Return before NSTextView delegates receive
+    // insertNewline. Handle exactly the focused composer's equivalent once.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard inputEnabled, window?.firstResponder === self, event.type == .keyDown,
+              event.keyCode == 36 || event.keyCode == 76,
+              event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+              let editor = delegate as? ChatComposerInput.Coordinator,
+              let alternate = editor.input.sendAlternate else {
+            return super.performKeyEquivalent(with: event)
+        }
+        guard !hasMarkedText() else { return false }
+        if !event.isARepeat && editor.input.sources?.chooseFocused() != true { alternate() }
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
         guard inputEnabled else { return }
         editingModifiers = event.modifierFlags
