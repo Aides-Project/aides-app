@@ -14,6 +14,10 @@ extension OperationGateway {
         let scope = try validateExecution(approved, state: state)
         let workspace = registry.workspace
         let pending = approved.plan.items.indices.filter { approved.plan.items[$0].status == .pending }
+        let vault = ProjectEditRecovery(directory: workspace, workspace: approved.grant.workspace)
+        try vault.preflight(root: approved.grant.root, sizes: pending.map { index in
+            approved.plan.items[index].beforeBytes + approved.plan.items[index].afterBytes
+        })
         for i in pending {
             let witness = try ProjectEditWitness(batch: approved, index: i, workspace: workspace)
             try witness.preflight()
