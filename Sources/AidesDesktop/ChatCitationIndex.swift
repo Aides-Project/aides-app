@@ -173,6 +173,26 @@ final class ChatSources {
         self.scope == scope && index?.entries.contains { ChatCitation.matches($0.source, expected: entry.source) } == true
     }
 
+    /// Opening one panel fetches the whole current trace. A vanished or
+    /// replaced neighbour is already known to be stale, even before the next
+    /// workspace refresh. A plain trace can only remove existing grants.
+    func check(_ trace: ContextTrace, in scope: ChatSourceScope) {
+        guard self.scope == scope, let index else { return }
+        let groups = Dictionary(grouping: trace.sources, by: \.id)
+        var denied = Set<String>()
+        for entry in index.entries {
+            let keys = index.keys(for: entry)
+            for key in keys {
+                guard let matches = groups[key], matches.count == 1, let current = matches.first,
+                      current.kind == entry.source.kind, current.location == entry.source.location else {
+                    denied.formUnion(keys)
+                    break
+                }
+            }
+        }
+        revocations?.record(scope, keys: denied)
+    }
+
     func allowsCopy(_ message: Message, in workspace: Workspace) -> Bool {
         guard let blocks = message.presentation?.blocks, blocks.contains(where: \.hasSourcePin) else { return true }
         guard scope == ChatSourceScope(workspace, message.id), let index else { return false }

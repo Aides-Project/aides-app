@@ -98,4 +98,22 @@ struct ChatCitationLeaseTests {
         let plain = ChatCitationIndex(.init(trace: live.trace, anchors: [:]), blocks: blocks)
         #expect(plain.withdrawn(summary) && !plain.withdrawn(old))
     }
+
+    @Test func openingOneSourceAlsoInvalidatesAReplacedNeighbourBeforeSync() throws {
+        let workspace = Workspace(preview: true)
+        let message = Message("280 minutes", role: .assistant, presentation: .init(blocks: blocks))
+        let scope = ChatSourceScope(workspace, message.id)
+        let row = ChatSources()
+        row.install(response(authorized: true), blocks: blocks, in: workspace, scope: scope, generation: row.generation)
+        let entry = try #require(row.index?[quote])
+        var trace = response(authorized: true).trace
+        trace.sources[0] = .init(id: first.id, kind: .reference, location: .init(first.location.id, version: 2),
+                                 label: first.label)
+        row.check(trace, in: scope)
+        #expect(row.contains(entry, in: scope))
+        #expect(row.index?.withdrawn(summary) == true)
+        #expect(!row.allowsCopy(message, in: workspace))
+        row.check(response(authorized: true).trace, in: scope)
+        #expect(row.index?.withdrawn(code) == true)
+    }
 }

@@ -236,6 +236,8 @@ private struct ChatSourcePanel: View {
             let id = scope.message.uuidString
             let trace: ContextTrace = try await client.get(["context", "trace", id])
             guard current, !Task.isCancelled else { return }
+            sources?.check(trace, in: scope)
+            guard current else { dismiss(); return }
             guard let source = ChatCitation.resolve(entry.id, in: trace, referenceOnly: entry.number != nil),
                   ChatCitation.matches(source, expected: entry.source) else { expire(); return }
             let evidence: ChatSourceEvidence = try await client.get(["context", "source", id, source.id],
@@ -248,6 +250,8 @@ private struct ChatSourcePanel: View {
                 // Older hosts returned text alone. Re-read the authorized
                 // locator before allowing the result to become visible.
                 let fresh: ContextTrace = try await client.get(["context", "trace", id])
+                guard current, !Task.isCancelled else { return }
+                sources?.check(fresh, in: scope)
                 resolved = ChatCitation.resolve(entry.id, in: fresh, referenceOnly: entry.number != nil)
             }
             guard current, !Task.isCancelled else { return }
@@ -260,7 +264,7 @@ private struct ChatSourcePanel: View {
                 }
                 expire()
             }
-        } catch ServerError.response(status: 404, message: _) {
+        } catch ServerError.response(let status, _) where [401, 403, 404].contains(status) {
             if !Task.isCancelled, current { expire() }
         } catch {
             if !Task.isCancelled { result = nil; readFailed = true }

@@ -537,7 +537,7 @@ struct UsedContext: View {
             sources.clear()
             let generation = sources.generation
             failed = false
-            guard request.session != nil, !workspace.isPreview || request.session?.lease != nil else {
+            guard request.session != nil, !workspace.isPreview || (inline && request.session?.lease != nil) else {
                 hasContext = false
                 return
             }
@@ -548,7 +548,7 @@ struct UsedContext: View {
             } catch {
                 guard !Task.isCancelled, generation == sources.generation,
                       request.session == ChatSession(workspace) else { return }
-                if case ServerError.response(status: 404, message: _) = error,
+                if case ServerError.response(let status, _) = error, [401, 403, 404].contains(status),
                    request.active == ChatSourceScope(workspace, message.id) {
                     workspace.sourceRevocations.record(scope, keys: Set(blocks.compactMap(\.sourcePinKey)))
                 }
