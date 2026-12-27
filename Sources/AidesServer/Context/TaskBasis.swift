@@ -33,6 +33,7 @@ struct TaskBasis: Codable, Sendable {
     struct NamedFile: Codable, Sendable {
         private let digest: String
         let repositoryStatus: Bool
+        var repositoryPages: [String: String]? = [:]
 
         init?(_ name: String, in text: String) {
             let direct = RecallPolicy.direct(text, preservingNames: true)
@@ -108,8 +109,10 @@ struct TaskBasis: Codable, Sendable {
     }
 
     func allows(_ binding: ComponentBinding, package: InstalledComponent) -> Bool {
+        let id = binding.id.uuidString
+        let page = binding.kind == .view ? namedFile?.repositoryPages?[id] : nil
         guard binding.enabled, binding.component == package.storageKey,
-              let stamp = bindings[binding.id.uuidString] else { return false }
+              let stamp = bindings[id] ?? page else { return false }
         if let entry = packages[binding.component] {
             return stamp == (try? Self.fingerprint(binding)) && entry == (try? Self.fingerprint(package))
         }
@@ -266,6 +269,14 @@ extension ContextRequest {
             if binding.kind == .skill && !lookup.permitsMethod { continue }
             if binding.kind == .skill && selection?.skill != binding.id && !intent.methods && selection?.lookup != true { continue }
             if pickedFolders {
+                // A verified Git receipt may link to its own existing View.
+                // Navigation stamps never enter the Agent operation catalog.
+                if binding.kind == .view, let id = state.components.settings[binding.id]?["connector"]?.uuid,
+                   approved.contains(id), state.components.settings[id]?["directoryID"] != nil,
+                   (try? state.pageConnector(binding).id) == id {
+                    namedFile?.repositoryPages?[binding.id.uuidString] = try TaskBasis.fingerprint(binding)
+                    continue
+                }
                 guard binding.kind == .connector, approved.contains(binding.id),
                       let settings = state.components.settings[binding.id], settings["connection"] == nil,
                       settings["fileGrants"]?["source"] != nil || settings["directoryID"] != nil else { continue }
