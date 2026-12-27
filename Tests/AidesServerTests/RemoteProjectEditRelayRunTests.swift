@@ -55,6 +55,17 @@ struct RemoteProjectEditRelayRunTests {
                         // The same read-only helper entry must never issue a permit.
                         bytes = try RemoteEditDisk(request).perform()
                     }
+                    if case .history(let history) = command {
+                        let data = String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: "\\/", with: "/")
+                        #expect(!data.contains(root.root.path))
+                        #expect(!data.contains(caller.credential))
+                        if case .page = history.action {
+                            // A separate, authorized detail request can display text.
+                        } else {
+                            #expect(!data.contains("Unrelated change"))
+                            #expect(!data.contains("Untouched"))
+                        }
+                    }
                     let delivered = try await store.deviceEditCall(.deliver(job.id, bytes), caller: caller)
                     #expect(delivered == .accepted(job.id))
                 } catch {
