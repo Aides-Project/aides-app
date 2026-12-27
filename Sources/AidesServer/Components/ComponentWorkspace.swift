@@ -19,6 +19,11 @@ struct ComponentWorkspace: Codable, Sendable {
     var pauseMigrationNotices: [UUID:[String:UUID]]?
     var widgetRevision: Int?
     var widgetLayout: [UUID:CJ]?
+    // Global widgetRevision remains the invalidation fence for live reads.
+    // Area revisions only identify conflicting dashboard transactions.
+    var widgetAreaRevisions: [UUID:Int]?
+    var widgetColumns: [UUID:Int]?
+    var widgetLayoutReceipts: [UUID:CJ]?
     // Old stores have no record of a deliberate refusal. A missing field
     // must not become a positive grant when the workspace is reopened.
     var activationChoices: [ActivationChoice]?
@@ -124,6 +129,21 @@ extension ServerState {
 
     private mutating func detachResources(_ ids: Set<UUID>) {
         purgeDetachedContent(ids)
+        let dashboards = Set((bindings ?? []).compactMap {
+            $0.kind == .widget && ids.contains($0.id) ? $0.area : nil
+        })
+        if !dashboards.isEmpty {
+            components.widgetLayoutReceipts = components.widgetLayoutReceipts?.filter {
+                guard let area = $0.value["result"]?["area"]?.uuid else { return false }
+                return !dashboards.contains(area)
+            }
+            for area in dashboards where !(bindings ?? []).contains(where: {
+                $0.area == area && $0.kind == .widget && !ids.contains($0.id)
+            }) {
+                components.widgetColumns?[area] = nil
+                components.widgetAreaRevisions?[area] = nil
+            }
+        }
         for binding in bindings ?? [] where ids.contains(binding.id) {
             markActivationRemoved(binding)
             let docs = (documents ?? []).filter { $0.binding == binding.id }
