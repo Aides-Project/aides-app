@@ -25,12 +25,11 @@ struct AreaMemberDirectoryTests {
     }
 
     @Test func separatesLoadingErrorAndVerifiedEmptyWithoutWriting() async {
-        var failed = true
         var actions = [String]()
         let snapshot = catalog().updating("componentsAlwaysOn", .number(1))
         let client = ComponentClient(area: area) { fields in
             actions.append(fields["action"]?.stringValue ?? "")
-            if failed { throw ServerError.invalidResponse }
+            if actions.count == 1 { throw ServerError.invalidResponse }
             return snapshot
         }
         #expect(directory(client).loading)
@@ -39,7 +38,6 @@ struct AreaMemberDirectoryTests {
         #expect(!directory(client).loading)
         #expect(directory(client).issue != nil)
         #expect(!directory(client).canAdd)
-        failed = false
         await client.refresh(force: true)
         let ready = directory(client)
         #expect(!ready.loading && ready.issue == nil && ready.members.isEmpty && ready.canAdd)
