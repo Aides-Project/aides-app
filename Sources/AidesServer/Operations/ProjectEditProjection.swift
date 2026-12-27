@@ -15,7 +15,8 @@ struct ProjectEditProjection: Sendable {
                                    kind: file.kind, name: file.name, destination: file.destination,
                                    status: file.status, reason: file.reason ?? "unavailable",
                                    added: file.added, removed: file.removed, undone: file.undone,
-                                   canUndo: false, canRedo: false, expires: file.expires, action: file.action)
+                                   canUndo: false, canRedo: false, expires: file.expires, action: file.action,
+                                   directoryPaths: file.directoryPaths)
         return .init(file: copy, before: before, after: after)
     }
 }
@@ -109,7 +110,7 @@ struct ProjectEditHistoryScope: Codable, Equatable, Sendable {
                                            status: unavailable ? .unavailable : item.status, reason: reason,
                                            added: nil, removed: nil, undone: false, canUndo: false, canRedo: false,
                                            expires: item.status == .unknown ? batch.expires : plan.expires,
-                                           action: direction)
+                                           action: direction, directoryPaths: item.directoryPaths)
                 details.append(.init(file: file, before: item.before, after: item.after))
             }
         }

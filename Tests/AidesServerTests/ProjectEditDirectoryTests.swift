@@ -59,3 +59,15 @@ extension ProjectEditDirectoryTests {
         }
     }
 }
+
+extension ProjectEditDirectoryTests {
+    @Test func directoryReadOnlyProjectionPreservesReviewedLevels() throws {
+        let levels = ["a", "a/b"]
+        let summary = ProjectEditFile(id: UUID(), operation: UUID(), order: 1, kind: .create, name: "a/b",
+            destination: nil, status: .verified, reason: nil, added: nil, removed: nil, undone: false,
+            canUndo: true, canRedo: false, expires: .now, action: .apply, directoryPaths: levels)
+        let projected = ProjectEditProjection(file: summary, before: nil, after: nil).readOnly()
+        #expect(!projected.file.canUndo)
+        #expect(projected.file.directoryPaths == levels)
+    }
+}
