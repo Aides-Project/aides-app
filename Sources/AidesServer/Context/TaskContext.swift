@@ -332,11 +332,22 @@ extension TaskContext {
             space -= text.utf8.count
             quotes.append(Quote(original: message, text: text, score: 8, position: position))
         }
+        // A short repeated reply to unrelated statements with no
+        // numbers or matching terms contributes no distinct evidence.
+        // Keep answers to questions and menus used by a subsequent choice.
+        func repeatedConfirmation(_ i: Int) -> Bool {
+            let text = window[i][1].text
+            guard text.utf8.count <= 24, !text.contains(where: { $0.isNumber }),
+                  text.split(whereSeparator:{ $0.isWhitespace || $0.isPunctuation }).count == 1,
+                  !window[i][0].text.contains(where: { "?？".contains($0) }), match.score(text) == 0,
+                  i + 1 == window.endIndex || !Self.hasChoice(window[i+1][0].text) else { return false }
+            return candidates.contains { $0 != i && window[$0][1].text == text }
+        }
         for i in anchors {
             let user = window[i][0], answer = window[i][1]
             guard answer.text.utf8.count <= 768, answer.text != user.text else { continue }
             keep(user)
-            let acknowledgement = ServerState.isAcknowledgement(answer.text)
+            let acknowledgement = ServerState.isAcknowledgement(answer.text) || repeatedConfirmation(i)
             if !acknowledgement { keep(answer, position: "task/pair") }
             // Stop at the first substantive reply in this bounded suffix.
             // Repeated headings already classified above cannot mask it.
@@ -346,6 +357,10 @@ extension TaskContext {
                 let next = window[j][0]
                 guard history.order[answer.id].map({ $0 + 2 * (j - i) - 1 }) == history.order[next.id],
                       Self.adjacentResponse(answer, reply: next) else { continue }
+                // A weak lexical neighbour cannot extend a translated
+                // match across intervening turns under a different label.
+                if related.contains(user.id), !related.contains(next.id), j > i + 1, acknowledgement,
+                   substantive.count >= 3, repeatedConfirmation(j), history.localPairs[next.id]?.derived == false { continue }
                 if (j == i + 1 && !acknowledgement) || paired(i, j) || HistoryQuery(user.text).score(next.text) >= 2 ||
                     HistoryQuery.repeatsSubject(user.text, in: next.text) { keep(next) }
             }

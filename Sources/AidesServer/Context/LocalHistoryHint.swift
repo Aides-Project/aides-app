@@ -10,7 +10,7 @@ enum LocalHistoryHint {
     private static let busy = Mutex(false)
 
     static func candidates(_ question: String, history: ChatHistory) async throws -> [UUID]? {
-        guard question.utf8.count <= 512, history.taskTurns.count * 2 > history.recent.count,
+        guard question.utf8.count <= 512, !history.earlier.isEmpty || history.taskTurns.count * 2 > history.recent.count,
               !history.previousUnavailable, !HistoryQuery(question).hasIdentifier,
               question.contains(where: { $0 == "?" || $0 == "？" }) || TaskContext.recalls(question),
               !TaskContext.continues(question), !TaskContext.endsScope(question),
@@ -21,11 +21,14 @@ enum LocalHistoryHint {
         let match = HistoryQuery(subject)
         let recent = Set(history.recent.map(\.id))
         var originals = [Message]()
+        var isolated = Set<UUID>()
         var space = 24_000
+        var remaining = 24
         for turn in history.taskTurns.suffix(24).reversed() {
             let user = turn[0], answer = turn[1]
             space -= user.text.utf8.count
-            guard space >= 0, !TaskContext.endsScope(user.text) else { break }
+            guard space >= 0, !TaskContext.endsScope(user.text) else { remaining = 0; break }
+            remaining -= 1
             guard user.text.utf8.count <= 512, answer.text.utf8.count <= 768,
                   history.localPairs[user.id]?.derived == false,
                   !history.restrictedIDs.contains(user.id) else { continue }
@@ -38,26 +41,72 @@ enum LocalHistoryHint {
                 originals.append(user)
             }
         }
+        // A gap severs adjacency. A self-contained question may still
+        // locate a named ordinary user original from the same search
+        // catalog. Never cross the gap to infer a choice or paired answer.
+        if remaining > 0, originals.isEmpty, !TaskContext.recalls(question),
+           let first = history.taskTurns.first?.first, let boundary = history.order[first.id] {
+            for user in history.earlier.suffix(48).reversed() where user.role == .user {
+                guard let order = history.order[user.id], order < boundary else { continue }
+                guard remaining > 0, !TaskContext.startsScope(user.text) else { break }
+                remaining -= 1
+                space -= user.text.utf8.count
+                guard space >= 0 else { break }
+                guard user.text.utf8.count <= 512, history.localPairs[user.id]?.derived == false,
+                      !history.restrictedIDs.contains(user.id), hasHan(user.text) != chinese else { continue }
+                isolated.insert(user.id)
+                originals.append(user)
+            }
+        }
         guard !originals.isEmpty, NLLanguageRecognizer.dominantLanguage(for:subject) ==
                 (chinese ? .simplifiedChinese : .english) else { return [] }
         guard #available(macOS 26, *), let hint = try await translate(subject,chinese:chinese) else { return nil }
-        return ranked(hint, originals:originals)
+        return ranked(hint, originals:originals, isolated:isolated)
     }
 
     private static func hasHan(_ text: String) -> Bool {
         text.unicodeScalars.contains { $0.properties.isIdeographic }
     }
 
-    static func ranked(_ hint: String, originals: [Message]) -> [UUID] {
+    static func ranked(_ hint: String, originals: [Message], isolated: Set<UUID> = []) -> [UUID] {
         let match = HistoryQuery(hint)
         guard !match.hasIdentifier else { return [] }
-        var hits = [(Int,Int)]()
-        for (i, user) in originals.enumerated() {
-            let score = match.score(user.text)
-            if score >= 2 { hits.append((i,score)) }
+        // Only add inflections of ordinary English words. Never stem
+        // identifiers, change the original, or infer a choice from a lemma.
+        let tagger = hasHan(hint) ? nil : NLTagger(tagSchemes:[.lemma])
+        func expanded(_ text: String) -> String {
+            guard let tagger else { return text }
+            tagger.string = text
+            var result = text
+            tagger.enumerateTags(in:text.startIndex..<text.endIndex,unit:.word,scheme:.lemma,
+                                 options:[.omitWhitespace,.omitPunctuation]) { tag, range in
+                if let lemma = tag?.rawValue, lemma.count >= 4, lemma != text[range],
+                   text[range].allSatisfy({ $0.isASCII && $0.isLetter }) { result += " " + lemma }
+                return true
+            }
+            return result
         }
-        return hits.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0 < $1.0 }
-            .prefix(2).map { originals[$0.0].id }
+        let query = HistoryQuery(expanded(hint))
+        var hits = [(index:Int, score:Int, words:Set<String>)]()
+        for (i, user) in originals.enumerated() {
+            var words = [String]()
+            let score = query.score(expanded(user.text),matches:&words)
+            if isolated.contains(user.id), !query.coversSubject(words) { continue }
+            if score >= 2 {
+                let subject = words.filter { $0.count >= 4 || !$0.allSatisfy(\.isASCII) }
+                hits.append((i,score,Set(subject)))
+            }
+        }
+        hits.sort { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }
+        guard let best = hits.first else { return [] }
+        // When at least three statements compete, a partial match on
+        // each side of a shared subject need not displace their intersection.
+        if hits.count >= 3, best.words.count >= 3,
+           hits.dropFirst().allSatisfy({ $0.words.isStrictSubset(of:best.words) }),
+           hits.dropFirst().reduce(into:Set<String>(),{ $0.formUnion($1.words) }) == best.words {
+            return [originals[best.index].id]
+        }
+        return hits.prefix(2).map { originals[$0.index].id }
     }
 
     /// No prepare/download API. The isolated task holds only this short

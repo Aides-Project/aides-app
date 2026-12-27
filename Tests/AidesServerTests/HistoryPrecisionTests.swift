@@ -5,6 +5,18 @@ import Testing
 @testable import AidesServer
 
 struct HistoryPrecisionTests {
+    @Test func translatedCluesPreferIndependentConstraintsAndNoWeakGapMatches() {
+        let dock = Message("Monday afternoon. Boat passes at the northern dock.",role:.user)
+        let sold = Message("Monday morning all boat passes sold out.",role:.user)
+        let train = Message("Monday morning train passes were issued.",role:.user)
+        let group = [dock,sold,train]
+        #expect(LocalHistoryHint.ranked("Which boat pass on Monday morning?",originals:group) == [sold.id])
+        #expect(LocalHistoryHint.ranked("Which concert is on Monday?",originals:group,
+                                        isolated:Set(group.map(\.id))).isEmpty)
+        #expect(LocalHistoryHint.ranked("Which boat pass on Monday morning?",originals:[dock,sold]).count == 2)
+        #expect(LocalHistoryHint.ranked("Where is AB23?",originals:group).isEmpty)
+    }
+
     @Test func currentUserChoosesTheSourceBoundary() {
         for text in ["仅分析附件、不要参考过去信息。","请以附件为唯一来源。",
                      "Check this in the selected file only.","Use just the selected documents."] {

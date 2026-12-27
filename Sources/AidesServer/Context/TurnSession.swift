@@ -384,6 +384,14 @@ struct TurnSession: Sendable {
                   !history.taskTurns.isEmpty, !items.contains(where:{ $0.kind == .memory }) {
             if let matches = try await LocalHistoryHint.candidates(question,history:history) {
                 relatedOriginals = matches
+                if !matches.isEmpty {
+                    let tail = Set(history.taskTurns.compactMap { $0.first?.id })
+                    for user in history.earlier.suffix(48) where matches.contains(user.id) && !tail.contains(user.id) &&
+                        !items.contains(where: { $0.source.id == user.id }) {
+                        addHistory(HistoryExcerpt(user,version:history.version(of:user),query:HistoryQuery(question)),
+                                   explicit:false)
+                    }
+                }
             } else {
                 omissions.append("Cross-language lookup unavailable. Only original wording was searched.")
             }
