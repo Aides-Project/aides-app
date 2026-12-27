@@ -10,6 +10,7 @@ struct ChatProjectEditActionSheet: View {
     let submit: (EditSubmission) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @ViewState private var exporting = false
     @ViewState private var selected = Set<UUID>()
     @ViewState private var expanded = Set<UUID>()
 
@@ -37,7 +38,7 @@ struct ChatProjectEditActionSheet: View {
             HStack {
                 DesktopSectionHeader(title)
                 Spacer()
-                Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(exporting)
             }
             Divider()
             if current {
@@ -73,6 +74,9 @@ struct ChatProjectEditActionSheet: View {
             }
         }
         .desktopUIFont(.body).padding(18).privacySensitive().buttonStyle(.desktopFlat)
+        .onPreferenceChange(SettingsBusyKey.self) { exporting = $0 }
+        .interactiveDismissDisabled(exporting || panel.review != nil)
+        .modalBackdropDismiss(disabled: exporting || panel.review != nil)
         .onChange(of: current, initial: true) {
             if !current { selected = []; expanded = []; dismiss() }
         }

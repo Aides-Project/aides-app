@@ -416,6 +416,7 @@ struct FileReview: View {
                 Text(verbatim: preview).textSelection(.enabled).privacySensitive()
             }
         }
+        .preference(key: SettingsBusyKey.self, value: submitting)
         .onChange(of: state.canView(on: workspace.deviceID)) { if !review.canView(on: workspace.deviceID) { preview = nil } }
         .onDisappear { preview = nil }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -478,6 +479,7 @@ struct DeviceFilePanel: View {
     @ViewState private var loading: UUID?
     @ViewState private var pageIssue: String?
     @ViewState private var previewing = false
+    @ViewState private var exit = ChatSheetExit()
     @ViewState private var session: ChatSession?
     @ViewState private var size: CGSize
 
@@ -538,8 +540,8 @@ struct DeviceFilePanel: View {
             HStack {
                 DesktopSectionHeader(L10n.text("Device files"))
                 Spacer()
-                Button(L10n.text("Done")) { dismiss() }.keyboardShortcut(.cancelAction)
-                    .disabled(previewing || files.changingAccess)
+                Button(L10n.text("Done")) { exit.request(dismiss) }.keyboardShortcut(.cancelAction)
+                    .disabled(previewing || files.changingAccess || exit.blocked)
             }
             Divider()
             if Self.isCurrent(chat, session: session, in: workspace) {
@@ -551,7 +553,8 @@ struct DeviceFilePanel: View {
         }
         .padding(16)
         .managementSheetSize(size)
-        .interactiveDismissDisabled(previewing || files.changingAccess)
+        .chatSheetExit($exit, dirty: !blockedPlan && turn != nil && (!name.isEmpty || !source.isEmpty || artifact != nil),
+                       blocked: previewing || files.changingAccess)
         .accessibilityIdentifier("chat-device-files")
         .task(id: scope) {
             page = nil

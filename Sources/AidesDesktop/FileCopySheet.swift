@@ -89,6 +89,8 @@ private struct FileCopySheet: View {
     @ViewState private var initialized = false
     @ViewState private var reply: FileCopyReply?
     @ViewState private var busy = true
+    @ViewState private var submitting = false
+    @ViewState private var exit = ChatSheetExit()
     @ViewState private var failure: String?
     @ViewState private var live = true
     @ViewState private var refresh = UUID()
@@ -145,7 +147,10 @@ private struct FileCopySheet: View {
         .desktopUIFont(.body)
         .padding(18).privacySensitive()
         .managementSheetSize(SourcePanel.size(height: 480))
-        .interactiveDismissDisabled(busy || reply?.status.running == true || reply?.review != nil)
+        // A running copy has a host receipt in File copy requests. Leaving
+        // this view must never cancel it or resolve an outstanding decision.
+        .chatSheetExit($exit, dirty: initialized && reply?.id == nil && original?.name != name,
+                       blocked: submitting || reply?.review != nil)
         .onChange(of:connected) { _, active in if !active { clear(); dismiss() } }
         .onDisappear { live = false; clear() }
         .task(id:refresh) { await load() }
@@ -266,7 +271,7 @@ private struct FileCopySheet: View {
                 }
             } else {
                 if original != nil || reply?.id == nil {
-                    Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button(L10n.text("Close")) { exit.request(dismiss) }.keyboardShortcut(.cancelAction)
                 }
                 if let draft, reply == nil, failure == nil {
                     Button(L10n.text("Review copy")) { send(.prepare(draft)) }
@@ -360,8 +365,12 @@ private struct FileCopySheet: View {
     private func send(_ call: FileCopyRequest) {
         guard !busy else { return }
         busy = true
+        switch call {
+        case .prepare, .cancel, .approve: submitting = true
+        case .pending, .status: submitting = false
+        }
         Task {
-            defer { busy = false }
+            defer { busy = false; submitting = false }
             do {
                 let result = try await request(call)
                 failure = nil

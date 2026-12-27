@@ -95,6 +95,7 @@ struct ChatProjectEditDiff: View {
             .buttonStyle(.desktopFlat).privacySensitive()
             .padding(20)
             .reviewSheetSize(width: 980, height: 640, presenter: presenter)
+            .modalBackdropDismiss { wide = false }
             .onChange(of: request == nil, initial: true) { if request == nil { wide = false } }
         }
     }

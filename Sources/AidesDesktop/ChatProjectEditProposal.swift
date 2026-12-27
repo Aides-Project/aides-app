@@ -165,7 +165,8 @@ struct ChatProjectEditProposal: View {
             Text(verbatim: ccText("This removes existing files and their edits from this proposal only. Files on disk stay unchanged.",
                                   "这会从本次提案中移除已选的现有文件及其编辑内容，磁盘文件保持不变。") + "\n" + target.path)
         }
-        .preference(key: SettingsDraftKey.self, value: !files.isEmpty)
+        .preference(key: SettingsDraftKey.self, value: !files.isEmpty || creation != nil || folder != nil)
+        .background { Color.clear.preference(key: SettingsBusyKey.self, value: choosing || replacementFolder != nil) }
         .onDisappear {
             workspace.discardResource(creation)
             for file in files { workspace.discardResource(file.resource) }
@@ -260,10 +261,7 @@ struct ChatProjectEditProposal: View {
         panel.resolvesAliases = false
         panel.allowsMultipleSelection = !directory
         panel.directoryURL = folder
-        let response = await withCheckedContinuation { continuation in
-            panel.begin { continuation.resume(returning: $0) }
-        }
-        guard response == .OK, let first = panel.url else { return }
+        guard await SourcePanel.present(panel), let first = panel.url else { return }
         invalidFolder = false
         if directory {
             if folder != first, files.contains(where: { $0.kind != .create }) {

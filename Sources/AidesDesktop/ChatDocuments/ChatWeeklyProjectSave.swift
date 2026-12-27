@@ -96,6 +96,8 @@ private struct WeeklyProjectSheet: View {
     @ViewState private var prepared: WeeklyProjectSave?
     @ViewState private var outcome: WeeklyProjectSave.Outcome?
     @ViewState private var busy = false
+    @ViewState private var loading = false
+    @ViewState private var exit = ChatSheetExit()
     @ViewState private var failed = false
     @ViewState private var managing = false
     @ViewState private var identifier = UUID()
@@ -135,7 +137,7 @@ private struct WeeklyProjectSheet: View {
             }
         } actions: {
             if busy { ProgressView().controlSize(.small) }
-            Button(L10n.text("Close")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
+            Button(L10n.text("Close")) { exit.request(dismiss) }.keyboardShortcut(.cancelAction).disabled(busy && !loading)
             if failed {
                 Button(L10n.text("Retry")) { Task { await load() } }.disabled(busy)
             } else if outcome == nil, eligible {
@@ -161,7 +163,8 @@ private struct WeeklyProjectSheet: View {
             }
         }
         .managementSheetSize(SourcePanel.size(width: 500, height: 465))
-        .interactiveDismissDisabled(busy)
+        .chatSheetExit($exit, dirty: outcome == nil && name != suggestedName,
+                       blocked: managing || (busy && !loading))
         .onChange(of: current, initial: true) { if !current { dismiss() } }
         .sheet(isPresented: $managing, onDismiss: { Task { await load() } }) {
             ProjectEditFolderSheet(workspace: workspace, context: scope)
@@ -206,6 +209,8 @@ private struct WeeklyProjectSheet: View {
 
     private func load() async {
         guard current, !busy else { return }
+        loading = true
+        defer { loading = false }
         busy = true
         failed = false
         folder = nil

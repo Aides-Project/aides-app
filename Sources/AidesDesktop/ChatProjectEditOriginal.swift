@@ -31,15 +31,16 @@ struct ChatProjectEditOriginal: View {
                 } else {
                     Text(ccText("Original recovery expired", "原件取回期限已过")).foregroundStyle(DesktopWarning())
                 }
+                if pending != nil { ProgressView().controlSize(.small) }
+                if failed {
+                    Text(ccText("Couldn’t save the original", "未能另存原件")).foregroundStyle(DesktopWarning())
+                    Text(ccText("Check project access, the original on the target Mac and the new filename. Existing files are kept.",
+                                "请核对项目授权、目标设备上的原件和另存文件名。已有文件不会被替换。"))
+                    Button(ccText("Check again", "重新核对")) { failed = false; refresh() }.desktopLink()
+                }
             }
             .desktopUIFont(.callout).padding(.horizontal, 14).padding(.bottom, 5)
-            .alert(ccText("Couldn’t save the original", "未能另存原件"), isPresented: $failed) {
-                Button(ccText("Check again", "重新核对"), action: refresh)
-                Button(L10n.text("Cancel"), role: .cancel) {}
-            } message: {
-                Text(ccText("Check project access, the original on the target Mac and the new filename. Existing files are kept.",
-                            "请核对项目授权、目标设备上的原件和另存文件名。已有文件不会被替换。"))
-            }
+            .preference(key: SettingsBusyKey.self, value: pending != nil)
             .onDisappear { pending?.cancel(); pending = nil }
         }
     }
@@ -53,6 +54,7 @@ struct ChatProjectEditOriginal: View {
                 EditReadScope(workspace, run: results.run) == scope
         }
         saved = false
+        failed = false
         pending = Task {
             defer { if !Task.isCancelled { pending = nil } }
             do {
