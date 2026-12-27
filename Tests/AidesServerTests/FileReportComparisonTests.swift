@@ -165,6 +165,7 @@ struct FileReportComparisonTests {
         let area = try #require(f.chat.areaID)
         let folders = ["Visible","Other"].map { f.root.appending(path:$0) }
         for folder in folders { try Self.report(folder.lastPathComponent, at:folder) }
+        try FileManager.default.copyItem(at:folders[1].appending(path:"Report.pdf"),to:folders[0].appending(path:"Other.pdf"))
         let connectors = try await store.update { state in
             try registry.install(Self.archive(),state:&state)
             let key = try #require(state.installed?.keys.first)
@@ -182,23 +183,44 @@ struct FileReportComparisonTests {
                 try Self.bind(folder,label:folder.lastPathComponent,state:&state,registry:registry,installation:key,area:area)
             }
         }
-        let state = await store.snapshot()
-        var choice = TurnSelection(revision:state.contextRevision ?? 0)
-        choice.modelID = f.model.id
-        choice.lookup = false // The local picker doesn't expose the cloud lookup toggle.
-        choice.approved = [connectors[0].id]
-        let input = NewMessage(text:"Read Report.pdf page 1.",modelID:f.model.id,approveCloud:false,
-            cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,
-            toolkitResourceID:nil,toolkitMailAccountID:nil,selection:choice)
-        _ = try await f.service.message(in:f.chat.id,input:input,deviceID:f.owner)
-        let claim = try #require(try await store.claimQueuedReply())
+        let gateway = OperationGateway(registry:registry)
+        func start(_ question:String) async throws -> ContextRequest {
+            var choice = TurnSelection(revision:await store.snapshot().contextRevision ?? 0)
+            choice.modelID = f.model.id
+            choice.lookup = false // The local picker doesn't expose the cloud lookup toggle.
+            choice.approved = [connectors[0].id]
+            let input = NewMessage(text:question,modelID:f.model.id,approveCloud:false,
+                cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,
+                toolkitResourceID:nil,toolkitMailAccountID:nil,selection:choice)
+            _ = try await f.service.message(in:f.chat.id,input:input,deviceID:f.owner)
+            let claim = try #require(try await store.claimQueuedReply())
+            let state = await store.snapshot()
+            return try #require(state.context.requests[claim.run.id])
+        }
+        // A still-live capability from an unrestricted list of the same
+        // folder must not authorize a sibling in the next, narrower task.
+        let prior = try await start("List selected files.")
+        let listed = try await gateway.invokeAgent(store:store,request:prior,binding:connectors[0],
+                                                  operation:"files",input:.object([:]),host:f.service.host)
+        let old = try #require(listed["items"]?.list.first { $0["name"] == .string("Other.pdf") }?["handle"])
+        _ = try await f.service.cancelTask(prior.taskID,deviceID:f.owner)
+        let request = try await start("Read Report.pdf page 1.")
         let snapshot = await store.snapshot()
-        let request = try #require(snapshot.context.requests[claim.run.id])
         try request.validateFormat()
         let basis = try #require(request.basis)
         #expect(basis.isolated && basis.notes.isEmpty && basis.documents.isEmpty && basis.workspaceRead == nil)
-        #expect(basis.selectedConnectors == choice.approved)
-        let gateway = OperationGateway(registry:registry)
+        #expect(basis.selectedConnectors == [connectors[0].id])
+        let current = try await gateway.invokeAgent(store:store,request:request,binding:connectors[0],
+                                                   operation:"files",input:.object([:]),host:f.service.host)
+        #expect(current["items"]?.list.compactMap { $0["name"]?.text } == ["Report.pdf"])
+        let bin = Bundle(for:ReportBundle.self).bundleURL.deletingLastPathComponent()
+        let input:CJ = .object(["handle":old,"params":.object(["pages":.array([.int(1)])])])
+        await #expect(throws:(any Error).self) {
+            try await FormatHost.$testDirectory.withValue(bin) {
+                try await gateway.invokeAgent(store:store,request:request,binding:connectors[0],
+                                              operation:"inspect",input:input,host:f.service.host)
+            }
+        }
         let (_,catalog) = try gateway.runCatalog(for:request,in:snapshot,local:true,checking:nil)
         #expect(catalog.resources.isEmpty && catalog.skills.isEmpty)
         #expect(Set(catalog.operations.map(\.binding.id)) == [connectors[0].id])

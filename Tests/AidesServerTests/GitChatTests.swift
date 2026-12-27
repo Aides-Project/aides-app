@@ -118,6 +118,8 @@ struct GitChatTests {
         let cloud = ModelProfile(name: "Cloud", kind: .openAI, endpoint: "", model: "test", connectionID: UUID())
         let question = "Check the diff for one.txt."
         for (text, selected, model) in [(question, false, f.model), (question, true, cloud),
+                ("Check the diff for folder/one.txt.", true, f.model),
+                ("Check the diff for one.txt and two.txt.", true, f.model),
                 (question + " Do not use any tools.", true, f.model),
                 (question + " Don't read it yet.", true, f.model)] {
             var state = snapshot
@@ -141,6 +143,33 @@ struct GitChatTests {
         }
     }
 
+    @Test func diffOnlyDoesNotGrantRepositoryStatus() async throws {
+        let repo = try Repository()
+        defer { repo.remove() }
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let registry = ComponentRegistry(workspace: f.service.host.directory)
+        let (id, _) = try await install(repo, f, registry)
+        var choice = TurnSelection(revision: await f.service.store.snapshot().contextRevision ?? 0)
+        choice.modelID = f.model.id
+        choice.approved = [id]
+        let input = NewMessage(text: "Check the diff for one.txt.", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, selection: choice)
+        _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
+        let claim = try #require(try await f.service.store.claimQueuedReply())
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let gateway = OperationGateway(registry: registry)
+        let (_, catalog) = try gateway.runCatalog(for: pin, in: state, local: true, checking: nil)
+        #expect(catalog.operations.map(\.id) == ["diff"])
+        let binding = try #require(state.bindings?.first { $0.id == id })
+        await #expect(throws: (any Error).self) {
+            try await gateway.invokeAgent(store: f.service.store, request: pin, binding: binding,
+                                          operation: "status", input: .object([:]), host: f.service.host)
+        }
+    }
+
     @Test(arguments: ["status", "diff"])
     func localTurnReadAndNavigation(_ name: String) async throws {
         let repo = try Repository()
@@ -151,6 +180,9 @@ struct GitChatTests {
         try repo.write("one.txt", "middle\n")
         try repo.git("add", "--", "one.txt")
         try repo.write("one.txt", "synthetic new line\n")
+        try repo.write("other.txt", "unrelated\n")
+        try repo.git("add", "--", "other.txt")
+        try repo.write("other.txt", "unrelated change\n")
         try repo.write(".env", "do not disclose")
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -175,6 +207,13 @@ struct GitChatTests {
             base: context, componentStore: service.store, componentHost: service.host)
         let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
         let operation = try #require(turn.catalog.operations.first { $0.binding.id == binding && $0.id == name })
+        if name == "diff" {
+            let gateway = OperationGateway(registry: registry)
+            await #expect(throws: (any Error).self) {
+                try await gateway.invokeAgent(store: service.store, request: pin, binding: operation.binding,
+                    operation: name, input: .object(["path": .string("other.txt")]), host: service.host)
+            }
+        }
         let range = try #require(prompt.range(of: operation.handle + "-[0-9A-Fa-f]{8}", options: .regularExpression))
         let args = name == "status" ? "{}" : #"{"path":"one.txt"}"#
         let command = #"{"requests":[{"op":"invoke_operation","handle":"\#(prompt[range])","input":\#(args)}]}"#
