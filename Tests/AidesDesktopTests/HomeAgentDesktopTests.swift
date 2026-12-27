@@ -217,3 +217,43 @@ extension HomeAgentDesktopTests {
         #expect(item.sourceTask(in: state) == nil)
     }
 }
+
+extension HomeAgentDesktopTests {
+    @Test @MainActor func aWithdrawnReplyCanBeRecoveredWithoutRestoringItsSourceOrMigratingIt() throws {
+        let original = HomeAgentItem(id: "link", version: "1", kind: .meeting)
+        let updated = HomeAgentItem(id: "link", version: "2", kind: .meeting)
+        var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
+        snapshot.items = [original]
+        let reader = HomeAgentReading()
+        reader.reply(to: original, in: snapshot)
+        reader.draft = "My unsent question"
+        reader.overview()
+        snapshot.items = [updated]
+        let target = try #require(reader.savedDrafts.first)
+        reader.restoreDraft(target)
+        #expect(reader.draft == "My unsent question")
+        #expect(reader.item(in: snapshot) == nil)
+        #expect(reader.question(in: snapshot) == nil)
+        reader.reply(to: updated, in: snapshot)
+        #expect(reader.draft.isEmpty)
+        reader.draft = "New question"
+        reader.overview()
+        snapshot.items = []
+        reader.restoreDraft(target)
+        #expect(reader.draft == "My unsent question")
+        #expect(reader.question(in: snapshot) == nil)
+        reader.draft = ""
+        #expect(!reader.savedDrafts.contains(target))
+        #expect(reader.savedDrafts.count == 1)
+    }
+
+    @Test @MainActor func aWaitingItemCountsOnlyTheConfirmedQueuedTasks() {
+        var item = HomeAgentItem(id: "wait", version: "1", kind: .waiting)
+        let before = item.impact
+        item.blockedCount = 2
+        #expect(item.impact != before)
+        #expect(item.impact.contains("2"))
+        item.blockedCount = 0
+        #expect(item.impact == before)
+    }
+}
