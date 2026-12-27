@@ -45,7 +45,7 @@ struct DocumentReview: Sendable {
         } else if note != nil { throw ObsoleteAttempt() }
 
         findings[id] = []
-        guard let note, note.utf8.count <= 1024 else { return false }
+        guard let note, note != "[]", note.utf8.count <= 1024 else { return false }
         let quotes = note.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
         guard (1...2).contains(quotes.count), Set(quotes).count == quotes.count,
               quotes.allSatisfy({ !$0.isEmpty }) else { return false }
