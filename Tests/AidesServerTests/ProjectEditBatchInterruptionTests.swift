@@ -82,7 +82,7 @@ struct ProjectEditBatchInterruptionTests {
         let summary = try await running.value
         let verified = summary.files.filter { $0.status == .verified }
         try #require((1..<names.count).contains(verified.count))
-        #expect(verified.allSatisfy(\.canUndo))
+        #expect(verified.allSatisfy { $0.canUndo })
         #expect(summary.reviews.isEmpty)
         let batch = try await tool.batch()
         #expect(batch.receipts.count == verified.count)
