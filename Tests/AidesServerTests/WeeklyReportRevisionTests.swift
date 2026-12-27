@@ -116,7 +116,7 @@ struct WeeklyReportRevisionTests {
             let saved = try await service.authorizedArtifact(issued, deviceID: f.owner)
             #expect(saved.sha256 == request.expectedDigest)
             #expect(try await service.authorizedArtifact(request.report, deviceID: peer.deviceID).data == original.data)
-            let reopened = try #require(StateStore<ServerState>.readExisting(directory: service.host.directory))
+            let reopened = try #require(try StateStore<ServerState>.readExisting(directory: service.host.directory))
             #expect(try reopened.requireArtifact(issued, deviceID: f.owner).sha256 == saved.sha256)
             for purpose in [ArtifactPurpose.model, .run, .display, .copy, .edit, .cite] {
                 #expect(throws: (any Error).self) {
@@ -124,6 +124,19 @@ struct WeeklyReportRevisionTests {
                 }
             }
             let cover = try #require(current.artifacts.values.first { $0.ref == request.cover })
+            var expired = current
+            expired.artifacts[cover.blobID] = ArtifactRecord(
+                blobID: cover.blobID, ref: cover.ref, workspaceID: cover.workspaceID, chatID: cover.chatID,
+                messageID: cover.messageID, areaID: cover.areaID, projectID: cover.projectID, format: cover.format,
+                byteCount: cover.byteCount, sha256: cover.sha256, createdAt: cover.createdAt,
+                source: cover.source, expiresAt: .distantPast)
+            #expect(throws: ArtifactFileError.expired) { try expired.requireArtifact(issued, deviceID: f.owner) }
+            expired.pruneUnownedArtifacts()
+            #expect(!expired.artifacts.values.contains { $0.ref == issued.reference })
+            #expect(try expired.requireArtifact(request.report, deviceID: f.owner).sha256 == original.sha256)
+            var replaced = current
+            replaced.context.requests[request.report.messageID]?.attemptID = UUID()
+            #expect(throws: (any Error).self) { try replaced.requireArtifact(issued, deviceID: f.owner) }
             try await service.store.update { $0.artifacts[cover.blobID] = nil }
             await #expect(throws: (any Error).self) { try await service.authorizedArtifact(issued, deviceID: f.owner) }
             #expect(try await post(request).status == .notFound)
