@@ -9,6 +9,28 @@ struct ProjectEditToolPlan {
     let intent: ProjectEditIntent
     let run: Run
 
+    private func localPlan() throws -> ProjectEditLocalPlan {
+        guard run.id == intent.task, run.inputMessageID == intent.origin, run.chatID == intent.chat
+        else { throw ProjectIO.changed }
+        return ProjectEditLocalPlan(grant: grant, intent: intent)
+    }
+
+    func fingerprint(_ commands: [ProjectToolEdit]) throws -> String {
+        try localPlan().fingerprint(commands)
+    }
+
+    func prepare(_ commands: [ProjectToolEdit], operation: UUID,
+                 history: [ProjectEditBatch]) throws -> (batch: ProjectEditBatch, rule: OperationRule) {
+        try localPlan().prepare(commands, operation: operation, history: history)
+    }
+}
+
+/// Both the host and a paired resource Mac plan against their own verified
+/// local references. Only the host needs the full Run and model context.
+struct ProjectEditLocalPlan {
+    let grant: ProjectEditGrant
+    let intent: ProjectEditIntent
+
     /// The live attempt is checked separately on every entry. A replacement
     /// attempt still refers to this exact user request and candidate set.
     func fingerprint(_ commands: [ProjectToolEdit]) throws -> String {
@@ -22,12 +44,12 @@ struct ProjectEditToolPlan {
                   size <= ProjectEditBudget.hardTotalBytes else { throw ProjectIO.changed }
             inputs.append(try TaskBasis.fingerprint([
                 input.kind.rawValue, input.name, TaskBasis.fingerprint(input.destination),
-                TaskBasis.fingerprint(input.text), TaskBasis.fingerprint(command.source),
-                TaskBasis.fingerprint(command.destination)
+                TaskBasis.fingerprint(input.text), TaskBasis.fingerprint(command.source.local),
+                TaskBasis.fingerprint(command.destination?.local)
             ]))
         }
         return try TaskBasis.fingerprint([
-            "project.tool.1", run.id.uuidString, run.inputMessageID.uuidString, TaskBasis.fingerprint(intent),
+            "project.tool.1", intent.task.uuidString, intent.origin.uuidString, TaskBasis.fingerprint(intent),
             TaskBasis.fingerprint(inputs)
         ])
     }
@@ -38,7 +60,7 @@ struct ProjectEditToolPlan {
         let names = commands.flatMap { [$0.input.name, $0.input.destination].compactMap { $0 } }
         guard intent.covers(names), Set(try names.map { try ProjectRelativePath($0).key }).count == names.count,
               names.allSatisfy({ ProjectEditRiskPolicy.target($0) != .blocked }) else { throw ProjectIO.changed }
-        let prior = history.filter { $0.plan.run == run.id && $0.action == .apply }.flatMap { $0.plan.items }
+        let prior = history.filter { $0.plan.run == intent.task && $0.action == .apply }.flatMap { $0.plan.items }
         var targets = [UUID: ProjectEditTarget]()
         var destinations = [UUID: ProjectEditTarget]()
         var items = [ProjectEditItem]()
@@ -47,16 +69,20 @@ struct ProjectEditToolPlan {
         for command in commands {
             try Task.checkCancellation()
             let input = command.input
-            let source = command.source
+            guard let source = command.source.local else { throw ProjectIO.changed }
+            let destination = try command.destination.map { target in
+                guard let local = target.local else { throw ProjectIO.changed }
+                return local
+            }
             let writes = input.kind == .create || input.kind == .modify
             guard intent.allows(input.kind, path: input.name, destination: input.destination),
                   grant.binding.access.allows(input.kind, path: input.name, destination: input.destination),
                   input.name.utf8.elementsEqual(source.path.value.utf8),
-                  input.destination.map({ Data($0.utf8) }) == command.destination.map({ Data($0.path.value.utf8) }),
-                  command.destination?.pin == nil, (source.pin == nil) == (input.kind == .create),
+                  input.destination.map({ Data($0.utf8) }) == destination.map({ Data($0.path.value.utf8) }),
+                  destination?.pin == nil, (source.pin == nil) == (input.kind == .create),
                   writes == (input.text != nil) else { throw ProjectIO.changed }
             try source.validate(grant: grant)
-            try command.destination?.validate(grant: grant)
+            try destination?.validate(grant: grant)
             let before: String?
             if source.pin != nil {
                 let baseline = try ProjectEditTarget.read(grant: grant, path: input.name)
@@ -69,7 +95,7 @@ struct ProjectEditToolPlan {
             if input.kind == .modify, let before, let after, before.utf8.elementsEqual(after.utf8) { continue }
             cost += (before?.utf8.count ?? 0) + (after?.utf8.count ?? 0)
             guard cost <= ProjectEditBudget.hardTotalBytes else { throw ProjectIO.changed }
-            for target in [source, command.destination].compactMap({ $0 }) {
+            for target in [source, destination].compactMap({ $0 }) {
                 if try target.requiresExecutableReview(grant) { executable = true }
             }
             let key = try TaskBasis.fingerprint([operation.uuidString, input.name])
@@ -80,7 +106,7 @@ struct ProjectEditToolPlan {
                 beforeBytes: before?.utf8.count ?? 0, afterBytes: after?.utf8.count ?? 0, status: .pending)
             items.append(item)
             targets[id] = source
-            destinations[id] = command.destination
+            destinations[id] = destination
         }
         var rule: OperationRule = .routine
         if !items.isEmpty {
@@ -91,9 +117,9 @@ struct ProjectEditToolPlan {
         }
 
         let expiry = Date.now.addingTimeInterval(OperationLimits.approvalLifetime)
-        let plan = ProjectEditPlan(id: operation, run: run.id, project: grant.project, device: grant.grantor,
+        let plan = ProjectEditPlan(id: operation, run: intent.task, project: grant.project, device: grant.grantor,
             undoOf: nil, expires: expiry, recoveryExpires: expiry, sequence: 1, fingerprint: "", items: items)
-        let batch = try ProjectEditBatch(plan: plan, grant: grant, chat: run.chatID, origin: run.inputMessageID,
+        let batch = try ProjectEditBatch(plan: plan, grant: grant, chat: intent.chat, origin: intent.origin,
             requester: intent.device, policy: intent.setting?.version, intent: seal,
             targets: targets, destinations: destinations)
         try batch.rejectUnresolvedOverlap(history)
