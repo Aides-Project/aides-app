@@ -231,3 +231,67 @@ extension AgentScaleTests {
         #expect(reply.contains("Prefer metric distances"))
     }
 }
+
+extension AgentScaleTests {
+    @Test func localReadPlannerHasOnlyVerifiedChoiceAndCorrection() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f)
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("Unrelated earlier text: U83.", answer: "U84.")
+        let menu = try await chat.reply("List possible windows.", answer: "A. Blue B39. B. Gold G87.")
+        try await chat.reply("Choose the second window.", answer: "Do not copy W51.")
+        let correction = try await chat.reply("Correction: use 6 days, not 3.", answer: "OK.")
+        let claim = try await chat.submit("Check the chosen window using the updated scope?", peer: true)
+        let store = f.service.store
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+                                         registry: chat.registry, base: base, componentStore: store)
+        let plan = try turn.plan(.lookup, model: f.model)
+        let text = try plan.input.reviewableText()
+        #expect(plan.input.history.isEmpty && plan.input.preference == nil && plan.input.attachments.isEmpty)
+        #expect(text.contains("Gold G87") && text.contains("Choose the second") && text.contains("use 6 days"))
+        #expect(!text.contains("U83") && !text.contains("W51"))
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+        try policy.validate(state)
+        let checkpoint = try turn.evidence()
+        #expect(!String(decoding: try AppJSON.encoder().encode(checkpoint), as: UTF8.self).contains("G87"))
+        var resumed = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+            registry: chat.registry, base: base, recovering: true, componentStore: store)
+        try await resumed.restore(checkpoint, latest: fixedState(state))
+        #expect(try resumed.plan(.lookup, model: f.model).input.reviewableText().contains("Gold G87"))
+        for id in [menu.claim.run.id, correction.claim.run.id] {
+            var changed = state
+            changed.context.requests[id] = nil
+            #expect(throws: ApprovalExpired.self) { try policy.validate(changed) }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_MEASURE_AGENT"] == "1"), arguments: [1,12,100])
+    func boundedDirectoryScale(_ count: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(count, enabled: count, perPackage: 1, on: f)
+        let chat = ContinuityConversation(fixture: f)
+        let code = String(format: "%04d", count - 1)
+        let claim = try await chat.submit("Check schedule 课表\(code)?")
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        for reverse in [false,true] {
+            var snapshot = state
+            if reverse { snapshot.bindings?.reverse() }
+            let start = ContinuousClock.now
+            var turn = try await TurnSession(pin, latest: fixedState(snapshot), work: claim.run, model: f.model,
+                registry: chat.registry, base: base, componentStore: f.service.store)
+            let plan = try turn.plan(.lookup, model: f.model)
+            let input = try plan.input.reviewableText()
+            #expect(input.contains("Item " + code))
+            #expect(input.components(separatedBy: " · Item ").count <= 9)
+            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(snapshot)
+            print("directory \(count) reverse=\(reverse) bytes=\(plan.trace.estimatedBytes) elapsed=\(start.duration(to: .now))")
+        }
+    }
+}
