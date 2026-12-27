@@ -23,6 +23,12 @@ struct ChatSelectionMetricsTests {
                 #expect(narrow.height > target)
                 #expect(abs(measurement.measure(width: 400).height - target) <= 1)
                 #expect(measurement.measure(width: 80) == narrow)
+                if isCode {
+                    let source = NSAttributedString(string: "One\r\n\r\n", attributes: attrs)
+                    measurement.set(source, omitInsertionLine: true)
+                    #expect(abs(measurement.measure(width: 400).height - target * 2) <= 1)
+                    #expect(source.string.utf8.elementsEqual("One\r\n\r\n".utf8))
+                }
             }
         }
     }

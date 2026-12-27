@@ -297,7 +297,7 @@ private struct SelectionTextField: NSViewRepresentable {
         if !sameText { view.paragraphs?.clear() }
         let previous = sameText ? view.selectedRange() : NSRange(location:0,length:0)
         view.textStorage?.setAttributedString(value)
-        context.coordinator.set(value)
+        context.coordinator.set(value, omitInsertionLine: codeColors)
         view.setSelectedRange(previous)
     }
 
@@ -327,6 +327,7 @@ final class ChatTextMeasurement {
     private let manager = NSLayoutManager()
     private let container = NSTextContainer()
     private var sizes: [CGFloat: CGSize] = [:]
+    private var omitInsertionLine = false
 
     init() {
         container.lineFragmentPadding = 0
@@ -334,7 +335,8 @@ final class ChatTextMeasurement {
         storage.addLayoutManager(manager)
     }
 
-    func set(_ text: NSAttributedString) {
+    func set(_ text: NSAttributedString, omitInsertionLine: Bool = false) {
+        self.omitInsertionLine = omitInsertionLine
         sizes.removeAll(keepingCapacity: true)
         storage.setAttributedString(text)
     }
@@ -344,7 +346,13 @@ final class ChatTextMeasurement {
         container.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
         manager.ensureLayout(for: container)
         let bounds = manager.usedRect(for: container)
-        let size = CGSize(width: bounds.maxX, height: bounds.maxY)
+        // TextKit reserves a spare insertion line after a final terminator.
+        // In a passive code block measure through the last *actual* glyph,
+        // preserving every blank line and the terminator in selectable storage.
+        let last = manager.numberOfGlyphs - 1
+        let height = omitInsertionLine && last >= 0 && !manager.extraLineFragmentRect.isEmpty
+            ? manager.lineFragmentRect(forGlyphAt: last, effectiveRange: nil).maxY : bounds.maxY
+        let size = CGSize(width: bounds.maxX, height: height)
         if sizes.count >= 4 { sizes.removeAll(keepingCapacity: true) }
         sizes[width] = size
         return size
