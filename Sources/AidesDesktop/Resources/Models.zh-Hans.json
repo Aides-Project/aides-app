@@ -50,7 +50,6 @@
   "Download progress": "下载进度",
   "Download size": "下载大小",
   "Downloaded": "已下载",
-  "Downloading · [[1]] of [[2]]": "正在下载 · [[1]] / [[2]]",
   "Downloads are managed on the Mac running App Server.": "由运行 App Server 的 Mac 下载并管理模型。",
   "Estimated memory": "预计内存",
   "In use by": "使用此模型的角色和任务",
@@ -79,6 +78,5 @@
   "This MLX model is running or queued. Try again when it is idle.": "此 MLX 模型正在运行或排队，请在空闲后重试。",
   "This model is busy. Try again after it finishes.": "此模型正在运行，任务结束后可重试。",
   "This model isn't downloading.": "此模型当前没有下载任务。",
-  "Unknown local model.": "找不到此本地模型。",
-  "[[1]] · Needs an MLX model": "[[1]] · 需要选择 MLX 模型"
+  "Unknown local model.": "找不到此本地模型。"
 }
