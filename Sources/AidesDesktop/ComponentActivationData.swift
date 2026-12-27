@@ -48,6 +48,8 @@ struct ComponentActivationData: Identifiable {
         let identity = alternatives.count(where: { $0.id.hasPrefix(prefix) }) > 1 ? id : prefix
         let manager = owner?.componentName ?? ccText("No active manager", "无可用管理者")
         let permission = managed ? ccText("Managed", "受管理") : ccText("Read only", "只读")
-        return [area, row.fieldName, manager, permission, identity].joined(separator: " · ")
+        let duplicate = alternatives.contains { $0.id != id && $0.row.fieldName == row.fieldName }
+        let name = duplicate ? row.fieldName + " (" + identity + ")" : row.fieldName
+        return [name, area, manager, permission].filter { !$0.isEmpty }.joined(separator: ccText(", ", "、"))
     }
 }

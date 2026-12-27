@@ -266,7 +266,7 @@ extension ComponentActivationClientTests {
             #expect(row.summary == "工作区数据未绑定，请修复设置")
             #expect(CenterAreaStatus.resolve(item, client: client).label == row.summary)
             local.language = .english
-            #expect(row.summary == "Workspace data not linked · Repair setup")
+            #expect(row.summary == "Workspace data not linked. Repair setup.")
             #expect(CenterAreaStatus.resolve(item, client: client).label == row.summary)
         }
         #expect(DashboardWidgetAccess.needsRepair(widget, in: client))
@@ -317,6 +317,38 @@ extension ComponentActivationClientTests {
         #expect(candidate(data.updating("definition", .object([:]))) == nil)
         #expect(candidate(data.updating("documents", .bool(true))) == nil)
     }
+
+    #if DEBUG
+    @Test func disabledSourceNeedsAHostReviewedSelectionBeforeRequestingNewAccess() async throws {
+        let host = Host()
+        let item = host.item.updating("memberAreas", .array([.string(host.area.uuidString)]))
+        let disabled = host.connector.updating("enabled", .bool(false))
+        let catalog = RepairCatalog([disabled])
+        let client = ComponentClient(area: host.area) { fields in
+            #expect(fields["action"] == .string("catalog"))
+            return .object(["workspaceID": .string(host.workspace.uuidString), "revision": .number(1),
+                            "memberships": .bool(true), "areaEnabled": .bool(true), "installations": .array([item]),
+                            "bindings": .array(catalog.grants)])
+        }
+        let workspace = Workspace(preview: true)
+        await client.refresh()
+        let row = disabled.updating("binding", disabled["id"]).updating("selected", .array([.string("read")]))
+        func source(_ row: JSON) -> ComponentActivationSource? {
+            ComponentActivationSource(workspace: workspace, client: client, item: item, row: row)
+        }
+        #expect(source(row) == nil)
+        let restoring = row.updating("restoring", .bool(true))
+        #expect(source(restoring.updating("selected", .array([]))) == nil)
+        #expect(source(restoring.updating("version", .number(0))) == nil)
+        let draft = try #require(source(restoring)?.draft.value)
+        #expect(draft.flag("enabled") && draft.strings("operations") == ["read"])
+        #expect(client.bindings == [disabled])
+        catalog.grants = [disabled.updating("eligible", .bool(true))]
+        await client.refresh(force: true)
+        #expect(source(restoring) == nil)
+    }
+
+    #endif
 
     @Test func sourcePreviewsProjectOnlyExplicitSelectionsAndPreserveOtherChoices() throws {
         let host = Host()

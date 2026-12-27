@@ -32,8 +32,12 @@ final class ComponentActivationSource: Identifiable {
             guard let existing = client.bindings.first(where: { $0["id"] == id }),
                   existing["version"] == row["version"], existing["installation"] == item["id"],
                   existing.activationKey == row.activationKey, existing.items("projects").isEmpty,
-                  existing.flag("enabled"), !existing.flag("eligible") else { return nil }
+                  existing.text("area") == area.uuidString, !existing.flag("eligible"),
+                  existing.flag("enabled") || (row.flag("restoring") && !requested.isEmpty) else { return nil }
             value = BindingDraft(existing: existing)
+            // Only the host preview of an explicit operation selection may
+            // resume a disabled source. Tickets are acquired in the editor.
+            if row.flag("restoring") { value.value = value.value.updating("enabled", .bool(true)) }
         } else {
             value = BindingDraft(area: area, installation: item.fieldID, kind: "connector", entry: entry)
         }
