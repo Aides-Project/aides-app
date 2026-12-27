@@ -253,10 +253,15 @@ final class DesktopActionMenuAnchor: NSView {
             if event.type == .keyDown {
                 return event.window === window && self.handle(event) ? nil : event
             }
-            if let panel = self.popup, event.window !== panel {
+            if let panel = self.popup, event.window !== panel,
+               ModalBackdrop.targetsTransientOwner(event, owner: window) {
                 let sameButton = event.window === window && event.type == .leftMouseDown
                     && self.bounds.intersection(self.visibleRect).contains(self.convert(event.locationInWindow, from: nil))
-                if !sameButton { self.dismiss() }
+                if !sameButton {
+                    let covered = ModalBackdrop.consumeTransientClick(event)
+                    self.dismiss()
+                    if covered { return nil }
+                }
             }
             return event
         }

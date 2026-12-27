@@ -250,6 +250,7 @@ private struct DesktopEditEvents: NSViewRepresentable {
             guard let view, let window = view.window, window === event.window else { return event }
             switch event.type {
             case .leftMouseDown:
+                guard !ModalBackdrop.covers(event) else { return event }
                 session.trackingClick = true
             case .leftMouseUp:
                 session.endTracking()
