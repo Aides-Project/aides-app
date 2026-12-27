@@ -116,7 +116,7 @@ struct ComponentEntrySettings: View {
     private func unlinkedAccount(_ row: ComponentJSON, choices: [ComponentJSON]) -> some View {
         let status = client.accountStatus(row.fieldID)
         return VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: ComponentConfiguration.choiceLabel(row, in: choices))
+            Text(verbatim: client.sourceAccountTitle(row, in: choices))
                 .fixedSize(horizontal: false, vertical: true)
             Text(status == .active ? ccText("Connected, not yet in use in this Area", "账户已连接，此领域尚未使用") :
                     status.label(issue: client.credentialIssue(row.fieldID)))
@@ -144,10 +144,17 @@ struct ComponentEntrySettings: View {
         let nickname = binding["widgetLayout"]?.text("name").trimmed ?? ""
         let title = nickname.isEmpty ? client.entryTitle(binding) : nickname
         let status = CenterAreaStatus.bindingStatus(binding, package: item, client: client, pending: pending)
+        let sameName = bound.filter { row in
+            let name = row["widgetLayout"]?.text("name").trimmed ?? ""
+            return (name.isEmpty ? client.entryTitle(row) : name) == title
+        }
+        let sameSource = sameName.count > 1 ? sameName.filter { client.bindingSource($0, workspace: workspace) == source } : []
+        let displayTitle = ComponentConfiguration.choiceLabel(binding.updating("name", .string(title)), in:
+            sameSource.map { $0.updating("name", .string(title)) })
         return VStack(alignment: .leading, spacing: 6) {
             let header = kind == "connector" ? item.sourceTitle(entry) : item.displayName(kind, entry)
-            if title != header || bound.count > 1 {
-                Text(verbatim: title).fixedSize(horizontal: false, vertical: true)
+            if displayTitle != header || bound.count > 1 {
+                Text(verbatim: displayTitle).fixedSize(horizontal: false, vertical: true)
             }
             if status == .account, let issue = client.accountIssue(for: binding) {
                 AccountAccessNotice(workspace: workspace, issue: issue)
@@ -193,7 +200,7 @@ struct ComponentEntrySettings: View {
                     }
                 }
             }
-        }.padding(.vertical, 3).help(binding.fieldID)
+        }.padding(.vertical, 3)
     }
 
     @ViewBuilder private var advanced: some View {
@@ -1253,14 +1260,17 @@ struct ComponentBindingEditor: View {
         let current = draft.value.text(key)
         if !current.isEmpty && !choices.contains(where: { $0.fieldID == current }) {
             let label: String
+            let detail: String?
             if key == "connection", let row = client.connections.first(where: { $0.fieldID == current }),
                row["installation"] == item["id"], row["entry"] == entry["id"],
                client.accountStatus(current) != .active {
-                label = client.accountLabel(row) + " · " + client.accountStatus(current).label(issue: client.credentialIssue(current))
+                label = client.accountLabel(row)
+                detail = client.accountStatus(current).label(issue: client.credentialIssue(current))
             } else {
                 label = L10n.text("Unavailable")
+                detail = nil
             }
-            options.append(.init(current, label, disabled: true))
+            options.append(.init(current, label, detail: detail, disabled: true))
         }
         for item in choices {
             let name = titleForRow(item)
@@ -1269,10 +1279,29 @@ struct ComponentBindingEditor: View {
             let matches = groups[name] ?? []
             let prefix = String(item.fieldID.prefix(8))
             let suffix = matches.filter { $0.fieldID.hasPrefix(prefix) }.count == 1 ? prefix : item.fieldID
-            let identity = matches.count > 1 && !name.hasSuffix(" · " + suffix) ? suffix : ""
-            options.append(.init(item.fieldID, [name, source, identity].filter { !$0.isEmpty }.joined(separator: " · ")))
+            let title = matches.count > 1 ? name + " (" + suffix + ")" : name
+            let detail = source.split(separator: "\n").first.map(String.init)
+            options.append(.init(item.fieldID, title, detail: detail == title ? nil : detail))
         }
-        return DesktopPicker(title, selection: string(key, optional: true), options: options)
+        let selected = choices.first { $0.fieldID == current }
+        return VStack(alignment: .leading, spacing: 6) {
+            DesktopPicker(title, selection: string(key, optional: true), options: options)
+            if key == "connector", let selected {
+                let source = client.bindingSource(selected, workspace: workspace)
+                if !source.isEmpty {
+                    Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if key == "connection", let selected {
+                DisclosureGroup(ccText("Account permissions", "账户权限")) {
+                    Text(verbatim: selected.accountDetail).desktopUIFont(.callout).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if let unavailable = options.first(where: { $0.value == current && $0.disabled }) {
+                Text(verbatim: unavailable.detail ?? unavailable.title).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private func put(_ key: String, _ value: ComponentJSON?) { draft.value = draft.value.updating(key, value) }
@@ -1439,10 +1468,21 @@ struct ComponentBindingEditor: View {
 }
 
 extension ComponentClient {
+    /// Keep host-provided aliases. Only add a discriminator when two
+    /// displayed names in this picker would still be identical.
+    func sourceAccountTitle(_ account: ComponentJSON, in choices: [ComponentJSON]) -> String {
+        let label = accountLabel(account)
+        let matches = choices.filter { accountLabel($0) == label }
+        guard matches.count > 1 else { return label }
+        let prefix = String(account.fieldID.prefix(8))
+        let suffix = matches.filter { $0.fieldID.hasPrefix(prefix) }.count == 1 ? prefix : account.fieldID
+        return label + " (" + suffix + ")"
+    }
+
     /// Skills refer to a connector by identity. Views and widgets additionally
     /// pin its version and must not show a newer account or dataset.
     func bindingSource(_ row: ComponentJSON, workspace: Workspace? = nil) -> String {
-        if let issue = accountIssue(for:row) { return issue.label + " · " + issue.reason }
+        if let issue = accountIssue(for:row) { return issue.displayLabel + "\n" + issue.reason }
         if row.text("kind") == "skill" {
             guard let id = row["connector"]?.stringValue else { return "" }
             guard bindings.contains(row),
@@ -1461,11 +1501,11 @@ extension ComponentClient {
                     model.deviceLabel(target) : L10n.text("Device no longer paired")
             }
             return [AppleSourceCopy.title(source.text("profile")), source.text("label"), device]
-                .compactMap { $0 }.joined(separator: " · ")
+                .compactMap { $0 }.joined(separator: "\n")
         }
         if let workspace, let target = systemTarget(for: row) {
             let label = workspace.deviceLabel(target.device)
-            return target.available(in: workspace.systemMonitorProfiles) ? label : label + " · " + L10n.text("Unavailable")
+            return target.available(in: workspace.systemMonitorProfiles) ? label : label + "\n" + L10n.text("Unavailable")
         }
         guard row.text("kind") == "connector" else {
             let page = pagePresentation(row)
@@ -1487,28 +1527,23 @@ extension ComponentClient {
         let slots = row["slots"]?.objectValue ?? [:]
         let ids = Set(slots.values.map { $0.text("dataset") } + [row.text("dataset")])
         let names = datasets.filter { ids.contains($0.fieldID) }.map { dataset in
-            let ambiguous = datasets.contains { $0.fieldName == dataset.fieldName && $0.fieldID != dataset.fieldID }
-            return ambiguous ? dataset.fieldName + " · " + String(dataset.fieldID.prefix(8)) : dataset.fieldName
-        }.sorted().joined(separator:" · ")
+            ComponentConfiguration.choiceLabel(dataset, in: datasets)
+        }.sorted().joined(separator: "\n")
         let accountName = account.map { account in
-            let label = accountLabel(account)
-            let shortID = String(account.fieldID.prefix(8))
-            let identity = label.hasSuffix(" · " + shortID) ? label : label + " · " + shortID
+            let peers = connections.filter { $0["installation"] == row["installation"] && $0["entry"] == row["entry"] }
+            let identity = sourceAccountTitle(account, in: peers)
             if account.text("entry") == VercelAccess.entry, let resource = VercelTarget(row).resource {
-                return identity + " · " + resource
+                return identity + "\n" + resource
             }
             if NotionConnection.matches(account), let target = NotionTarget(resources: row.strings("resources")) {
-                return [target.label, identity, target.item].joined(separator: " · ")
+                return [target.label, identity, target.item].joined(separator: "\n")
             }
             if ComponentServiceSource.source(account.text("entry"))?.requiresNextcloudLogin == true {
-                return ([identity, NextcloudCopy.title(account.text("entry"))] + row.strings("resources")).joined(separator: " · ")
-            }
-            if account["serviceOperations"] != nil && ComponentStorageProfile.account(account) == nil {
-                return identity + " · " + account.text("declaration")
+                return ([identity, NextcloudCopy.title(account.text("entry"))] + row.strings("resources")).joined(separator: "\n")
             }
             let title = ComponentMailProfile.account(account)?.title ?? ComponentStorageProfile.account(account)?.title
-            guard let title else { return label }
-            return identity + " · " + title
+            guard let title else { return identity }
+            return identity + "\n" + title
         }
         let folder = account.flatMap { account -> String? in
             guard let profile = ComponentStorageProfile.account(account), profile != .webdav else { return nil }
@@ -1517,6 +1552,6 @@ extension ComponentClient {
             return row.strings("resources").first
         }
         return [accountName, folder, names.isEmpty ? nil : names, row["directoryName"]?.stringValue]
-            .compactMap { $0 }.joined(separator: " · ")
+            .compactMap { $0 }.joined(separator: "\n")
     }
 }

@@ -141,6 +141,18 @@ struct ManagedAccountRow: View {
         client.installations.first { $0["id"] == account["installation"] }
     }
 
+    private struct ReviewTarget: Equatable {
+        let access: ComponentManagedAccounts.Access
+        let epoch: UUID
+        let revision: Int
+        let account: ComponentJSON
+        let expanded: Bool
+    }
+
+    private var target: ReviewTarget {
+        ReviewTarget(access: access, epoch: client.epoch, revision: revision, account: account, expanded: expanded)
+    }
+
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 8) {
@@ -148,6 +160,13 @@ struct ManagedAccountRow: View {
                     ComponentLabel(item: installation).desktopUIFont(.callout)
                 }
                 Text(verbatim: account.accountDetail).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup(L10n.text("Technical details")) {
+                    Text(verbatim: account.fieldID).desktopUIFont(.caption).textSelection(.enabled)
+                    ForEach(account.strings("scopes"), id: \.self) { scope in
+                        Text(verbatim: scope).desktopUIFont(.caption).textSelection(.enabled)
+                    }
+                }
                 if let review {
                     Text(review.status.message).desktopUIFont(.callout)
                     if review.allowsReplacement, review.status == .connected {
@@ -168,27 +187,47 @@ struct ManagedAccountRow: View {
             }
         } label: {
             let status = client.accountStatus(account.fieldID)
-            let suffix = status == .active ? "" : " · " + status.label(issue:client.credentialIssue(account.fieldID))
             let entry = account.text("entry")
             let source = installation.flatMap { item in
                 item.serviceEntries.contains(entry) ? item.sourceTitle(.object(["id": .string(entry)])) : nil
             }
-            Text(verbatim: [source, account.fieldName, String(account.fieldID.prefix(8))]
-                .compactMap { $0 }.joined(separator: " · ") + suffix)
-                .accessibilityIdentifier("component-account-" + account.fieldID)
+            let peers = client.connections.filter {
+                $0["installation"] == account["installation"] && $0["entry"] == account["entry"]
+            }
+            let name = client.sourceAccountTitle(account, in: peers)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: name).desktopUIFont(.body, weight: .medium)
+                if let source, source != name {
+                    Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                }
+                if status != .active {
+                    Text(status.label(issue: client.credentialIssue(account.fieldID)))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("component-account-" + account.fieldID)
         }
-        .task(id: expanded) {
+        .task(id: target) {
             review = nil
             testResult = nil
+            testing = false
             failed = false
             guard expanded, case .workspace(let workspaceID) = access else { return }
-            do { review = try await client.accountReview(account, workspace: workspaceID, at: revision) }
-            catch { if !Task.isCancelled { failed = true } }
+            do {
+                let result = try await client.accountReview(account, workspace: workspaceID, at: revision)
+                guard !Task.isCancelled else { return }
+                review = result
+            } catch { if !Task.isCancelled { failed = true } }
         }
         .task(id: testing) {
             guard testing, let review else { return }
             defer { testing = false }
-            do { testResult = try await client.testCredential(review) }
+            do {
+                let result = try await client.testCredential(review)
+                guard !Task.isCancelled, review == self.review else { return }
+                testResult = result
+            }
             catch { if !Task.isCancelled { testResult = .failed } }
         }
         .onChange(of: expanded) { if !expanded { testing = false } }
@@ -220,8 +259,12 @@ struct ManagedAccountRow: View {
         }
         if let directoryVersion {
             if directoryVersion == 1, case .workspace(let id) = access, let connection = UUID(uuidString: account.fieldID) {
-                Button(L10n.text("Manage connection…")) { navigation?.open(id, connection) }
-                    .disabled(navigation == nil)
+                Button(L10n.text("Manage connection…")) {
+                    guard workspace.currentWorkspaceID == id, workspace.isConnected, !workspace.hasPendingTransition,
+                          client.revision == revision, client.connections.contains(account) else { return }
+                    navigation?.open(id, connection)
+                }
+                    .disabled(navigation == nil || !workspace.isConnected || workspace.hasPendingTransition || testing)
                     .accessibilityIdentifier("manage-account-" + account.fieldID)
             } else {
                 Text(L10n.text("Update Aides to manage this connection.")).foregroundStyle(DesktopSecondary())

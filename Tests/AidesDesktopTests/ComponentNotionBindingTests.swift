@@ -107,7 +107,12 @@ import Testing
         }
         await client.refresh()
         let label = client.bindingSource(binding(source).value)
-        #expect(label.contains("Studio") && label.contains("grant") && label.contains(item))
+        #expect(label.contains("Studio") && !label.contains("grant") && label.contains(item))
+        #expect(!label.contains(" · "))
+        let duplicate = row.updating("id", .string("other"))
+        let peers = [row, duplicate]
+        #expect(client.sourceAccountTitle(row, in: peers) == "Studio (grant)")
+        #expect(client.sourceAccountTitle(duplicate, in: peers) == "Studio (other)")
         #expect(label != client.bindingSource(binding(page).value))
         let suite = "aides.notion." + UUID().uuidString
         let prefs = try #require(UserDefaults(suiteName: suite))
