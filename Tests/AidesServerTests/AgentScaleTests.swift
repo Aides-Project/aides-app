@@ -982,3 +982,32 @@ extension AgentScaleTests {
         #expect((await store.snapshot()).agentReceipts(claim.run.id).count == 1)
     }
 }
+
+extension AgentScaleTests {
+    @Test(arguments: [false, true])
+    func scopePrecedesDirectoryLimit(_ steer: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(10, enabled: 10, perPackage: 1, on: f)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let target = "Read Catalog 9 only."
+        let claim = try await chat.submit(steer ? "Check Catalog?" : target)
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        if steer { try await f.sendFollowUp(to: claim, mode: .steer, target) }
+        let live = await store.snapshot()
+        _ = try turn.syncSteering(in: live)
+        let plan = try turn.plan(.lookup, model: f.model)
+        #expect(turn.offers.map(\.op) == ["read_operation"])
+        let handle = try #require(turn.offers.first { $0.name.hasPrefix("Catalog 9 ·") }?.handle)
+        #expect(try plan.input.reviewableText().contains("search_operations"))
+        try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(live)
+        let command = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{}}]}"#
+        _ = try await turn.evaluate(command, latest: fixedState(live))
+        #expect(turn.reads == 1)
+    }
+}
