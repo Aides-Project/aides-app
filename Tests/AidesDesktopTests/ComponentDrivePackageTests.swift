@@ -19,8 +19,9 @@ import Testing
             func read(_ path:String) throws -> JSON {
                 try JSONDecoder().decode(JSON.self,from:Data(contentsOf:root.appending(path:folder).appending(path:path)))
             }
-            let manifest = try read("component.json")
-            let operations = try read("connector/" + name + ".json")
+            let unpacked = try UnpackedComponentFixture(at: root.appending(path: folder))
+            let manifest = unpacked.manifest
+            let operations = try unpacked.connector(name)
             let tables = ["en":try read("locales/en.json"),"zh-Hans":try read("locales/zh-Hans.json")]
             let area = UUID()
             let row = JSON.object(["area":.string(area.uuidString),"installation":.string("demo"),

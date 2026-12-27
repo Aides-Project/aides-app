@@ -19,7 +19,7 @@ extension ComponentContactSessionTests {
         let workspace = Workspace()
         for language in ["en", "zh-Hans", "fr"] {
             let fixture = try Fixture()
-            fixture.connector = try read("connector/contacts.json")
+            fixture.connector = try UnpackedComponentFixture(at: root).connector("contacts")
             fixture.page = try ComponentPage(page, tables: tables, preferences: [language])
             fixture.client.componentPreferences = [language]
             let session = try await fixture.open()

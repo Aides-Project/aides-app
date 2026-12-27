@@ -62,8 +62,10 @@ struct ContactDeliveryTests {
                         let url = URL(filePath: root).appending(path: "pkg-" + name + "/component/" + file + ".json")
                         return try JSONDecoder().decode(J.self, from: Data(contentsOf: url))
                     }
-                    manifest = try load("component")
-                    definition = try load("connector/" + connector)
+                    let folder = URL(filePath: root).appending(path: "pkg-" + name + "/component")
+                    let unpacked = try UnpackedComponentFixture(at: folder)
+                    manifest = unpacked.manifest
+                    definition = try unpacked.connector(connector)
                     pages[pageID] = try load("views/" + view)
                 }
                 installations.append(.object([

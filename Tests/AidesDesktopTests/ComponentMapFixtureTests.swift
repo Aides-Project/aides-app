@@ -11,10 +11,11 @@ extension ComponentMapTests {
     func nativeMapClosesWhenEitherParticipantIsRemoved() async throws {
         let root = URL(fileURLWithPath:try #require(ProcessInfo.processInfo.environment["AIDES_MAPS_FIXTURE"]))
         let files = try LocalImport(at: root).files
+        let descriptor = try UnpackedComponentFixture(files: files).connector("maps")
         for removeTarget in [true, false] {
             let fixture = Fixture()
             fixture.enabled = ["search", "route", "open"]
-            fixture.descriptor = try ComponentJSONDocument.decode(try #require(files["connector/maps.json"]), path:"connector")
+            fixture.descriptor = descriptor
             let page = try ComponentJSONDocument.decode(try #require(files["views/maps.json"]), path:"page")
             fixture.locales = .object(["en":try ComponentJSONDocument.decode(try #require(files["locales/en.json"]),path:"en")])
             fixture.next = .object(["page":page])
@@ -55,9 +56,7 @@ extension ComponentMapTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_MAPS_FIXTURE"] != nil))
     func nativeMapLayoutAndLanguages() async throws {
         let root = URL(fileURLWithPath:try #require(ProcessInfo.processInfo.environment["AIDES_MAPS_FIXTURE"]))
-        let source = try LocalImport(at:root)
-        let files = source.files
-        let connector = try ComponentJSONDocument.decode(try #require(files["connector/maps.json"]),path:"connector")
+        let connector = try UnpackedComponentFixture(at: root).connector("maps")
         for language in ["en","zh-Hans","fr"] {
             let offline = try ComponentPreview.Fixture(arguments:[
                 "--component-preview",root.appending(path:"views/maps.json").path,

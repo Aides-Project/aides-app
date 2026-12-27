@@ -74,8 +74,9 @@ final class LogFixture {
             let url = URL(fileURLWithPath: path).appending(path: relative)
             return try JSONDecoder().decode(JSON.self, from: Data(contentsOf: url))
         }
-        definition = try read("connector/logs.json")
-        page = try read(widget ? "widgets/errors.json" : "views/viewer.json")
+        let unpacked = try UnpackedComponentFixture(at: URL(filePath: path))
+        definition = try unpacked.connector("logs")
+        page = try widget ? unpacked.liveWidget("errors") : read("views/viewer.json")
         tables = try ["en": read("locales/en.json"), "zh-Hans": read("locales/zh-Hans.json")]
     }
 }

@@ -69,7 +69,7 @@ struct MastoNativeSessionTests {
                 func load(_ name: String) throws -> J {
                     try JSONDecoder().decode(J.self,from:Data(contentsOf:root.appendingPathComponent(name + ".json")))
                 }
-                definition = try load("connector/mastodon")
+                definition = try UnpackedComponentFixture(at: root).connector("mastodon")
                 let locales = try ["en":load("locales/en"),"zh-Hans":load("locales/zh-Hans")]
                 return try ComponentPage(load("views/mastodon"),tables:locales)
             }

@@ -233,7 +233,7 @@ extension ComponentDriveActionTests {
                     let url = root.appending(path:profile.rawValue).appending(path:path)
                     return try JSONDecoder().decode(J.self,from:Data(contentsOf:url))
                 }
-                let connector = try load("connector/" + profile.rawValue + ".json")
+                let connector = try UnpackedComponentFixture(at: root.appending(path: profile.rawValue)).connector(profile.rawValue)
                 let tables = ["en":try load("locales/en.json"),"zh-Hans":try load("locales/zh-Hans.json")]
                 let raw = try load(google ? "views/files.json" : "views/transfer.json")
                 let access = ComponentDriveActions(profile:profile,storage:storage(profile,source:false),

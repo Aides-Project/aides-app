@@ -47,6 +47,7 @@ import Testing
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_INBOX_ATTACHMENT_FIXTURES"] != nil))
     func allMailViewsInArchive() async throws {
         let root = URL(fileURLWithPath:try #require(ProcessInfo.processInfo.environment["AIDES_INBOX_ATTACHMENT_FIXTURES"]))
+        let unpacked = try UnpackedComponentFixture(at: root)
         func read(_ file:String) throws -> ComponentJSON {
             try JSONDecoder().decode(ComponentJSON.self,from:Data(contentsOf:root.appending(path:file+".json")))
         }
@@ -81,7 +82,7 @@ import Testing
             let area = UUID()
             let install = UUID().uuidString
             let package = ComponentJSON.object(["id":.string(install),"manifest":try read("component"),
-                "connectors":.object([profile:try read("connector/"+profile)]),
+                "connectors":.object([profile:try unpacked.connector(profile)]),
                 "presentations":.object(["view."+profile:.number(4)])])
             let view = try json(#"{"id":"v","kind":"view","enabled":true,"connector":"c","connectorVersion":1}"#)
                 .updating("installation",.string(install)).updating("area",.string(area.uuidString)).updating("entry",.string(profile))

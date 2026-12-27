@@ -80,7 +80,7 @@ struct CardDAVPageTests {
             try JSONDecoder().decode(J.self, from: Data(contentsOf: root.appending(path: name + ".json")))
         }
         let source = try load("views/carddav")
-        let operations = try load("connector/carddav").items("operations")
+        let operations = try UnpackedComponentFixture(at: root).connector("carddav").items("operations")
         let tables = try ["en": load("locales/en"), "zh-Hans": load("locales/zh-Hans")]
         for lang in ["en","zh-Hans"] {
             let page = try ComponentPage(source, tables: tables, preferences: [lang])

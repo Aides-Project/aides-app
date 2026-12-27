@@ -57,7 +57,7 @@ struct ComponentTranslationSessionTests {
                 func read(_ file: String) throws -> JSON {
                     try JSONDecoder().decode(JSON.self,from:Data(contentsOf:package.appending(path:file)))
                 }
-                connector = try read("connector/translation.json")
+                connector = try UnpackedComponentFixture(at: package).connector("translation")
                 page = try ComponentPage(read("views/translate.json"),
                     tables:["en":read("locales/en.json"),"zh-Hans":read("locales/zh-Hans.json")],preferences:[language])
             } else {

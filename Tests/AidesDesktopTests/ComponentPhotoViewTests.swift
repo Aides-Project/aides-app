@@ -18,7 +18,7 @@ extension ComponentPhotoSessionTests {
         let workspace = Workspace()
         for language in ["en", "zh-Hans", "fr"] {
             let f = try Fixture()
-            f.connector = try read("connector/photos.json")
+            f.connector = try UnpackedComponentFixture(at: root).connector("photos")
             f.page = try ComponentPage(page, tables: tables, preferences: [language])
             f.client.componentPreferences = [language]
             let session = try await f.open()

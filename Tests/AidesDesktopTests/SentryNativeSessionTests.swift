@@ -59,7 +59,7 @@ struct SentryNativeSessionTests {
                     let file = URL(fileURLWithPath:folder).appending(path:name + ".json")
                     return try JSONDecoder().decode(J.self,from:Data(contentsOf:file))
                 }
-                spec = try load("connector/sentry")
+                spec = try UnpackedComponentFixture(at: URL(filePath: folder)).connector("sentry")
                 return try ComponentPage(load("views/sentry"),tables:["en":load("locales/en"),"zh-Hans":load("locales/zh-Hans")],
                                          preferences:[language])
             }

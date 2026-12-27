@@ -24,7 +24,7 @@ extension ComponentMusicSessionTests {
             workspace.isConnected = true
             let fixture = try Fixture()
             fixture.target = .string(paired.id.uuidString)
-            fixture.connector = try read("connector/music.json")
+            fixture.connector = try UnpackedComponentFixture(at: root).connector("music")
             fixture.page = try ComponentPage(page, tables: tables, preferences: [language])
             fixture.client.componentPreferences = [language]
             let session = try await fixture.open()
@@ -81,7 +81,7 @@ extension ComponentMusicSessionTests {
             try JSONDecoder().decode(JSON.self, from: Data(contentsOf: root.appending(path: path)))
         }
         let f = try Fixture()
-        f.connector = try read("connector/music.json")
+        f.connector = try UnpackedComponentFixture(at: root).connector("music")
         f.page = try ComponentPage(read("views/music.json"),
                                    tables: ["en": read("locales/en.json"), "zh-Hans": read("locales/zh-Hans.json")])
         let s = try await f.open()

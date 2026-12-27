@@ -165,8 +165,9 @@ extension SelectionNativeTests {
                 try JSONDecoder().decode(ComponentJSON.self, from:Data(contentsOf:root
                     .appending(path:"pkg-" + name + "/component/" + file + ".json")))
             }
-            let manifest = try read("component")
-            let definition = try read("connector/" + entry)
+            let unpacked = try UnpackedComponentFixture(at: root.appending(path: "pkg-" + name + "/component"))
+            let manifest = unpacked.manifest
+            let definition = try unpacked.connector(entry)
             let view = try read("views/" + page)
             let installation = name == "flashcards" ? f.package : UUID()
             let pageID = UUID().uuidString, connectorID = UUID().uuidString

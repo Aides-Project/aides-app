@@ -159,7 +159,7 @@ extension ProjectRowSelectionTests {
         }
         let tables = try ["en":json("locales/en"),"zh-Hans":json("locales/zh-Hans")]
         let page = try ComponentPage(json("views/" + profile),tables:tables,preferences:["zh-Hans"])
-        let connector = try json("connector/" + profile)
+        let connector = try UnpackedComponentFixture(at: URL(filePath: path)).connector(profile)
         let names = connector.items("operations").map(\.fieldID)
         let purposes = Dictionary(uniqueKeysWithValues:names.map { ($0,ComponentJSON.array([.string("display")])) })
         let actions = ComponentJSON.array(names.map(ComponentJSON.string))

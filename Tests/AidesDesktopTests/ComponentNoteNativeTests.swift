@@ -21,7 +21,7 @@ extension ComponentNoteSessionTests {
             workspace.deviceID = UUID()
             workspace.isConnected = true
             let fixture = try Fixture()
-            fixture.definition = try read("connector/apple-notes.json")
+            fixture.definition = try UnpackedComponentFixture(at: root).connector("apple-notes")
             fixture.page = try ComponentPage(page, tables: tables, preferences: [language])
             fixture.client.componentPreferences = [language]
             let session = try await fixture.open()
