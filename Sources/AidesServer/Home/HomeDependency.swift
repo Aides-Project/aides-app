@@ -52,6 +52,9 @@ extension ServerState {
               let raw = components.rules[source.id],
               let rule = HomeRuleSource(source.id, raw: raw, in: self, now: now),
               rule.binding.id == source.binding, rule.binding.generation == source.generation,
+              let settings = components.settings[rule.binding.id],
+              let grant = try? agentGrant(rule.binding, settings),
+              context.requests[record.targetTaskID]?.basis?.operationGrants?[rule.binding.id.uuidString] == grant,
               rule.version == source.version + 1, row["ruleVersion"] == .int(rule.version),
               raw["editedBy"] == .id(reviewer), raw["enabled"] == .bool(false),
               raw["status"] == .string("paused"), raw["current"] == nil, raw["pending"] == .array([]),
@@ -69,10 +72,10 @@ extension ServerState {
               verifiedPauseHandoff(record, run: task), let digest = task.handoffDigest else { return nil }
 
         var end = record.homeFollowUpEnd
-        if let seconds = components.settings[rule.binding.id]?["expires"]?.intValue {
+        if let seconds = settings["expires"]?.intValue {
             end = min(end, Date(timeIntervalSince1970: Double(seconds)))
         }
-        if let connection = components.settings[rule.binding.id]?["connection"]?.uuid {
+        if let connection = settings["connection"]?.uuid {
             guard accountState(connection) == .active else { return nil }
             if let seconds = components.connections[connection]?["expiresAt"]?.intValue {
                 end = min(end, Date(timeIntervalSince1970: Double(seconds)))
