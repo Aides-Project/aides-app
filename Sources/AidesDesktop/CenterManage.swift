@@ -68,7 +68,6 @@ struct CenterManage: View {
     let width: CGFloat
     @Environment(CenterModel.self) private var model
     @ViewState private var busy = false
-    @ViewState private var removal: CenterManagementScope?
     @ViewState private var accounts: CenterManagementScope?
     @ViewState private var failure: String?
 
@@ -77,18 +76,12 @@ struct CenterManage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             if let package = item.installation, let scope = CenterManagementScope(package, host: host, client: model.client) {
-                CenterAreas(scope: scope, manage: true, busy: $busy)
                 installation(scope)
-                if model.client.connections.contains(where: { $0.text("installation") == package.fieldID }) {
-                    Button(L10n.text("Connected accounts")) { accounts = scope }
-                        .accessibilityIdentifier("center-accounts")
-                }
                 if let failure {
                     Text(verbatim: failure).foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
                 }
                 Divider()
-                Button(L10n.text("Uninstall…"), role: .destructive) { removal = scope }
-                    .accessibilityIdentifier("center-uninstall")
+                CenterAreas(scope: scope, manage: true, busy: $busy)
             } else {
                 Text(L10n.text("This installation changed. Reopen the component to continue."))
                 Button(L10n.text("Reload")) { Task { await model.load(force: true) } }
@@ -97,9 +90,8 @@ struct CenterManage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .buttonStyle(.desktopFlat)
         .disabled(busy || !model.connected || model.loading || model.client.busy || model.checking)
-        .onChange(of: host) { removal = nil; accounts = nil; failure = nil }
-        .onChange(of: item.id) { removal = nil; accounts = nil; failure = nil }
-        .onChange(of: model.client.revision) { removal = nil }
+        .onChange(of: host) { accounts = nil; failure = nil }
+        .onChange(of: item.id) { accounts = nil; failure = nil }
         .sheet(isPresented: Binding(get: { accounts != nil }, set: { if !$0 { accounts = nil } }),
                onDismiss: { reload() }) {
             if let accounts {
@@ -108,14 +100,6 @@ struct CenterManage: View {
                 }
             }
         }
-        .alert(L10n.text("Uninstall component?"),
-               isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
-               presenting: removal) { scope in
-            Button(L10n.text("Uninstall"), role: .destructive) { write(scope, .uninstall) }
-            Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
-        } message: { scope in
-            Text(verbatim: uninstallSummary(scope))
-        }
     }
 
     private func installation(_ scope: CenterManagementScope) -> some View {
@@ -123,44 +107,61 @@ struct CenterManage: View {
         return VStack(alignment: .leading, spacing: 0) {
             Text(ccText("Workspace installation", "工作区安装"))
                 .desktopUIFont(.title3, weight: .semibold).accessibilityAddTraits(.isHeader)
-            CenterDetailFact(label: ccText("Version", "版本"),
-                             value: package["manifest"]?.text("version") ?? "—", width: width)
-            Divider()
             CenterDetailFact(label: L10n.text("Workspace host"), value: model.hostName, width: width)
-            Divider()
-            CenterDetailFact(label: ccText("Source", "来源"), value: package.sourceLabel, width: width)
             if !package.canJoinArea {
-                Text(verbatim: package.componentSummary).foregroundStyle(DesktopWarning())
+                Text(verbatim: package.componentSummary)
+                    .foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
             }
             if package.isOfficial {
-                Divider()
-                policy(scope).padding(.vertical, 12)
                 if item.needsUpdate || item.status == "repair" || package.flag("invalid") {
-                    Button(package.flag("invalid") || item.status == "repair" ? L10n.text("Repair…") : L10n.text("Update…")) {
+                    Button(package.flag("invalid") || item.status == "repair" ? L10n.text("Repair…") : ccText("Review update", "复核更新")) {
                         model.review(item)
                     }
                     .disabled(model.readOnly || item.entry == nil || !["available", "repair"].contains(item.status))
                     .accessibilityIdentifier("center-review-update")
+                    .padding(.vertical, 6)
                 }
+                policy(scope).padding(.vertical, 6)
             } else {
-                Text(L10n.text("Existing package · Updates unavailable"))
+                Text(ccText("Updates are unavailable for this installation.", "此安装来源不支持更新。"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
-            DisclosureGroup(L10n.text("Package details")) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(verbatim: package.fieldID)
-                    Text(verbatim: "SHA-256 · " + package.text("digest"))
+            if model.client.connections.contains(where: { $0.text("installation") == package.fieldID }) {
+                Button(L10n.text("Connected accounts")) { accounts = scope }
+                    .accessibilityIdentifier("center-accounts")
+                    .padding(.vertical, 6)
+            }
+            Divider().padding(.vertical, 10)
+            CenterUninstallButton(item: item, origin: .manage)
+            packageDetails(package).padding(.top, 14)
+        }
+    }
+
+    private func packageDetails(_ package: ComponentJSON) -> some View {
+        DisclosureGroup(L10n.text("Package details")) {
+            VStack(alignment: .leading, spacing: 0) {
+                let source = package.isOfficial ? L10n.text("Official") :
+                    (package.text("source") == "local" ? L10n.text("Local") : L10n.text("Community"))
+                CenterDetailFact(label: ccText("Source", "来源"), value: source, width: width)
+                if package.text("source") == "github", !package.text("repository").isEmpty {
+                    CenterDetailFact(label: ccText("Repository", "仓库"), value: package.text("repository"), width: width)
+                }
+                CenterDetailFact(label: ccText("Installation ID", "安装实例 ID"), value: package.fieldID, width: width)
+                if !package.text("digest").isEmpty {
+                    CenterDetailFact(label: "SHA-256", value: package.text("digest"), width: width)
+                }
+                SettingsActions {
                     if let target = OfficialInstallRequest.installed(package),
                        let url = AidesSite.marketplace(target.id) {
                         Link(L10n.text("View in Marketplace"), destination: url).desktopLink()
                     }
                     if package.text("source") == "github", let url = AidesSite.source(package.text("repository")) {
-                        Link(package.text("repository"), destination: url).desktopLink()
+                        Link(ccText("View repository", "查看仓库"), destination: url).desktopLink()
                     }
                 }
-                .desktopUIFont(.callout).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
-            }.padding(.top, 14)
+            }
+            .desktopUIFont(.callout).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -168,7 +169,7 @@ struct CenterManage: View {
         let package = scope.package
         if let value = package["updatePolicy"]?.stringValue, ["manual","notify","auto"].contains(value) {
             ComponentUpdatePolicyField(item: package, location: .center) { choice in
-                if choice != value { write(scope, .policy(choice)) }
+                if choice != value { savePolicy(choice, scope: scope) }
             }
         } else {
             Text(ccText("Update policy unavailable on this host.", "当前主机未提供更新策略。"))
@@ -181,23 +182,7 @@ struct CenterManage: View {
         Task { await model.load() }
     }
 
-    private func uninstallSummary(_ scope: CenterManagementScope) -> String {
-        let package = scope.package
-        let areas = Set(package.strings("memberAreas") + package.strings("areas"))
-        var lines = [package.trustedPackageLabel, model.hostName]
-        let names = areas.map { id in
-            model.workspace.state.areas.first { $0.id.uuidString == id }?.name ?? id
-        }.sorted()
-        if !names.isEmpty { lines.append(L10n.text("Area") + " · " + names.joined(separator: " · ")) }
-        if let count = package["bindingCount"]?.intValue {
-            lines.append(L10n.text("Bindings") + " · " + String(count))
-        }
-        lines.append(ccText("This removes the component, connections, bindings and automations from all Areas. Datasets and imported copies stay in the workspace. To use them again, configure access in an Area. Revoke third-party access separately with the provider.",
-                            "将从所有领域移除该组件、连接、绑定和自动化。数据集与导入的副本保留在工作区，再次使用时需在领域内配置访问权限。如需撤销第三方授权，请前往服务商处操作。"))
-        return lines.joined(separator: "\n")
-    }
-
-    private func write(_ scope: CenterManagementScope, _ change: CenterManagementScope.Change) {
+    private func savePolicy(_ choice: String, scope: CenterManagementScope) {
         guard !busy, !model.client.busy, !model.loading, !model.checking else { return }
         busy = true
         failure = nil
@@ -206,12 +191,8 @@ struct CenterManage: View {
             guard scope.matches(host: host, client: model.client), model.current?.id == item.id,
                   item.installation?["generation"] == scope.package["generation"] else { reload(); return }
             do {
-                let result = try await scope.perform(change, host: host, inventory: model.client)
+                _ = try await scope.perform(.policy(choice), host: host, inventory: model.client)
                 guard scope.session == host else { return }
-                if case .uninstall = change, result.flag("cleanupPending") {
-                    model.workspace.error = ccText("Connection cleanup is pending. Check Settings → Accounts.",
-                                                   "连接清理尚未完成。请查看设置 → 账户。")
-                }
             } catch {
                 guard scope.session == host else { return }
                 failure = ccText("The change could not be confirmed. Check the refreshed installation before trying again.",
@@ -219,10 +200,6 @@ struct CenterManage: View {
             }
             // Read back after success, revision conflicts and lost receipts. Never replay a write.
             await model.load()
-            if case .uninstall = change, scope.session == host, model.current?.id == item.id,
-               model.client.revision != nil, !model.client.installations.contains(where: { $0.fieldID == scope.package.fieldID }) {
-                model.navigate(.installed)
-            }
         }
     }
 }
@@ -240,8 +217,6 @@ struct CenterAccess: View {
             } else if let package = item.installation {
                 if let scope = CenterManagementScope(package, host: .current(model.workspace), client: model.client) {
                     CenterAreas(scope: scope, manage: false, busy: .constant(false))
-                    Button(ccText("Manage Areas", "管理领域")) { model.tab = .manage }
-                        .buttonStyle(.desktopFlat)
                 } else { Text(L10n.text("This installation changed. Reopen the component to continue.")) }
             } else {
                 Text(ccText("Installation alone grants no access. Choose an Area and review permissions before enabling. Actions follow that Area’s approval settings.",

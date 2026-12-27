@@ -46,10 +46,17 @@ struct CenterItem: Identifiable {
         return status == "available"
     }
     var actionable: Bool { installation != nil || status == "installable" }
+    var managementTitle: String {
+        guard let installation, installation.canJoinArea, installation["manifest"] != nil,
+              UUID(uuidString: installation.text("generation")) != nil,
+              installation["memberAreas"]?.arrayValue?.isEmpty == true else { return ccText("Manage", "管理") }
+        return ccText("Enable in Area", "在领域中启用")
+    }
+
     var actionTitle: String {
-        if needsUpdate { return ccText("Update", "更新") }
-        if installation != nil { return ccText("Manage", "管理") }
-        return actionable ? ccText("Get", "获取") : ccText("Details", "详情")
+        if needsUpdate { return ccText("Review update", "复核更新") }
+        if installation != nil { return managementTitle }
+        return actionable ? ccText("Download and Install", "下载并安装") : ccText("Details", "详情")
     }
 
     func matches(_ query: String) -> Bool {

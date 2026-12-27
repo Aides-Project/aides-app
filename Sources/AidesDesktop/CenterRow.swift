@@ -12,6 +12,7 @@ struct CenterRow: View {
     var actionLabel: String? = nil
     var action: (() -> Void)? = nil
     var expansion: Binding<Bool>? = nil
+    var installedList = false
 
     @Environment(CenterModel.self) private var model
     @Environment(\.desktopPalette) private var palette
@@ -20,18 +21,20 @@ struct CenterRow: View {
     @Environment(\.isEnabled) private var enabled
     @ViewState private var hovering = false
     @FocusState private var focus: Control?
-    private enum Control { case details, expansion, action }
+    private enum Control { case details, expansion, action, uninstall }
 
     private var iconSize: CGFloat { small ? 38 : 44 }
     private var gap: CGFloat { small ? 9 : 12 }
-    private var label: String { actionLabel ?? item.actionTitle }
+    private var label: String { installedList ? item.managementTitle : actionLabel ?? item.actionTitle }
     private var detail: String { subtitle ?? item.summary }
     private var canAct: Bool {
+        if installedList { return item.installation != nil }
         if action == nil && (!item.actionable || (item.installation != nil && !item.needsUpdate)) { return true }
-        return item.actionable && !model.readOnly && !model.loading && !model.checking
+        return item.actionable && !model.readOnly && !model.loading && !model.checking && !model.client.busy
     }
     private var stacked: Bool {
-        width < (expansion == nil ? 205 : 260) + max(0, typography.uiSize - 13) * 13
+        let minimum: CGFloat = installedList ? 29 : (label.count > 10 ? 23 : 18)
+        return width < iconSize + gap + minimum * typography.uiSize
     }
 
     var body: some View {
@@ -39,7 +42,9 @@ struct CenterRow: View {
                              : AnyLayout(HStackLayout(spacing: gap))
         layout {
             details
-            controls.padding(.leading, stacked ? iconSize + gap : 0)
+            controls
+                .fixedSize(horizontal: !stacked, vertical: true)
+                .padding(.leading, stacked && width > iconSize + gap + 13 * typography.uiSize ? iconSize + gap : 0)
         }
         .padding(.vertical, compact ? 0 : 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -103,13 +108,14 @@ struct CenterRow: View {
     private func perform() {
         guard canAct else { return }
         model.focus = "action-" + item.id
-        if let action { action() }
+        if installedList { model.open(item, tab: .manage) }
+        else if let action { action() }
         else if item.actionable { model.action(item) }
         else { model.open(item) }
     }
 
     private var controls: some View {
-        HStack(spacing: 6) {
+        SettingsActions {
             if let expansion {
                 Button { expansion.wrappedValue.toggle() } label: {
                     Image(systemName: expansion.wrappedValue ? "chevron.down" : "chevron.right")
@@ -119,47 +125,25 @@ struct CenterRow: View {
                 .buttonStyle(.plain)
                 .focused($focus, equals: .expansion)
                 .onKeyPress(.return) { expansion.wrappedValue.toggle(); return .handled }
-                .accessibilityLabel(ccText("Area access", "领域状态") + " · " + item.name)
+                .accessibilityLabel(ccText("Area access for ", "领域状态  ") + item.name)
                 .accessibilityValue(expansion.wrappedValue ? ccText("Expanded", "已展开") : ccText("Collapsed", "已收起"))
             }
-            Button(action: perform) { Text(label).desktopUIFont(.callout, weight: .semibold) }
-                .buttonStyle(CenterRowButton(small: small, emphasized: item.actionable && (item.installation == nil || item.needsUpdate)))
-                .focused($focus, equals: .action)
-                .disabled(!canAct)
-                .onKeyPress(.return) { perform(); return .handled }
-                .accessibilityLabel(label + " " + item.name)
-                .accessibilityIdentifier("center-action-\(item.shortID)")
+            Button(action: perform) {
+                Text(verbatim: label).desktopUIFont(.callout, weight: .semibold)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .buttonStyle(DesktopButtonStyle(prominent: !installedList && item.actionable && (item.installation == nil || item.needsUpdate)))
+            .controlSize(small || installedList ? .small : .regular)
+            .focused($focus, equals: .action)
+            .disabled(!canAct)
+            .onKeyPress(.return) { perform(); return .handled }
+            .accessibilityLabel(label + " " + item.name)
+            .accessibilityIdentifier("center-action-\(item.shortID)")
+            if installedList, item.installation != nil {
+                CenterUninstallButton(item: item, origin: .installed)
+                    .focused($focus, equals: .uninstall)
+                    .padding(.leading, stacked ? 0 : 8)
+            }
         }
-        .fixedSize()
-    }
-}
-
-private struct CenterRowButton: ButtonStyle {
-    @Environment(\.desktopPalette) private var palette
-    @Environment(\.isEnabled) private var enabled
-    @Environment(\.appearsActive) private var windowActive
-    @ViewState private var hovering = false
-    let small: Bool
-    let emphasized: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        let highlighted = windowActive && hovering
-        let active = enabled && (highlighted || configuration.isPressed)
-        let pair = palette.action(hovered: highlighted, pressed: configuration.isPressed, enabled: enabled, prominent: emphasized)
-        // Keep the resting pill a lighter tint than the primary detail action.
-        let resting = emphasized ? palette.hover.fill : palette.shade
-        let fill = active || !enabled ? pair.fill : resting
-        let ink = active || !enabled ? pair.ink : palette.readable(
-            emphasized ? palette.accent : fill.mix(palette.text, 0.69), on: fill,
-            target: palette.increased ? 7 : 4.8, minimumMix: 0.05)
-        configuration.label
-            .foregroundStyle(ink.color)
-            .padding(.horizontal, small ? 8 : 11)
-            .padding(.vertical, small ? 5 : 6)
-            .frame(minWidth: small ? 48 : 55, minHeight: small ? 25 : 27)
-            .background(fill.color, in: Capsule())
-            .overlay { if palette.increased { Capsule().strokeBorder(ink.color).allowsHitTesting(false) } }
-            .contentShape(Capsule())
-            .onHover { hovering = $0 }
     }
 }
