@@ -6,13 +6,18 @@ import Foundation
 /// the synchronized workspace snapshot, task events, provider context or WAL.
 struct ProjectEditJournal {
     private let folder: Int32
-    private let workspace: UUID
+    let workspace: UUID
+
+    enum Section: String {
+        case reviews = ".aides-edit-reviews"
+        case recovery = ".aides-edit-versions"
+    }
     private static let failure = StorageError("Project edit history is unavailable.")
     private static let maxBytes = 4 << 20
 
     /// One host owns a workspace. Hold an additional exclusive lease through
     /// every dispatch and readback, including across independently opened stores.
-    static func access<T>(directory: URL, workspace: UUID, create: Bool,
+    static func access<T>(directory: URL, workspace: UUID, create: Bool, section: Section = .reviews,
                           _ body: (Self) throws -> T) throws -> T? {
         var path = directory.path
         guard directory.isFileURL, path.hasPrefix("/"), path != "/", !path.utf8.contains(0),
@@ -25,7 +30,7 @@ struct ProjectEditJournal {
         guard fstat(fd, &root) == 0, root.st_uid == geteuid(), root.st_mode & 0o022 == 0 else { throw failure }
 
         // HostWorkspace erases Projects only after verifying workspace identity.
-        for name in ["Projects", ".aides-edit-reviews", workspace.uuidString] {
+        for name in ["Projects", section.rawValue, workspace.uuidString] {
             if create {
                 if mkdirat(fd, name, 0o700) == 0 {
                     guard fsync(fd) == 0 else { throw failure }
@@ -70,11 +75,23 @@ struct ProjectEditJournal {
     }
 
     private func entries() throws -> [Entry] {
+        try dataNames().compactMap(Entry.init)
+    }
+
+    private static func validLeaf(_ name: String) -> Bool {
+        guard !name.isEmpty, name.utf8.count <= 255, name != ".", name != ".." else { return false }
+        return name.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) ||
+            $0 == 45 || $0 == 46 || $0 == 95
+        }
+    }
+
+    func dataNames() throws -> [String] {
         let copy = openat(folder, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard copy >= 0 else { throw Self.failure }
         guard let stream = fdopendir(copy) else { close(copy); throw Self.failure }
         defer { closedir(stream) }
-        var result = [Entry]()
+        var result = [String]()
         while true {
             errno = 0
             guard let item = readdir(stream) else {
@@ -83,7 +100,7 @@ struct ProjectEditJournal {
             }
             let count = Int(item.pointee.d_namlen)
             let name = withUnsafeBytes(of: item.pointee.d_name) { String(decoding: $0.prefix(count), as: UTF8.self) }
-            if let entry = Entry(name) { result.append(entry) }
+            if Self.validLeaf(name) { result.append(name) }
             // The exclusive lease excludes any active publisher.
             if let id = UUID(uuidString: String(name.prefix(36))), name == id.uuidString + ".tmp",
                (try? metadata(name)) != nil { _ = unlinkat(folder, name, 0) }
@@ -99,18 +116,47 @@ struct ProjectEditJournal {
     }
 
     private func read(_ entry: Entry) throws -> ProjectEditRecord {
-        let info = try metadata(entry.name)
-        let file = openat(folder, entry.name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard let bytes = try readData(entry.name, limit: Self.maxBytes),
+              let record = try? JSONDecoder().decode(ProjectEditRecord.self, from: bytes),
+              record.workspace == workspace, Self.validDeadline(record), Entry(record).name == entry.name else { throw Self.failure }
+        return record
+    }
+
+    func readData(_ name: String, limit: Int = 32 << 20) throws -> Data? {
+        guard Self.validLeaf(name), (1...(32 << 20)).contains(limit) else { throw Self.failure }
+        var check = stat()
+        if fstatat(folder, name, &check, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT { return nil }
+        let info = try metadata(name)
+        let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard file >= 0 else { throw Self.failure }
         let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
         defer { try? handle.close() }
         var opened = stat()
         guard fstat(file, &opened) == 0, opened.st_dev == info.st_dev, opened.st_ino == info.st_ino,
-              opened.st_size > 0, opened.st_size <= Self.maxBytes,
+              opened.st_size > 0, opened.st_size <= limit,
               let bytes = try handle.read(upToCount: Int(opened.st_size) + 1), bytes.count == opened.st_size,
-              let record = try? JSONDecoder().decode(ProjectEditRecord.self, from: bytes),
-              record.workspace == workspace, Self.validDeadline(record), Entry(record).name == entry.name else { throw Self.failure }
-        return record
+              try Self.sameFile(metadata(name), opened) else { throw Self.failure }
+        return bytes
+    }
+
+    private static func sameFile(_ a: stat, _ b: stat) -> Bool {
+        a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_gen == b.st_gen &&
+        a.st_size == b.st_size && a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec &&
+        a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec
+    }
+
+    func removeData(_ name: String, matching data: Data) throws {
+        guard Self.validLeaf(name) else { throw Self.failure }
+        let info = try metadata(name)
+        guard try readData(name) == data else { throw Self.failure }
+        let discard = UUID().uuidString + ".discard"
+        guard renameatx_np(folder, name, folder, discard, UInt32(RENAME_EXCL)) == 0 else { throw Self.failure }
+        guard let moved = try? metadata(discard), Self.sameFile(moved, info),
+              unlinkat(folder, discard, 0) == 0 else {
+            _ = renameatx_np(folder, discard, folder, name, UInt32(RENAME_EXCL))
+            throw Self.failure
+        }
+        guard fsync(folder) == 0 else { throw Self.failure }
     }
 
     private static func validDeadline(_ record: ProjectEditRecord) -> Bool {
@@ -128,11 +174,22 @@ struct ProjectEditJournal {
         guard record.workspace == workspace, Self.validDeadline(record) else { throw Self.failure }
         let name = Entry(record).name
         let bytes = try JSONEncoder().encode(record)
-        guard bytes.count <= Self.maxBytes else { throw Self.failure }
+        try saveData(bytes, name: name, inserting: inserting, limit: Self.maxBytes)
+    }
+
+    func saveData(_ bytes: Data, name: String, inserting: Bool, limit: Int = 32 << 20) throws {
+        guard Self.validLeaf(name), (1...(32 << 20)).contains(limit),
+              !bytes.isEmpty, bytes.count <= limit else { throw Self.failure }
         let temp = UUID().uuidString + ".tmp"
         let file = openat(folder, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard file >= 0 else { throw Self.failure }
-        defer { close(file); _ = unlinkat(folder, temp, 0) }
+        defer {
+            var created = stat()
+            if fstat(file, &created) == 0, let entry = try? metadata(temp), Self.sameFile(created, entry) {
+                _ = unlinkat(folder, temp, 0)
+            }
+            close(file)
+        }
         try bytes.withUnsafeBytes { buffer in
             var offset = 0
             while offset < buffer.count {
