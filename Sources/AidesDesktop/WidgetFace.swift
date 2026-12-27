@@ -1,0 +1,188 @@
+import AidesCore
+import SwiftUI
+
+/// The gallery, developer preview and live dashboard all propose the outer
+/// dimensions from WidgetGridGeometry. Only their containers own interaction.
+struct WidgetFace: View {
+    let model: WidgetFaceModel
+    @Environment(\.desktopPalette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: model.title)
+                .desktopUIFont(.headline)
+                .lineLimit(1).truncationMode(.middle)
+                // Keep the same heading width whether a control is visible or not.
+                .padding(.trailing, 28)
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                .layoutPriority(1)
+            WidgetFaceContent(model: model)
+        }
+        .multilineTextAlignment(.leading)
+        .foregroundStyle(palette.text.color)
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(palette.shade.color)
+        .clipShape(.rect(cornerRadius: 14))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14).strokeBorder(palette.edge.color)
+                .allowsHitTesting(false)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: model.accessibilityLabel))
+    }
+}
+
+/// A separately gated native panel can retain its own heading and controls.
+struct WidgetFaceContent: View {
+    let model: WidgetFaceModel
+    @Environment(\.desktopPalette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let message = model.message {
+                Label { Text(verbatim: message) } icon: {
+                    Image(systemName: statusIcon)
+                }
+                .desktopUIFont(model.rows.isEmpty ? .body : .callout)
+                .foregroundStyle(statusColor)
+                .lineLimit(model.rows.isEmpty ? nil : 2)
+                .layoutPriority(1)
+            }
+            if let first = model.rows.first {
+                ViewThatFits(in: .vertical) {
+                    if !model.trend.isEmpty {
+                        summary(first, chart: true)
+                    }
+                    if model.rows.count > 1 {
+                        if model.size == .large { listing(detailed: true) }
+                        listing(detailed: false)
+                    }
+                    summary(first, chart: false)
+                }
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .foregroundStyle(palette.text.color)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .clipped()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: model.accessibilityLabel))
+    }
+
+    private var statusIcon: String {
+        switch model.state {
+        case .normal, .error: "exclamationmark.triangle"
+        case .denied: "lock"
+        case .empty: "tray"
+        case .offline: "wifi.slash"
+        case .setup: "slider.horizontal.3"
+        case .expired: "clock.badge.exclamationmark"
+        case .loading: "hourglass"
+        }
+    }
+
+    private var statusColor: Color {
+        switch model.state {
+        case .normal, .error, .expired: palette.warning
+        default: palette.secondary.color
+        }
+    }
+
+    private func summary(_ first: WidgetFaceRow, chart: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            value(first.value)
+                .foregroundStyle(palette.link)
+                .layoutPriority(2)
+            Text(verbatim: first.title).desktopUIFont(.headline)
+                .lineLimit(model.size == .large ? 3 : 2).layoutPriority(1)
+            if let detail = first.detail {
+                Text(verbatim: detail).desktopUIFont(.callout)
+                    .foregroundStyle(DesktopSecondary()).lineLimit(model.size == .large ? 3 : 1)
+            }
+            if chart {
+                WidgetFaceTrend(values: model.trend)
+                    .stroke(palette.focus, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                    .frame(height: model.size == .large ? 72 : 25)
+                    .padding(.horizontal, 2)
+                    .accessibilityHidden(true)
+                if model.size == .large { supportingRows(detailed: false) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Pick a readable type role for the actual width. Long figures wrap
+    /// before any secondary detail takes space. Never scale the entire face.
+    private func value(_ text: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            Text(verbatim: text).desktopUIFont(.largeTitle, weight: .semibold, monospacedDigit: true)
+                .fixedSize(horizontal: true, vertical: true)
+            Text(verbatim: text).desktopUIFont(.title2, weight: .semibold, monospacedDigit: true)
+                .fixedSize(horizontal: true, vertical: true)
+            Text(verbatim: text).desktopUIFont(.title3, weight: .semibold, monospacedDigit: true)
+                .lineLimit(2).truncationMode(.middle)
+        }
+    }
+
+    private func listing(detailed: Bool) -> some View {
+        VStack(alignment: .leading, spacing: detailed ? 10 : 6) {
+            if let first = model.rows.first {
+                if detailed {
+                    summary(first, chart: false)
+                } else {
+                    pair(first, primary: true)
+                }
+                supportingRows(detailed: detailed)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func supportingRows(detailed: Bool) -> some View {
+        ForEach(model.rows.indices.dropFirst(), id: \.self) { index in
+            Rectangle().fill(palette.edge.color).frame(height: 1)
+            let row = model.rows[index]
+            VStack(alignment: .leading, spacing: 2) {
+                pair(row, primary: false)
+                if detailed, let detail = row.detail {
+                    Text(verbatim: detail).desktopUIFont(.callout)
+                        .foregroundStyle(DesktopSecondary()).lineLimit(1)
+                }
+            }
+        }
+    }
+
+    private func pair(_ row: WidgetFaceRow, primary: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(verbatim: row.title).desktopUIFont(primary ? .headline : .body)
+                .lineLimit(2).truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(verbatim: row.value)
+                .desktopUIFont(primary ? .title3 : .body, weight: .semibold, monospacedDigit: true)
+                .foregroundStyle(primary ? palette.link : palette.text.color)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(2).truncationMode(.middle).layoutPriority(1)
+        }
+    }
+}
+
+/// Normalize before subtracting to keep even extreme finite ranges bounded.
+struct WidgetFaceTrend: Shape {
+    let values: [Double]
+
+    func path(in rect: CGRect) -> Path {
+        guard values.count > 1, let low = values.min(), let high = values.max(),
+              low.isFinite, high.isFinite, values.allSatisfy(\.isFinite) else { return Path() }
+        let scale = max(abs(low), abs(high), Double.leastNormalMagnitude)
+        let span = high / scale - low / scale
+        var line = Path()
+        for (index, value) in values.enumerated() {
+            let y = span > 0 ? (high / scale - value / scale) / span : 0.5
+            let x = CGFloat(index) / CGFloat(values.count - 1)
+            let point = CGPoint(x: rect.minX + rect.width * x, y: rect.minY + rect.height * CGFloat(y))
+            if index == 0 { line.move(to: point) } else { line.addLine(to: point) }
+        }
+        return line
+    }
+}
