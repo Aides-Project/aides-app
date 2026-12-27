@@ -23,6 +23,7 @@ struct Run: Codable, Identifiable, Sendable {
     let operationSeal: String?
     /// Independent of the existing check/report capability. Nil on old runs.
     var editSeal: String?
+    var weeklySave: WeeklyReportProjectSave?
     var projectEditAccessNeeded: Bool?
     var editInquiry: ProjectEditInquiry?
     /// A remote submission ID is a retry key, never a client-chosen message or run ID.
@@ -61,6 +62,10 @@ struct Run: Codable, Identifiable, Sendable {
     }
 
     func checkAuthority(_ request: ContextRequest?) throws {
+        if let weeklySave {
+            guard request == nil else { throw ProjectIO.changed }
+            return try weeklySave.check(self)
+        }
         guard handoffDigest == request?.handoffDigest, (handoffID == nil) == (handoffDigest == nil),
               operationSeal == (try request?.projectWork.map { try TaskBasis.fingerprint($0) }),
               editSeal == (try request?.editIntent.map { try TaskBasis.fingerprint($0) }),

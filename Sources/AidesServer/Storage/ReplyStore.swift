@@ -50,7 +50,7 @@ struct CallResult: Sendable {
 extension ServerState {
     func attemptID(for task: UUID) -> UUID? {
         if let request = context.requests[task] { return request.attemptID }
-        return legacyAttempts?[task]
+        return legacyAttempts?[task] ?? runs.first(where: { $0.id == task })?.weeklySave?.attempt
     }
 
     mutating func claimReply() throws -> ClaimedReply? {

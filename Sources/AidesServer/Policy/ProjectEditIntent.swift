@@ -84,6 +84,34 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
         directive = command
     }
 
+    /// A separate save action can authorize exactly one vacant Markdown
+    /// leaf. It cannot request discovery, overwrite, or submit model text.
+    init(save: WeeklyReportProjectRequest, grant: ProjectEditGrant, chat: Chat,
+         task: UUID, device: UUID, host: UUID?) throws {
+        guard save.valid, save.report.workspaceID == grant.workspace, save.report.areaID == grant.area,
+              save.project == grant.project, save.target == grant.grantor, save.binding == grant.binding.revision,
+              chat.id == save.report.chatID, chat.areaID == grant.area, chat.projectID == grant.project,
+              chat.archivedAt == nil, grant.binding.access.allows(.create, path: save.name),
+              ProjectEditRiskPolicy.target(save.name) != .blocked else { throw ProjectIO.changed }
+        version = ProjectEditProtocol.version
+        turnVersion = ChatPresentationProtocol.turnVersion
+        workspace = grant.workspace
+        area = grant.area
+        project = grant.project
+        self.chat = chat.id
+        self.task = task
+        origin = ChatSubmission.messageID(device: device, chat: chat.id, request: save.id)
+        revision = grant.binding.revision
+        target = grant.grantor
+        remoteHost = grant.remoteSelection == nil ? nil : host
+        self.device = device
+        submission = save.id
+        setting = chat.approval
+        submitDigest = try TaskBasis.fingerprint(save)
+        grantDigest = try TaskBasis.fingerprint(grant)
+        directive = .init(changes: [.init(kind: .create, name: save.name)])
+    }
+
     func checkSource(_ request: ContextRequest, run: Run) throws {
         guard version == ProjectEditProtocol.version, request.basis != nil, request.editBlock == nil,
               request.scope.workspaceID == workspace, request.scope.areaID == area, request.scope.projectID == project,
