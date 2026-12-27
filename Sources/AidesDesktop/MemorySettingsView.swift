@@ -6,16 +6,19 @@ struct MemorySettingsView: View {
     var initial: ContextScope = .global
     var message: Message?
     var excerpt: String?
+    var reveal: ContextCitation?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         Group {
             if let session = ChatSession(workspace) {
-                MemorySettingsPage(workspace: workspace, initial: initial, message: message, excerpt: excerpt, session: session)
+                MemorySettingsPage(workspace: workspace, initial: initial, message: message, excerpt: excerpt,
+                                   session: session, reveal: reveal)
                     .id(workspace.workspaceResetRevision)
                     .id(workspace.deviceID)
                     .id(initial)
                     .id(message?.id)
+                    .id(reveal?.location)
             } else {
                 ContentUnavailableView(L10n.text("Not connected"), systemImage: "wifi.slash")
                 if message != nil {
@@ -66,6 +69,7 @@ private struct MemorySettingsPage: View {
     let message: Message?
     let excerpt: String?
     let session: ChatSession
+    let reveal: ContextCitation?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.desktopTypography) private var typography
     @Environment(\.desktopPalette) private var palette
@@ -82,7 +86,9 @@ private struct MemorySettingsPage: View {
     @ViewState private var blocked = false
     @ViewState private var saveTask: Task<Void, Never>?
 
-    init(workspace: Workspace, initial: ContextScope, message: Message?, excerpt: String?, session: ChatSession) {
+    init(workspace: Workspace, initial: ContextScope, message: Message?, excerpt: String?,
+         session: ChatSession, reveal: ContextCitation?) {
+        self.reveal = reveal
         self.workspace = workspace
         self.initial = initial
         self.message = message
@@ -161,6 +167,9 @@ private struct MemorySettingsPage: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         DesktopSettingsGroups {
+                            if let message, message.isUser, let excluded = editor.settings?.excluded {
+                                automaticContext(message, excluded: excluded.contains(message.id))
+                            }
                             if options.canChoose { scopeControl }
                             if let draft = editor.draft { fields(draft).id(draft.version).id(draft.id) }
                             if let settings = editor.settings, message == nil { overview(settings) }
@@ -396,9 +405,26 @@ private struct MemorySettingsPage: View {
         }
     }
 
+    private func automaticContext(_ message: Message, excluded: Bool) -> some View {
+        DesktopSettingsGroup {
+            Toggle(ccText("Use this exchange in automatic context", "允许自动使用这轮问答"),
+                   isOn: Binding(get: { !excluded }, set: { submit(.exclude(message.id, !$0)) }))
+                .toggleStyle(.switch).disabled(saving)
+                .accessibilityIdentifier("memory-exchange-automatic")
+            Text(ccText("Turning this off clears automatic suggestions for this exchange. Chat, saved memories and manual references stay available. Copies elsewhere may remain.",
+                        "关闭后会清除此轮的自动建议。聊天原文、已保存的记忆和手动引用仍保留，其他地方的转述也可能保留。"))
+                .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
+        }
+    }
+
     private func row(_ note: ContextNote) -> some View {
         let long = note.value.count > 120 || note.value.filter(\.isNewline).count > 3
         return VStack(alignment: .leading, spacing: 6) {
+            if let date = note.expires {
+                let when = date.formatted(.dateTime.locale(L10n.locale).year().month().day().hour().minute())
+                Text(verbatim: date > .now ? ccText("Expires \(when)", "有效至 \(when)") : ccText("Expired \(when)", "已于 \(when) 到期"))
+                    .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
+            }
             if note.type != .instruction && !note.topic.isEmpty {
                 Text(verbatim: note.automatic && note.topic == "latest" ? L10n.text("Latest chat goal") : note.topic)
                     .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
@@ -417,7 +443,7 @@ private struct MemorySettingsPage: View {
     private func noteActions(_ note: ContextNote) -> some View {
         if editor.draft?.id != note.id {
             SettingsActions {
-                if note.status == .candidate {
+                if note.status == .candidate, (note.expires ?? .distantFuture) > .now {
                     Button(L10n.text("Accept")) { submit(.save(note)) }
                 }
                 Button(L10n.text("Edit")) { navigate(.edit(note.id)) }
@@ -493,6 +519,16 @@ private struct MemorySettingsPage: View {
                 Toggle(L10n.text("Eligible for cloud approval"), isOn: $editor.noteField(\.eligible, for: draft))
                     .toggleStyle(.switch)
             }
+            let expiry = $editor.noteField(\.expires, for: draft)
+            Toggle(ccText("Set expiration", "设置到期时间"), isOn: Binding(
+                get: { expiry.wrappedValue != nil },
+                set: { expiry.wrappedValue = $0 ? .now.addingTimeInterval(86400) : nil }))
+                .toggleStyle(.switch).accessibilityIdentifier("memory-expiry-toggle")
+            if let date = draft.expires {
+                DatePicker(ccText("Expires", "到期时间"), selection: Binding(
+                    get: { expiry.wrappedValue ?? date }, set: { expiry.wrappedValue = $0 }))
+                    .accessibilityIdentifier("memory-expiry")
+            }
         }
     }
 
@@ -529,7 +565,12 @@ private struct MemorySettingsPage: View {
         do {
             let result: MemorySettings = try await workspace.authenticated().get(["context", "memory"])
             guard !Task.isCancelled, session == ChatSession(workspace), !saving else { return }
+            let initialLoad = editor.settings == nil
             editor.receive(result)
+            if initialLoad, let reveal, !editor.open(reveal, scopes: scopes) {
+                failure = ccText("This memory changed or expired. Review the current entries.",
+                                 "此记忆已更改或到期，请查看当前条目。")
+            }
             readFailure = nil
         } catch {
             guard !Task.isCancelled, session == ChatSession(workspace), !saving else { return }

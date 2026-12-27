@@ -124,7 +124,7 @@ struct MemorySettingsEditor {
     var dirty: Bool {
         guard let draft, let original else { return false }
         return draft.topic != original.topic || draft.value != original.value ||
-            draft.eligible != original.eligible || draft.scope != original.scope
+            draft.eligible != original.eligible || draft.scope != original.scope || draft.expires != original.expires
     }
 
     var current: ContextNote? {
@@ -146,7 +146,7 @@ struct MemorySettingsEditor {
 
     var valid: Bool {
         guard let draft, draft.scope == scope, !conflict,
-              draft.type != .instruction || supportsInstructions else { return false }
+              draft.type != .instruction || supportsInstructions, (draft.expires ?? .distantFuture) > .now else { return false }
         let value = draft.value.trimmingCharacters(in: .whitespacesAndNewlines)
         let topic = draft.topic.trimmingCharacters(in: .whitespacesAndNewlines)
         return !value.isEmpty && value.count <= 2000 && value.utf8.count <= 8000 &&
@@ -207,6 +207,20 @@ struct MemorySettingsEditor {
         guard snapshot.revision >= (settings?.revision ?? 0) else { return }
         settings = snapshot
         if let savedDraft, savedDraft == draft?.id { begin(nil) }
+    }
+
+    /// Open exactly the cited revision. A stale citation may not redirect
+    /// edits to a replacement, a different scope or a candidate.
+    mutating func open(_ source: ContextCitation, scopes: [ContextScope]) -> Bool {
+        guard !fromMessage, draft == nil,
+              let note = settings?.notes.first(where: { $0.id == source.location.id }),
+              note.status == .confirmed, note.version == source.location.version,
+              (note.expires ?? .distantFuture) > .now, scopes.contains(note.scope),
+              source.kind == (note.type == .instruction ? .instruction : .memory)
+        else { return false }
+        scope = note.scope
+        begin(note)
+        return true
     }
 
     /// Deleting uses only an ID on the wire. Bind confirmation to the live

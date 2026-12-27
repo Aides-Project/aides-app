@@ -482,6 +482,7 @@ struct UsedContext: View {
     @ViewState private var trace: ContextTrace?
     @ViewState private var failed = false
     @ViewState private var retryID = 0
+    @ViewState private var editing: ContextCitation?
 
     private struct Request: Equatable {
         let message: UUID
@@ -509,18 +510,26 @@ struct UsedContext: View {
                 DisclosureGroup(title, isExpanded: $expanded) {
                     if let trace, let index {
                         VStack(alignment: .leading, spacing: 8) {
+                            ForEach(Array(trace.omissions.enumerated()), id: \.offset) { Text(L10n.lookup($0.element)) }
                             ForEach(index.entries) { entry in
                                 ChatSourceButton(workspace: workspace, messageID: message.id, entry: entry) {
                                     Text(verbatim: entry.title)
                                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                                 }
                                 .accessibilityIdentifier("chat-source-list-item")
+                                if entry.source.kind == .memory || entry.source.kind == .instruction {
+                                    Button(ccText("Review or correct", "查看或更正")) {
+                                        guard scope == ChatSourceScope(workspace, message.id),
+                                              sources.contains(entry, in: scope) else { return }
+                                        editing = entry.source
+                                    }.desktopLink().accessibilityIdentifier("chat-source-edit-memory")
+                                    .accessibilityLabel(ccText("Review or correct ", "查看或更正") + entry.title)
+                                }
                             }
                             if trace.calls > 1 {
                                 Text(verbatim: ccText("\(trace.calls) model requests", "调用模型 \(trace.calls) 次"))
                             }
                             ForEach(Array((trace.attachmentLabels ?? []).enumerated()), id: \.offset) { Text(verbatim: $0.element) }
-                            ForEach(Array(trace.omissions.enumerated()), id: \.offset) { Text(L10n.lookup($0.element)) }
                         }.padding(.top, 6).frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         ProgressView().controlSize(.small)
@@ -573,7 +582,16 @@ struct UsedContext: View {
             referenceCount = index.count
             hasContext = !index.entries.isEmpty || other
         }
-        .onDisappear { trace = nil; sources.clear(); expanded = false }
+        .sheet(item: $editing) { source in
+            VStack(alignment: .leading, spacing: 0) {
+                ReadingHeader(title: L10n.text("Memory"), identifier: "chat-source-memory",
+                              back: { editing = nil }) { editing = nil }.padding(12)
+                MemorySettingsView(workspace: workspace, reveal: source)
+            }.managementSheetSize().privacySensitive()
+        }
+        .onChange(of: scope.session) { editing = nil }
+        .onChange(of: message.id) { editing = nil }
+        .onDisappear { trace = nil; sources.clear(); expanded = false; editing = nil }
     }
 }
 

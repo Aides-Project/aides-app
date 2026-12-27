@@ -31,7 +31,22 @@ struct ChatCitation: Equatable {
         let location = source.location.position
         let label = ComponentContentText.safe(source.label, multiline: false) && !source.label.isEmpty
             ? source.label : (chinese ? "来源" : "Source")
-        guard source.kind == .reference else { return label }
+        switch source.kind {
+        case .memory, .instruction:
+            let version = source.location.version
+            let title = source.kind == .instruction ? (chinese ? "常驻指令" : "Standing instructions") :
+                (chinese ? "已确认记忆" : "Confirmed memory")
+            return title + (chinese ? " · 第 \(version) 版" : " · Version \(version)") + "\n" + label
+        case .history:
+            let role: String
+            if label.hasPrefix("Earlier assistant") { role = chinese ? "助手之前的建议" : "Earlier assistant suggestion" }
+            else if label.hasPrefix("Earlier user") { role = chinese ? "你之前说的" : "Your earlier message" }
+            else { return label }
+            if let date = label.firstMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2} UTC$/) { return role + " · " + date.output }
+            return role
+        case .reference: break
+        default: return label
+        }
         if let match = location.wholeMatch(of: /(?:p\. ([1-9][0-9]{0,6}) )?L([1-9][0-9]{0,8})–([1-9][0-9]{0,8}) · [1-9][0-9]{0,5}/) {
             let suffix = " · " + location
             let name = label.hasSuffix(suffix) ? String(label.dropLast(suffix.count)) : label

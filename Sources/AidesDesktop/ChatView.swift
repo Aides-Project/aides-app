@@ -956,7 +956,8 @@ private struct ChatTranscriptMessage: View {
         }
         .contextMenu {
             if let memory {
-                Button(L10n.text("Remember…"), action: memory.reviewCurrent)
+                Button(message.isUser ? ccText("Memory and automatic context…", "记忆与自动上下文…") :
+                    L10n.text("Remember…"), action: memory.reviewCurrent)
                 if canReference {
                     Button(L10n.text("Reference one message")) {
                         guard !hasWithdrawnSource, target.current(in: workspace, message: message) else { return }
