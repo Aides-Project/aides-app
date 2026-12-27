@@ -105,6 +105,14 @@ struct ChatFollowUpFlowTests {
         let sideOnly = try #require(waiting.byOrigin[origin.id]?.first)
         #expect(sideOnly.continued != true && sideOnly.answer == nil)
         #expect(ChatFollowUpSegments.status(sideOnly) == ChatFollowUpSegments.status(receipt))
+        var answered = request
+        answered.status = .applied
+        answered.answer = "12"
+        state.chatFollowUps = [answered]
+        let separate = ChatFollowUpFlow(chat:chat,state:state,workspaceID:workspace)
+        let intermediate = try #require(separate.byOrigin[origin.id]?.first)
+        #expect(intermediate.answer == "12" && intermediate.continued == false)
+        #expect(ChatFollowUpSegments.status(intermediate) == ccText("Side question answered","插问已答复"))
         #expect(display.visibleMessages(in:chat.messages).map(\.text) == [origin.text,"两份报告均已核对。"])
         request.continued = nil
         state.chatFollowUps = [request]

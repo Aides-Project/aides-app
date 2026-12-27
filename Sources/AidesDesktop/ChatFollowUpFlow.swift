@@ -78,7 +78,7 @@ struct ChatFollowUpFlow {
                 if entry.status == .received { entry.continued = nil }
                 // A separate question can fail validation while its original
                 // task continues. Never render an answer for this disposition.
-                if entry.status == .unapplied && entry.continued == true { entry.answer = nil }
+                if entry.status == .unapplied && entry.continued != nil { entry.answer = nil }
                 if entry.answer == answers[entry.taskID] { entry.answer = nil }
                 ordered.append(entry)
             }
@@ -133,7 +133,7 @@ struct ChatFollowUpSegments: View {
                             .foregroundStyle(DesktopSecondary())
                             .fixedSize(horizontal:false,vertical:true)
                             .accessibilityIdentifier("chat-steer-status-" + entry.id.uuidString)
-                        if entry.status == .unapplied, entry.continued != true, let selection {
+                        if entry.status == .unapplied, entry.continued == nil, let selection {
                             ChatCopyButton(value: entry.text, label: ccText("Copy follow-up","复制追加消息")) {
                                 selection.active() && selection.workspace.state.chatFollowUps.contains {
                                     $0.id == entry.id && $0.taskID == entry.taskID && $0.chatID == entry.chatID &&
@@ -175,8 +175,9 @@ struct ChatFollowUpSegments: View {
     static func status(_ entry: ChatFollowUp) -> String {
         switch entry.status {
         case .received: ccText("Received · Pending next step","已追加 · 等待下一步")
+        case .applied where entry.continued == false: ccText("Side question answered","插问已答复")
         case .applied: ccText("Applied","已采纳")
-        case .unapplied where entry.continued == true:
+        case .unapplied where entry.continued != nil:
             ccText("No verified answer to the side question","插问没有可核验的答复")
         default: ccText("Not applied · Send again if still needed","未采纳 · 如仍需要，请重新发送")
         }
