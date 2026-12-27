@@ -10,7 +10,8 @@ struct RemoteProjectEditRunTests {
         let claim: ClaimedReply
         let intent: ProjectEditIntent
 
-        init(_ f: OperationFixture, mode: ProjectEditMode = .ask, prompt: String = "Edit daily.md") async throws {
+        init(_ f: OperationFixture, mode: ProjectEditMode = .ask, prompt: String = "Edit daily.md",
+             modelID: UUID? = nil) async throws {
             try await f.registerResourceHost()
             let workspace = f.service.host.directory
             gateway = OperationGateway(registry: .init(workspace: workspace))
@@ -25,7 +26,7 @@ struct RemoteProjectEditRunTests {
                 state.revise()
                 return try Policy().editGrant(project: f.project.id, device: f.owner, state: state, workspace: workspace)
             }
-            let input = NewMessage(text: prompt, modelID: f.model.id, approveCloud: false, cloudPreferenceRevision: nil,
+            let input = NewMessage(text: prompt, modelID: modelID ?? f.model.id, approveCloud: false, cloudPreferenceRevision: nil,
                                    computerObservation: nil, attachments: nil, toolkitResourceID: nil,
                                    toolkitMailAccountID: nil, requestID: UUID())
             _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
