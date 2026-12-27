@@ -42,7 +42,7 @@ struct GitContext: Sendable {
         query = try GitQuery(action: request.action, input: request.input)
         if let target = request.mailBasis?.namedFile {
             guard (query.action == .status && target.repositoryStatus) ||
-                  (query.action == .diff && query.paths.count == 1 && target.matches(query.paths[0]))
+                  (query.action == .diff && query.paths.count == 1 && target.matchesGitPath(query.paths[0]))
             else { throw ComponentAdapterError.denied }
         }
         id = request.id

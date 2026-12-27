@@ -107,6 +107,27 @@ struct GitChatTests {
         }
     }
 
+    @Test func gitSelectionPreservesPathBytesAcrossRestart() throws {
+        let nfc = "Caf\u{E9}.txt", nfd = "Cafe\u{301}.txt"
+        #expect(nfc == nfd && !nfc.utf8.elementsEqual(nfd.utf8))
+        for (name, other) in [(nfc, nfd), (nfd, nfc)] {
+            let question = "Check the diff for \(name)."
+            let hint = try #require(LookupIntent(question).filenames.first)
+            let file = try #require(TaskBasis.NamedFile(hint, in: question))
+            let encoded = try JSONEncoder().encode(file)
+            let reopened = try JSONDecoder().decode(TaskBasis.NamedFile.self, from: encoded)
+            let query = try GitQuery(action: "diff", input: .object(["path": .string(other)]))
+            #expect(reopened.matchesGitPath(name))
+            #expect(!reopened.matchesGitPath(query.paths[0]))
+            #expect(reopened.matches(other)) // Ordinary directory spelling remains normalization-insensitive.
+            let payload = try JSONDecoder().decode(CJ.self, from: encoded)
+            var legacy = try #require(payload.objectValue)
+            legacy["gitPathDigest"] = nil
+            let restored = try JSONDecoder().decode(TaskBasis.NamedFile.self, from: JSONEncoder().encode(legacy))
+            #expect(!restored.matchesGitPath(name))
+        }
+    }
+
     @Test func literalRepositoryReadCannotCreatePermission() async throws {
         let repo = try Repository()
         defer { repo.remove() }

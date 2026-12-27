@@ -32,6 +32,7 @@ struct TaskBasis: Codable, Sendable {
     // exact spelling from the direct request, not the case-folded index.
     struct NamedFile: Codable, Sendable {
         private let digest: String
+        private let gitPathDigest: String?
         let repositoryStatus: Bool
         var repositoryPages: [String: String]? = [:]
 
@@ -43,6 +44,7 @@ struct TaskBasis: Codable, Sendable {
             let leaf = String(direct[range])
             guard (try? ComponentFilePin.validate(leaf)) != nil else { return nil }
             digest = Self.stamp(leaf)
+            gitPathDigest = LocalImport.digest(Data(leaf.utf8))
             let instruction = direct.replacingCharacters(in: range, with: " ").lowercased()
             repositoryStatus = instruction.contains(/\bstatus\b|状态/) &&
                 !instruction.contains(/\b(?:no|only|not|never|without|except|don['’]t)\b|别|不|勿|只|仅/)
@@ -53,6 +55,12 @@ struct TaskBasis: Codable, Sendable {
         }
 
         func matches(_ name: String) -> Bool { digest == Self.stamp(name) }
+
+        // Git can track canonically equivalent names as two byte-distinct
+        // paths. Older, normalized folder stamps cannot prove a Git target.
+        func matchesGitPath(_ path: String) -> Bool {
+            gitPathDigest == LocalImport.digest(Data(path.utf8))
+        }
     }
 
     let target: Model
