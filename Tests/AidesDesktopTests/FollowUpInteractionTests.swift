@@ -220,6 +220,34 @@ struct FollowUpInteractionTests {
 
     enum TextScope: Sendable { case local, cloud, oldHost, missingRoute }
 
+    @Test func hostRestartPreservesOnlyTheTextRestriction() async throws {
+        let peer = try FollowWindowPeer()
+        defer { peer.close() }
+        peer.state.tasks = []
+        let chat = peer.chat
+        let next = SyncCursor(workspaceID: peer.cursor.workspaceID, generation: UUID(), position: 0)
+        peer.restart = SyncBootstrap(state: peer.state, cursor: next, progress: [])
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
+        defer { workspace.stopTestPeer() }
+        try await ServerClient.$testSession.withValue(peer.session) {
+            try workspace.activateTestPeer(.init(state: peer.state, cursor: peer.cursor, progress: []), device: peer.device)
+            let old = workspace.connectionRevision
+            let target = try #require(ChatTurnTarget(workspace, chat: chat, model: peer.model))
+            let choice = target.messageOnlySelection(8)
+            workspace.turnSelections[chat.id] = choice
+            var additional = target.initialSelection(8)
+            additional.lookup = true
+            workspace.turnSelections[UUID()] = additional
+            for _ in 0..<60 where workspace.connectionRevision == old {
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            #expect(workspace.connectionRevision > old && peer.restart == nil)
+            #expect(workspace.turnSelections.count == 1)
+            #expect(ChatReviewBaseline(choice).matches(workspace.turnSelections[chat.id]))
+        }
+    }
+
     @Test(arguments: [TextScope.local, .cloud, .oldHost, .missingRoute])
     func thisMessageOnlyPickerAndSubmission(_ scope: TextScope) async throws {
         struct Submission: Decodable {
@@ -862,6 +890,7 @@ struct FollowUpInteractionTests {
     var initialBodies = [Data]()
     var initialPaths = [String]()
     var contextOptions: ContextOptions?
+    var restart: SyncBootstrap?
     var missingMessageOnlyRoute = false
     var cancellations = [UUID]()
     var withdrawals = [UUID]()
@@ -1030,6 +1059,11 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
         var status = 200
         var payload: Data?
         switch (request.httpMethod,url.lastPathComponent) {
+        case ("GET", "changes") where peer.restart != nil:
+            status = 404
+        case ("GET", "bootstrap") where peer.restart != nil:
+            payload = try AppJSON.encoder().encode(peer.restart)
+            peer.restart = nil
         case ("POST","options") where url.path == "/api/v1/context/options":
             guard let options = peer.contextOptions else { throw ServerError.invalidResponse }
             payload = try AppJSON.encoder().encode(options)

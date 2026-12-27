@@ -609,6 +609,11 @@ final class Workspace {
     }
 
     private func replaceSession(_ service: ServerClient, with initial: WorkspaceSubscriptions.Baseline) {
+        // A journal restart can leave an unsent draft in its window. Retain
+        // only a restriction with no grants, on the very same paired host.
+        // The composer must check the new host options before enabling Send.
+        let sameHost = service.endpoint == client?.endpoint && service.credential?.deviceID == deviceID &&
+            currentWorkspaceID == initial.sync?.cursor.workspaceID
         serviceReviews.values.forEach { $0.discard() }
         serviceReviews.removeAll()
         client?.requests?.invalidate()
@@ -617,7 +622,9 @@ final class Workspace {
         client = next
         draftApprovals.removeAll()
         projectSelections.removeAll()
-        turnSelections.removeAll()
+        turnSelections = turnSelections.filter {
+            sameHost && $0.value.messageOnly == true && $0.value.compatibleWithMessageOnly
+        }
         chatRoutesSeen.removeAll()
         newInvite = nil
         drafts = ReplyDrafts()
