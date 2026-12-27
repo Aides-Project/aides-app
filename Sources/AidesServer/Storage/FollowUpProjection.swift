@@ -5,6 +5,16 @@ extension ContextRequest {
     /// ChatHistory still bounds the scan at this request's own original
     /// message. This clock is only for the completion of earlier replies.
     var historyEnd: Int { queuedAfter == nil ? cutoff : queueHistoryRevision ?? cutoff }
+    var followUpTarget: UUID? { pendingFollowUpAttemptID ?? attemptID }
+}
+
+extension TaskProgress {
+    // A resumed item has no worker yet. Its old attempt still owns the
+    // checkpoint and approval, but not new user submissions.
+    func matchesFollowUpTarget(_ target: UUID?) -> Bool {
+        if status == .queued && phase == .resumed { return attemptID == nil && target != nil }
+        return attemptID == target
+    }
 }
 
 extension ServerState {
@@ -49,7 +59,7 @@ extension ServerState {
             case .steer:
                 guard receipt.queuedTaskID == nil, let event = receipt.progress,
                       event.workspaceID == workspaceID, event.chatID == run.chatID, event.taskID == run.id,
-                      event.originMessageID == original.id, event.attemptID == receipt.attemptID,
+                      event.originMessageID == original.id, event.matchesFollowUpTarget(receipt.attemptID),
                       receipt.status == .applied || receipt.status == .unapplied ||
                           (!run.status.isTerminal && receipt.status == .received) else { throw invalid }
             }
@@ -77,6 +87,14 @@ extension ServerState {
 
     mutating func reflectFollowUpTransition(_ task: Run) {
         guard let request = context.requests[task.id] else { return }
+        if task.status == .queued && request.attemptID != nil {
+            // Bind a refreshed approval to the attempt the worker will take.
+            // Re-bootstrap peers instead of changing historical progress.
+            context.requests[task.id]?.pendingFollowUpAttemptID = UUID()
+            context.followUpRevision = app.revision + 1
+        } else if request.pendingFollowUpAttemptID != nil {
+            context.requests[task.id]?.pendingFollowUpAttemptID = nil
+        }
         if let parent = request.queuedAfter,
            task.status == .running || task.status.isTerminal,
            let index = context.requests[parent]?.followUps?.firstIndex(where: {

@@ -177,6 +177,11 @@ extension ServerState: WorkspaceMigration {
                   let origin = index.input(run) else { throw StorageError("Invalid run or message association.") }
             let request = context.requests[run.id]
             try run.checkAuthority(request)
+            if let pending = request?.pendingFollowUpAttemptID {
+                guard run.status == .queued, let previous = request?.attemptID, previous != pending else {
+                    throw StorageError("Invalid pending attempt.")
+                }
+            }
             if request?.followUps != nil || request?.queuedAfter != nil || request?.queueHistoryRevision != nil ||
                 pendingQueueLinks[run.id] != nil {
                 try validateFollowUps(for: run, request: request, original: origin.message, links: &pendingQueueLinks)

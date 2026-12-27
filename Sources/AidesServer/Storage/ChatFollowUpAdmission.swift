@@ -83,11 +83,12 @@ private extension ServerState {
         let task = input.taskID
         guard let index = runs.firstIndex(where: { $0.chatID == input.chatID && !$0.status.isTerminal }),
               runs[index].id == task, runs[index].inputMessageID == input.originMessageID,
-              let pin = context.requests[task], pin.attemptID == input.attemptID,
+              let pin = context.requests[task], pin.followUpTarget == input.attemptID,
               pin.queuedAfter == nil || pin.queueHistoryRevision != nil,
               let progress, progress.workspaceID == input.workspaceID, progress.chatID == input.chatID,
               progress.taskID == task, progress.originMessageID == input.originMessageID,
-              progress.attemptID == input.attemptID, progress.status == runs[index].status,
+              progress.matchesFollowUpTarget(input.attemptID), progress.status == runs[index].status,
+              progress.phase != .resumed || pin.pendingFollowUpAttemptID != nil,
               let chat = app.chats.firstIndex(where: { $0.id == input.chatID && $0.archivedAt == nil }),
               let model = app.models.first(where: { $0.id == input.expectedRoute.modelID }),
               (app.chats[chat].modelID ?? app.settings.defaultModelID) == model.id,
@@ -167,7 +168,7 @@ private extension ServerState {
             queued = reply
         }
         var receipt = ChatFollowUp(id:id, chatID:input.chatID, taskID:task, originMessageID:pin.origin,
-            attemptID:pin.attemptID, mode:input.mode, text:text, sequence:additions.count + 1,
+            attemptID:input.attemptID, mode:input.mode, text:text, sequence:additions.count + 1,
             status:queued == nil ? .received : .queued, queuedTaskID:queued)
         if input.mode == .steer { receipt.progress = progress }
         context.requests[task]?.followUps = additions + [

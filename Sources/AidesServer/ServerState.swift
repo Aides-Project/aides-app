@@ -126,7 +126,7 @@ struct ServerState: Codable, Sendable {
         chat.tasks = runs.map { run in
             var summary = run.summary()
             if supported, let pin = context.requests[run.id] {
-                if !run.status.isTerminal { summary.followUpAttemptID = pin.attemptID }
+                if !run.status.isTerminal { summary.followUpAttemptID = pin.followUpTarget }
                 if let additions = pin.followUps {
                     chat.chatFollowUps.append(contentsOf: additions.map(\.display))
                 }

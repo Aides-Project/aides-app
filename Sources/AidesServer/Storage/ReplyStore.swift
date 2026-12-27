@@ -74,7 +74,8 @@ extension ServerState {
     mutating func claimReply() throws -> ClaimedReply? {
         guard let workspaceID, let index = claimableReply else { return nil }
         try runs[index].checkAuthority(context.requests[runs[index].id])
-        let owner = AttemptToken(workspaceID: workspaceID, taskID: runs[index].id, attemptID: UUID())
+        let pending = context.requests[runs[index].id]?.pendingFollowUpAttemptID
+        let owner = AttemptToken(workspaceID: workspaceID, taskID: runs[index].id, attemptID: pending ?? UUID())
         if let request = context.requests[owner.taskID], request.queuedAfter != nil,
            request.queueHistoryRevision == nil {
             // The original scope, device, grants and source versions stay

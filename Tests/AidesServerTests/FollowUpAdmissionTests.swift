@@ -159,14 +159,25 @@ struct FollowUpAdmissionTests {
         #expect(duplicate.chatFollowUps == receipt.chatFollowUps)
         let stale = try await chat.addition(claim, .queue, "Another item.")
         try await f.service.store.update { try $0.stopReply(claim, status: .waiting, reason: "interrupted") }
-        _ = try await f.service.resumeTask(queued.id, deviceID: f.owner)
+        let resumed = try await f.service.resumeTask(queued.id, deviceID: f.owner)
+        let pending = try #require(resumed.tasks.first?.followUpAttemptID)
+        #expect(pending != claim.owner.attemptID)
+        await #expect(throws: (any Error).self) { try await chat.submit(stale) }
+        let beforeLaunch = ChatFollowUpRequest(workspaceID: workspace, chatID: f.chat.id,
+            taskID: queued.id, originMessageID: origin, attemptID: pending, requestID: UUID(),
+            mode: .steer, text: "Use read-only mode.", expectedRoute: route, approveCloud: false)
+        let updated = try await chat.submit(beforeLaunch)
+        #expect(updated.chatFollowUps.last?.progress?.phase == .resumed)
+        #expect(updated.chatFollowUps.last?.attemptID == pending)
         let next = try #require(try await f.service.store.claimQueuedReply())
-        #expect(next.run.id == claim.run.id && next.owner.attemptID != claim.owner.attemptID)
+        #expect(next.run.id == claim.run.id && next.owner.attemptID == pending)
         await #expect(throws: (any Error).self) { try await chat.submit(stale) }
         let current = try await chat.addition(next, .queue, "Another item.")
         let result = try await chat.submit(current)
-        #expect(result.chatFollowUps.map(\.attemptID) == [nil, next.owner.attemptID])
-        #expect(result.chatFollowUps.map(\.sequence) == [1, 2])
+        #expect(result.chatFollowUps.map(\.attemptID) == [nil, pending, next.owner.attemptID])
+        #expect(result.chatFollowUps.map(\.sequence) == [1, 2, 3])
+        let reloaded = try await AidesService(host: f.service.host)
+        #expect(await reloaded.store.snapshot().chatState(for: f.owner).chatFollowUps == result.chatFollowUps)
     }
 
     @Test func revokedQueueAuthorCannotResumeOrMoveTheirMessage() async throws {
