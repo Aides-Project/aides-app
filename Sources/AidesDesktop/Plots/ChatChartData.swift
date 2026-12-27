@@ -55,7 +55,7 @@ struct ChatChartData: Sendable {
             let title = chinese ? translated : english
             guard let source, source.caseInsensitiveCompare(english) != .orderedSame,
                   source != translated else { return title }
-            return title + " · " + source
+            return title + " (" + source + ")"
         }
         let numericX = has(\.x)
         if has(\.label) {
@@ -70,7 +70,7 @@ struct ChatChartData: Sendable {
             add(heading("Label", "标签", source: labelSource)) { $0.label.map(ComponentJSON.string) }
         }
         if numericX {
-            add("X" + (chart.xLabel.map { " · " + $0 } ?? "")) { $0.x.map(ComponentJSON.number) }
+            add(heading("X", "X", source: chart.xLabel)) { $0.x.map(ComponentJSON.number) }
         }
         if has(\.start) {
             add(heading("Start", "开始", source: chart.xLabel)) { $0.start.map(ComponentJSON.string) }
@@ -83,9 +83,9 @@ struct ChatChartData: Sendable {
             add(heading("Longitude", "经度", source: chart.xLabel)) { $0.longitude.map(ComponentJSON.number) }
         }
         if has(\.y) || chart.kind == .line || chart.kind == .area {
-            let label = chart.yLabel.map { " · " + $0 } ?? ""
+            let label = heading("Y", "Y", source: chart.yLabel)
             let unit = chart.unit.map { " (" + $0 + ")" } ?? ""
-            add("Y" + label + unit) { $0.y.map(ComponentJSON.number) }
+            add(label + unit) { $0.y.map(ComponentJSON.number) }
         }
         if has(\.move) {
             add(chinese ? "新段" : "New segment") { $0.move.map(ComponentJSON.bool) }

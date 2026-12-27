@@ -53,12 +53,12 @@ struct ChatChartDataTests {
         ])
         let data = ChatChartData(chart: chart, sha256: "")
         let table = try #require(data.table(indices: [1, 2], chinese: true))
-        #expect(table.columns == ["示例行", "系列", "标签 · Month", "Y · Net (USD)"])
+        #expect(table.columns == ["示例行", "系列", "标签 (Month)", "Y (Net) (USD)"])
         #expect(table.rows[0] == [.number(2), .string(" @demo"), .string("Feb"), .null])
         #expect(table.rows[1].last == .number(0))
         let csv = try await data.csv([0, 1], chinese: false)
         #expect(String(decoding: csv, as: UTF8.self) ==
-                "\"Sample row\",\"Series\",\"Label · Month\",\"Y · Net (USD)\"\r\n1,\"' @demo\",\"'=1\",-5\r\n2,\"' @demo\",\"Feb\",\r\n")
+                "\"Sample row\",\"Series\",\"Label (Month)\",\"Y (Net) (USD)\"\r\n1,\"' @demo\",\"'=1\",-5\r\n2,\"' @demo\",\"Feb\",\r\n")
         #expect(data.table(indices: [-1], chinese: false) == nil)
     }
 
@@ -82,7 +82,7 @@ struct ChatChartDataTests {
         let instant = try ChatChart(kind: .timeline, title: "Events", xLabel: "timestamp", yLabel: "事件",
                                     points: [.init(label: "检查", start: start)])
         let table = try await ChatChartData(chart: instant, sha256: "").projectedRows([0], chinese: true)
-        #expect(table.columns == ["原始行", "标签 · 事件", "开始 · timestamp"])
+        #expect(table.columns == ["原始行", "标签 (事件)", "开始 (timestamp)"])
         #expect(table.rows[0] == [.number(1), .string("检查"), .string(start)])
     }
 
@@ -94,10 +94,10 @@ struct ChatChartDataTests {
         ])
         let data = ChatChartData(chart: chart, sha256: "")
         let table = try await data.projectedRows([0, 1], chinese: true)
-        #expect(table.columns == ["原始行", "标签", "开始 · date", "Y · Count"])
+        #expect(table.columns == ["原始行", "标签", "开始 (date)", "Y (Count)"])
         let csv = try await data.csv([1, 0], chinese: false)
         #expect(String(decoding: csv, as: UTF8.self) ==
-                "\"Source row\",\"Label\",\"Start · date\",\"Y · Count\"\r\n" +
+                "\"Source row\",\"Label\",\"Start (date)\",\"Y (Count)\"\r\n" +
                 "2,\"Second\",\"\(late)\",2\r\n1,\"First\",\"\(early)\",0\r\n")
     }
 
@@ -106,13 +106,13 @@ struct ChatChartDataTests {
             let chart = try ChatChart(kind: kind, title: "Runs", xLabel: "Bins", yLabel: "Duration",
                                       points: [.init(label: "Sprint", y: 10)])
             let table = try #require(ChatChartData(chart: chart, sha256: "").table(indices: [0], chinese: false))
-            #expect(table.columns == ["Source row", "Label", "Y · Duration"])
+            #expect(table.columns == ["Source row", "Label", "Y (Duration)"])
         }
         for kind in [ChatChart.Kind.map, .route] {
             let chart = try ChatChart(kind: kind, title: "Stops", xLabel: "lon", yLabel: "lat",
                                       points: [.init(label: "A", latitude: 10, longitude: 179)])
             let table = try #require(ChatChartData(chart: chart, sha256: "").table(indices: [0], chinese: false))
-            #expect(table.columns == ["Source row", "Label", "Latitude · lat", "Longitude · lon"])
+            #expect(table.columns == ["Source row", "Label", "Latitude (lat)", "Longitude (lon)"])
             #expect(table.rows[0] == [.number(1), .string("A"), .number(10), .number(179)])
         }
     }
@@ -130,6 +130,23 @@ struct ChatChartDataTests {
                                  points: [.init(x: -1, y: 1), .init(x: 1, y: 1, move: true)])
         let samples = try #require(ChatChartData(chart: plot, sha256: "").table(indices: [1], chinese: false))
         #expect(samples.rows[0] == [.number(2), .number(1), .number(1), .bool(true)])
+    }
+
+    @Test func axisRolesPreserveUserTextAndMathematicalProducts() async throws {
+        let plot = try ChatChart(kind: .function, title: "A · B", unit: "N · m",
+                                 xLabel: "x", yLabel: "x · sin(x)", points: [
+                                    .init(series: "Left · 1", x: 1, y: 3),
+                                    .init(series: "Right · 2", x: 2, y: 5)
+                                 ])
+        let data = ChatChartData(chart: plot, sha256: "")
+        let indices = data.indices(hiding: [0])
+        let table = try await data.projectedRows(indices, chinese: true)
+        #expect(table.columns == ["原始行", "系列", "X", "Y (x · sin(x)) (N · m)"])
+        #expect(table.rows.first == [.number(2), .string("Right · 2"), .number(2), .number(5)])
+        let csv = try await data.csv(indices, chinese: false)
+        let text = String(decoding: csv, as: UTF8.self)
+        #expect(text.contains("x · sin(x)") && text.contains("N · m"))
+        #expect(!text.contains("Left · 1") && text.contains("Right · 2"))
     }
 
     @Test func maximumProjectionAndInterleavedSeries() async throws {
