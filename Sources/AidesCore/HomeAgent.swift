@@ -37,6 +37,7 @@ package struct HomeAgentItem: Codable, Equatable, Sendable, Identifiable {
     package var isRead = false
     package var suggested = false
     package var eligible = false
+    package var notificationClaimedHere = false
     package init(id: String, version: String, kind: Kind) {
         self.id = id
         self.version = version

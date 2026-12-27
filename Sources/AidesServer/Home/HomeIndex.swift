@@ -169,6 +169,8 @@ extension ServerState {
             item.sourceNames = source.sourceNames
             item.isRead = entry?.read == true
             item.eligible = ledger.eligible(source, for: device, now: now)
+            item.notificationClaimedHere = entry?.deliveredTo == device &&
+                (entry?.delivery == .claimed || entry?.delivery == .delivered)
             item.suggested = ledger.settings.suggestions && result.modelAvailable &&
                 entry?.assessedBy == ledger.settings.modelID && entry?.suggested == true
             return item

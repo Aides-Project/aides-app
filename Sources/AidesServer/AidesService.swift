@@ -16,6 +16,8 @@ struct AidesService: Sendable {
     let fileCopyQueue = FileCopyQueue()
     let chatGPT: ChatGPTConnection
     let localModels: LocalModelLibrary
+    let homeCoordinator = HomeCoordinator()
+    let homeInference: HomeInference
     let cloudCatalog: @Sendable (CloudConnectionMethod, String) async throws -> [CloudModel]
 
     init(
@@ -33,6 +35,7 @@ struct AidesService: Sendable {
         self.store = store
         let localModels = LocalModelLibrary(directory: host.modelCacheDirectory, store: store)
         self.localModels = localModels
+        homeInference = HomeInference(library: localModels)
         let chatGPT = ChatGPTConnection(host: host, store: store, provider: chatGPTProvider)
         self.chatGPT = chatGPT
         jobs = JobRunner(host: host, store: store, chatGPT: chatGPT, localModels: localModels)
@@ -108,6 +111,7 @@ struct AidesService: Sendable {
         // A structured child receives cancellation even while JobRunner is
         // occupied, and joins its sockets before this service stops.
         async let _ = monitorBotChannels()
+        async let _ = homeCoordinator.start(self)
         let editMaintenance = Task { await monitorProjectEditRemovals() }
         defer { editMaintenance.cancel() }
         let artifactMaintenance = Task { await monitorArtifactRemovals() }
