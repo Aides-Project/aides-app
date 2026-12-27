@@ -33,3 +33,46 @@ struct VerifiedSourceTableTests {
         #expect(VerifiedReplyTable(storage: .object(["groups": groups, "total": .number(2), "partial": .bool(true)])) == nil)
     }
 }
+
+extension VerifiedSourceTableTests {
+    @Test func pinnedWeeklyRowsAreCheckedAtEachUseFromBothClients() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let input = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Fixtures/ReadingBaseline/week.csv")
+        let csv = try String(contentsOf: input, encoding: .utf8)
+        var fixture = try await MixedReplySourceTests.Fixture(root, question: "写一份阅读周报，附上逐日明细。", csv: csv)
+        let reply = try fixture.complete("This text cannot provide verified rows.")
+        let scope = fixture.request.scope
+        let second = PairedDevice(name: "Reader")
+        fixture.state.app.devices.append(second)
+        let block = try #require(reply.presentation?.blocks.first { $0.kind == "table" })
+        let reference = try #require(block.artifact)
+        func request(_ purpose: ArtifactPurpose) -> ArtifactAccess {
+            ArtifactAccess(workspaceID: scope.workspaceID, areaID: scope.areaID, chatID: scope.chatID,
+                           messageID: reply.id, reference: reference, purpose: purpose)
+        }
+        let state = fixture.state
+        var revoked = state
+        let document = fixture.source.first.id
+        revoked.documents?.removeAll { $0.id == document }
+        var stale = state
+        stale.context.requests[reply.id]?.attemptID = UUID()
+        for device in [fixture.request.deviceID, second.id] {
+            for purpose: ArtifactPurpose in [.display, .cite, .copy, .export] {
+                let access = request(purpose)
+                let record = try state.requireArtifact(access, deviceID: device)
+                let bytes = try ArtifactFiles(directory: root).read(record)
+                let source = try #require(ChatSourceTable(block: block, csv: bytes))
+                #expect(source.week == Array(0..<7))
+                #expect(source.table.rows.map { $0[2].intValue } == [25,40,55,20,30,65,45])
+                #expect(throws: (any Error).self) { try revoked.requireArtifact(access, deviceID: device) }
+                #expect(throws: (any Error).self) { try stale.requireArtifact(access, deviceID: device) }
+                #expect(throws: (any Error).self) { try state.requireArtifact(access, deviceID: UUID()) }
+            }
+            for purpose: ArtifactPurpose in [.model, .run, .edit] {
+                #expect(throws: (any Error).self) { try state.requireArtifact(request(purpose), deviceID: device) }
+            }
+        }
+    }
+}
