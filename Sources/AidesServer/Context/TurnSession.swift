@@ -14,6 +14,8 @@ struct ReadConditions: Sendable {
     var scope: Set<UUID>?
     var rowCeiling: Int?
 
+    private static let previousLimit = #"\b(?:row )?(?:limit|count) (?:we|i) (?:set|gave) (?:earlier|previously)\b|(?:刚才|上次)的(?:条数|行数|笔数)?上限"#
+
     init(_ text: String, operations: [ComponentContextRead]) {
         func matches(_ pattern: String) -> Bool {
             text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
@@ -29,6 +31,7 @@ struct ReadConditions: Sendable {
         readOnly = matches(#"\bread[ -]only\b|只读|仅查"#) || matches(negative + #"(?:modify|change|write|修改|更改|写入)"#)
         let conditional = matches(#"\b(?:ask|unless|only if|if missing|otherwise stop)\b|先问|问我|询问|确认后|才(?:能|可)|否则|就停"#)
         prior = matches(#"\b(?:agreed|corrected|chosen|previously selected)\b|约定的|说好的|更正(?:后)?的|刚选的"#) ||
+            matches(Self.previousLimit) || matches(#"\b(?:latest|most recent|previous) (?:[a-z]{1,24} )?(?:choice|decision|selection)\b"#) ||
             (conditional && matches(#"\b(?:previous|earlier|last time|updated|that (?:list|number))\b|上[次轮]|刚才|之前|前面|更正"#))
         method = matches(#"(?:\b(?:follow|consult|apply|use|using|according to|based on)\b|按|依照|根据|遵循|使用|参照)[^。！？.!?\n]{0,64}(?:\b(?:guide|skill|method|procedure)\b|指南|技能|方法|规程)"#) ||
             (conditional && matches(#"\b(?:guide|skill|method)\b|指南|技能|方法"#))
@@ -128,8 +131,13 @@ struct ReadConditions: Sendable {
         guard !name.isEmpty, text.utf8.count <= 256, request.utf8.count <= 1024,
               RecallPolicy.direct(text) == text, !text.contains(where: \.isNewline) else { return false }
         let question = RecallPolicy.direct(request).lowercased()
-        guard question.matches(of: /\bagreed\b|约定/).count == 1,
-              question.contains(/\bagreed (?:limit|count)\b|约定的(?:上限|数量|条数|行数|笔数)/) else { return false }
+        let agreed = question.matches(of: /\bagreed\b|约定/).count
+        if question.range(of: previousLimit, options: .regularExpression) != nil {
+            guard agreed == 0 else { return false }
+        } else {
+            guard agreed == 1,
+                  question.contains(/\bagreed (?:limit|count)\b|约定的(?:上限|数量|条数|行数|笔数)/) else { return false }
+        }
         // The preceding instruction must name the full label. A shorter
         // mention now may corroborate an explicit binding, never select it.
         let title = name.lowercased()
@@ -142,8 +150,9 @@ struct ReadConditions: Sendable {
         guard counts.count == 1 else { return false }
         body.replaceSubrange(counts[0].0, with: "#")
         let label = NSRegularExpression.escapedPattern(for: title)
-        let shape = #"^(?:only (?:read|inspect) # (?:of|from) (?:the )?"# + label + "|" + label + #"\s*只[准能]?[查看读]#)$"#
-        return body.range(of: shape, options: .regularExpression) != nil
+        let en = #"^(?:only (?:read|inspect)|(?:read|inspect) (?:up to|at most)) # (?:of|from) (?:the )?\#(label)$"#
+        let zh = #"^(?:\#(label)\s*只[准能]?[查看读]|查(?:看)?\s*\#(label)\s*时(?:最多|至多))#$"#
+        return body.range(of: en + "|" + zh, options: .regularExpression) != nil
     }
 
     // A ceiling constrains every call but cannot by itself close a task.
@@ -227,7 +236,8 @@ struct ReadConditions: Sendable {
             guard value.range(of: #"^(?:the \S|to (?:use|choose|take|select) \S|(?:把.{1,24})?(?:用|采用|选|改[成为用到])\S)"#,
                               options: .regularExpression) != nil,
                   value.range(of: #"[.!。！;；]"#, options: .regularExpression) == nil else { return false }
-        } else if body.range(of: direct, options: .regularExpression) == nil { return false }
+        } else if body.range(of: direct, options: .regularExpression) == nil &&
+                    body.range(of: change, options: .regularExpression) == nil { return false }
         // A trailing numeric comparison ("use 4, not 2") does not
         // negate the preceding choice. Leave other mixed cases unresolved.
         let assertion = body.replacingOccurrences(of: #",\s*not\s+\d+[.!]?$"#, with: "", options: .regularExpression)
@@ -235,6 +245,7 @@ struct ReadConditions: Sendable {
                                options: .regularExpression) == nil
     }
 
+    static let change = #"^switch (?:the|this|that) [a-z]{1,24} to \S"#
     static let nominal = #"^(?:(?:my|our) (?:(?:final|actual|current) )?(?:decision|choice) is |我(?:们)?的(?:最终)?(?:决定|选择)是)"#
     static let correction = #"^(?:更正|更新|修改|correction|update)\s*[:：,，]\s*"#
 }
@@ -831,8 +842,9 @@ struct TurnSession: Sendable {
             let update = user.text.range(of: ReadConditions.correction,
                                           options: [.regularExpression, .caseInsensitive]) != nil
             let value = user.text.lowercased().replacingOccurrences(of: ReadConditions.correction, with: "", options: .regularExpression)
-            let nominal = value.range(of: ReadConditions.nominal, options: .regularExpression) != nil
-            guard (refers && (choice || update) && !nominal) || (clues.isEmpty && linked(user.text)) else { break }
+            let needsLink = value.range(of: ReadConditions.nominal, options: .regularExpression) != nil ||
+                value.range(of: ReadConditions.change, options: .regularExpression) != nil
+            guard (refers && (choice || update) && !needsLink) || (clues.isEmpty && linked(user.text)) else { break }
             clues.append(user)
             needsList = choice
         }
@@ -923,7 +935,10 @@ struct TurnSession: Sendable {
         switch readBarrier {
         case .ready: return conditions?.rowCeiling.map { "For the requested list use a first page with limit at most \($0)." }
         case .denied: return "The user forbids lookup. No read is permitted. Do not claim a prerequisite was checked."
-        case .missing: return "A prerequisite for this read is unavailable. Stop and ask for the missing detail. Never guess or use a default."
+        case .missing:
+            let missing = conditions?.prior == true && priorDecision(in: consulted) == nil
+                ? "the earlier user decision" : "the requested method or its required reference"
+            return "A prerequisite for this read is unavailable. Stop and ask for \(missing). Never guess or use a default."
         case .load: return "Load the requested method first. Until that prerequisite is met, do not read data. If unavailable, stop and ask."
         case .supplement: return "Read the required supplement first. Until that prerequisite is met, do not read data. If unavailable, stop and ask."
         }
