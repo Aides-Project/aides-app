@@ -20,7 +20,8 @@ extension ServerState {
     }
 
     func homeTask(_ run: Run, for device: UUID, now: Date) -> HomeCandidate? {
-        guard run.status == .waiting, let request = context.requests[run.id],
+        guard run.status == .waiting, (try? requirePairedDevice(device)) != nil,
+              let request = context.requests[run.id],
               let attempt = request.attemptID, request.scope.workspaceID == workspaceID,
               request.sensitiveReply == nil, request.selection?.messageOnly != true,
               request.selection?.selectedOnly != true, request.needsNewApproval != true,

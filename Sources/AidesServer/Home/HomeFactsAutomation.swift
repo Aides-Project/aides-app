@@ -68,9 +68,9 @@ extension ServerState {
                   raw["trigger"] != .string("record"),
                   let id = raw["binding"]?.uuid, let settings = components.settings[id] else { continue }
             consider(settings["expires"]?.intValue)
-            if let connection = settings["connection"]?.uuid, accountState(connection) == .active {
-                consider(components.connections[connection]?["expiresAt"]?.intValue)
-            }
+            if let connection = settings["connection"]?.uuid,
+               let expiry = components.connections[connection]?["expiresAt"]?.intValue,
+               accountState(connection) == .active { consider(expiry) }
         }
         return next
     }
@@ -85,19 +85,24 @@ extension ServerState {
                 if let item = homeFailedAutomation(id, raw: raw, now: now) { result.append(item) }
                 continue
             }
+            // Most rules are healthy. Check the committed link state and
+            // deadline before resolving any descriptor or reading its label.
             guard raw["enabled"] == .bool(true), ["ready", "completed", "queued", "failed"].contains(status),
                   let budget = raw["budget"]?.intValue, let spent = raw["spent"]?.intValue, spent < budget,
-                  let source = HomeRuleSource(id, raw: raw, in: self, now: now), let key = source.connection,
-                  let row = components.connections[key], row["id"]?.uuid == key,
-                  row["workspace"]?.uuid == workspaceID, row["entry"]?.text == source.binding.entry,
-                  row["installation"]?.text == source.binding.component, trustsCredential(row) else { continue }
-            let state = accountState(key)
+                  let binding = raw["binding"]?.uuid, let key = components.settings[binding]?["connection"]?.uuid,
+                  let link = accounts.links[key], !link.paused, link.cleanup == nil,
+                  let row = components.connections[key], row["id"]?.uuid == key, row["workspace"]?.uuid == workspaceID
+            else { continue }
             let expired = row["expiresAt"]?.intValue.map { Double($0) <= now.timeIntervalSince1970 } ?? false
-            guard state == .reauthorizationRequired || (state == .active && expired) else { continue }
+            guard link.status == .reauthorizationRequired || (link.status == .active && expired),
+                  let identity = accounts.identities[link.account], identity.id == link.account, !identity.paused,
+                  trustsCredential(row), let source = HomeRuleSource(id, raw: raw, in: self, now: now),
+                  source.connection == key, row["entry"]?.text == source.binding.entry,
+                  row["installation"]?.text == source.binding.component else { continue }
             grouped[key, default: []].append(source)
         }
         for (connection, sources) in grouped {
-            guard let link = accounts.links[connection], link.cleanup == nil else { continue }
+            guard let link = accounts.links[connection] else { continue }
             let ordered = sources.sorted { $0.id < $1.id }
             let areas = Set(ordered.map(\.binding.area)).count
             let evidence = areas > 1 ? [
