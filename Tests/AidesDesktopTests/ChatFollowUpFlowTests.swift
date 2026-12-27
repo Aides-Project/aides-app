@@ -99,6 +99,12 @@ struct ChatFollowUpFlowTests {
         #expect(receipt.status == .unapplied && receipt.continued == true)
         #expect(ChatFollowUpSegments.status(receipt) ==
                 ccText("No verified answer to the side question","插问没有可核验的答复"))
+        request.continued = false
+        state.chatFollowUps = [request]
+        let waiting = ChatFollowUpFlow(chat:chat,state:state,workspaceID:workspace)
+        let sideOnly = try #require(waiting.byOrigin[origin.id]?.first)
+        #expect(sideOnly.continued != true && sideOnly.answer == nil)
+        #expect(ChatFollowUpSegments.status(sideOnly) == ChatFollowUpSegments.status(receipt))
         #expect(display.visibleMessages(in:chat.messages).map(\.text) == [origin.text,"两份报告均已核对。"])
         request.continued = nil
         state.chatFollowUps = [request]

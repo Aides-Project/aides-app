@@ -9,6 +9,75 @@ import Testing
 /// user's question nor the main delivery. Inspect what the next request was
 /// actually sent, not just the follow-up row in the synchronized transcript.
 struct FollowUpReplayTests {
+    @Test(arguments: [false,true])
+    func sideAnswerAloneCannotReportMainTaskResumption(_ rejected: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let library = try await ReviewTestLibrary(root:f.root,store:service.store)
+        let model = try #require(await service.store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
+        let goal = "写一首短诗，末尾保留代号 BK57。"
+        let input = NewMessage(text:goal,modelID:model.id,approveCloud:false,cloudPreferenceRevision:nil,
+            computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,requestID:UUID())
+        _ = try await service.message(in:f.chat.id,input:input,deviceID:f.owner)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let side = try await f.sendFollowUp(to:claim,mode:.steer,"插问：一打是多少？继续用中文。")
+        let question = try #require(await service.store.snapshot().context.requests[claim.run.id]?.pendingQuestion)
+        let reply = ModelClient(exchange:{ _ in throw ModelExecutionError.unavailable },
+            exchangeLines:{ _,_ in throw ModelExecutionError.unavailable },
+            localGenerate:{ input,_,_ in
+                #expect(input.context.currentMessage.text == "一打是多少？")
+                return ModelOutput(text:rejected ? "12 [R1]" : "12",inputTokens:2,outputTokens:2)
+            })
+        let gateway = ModelGateway(host:service.host,store:service.store,chatGPT:service.chatGPT,
+                                   localModels:library.library,client:reply)
+        // Stop at the actual durable boundary, before the worker can dispatch
+        // the main request. Reopen this exact workspace to recover the claim.
+        try await gateway.answerQuestion(question,claim:claim,model:model,
+                                         registry:.init(workspace:service.host.directory))
+        let answered = await service.store.snapshot().chatState(for:f.owner)
+        let receipt = try #require(answered.chatFollowUps.first { $0.id == side.id })
+        #expect(receipt.status == (rejected ? .unapplied : .applied))
+        #expect(receipt.answer == (rejected ? nil : "12"))
+        #expect(receipt.continued != true)
+
+        let live = try await AidesService(host:service.host)
+        let waiting = await live.store.snapshot().chatState(for:f.peer)
+        #expect(waiting.tasks.first { $0.id == claim.run.id }?.status == .waiting)
+        let restored = try #require(waiting.chatFollowUps.first { $0.id == side.id })
+        #expect(restored.answer == receipt.answer && restored.continued != true)
+        let models = try await ReviewTestLibrary(root:f.root,store:live.store)
+        _ = try await live.resumeTask(claim.run.id,deviceID:f.owner)
+        let resumed = try #require(try await live.store.claimQueuedReply())
+        #expect(resumed.run.id == claim.run.id && resumed.owner.attemptID != claim.owner.attemptID)
+        let claimed = await live.store.snapshot().chatState(for:f.owner)
+        #expect(claimed.chatFollowUps.first { $0.id == side.id }?.continued != true)
+
+        let parent = ModelClient(exchange:{ _ in throw ModelExecutionError.unavailable },
+            exchangeLines:{ _,_ in throw ModelExecutionError.unavailable },
+            localGenerate:{ request,_,_ in
+                #expect(request.context.currentMessage.text == goal)
+                #expect(request.context.userUpdates == ["继续用中文。"])
+                let current = await live.store.snapshot().chatState(for:f.peer)
+                #expect(current.chatFollowUps.first { $0.id == side.id }?.continued == true)
+                return ModelOutput(text:"风吹过山岗。BK57",inputTokens:9,outputTokens:4)
+            })
+        let next = ModelGateway(host:live.host,store:live.store,chatGPT:live.chatGPT,
+                                localModels:models.library,client:parent)
+        let result = await AgentRuntime(resumed,gateway:next,notifications:ReplyNotifications(),
+            registry:.init(workspace:live.host.directory),useLoop:true).run()
+        #expect(result == .completed)
+        let completed = await live.store.snapshot()
+        let calls = completed.context.calls.values.filter { $0.taskID == claim.run.id && $0.purpose == .reply }
+        #expect(calls.count == 2 && calls.allSatisfy { $0.receivedAt != nil })
+        let done = try #require(completed.context.requests[claim.run.id]?.followUps?.first)
+        #expect(done.display.continued == true && done.display.answer == receipt.answer)
+        if !rejected {
+            let digest = try done.verifiedSideDigest()
+            #expect(done.sideReplyDigest == digest)
+        }
+    }
+
     @Test(arguments:["apples","tail","implicit","plain","combined","reminder","retain","language","brief"],[false,true])
     func independentAnswerReachesOnlyTheLocalSuccessor(_ sample: String, _ restart: Bool) async throws {
         try await replay(sample, restart, invalidSide: false)
