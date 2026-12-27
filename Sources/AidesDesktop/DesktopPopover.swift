@@ -67,7 +67,9 @@ struct DesktopPopoverScroll<Panel: View>: View {
 
     var body: some View {
         ScrollView {
+            // Popovers can start with the system style even when the window uses flat buttons.
             panel()
+                .buttonStyle(.desktopFlat)
                 .desktopUIFont(.body)
                 .multilineTextAlignment(.leading)
                 .lineLimit(nil)
