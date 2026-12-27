@@ -262,11 +262,26 @@ struct ComponentRSSReaderTests {
         try bytes.write(to:folder.appending(path:name+"-"+lang+".png"))
         if name == "reader" {
             // Synthetic events are scoped to this transparent, process-local
-            // test window. These points belong to the two fixed capture layouts.
-            let points: [(Double,Double)] = lang == "en" ? [(75,58),(60,367),(136,367),(172,367),(80,134)] :
-                [(75,62),(55,417),(116,417),(152,417),(80,143)]
-            for (x,y) in points {
-                let point = NSPoint(x:x,y:hosting.bounds.height-y)
+            // test window. Resolve actual controls for each typography, width and language.
+            let app = AXUIElementCreateApplication(getpid())
+            var windows: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+            _ = hosting.accessibilityHitTest(window.convertPoint(toScreen: NSPoint(x:20, y:20)))
+            for identifier in ["rss-refresh", "rss-open-" + id, "rss-read-" + id, "rss-favorite-" + id, "rss-query"] {
+                var nodes = [hosting as AnyObject]
+                var seen = Set<ObjectIdentifier>()
+                var target: NSRect?
+                while let node = nodes.popLast(), seen.count < 500 {
+                    guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+                    if node.accessibilityIdentifier?() == identifier,
+                       let rect = node.accessibilityFrame?(), !rect.isEmpty {
+                        target = rect
+                        break
+                    }
+                    nodes += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+                }
+                let rect = try #require(target, "Missing RSS control \(identifier)")
+                let point = window.convertPoint(fromScreen: NSPoint(x:rect.midX, y:rect.midY))
                 for action in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
                     let event = try #require(NSEvent.mouseEvent(with:action,location:point,modifierFlags:[],
                         timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,

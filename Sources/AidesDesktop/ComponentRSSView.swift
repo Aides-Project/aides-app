@@ -55,6 +55,7 @@ struct RSSContent: View {
         .environment(\.layoutDirection,page.copy.direction)
         .frame(maxWidth:.infinity,alignment:.leading)
         .onChange(of:snapshot.feed,initial:true) { resetGroup() }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(reader.widget ? "rss-widget" : "rss-reader")
     }
 
@@ -130,6 +131,7 @@ struct RSSContent: View {
             HStack {
                 Image(systemName:"magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                 TextField(text("label.query"),text:$query).textFieldStyle(.plain).focused($searching)
+                    .accessibilityIdentifier("rss-query")
                 DesktopClearSearch(text: $query) { searching = true }
             }.desktopInput(.search)
             if snapshot.marks != nil {

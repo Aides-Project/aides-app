@@ -8,6 +8,17 @@ import Testing
 struct MastoNativeSessionTests {
     typealias J = ComponentJSON
 
+    @Test(arguments: [false, true])
+    func audiencesAndUnverifiedOutcomesRemainExplicit(_ chinese: Bool) {
+        let words = MastoNativeWords(chinese: chinese)
+        let choices = ["private", "direct", "unlisted", "public"].map(words.audience)
+        #expect(Set(choices).count == 4)
+        #expect(choices.allSatisfy { !$0.contains("·") })
+        #expect(choices[1].contains(chinese ? "无端到端加密" : "no end-to-end encryption"))
+        #expect(choices[2].contains(chinese ? "仍公开" : "public on profile"))
+        #expect(words.notice("unknown").contains(chinese ? "勿重发" : "Do not resend"))
+    }
+
     @MainActor final class Host {
         let area = UUID(), account = UUID().uuidString, workspace = UUID().uuidString
         var resource = "mastodon.example.org.12"
