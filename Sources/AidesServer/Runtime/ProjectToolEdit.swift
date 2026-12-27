@@ -121,6 +121,10 @@ extension OperationGateway {
             try claim.validate(in: latest, model: model)
             return try intent.validate(request: pin, run: claim.run, state: latest, workspace: registry.workspace)
         }
+        func remote(_ grant: ProjectEditGrant) -> RemoteProjectTool? {
+            guard grant.remoteSelection != nil else { return nil }
+            return .init(gateway: self, store: store, claim: claim, model: model, grant: grant, intent: intent)
+        }
         var paths = intent.paths
         var directories = intent.needsDiscovery ? [""] : []
         var cursor = 0
@@ -129,8 +133,11 @@ extension OperationGateway {
             let directory = directories[cursor]
             cursor += 1
             let grant = try await current()
+            let resource = remote(grant)
+            let entries = try await resource?.list(directory)
             let children = try observed("project.edits.list", scope: scope, target: grant.grantor, key: directory) {
-                try ProjectEditTarget.list(grant: grant, directory: directory)
+                if let entries { return entries }
+                return try ProjectEditTarget.list(grant: grant, directory: directory)
             }
             for entry in children where intent.includes(entry) {
                 if entry.hasSuffix("/") {
@@ -152,9 +159,12 @@ extension OperationGateway {
                   keys.insert(try ProjectRelativePath(path).key).inserted else { throw Denied() }
             let vacant = intent.allows(.create, path: path) ||
                 intent.paths.contains { intent.allows(.move, path: $0, destination: path) }
+            let ref = "F\(files.count + 1)"
+            let resource = remote(grant)
+            let remoteFile = try await resource?.read(path, vacant: vacant, reference: ref)
             let file = try observed(vacant ? "project.edits.vacant" : "project.edits.read",
                                     scope: scope, target: grant.grantor, key: path) {
-                let ref = "F\(files.count + 1)"
+                if let remoteFile { return remoteFile }
                 if vacant {
                     let target = try ProjectEditTarget.vacant(grant: grant, path: path)
                     return ProjectToolOffer.File(reference: ref, target: .host(target), original: nil)
