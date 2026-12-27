@@ -30,7 +30,8 @@ extension ComponentClient.PauseChange {
             lines.append(ccText(
                 "Open pages, pending approvals and temporary private replies expire. Actions already sent cannot be recalled. Check any unknown results before trying again.",
                 "已打开的页面、待审批请求和临时私密回复将失效。已发出的操作无法撤回，结果不明时请先核对。"))
-            if configured.contains(where: { $0.text("kind") == "view" && $0.text("entry") == "mastodon" }) {
+            if package["manifest"]?.fieldID == "mastodon",
+               configured.contains(where: { $0.text("kind") == "view" && $0.text("entry") == "mastodon" }) {
                 lines.append(ccText("Linked local Mastodon drafts will be cleared.", "关联的本地 Mastodon 草稿将被清除。"))
             }
         }
@@ -53,7 +54,7 @@ struct ComponentPauseControl: View {
     let workspace: Workspace
     @ViewState private var review: Review?
     @ViewState private var performing = false
-    @ViewState private var failure: String?
+    @ViewState private var failure: (epoch: UUID, message: String)?
 
     private struct Review {
         let change: ComponentClient.PauseChange
@@ -76,13 +77,17 @@ struct ComponentPauseControl: View {
                     Link(ccText("Aides releases", "查看 Aides 版本"), destination: AidesSite.repository.appending(path: "releases/latest"))
                         .desktopLink()
                 } else if client.areaEnabled {
-                    if let failure {
-                        Text(verbatim: failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    if let problem {
+                        Text(verbatim: problem).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                             .fixedSize(horizontal: false, vertical: true)
                         Button(L10n.text("Reload")) {
-                            self.failure = nil
-                            Task { await client.refresh(force: true) }
-                        }.buttonStyle(.desktopFlat)
+                            performing = true
+                            Task {
+                                defer { performing = false }
+                                await client.refresh(force: true)
+                                failure = nil
+                            }
+                        }.buttonStyle(.desktopFlat).disabled(performing || client.busy)
                     } else {
                         Button(paused ? ccText("Resume in this Area…", "在此领域恢复…") :
                                    ccText("Pause in this Area…", "在此领域暂停…"), action: prepare)
@@ -106,7 +111,7 @@ struct ComponentPauseControl: View {
             }
             .preference(key: SettingsBusyKey.self, value: review != nil || performing)
             .onChange(of: host) { review = nil; failure = nil }
-            .onChange(of: client.epoch) { review = nil; failure = nil }
+            .onChange(of: client.epoch) { review = nil }
             .onChange(of: package["generation"]) { review = nil; failure = nil }
             .alert(review?.title ?? "Aides", isPresented: Binding(
                 get: { review != nil }, set: { if !$0 { review = nil } }), presenting: review) { target in
@@ -114,6 +119,17 @@ struct ComponentPauseControl: View {
                 Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
             } message: { Text(verbatim: $0.message) }
         }
+    }
+
+    private var problem: String? {
+        if let failure, failure.epoch == client.epoch { return failure.message }
+        guard !client.busy, !performing else { return nil }
+        guard let host, let change = client.pauseChange(for: package),
+              host.workspace == nil || host.workspace?.uuidString == change.workspace.stringValue else {
+            return ccText("Couldn’t verify the component’s pause status. Reload to check.",
+                          "无法核实此组件的暂停状态，请重新加载。")
+        }
+        return nil
     }
 
     private func hint(_ value: String) -> some View {
@@ -125,7 +141,7 @@ struct ComponentPauseControl: View {
         guard !performing, review == nil, let host, let areaName,
               let change = client.pauseChange(for: package),
               host.workspace == nil || host.workspace?.uuidString == change.workspace.stringValue else {
-            failure = L10n.text("Reload before saving.")
+            failure = (client.epoch, L10n.text("Reload before saving."))
             return
         }
         let title = change.resume
@@ -146,8 +162,8 @@ struct ComponentPauseControl: View {
             } catch {
                 guard host == target.host, client.catalog?["workspaceID"] == target.change.workspace,
                       CenterAreaStatus.current(target.change.package, in: client) != nil else { return }
-                failure = ccText("Couldn’t confirm this change. Reload to check before trying again.",
-                                 "无法确认本次更改，请重新加载核对后再试。")
+                failure = (client.epoch, ccText("Couldn’t confirm this change. Reload to check before trying again.",
+                                                "无法确认本次更改，请重新加载核对后再试。"))
             }
         }
     }

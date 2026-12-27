@@ -113,6 +113,9 @@ struct ComponentPauseClientTests {
         await client.refresh()
         #expect(client.chatEntries().map(\.fieldID) == [host.page.uuidString])
         #expect(client.destinations().count == 1)
+        // Resuming creates new leases. It must never revive the old view or widget.
+        await #expect(throws: (any Error).self) { try await client.pageRequest("page", binding: page) }
+        await #expect(throws: (any Error).self) { try await client.pageRequest("page", binding: widget) }
         #expect(DashboardWidgetAccess.visible(client).map(\.fieldID) == [host.widget.uuidString])
         #expect(host.writes.map { $0["enabled"] } == [.bool(false), .bool(true)])
         for write in host.writes {
@@ -159,6 +162,11 @@ struct ComponentPauseClientTests {
         client.invalidate()
         await client.refresh()
         await #expect(throws: (any Error).self) { try await client.applyPauseChange(change) }
+        #expect(host.writes.isEmpty)
+        let previousWorkspace = try #require(client.pauseChange(for: item))
+        host.workspace = UUID()
+        await client.refresh(force: true)
+        await #expect(throws: (any Error).self) { try await client.applyPauseChange(previousWorkspace) }
         #expect(host.writes.isEmpty)
         let fresh = try #require(client.pauseChange(for: item))
         host.replace = true
