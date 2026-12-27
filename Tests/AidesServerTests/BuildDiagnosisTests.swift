@@ -16,6 +16,7 @@ extension VercelTestAdapter {
     // their operation definitions with a separate in-memory fixture identity.
     // VercelSelectionTests exercises the unmodified package and OAuth rules.
     static func archiveFixture(_ original: LocalImport) throws -> LocalImport {
+        let (originalManifest, definitions) = try PackageContract(files: original.files).validate()
         var files = original.files
         let path = "connector/vercel.json"
         let manifest = try #require(files["component.json"])
@@ -28,6 +29,19 @@ extension VercelTestAdapter {
         let metadata = try JSONSerialization.data(withJSONObject: package)
         files["component.json"] = Data(String(decoding: metadata, as: UTF8.self)
             .replacingOccurrences(of: "connector:vercel", with: "connector:\(archiveEntry)").utf8)
+        // Chat summaries refer to the connector by its bare ID. Keep the
+        // original declaration and operation intact apart from that reference.
+        for entry in (originalManifest.views ?? []) + (originalManifest.widgets ?? []) {
+            guard var page = definitions[entry.entry]?.objectValue,
+                  var cards = page["chat"]?.arrayValue else { continue }
+            for index in cards.indices where cards[index]["connector"] == .string("vercel") {
+                var card = try #require(cards[index].objectValue)
+                card["connector"] = .string(archiveEntry)
+                cards[index] = .object(card)
+            }
+            page["chat"] = .array(cards)
+            files[entry.entry] = try JSONEncoder.sortedComponent(.object(page))
+        }
         var definition = try #require(JSONSerialization.jsonObject(with: connector) as? [String:Any])
         let connections = try #require(definition["connections"] as? [[String:String]])
         try #require(connections == [["id":"vercel", "origin":VercelService.origin]])
