@@ -94,6 +94,25 @@ struct DesktopSettingsButtonTests {
         }
     }
 
+    @Test func toolbarAddsScopeOnlyWhileTheSidebarIsHidden() throws {
+        func heading(compact: Bool, context: String?) throws -> Data {
+            let root = ManagementToolbar(compact: compact, title: "Memory & Instructions",
+                                         showSidebar: {}, done: {}, back: {}, forward: {},
+                                         canBack: false, canForward: false, identifier: "context-settings",
+                                         contextTitle: context)
+                .environment(\.desktopTypography, DesktopTypography(ui: 20))
+                .frame(width: compact ? 420 : 650, height: 110)
+            return try #require(render(root).representation(using: .png, properties: [:]))
+        }
+
+        for compact in [false, true] {
+            let original = try heading(compact: compact, context: nil)
+            #expect(try heading(compact: compact, context: "") == original)
+            let scoped = try heading(compact: compact, context: "Coding 研发")
+            #expect((scoped != original) == compact)
+        }
+    }
+
     private var button: some View {
         Button {} label: { Color.clear.frame(width: 56, height: 10) }
     }

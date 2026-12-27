@@ -212,6 +212,7 @@ struct ManagementToolbar: View {
     let canForward: Bool
     let identifier: String
     var information: (label: String, action: () -> Void)? = nil
+    var contextTitle: String? = nil
 
     // A width change can cause a separate SwiftUI update outside the
     // presenting task. Keep its observable localization, not a language snapshot.
@@ -219,14 +220,32 @@ struct ManagementToolbar: View {
     @Environment(\.desktopTypography) private var typography
     @ViewState private var availableWidth: CGFloat = 0
 
+    private var visibleContext: String? {
+        guard compact, let contextTitle, !contextTitle.isEmpty else { return nil }
+        return contextTitle
+    }
+
     private var heading: some View {
-        Text(title)
-            .font(.system(size: typography.uiSize + (information == nil ? 0 : compact ? 1 : 3), weight: .semibold))
-            .lineLimit(2)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityAddTraits(.isHeader)
-            .help(title)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: title)
+                .font(.system(size: typography.uiSize + (information == nil ? 0 : compact ? 1 : 3), weight: .semibold))
+                .lineLimit(2)
+                .help(title)
+            // When the sidebar becomes a drawer, keep the scope in view
+            // without pushing the page title or history controls offscreen.
+            if let visibleContext {
+                Text(verbatim: visibleContext)
+                    .desktopUIFont(.caption, weight: .regular)
+                    .foregroundStyle(DesktopSecondary())
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(visibleContext)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
     var body: some View {
@@ -235,7 +254,7 @@ struct ManagementToolbar: View {
             controls(wrap: wrap)
             if wrap { heading.padding(.horizontal, 7) }
         }
-        .padding(.vertical, wrap ? 6 : 0)
+        .padding(.vertical, wrap || visibleContext != nil ? 6 : 0)
         .padding(.horizontal, compact || availableWidth < 529 ? 9 : availableWidth < 780 ? 15 : 30)
         .frame(minHeight: 58)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
