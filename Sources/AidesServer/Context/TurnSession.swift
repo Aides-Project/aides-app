@@ -118,6 +118,9 @@ struct TurnSession: Sendable {
         self.registry = registry
         guard let history = access.history, request.taskID == work.id else { throw StorageError("Missing message.") }
         self.history = history
+        if history.previousUnavailable {
+            omissions.append("The previous exchange was withheld. Select its sources again or restate the details.")
+        }
         if catalog.excludedRequirements { omissions.append("Some standing requirements were not approved.") }
         let recent = Set(base.history.compactMap(\.sourceMessageID))
         let clues = ([question] + base.attachments.compactMap { $0.text.map { String($0.prefix(1000)) } }

@@ -5,6 +5,7 @@ struct ChatHistory {
     let recent: [Message]
     let earlier: [Message]
     let restrictedIDs: Set<UUID>
+    let previousUnavailable: Bool
     let localPairs: [UUID: LocalPair]
 
     /// One entry per eligible pair, addressable by either original message.
@@ -116,6 +117,13 @@ struct ChatHistory {
             cost += size
         }
         restrictedIDs = restricted
+        if local, let request, let last = messages.last, last.role == .assistant,
+           let trace = state.context.traces[last.id], trace.restricted,
+           let end = trace.completedAtRevision, end <= request.cutoff {
+            previousUnavailable = turns.last?.last?.id != last.id
+        } else {
+            previousUnavailable = false
+        }
         localPairs = pairs
         recent = turns.suffix(count).flatMap { $0 }
         // The exception is for the recent window alone. Do not offer

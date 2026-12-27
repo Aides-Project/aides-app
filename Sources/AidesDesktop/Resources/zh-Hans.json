@@ -315,6 +315,7 @@
   "Some standing requirements were not approved.": "部分常驻指令未经授权，未发送。",
   "Optional context trimmed to fit.": "已按容量裁剪可选上下文。",
   "Lookup incomplete. Used available evidence.": "补查未完成，已使用现有证据。",
+  "The previous exchange was withheld. Select its sources again or restate the details.": "未带入上一轮问答。请重新选择所需资料，或补充相关细节。",
   "Previous attachments expired. Attach them again.": "此前的附件已过期，请重新附加。",
   "An optional document was unreadable.": "已跳过一份无法读取的可选文档。",
   "An optional skill was unreadable.": "已跳过一个无法读取的可选技能。",
