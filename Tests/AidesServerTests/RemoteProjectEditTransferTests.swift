@@ -96,4 +96,31 @@ struct RemoteProjectEditTransferTests {
         let relay = await store.snapshot().context.remoteEdits
         #expect(throws: ProjectIO.self) { try relay.result(job.id) }
     }
+
+    @Test func partialResultsReserveTheirWholeBudgetAndDiscardReleasesIt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let peer = try await setup.enable(f)
+        let grant = try await setup.bind(f, peer)
+        let selection = try #require(grant.remoteSelection)
+        let state = await f.service.store.snapshot()
+        let relay = state.context.remoteEdits
+        func job(_ bytes: Data) -> RemoteEditJob {
+            .init(id: UUID(), workspace: grant.workspace, area: grant.area, project: grant.project,
+                  requester: f.owner, selection: selection, binding: grant.binding, payload: bytes)
+        }
+        let large = Data(count: RemoteEditFragment.limit)
+        let first = job(Data()), second = job(large), third = job(Data(count: 11 << 20))
+        defer { for entry in [first, second, third] { relay.discard(entry.id) } }
+        try relay.submit(first, state: state) { _, _, _ in }
+        #expect(try relay.next(peer, state: state) == .job(first))
+        let source = try RemoteEditFragment.Source(job: first.id, data: large)
+        let part = try source.fragment(at: 0)
+        #expect(try relay.upload(peer, part: part, state: state) == .progress(first.id, part.bytes.count))
+        try relay.submit(second, state: state) { _, _, _ in }
+        #expect(throws: ProjectIO.self) { try relay.submit(third, state: state) { _, _, _ in } }
+        relay.discard(first.id)
+        try relay.submit(third, state: state) { _, _, _ in }
+        #expect(throws: (any Error).self) { try relay.upload(peer, part: part, state: state) }
+    }
 }
