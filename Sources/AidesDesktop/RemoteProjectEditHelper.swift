@@ -39,13 +39,14 @@ enum RemoteProjectEditHelper {
         #if DEBUG
         if location.lastPathComponent != "MacOS" { return Program(executable: program, digest: nil) }
         #endif
-        var helper: SecStaticCode?, desktop: SecCode?, details: CFDictionary?
+        var helper: SecStaticCode?, desktop: SecCode?, bundle: SecStaticCode?, details: CFDictionary?
         let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode)
         guard SecStaticCodeCreateWithPath(program as CFURL, [], &helper) == errSecSuccess, let helper,
               SecCodeCopySigningInformation(helper, [], &details) == errSecSuccess,
               let hash = (details as NSDictionary?)?[kSecCodeInfoUnique] as? Data, !hash.isEmpty,
               SecCodeCopySelf([], &desktop) == errSecSuccess, let desktop,
-              SecCodeCheckValidity(desktop, flags, nil) == errSecSuccess else { return nil }
+              SecCodeCopyStaticCode(desktop, [], &bundle) == errSecSuccess, let bundle,
+              SecStaticCodeCheckValidity(bundle, flags, nil) == errSecSuccess else { return nil }
         return Program(executable: program, digest: hash)
     }()
 
