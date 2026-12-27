@@ -103,4 +103,45 @@ struct RemoteProjectEditBridgeTests {
         do { _ = try await bridge.poll(); Issue.record("Lost session returned a result") } catch {}
         #expect(peer.calls.count == count + 2)
     }
+
+    @Test func revokingDuringMultipartFetchOrUploadStopsTheExchange() async throws {
+        let f = RemoteProjectEditFixture()
+        try f.create()
+        defer { f.clean() }
+        _ = try await f.save()
+        let peer = Peer(f), data = Data(repeating: 65, count: 2 * RemoteEditFragment.size + 1)
+        let source = try RemoteEditFragment.Source(job: peer.job.id, data: data)
+        let vault = f.vault()
+        for fetch in [true, false] {
+            var frames = 0
+            let bridge = RemoteProjectEditBridge(vault: vault, current: { peer.current }, send: { call in
+                switch call {
+                case .inventory:
+                    if fetch {
+                        return .start(peer.job.replacingPayload(Data()), try source.fragment(at: 0))
+                    }
+                    return .job(peer.job)
+                case .fetch(let id, let offset):
+                    #expect(fetch && id == peer.job.id)
+                    frames += 1
+                    peer.revision = UUID()
+                    return .fragment(try source.fragment(at: offset))
+                case .upload(let part):
+                    #expect(!fetch && part.job == peer.job.id)
+                    frames += 1
+                    peer.revision = UUID()
+                    return .progress(part.job, part.bytes.count)
+                default:
+                    Issue.record("Cancelled transfer reached another operation")
+                    throw ServerError.invalidResponse
+                }
+            }, execute: { _, _ in
+                #expect(!fetch)
+                return data
+            })
+            do { _ = try await bridge.poll(); Issue.record("Cancelled transfer was accepted") }
+            catch is CancellationError {}
+            #expect(frames == 1)
+        }
+    }
 }
