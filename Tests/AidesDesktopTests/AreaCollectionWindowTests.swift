@@ -23,7 +23,20 @@ struct AreaCollectionWindowTests {
         try await DesktopLocalization.$shared.withValue(language) {
             for theme in DesktopTheme.allCases {
                 for narrow in [false, true] {
-                    language.language = narrow ? .simplifiedChinese : .english
+                    // AppKit can lay out individual rows after leaving the
+                    // Swift Testing task. Match its process-local fallback to
+                    // this window without touching the user's saved language.
+                    let target: AppLanguage = narrow ? .simplifiedChinese : .english
+                    let process = UserDefaults.standard
+                    let domain = UserDefaults.argumentDomain
+                    let original = process.volatileDomain(forName: domain)
+                    var arguments = original
+                    arguments["aides.language"] = target.rawValue
+                    process.setVolatileDomain(arguments, forName: domain)
+                    defer { process.setVolatileDomain(original, forName: domain) }
+                    language.language = target
+                    let fallback = await Task.detached { DesktopLocalization.shared.language }.value
+                    try #require(fallback == target && language.language == target)
                     let workspace = Workspace(preview: true)
                     let area = Area(name: "Design", icon: .book, sortOrder: 0)
                     workspace.state.areas = [area]
@@ -69,22 +82,48 @@ struct AreaCollectionWindowTests {
                         }
                         return nil
                     }
+                    @MainActor func elements() -> [AnyObject] {
+                        _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+                        _ = host.accessibilityHitTest(panel.convertPoint(toScreen: .init(x: 20, y: 20)))
+                        var seen = Set<ObjectIdentifier>()
+                        var nodes: [AnyObject] = [host]
+                        var result: [AnyObject] = []
+                        while let node = nodes.popLast(), seen.count < 500 {
+                            guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+                            result.append(node)
+                            nodes += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+                        }
+                        return result
+                    }
                     @MainActor func control(_ id: String) async throws -> AnyObject {
                         let end = ContinuousClock.now + .seconds(3)
                         repeat {
                             try await settle()
-                            _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
-                            _ = host.accessibilityHitTest(panel.convertPoint(toScreen: .init(x: 20, y: 20)))
-                            var seen = Set<ObjectIdentifier>()
-                            var nodes: [AnyObject] = [host]
-                            while let node = nodes.popLast(), seen.count < 500 {
-                                guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
-                                if node.accessibilityIdentifier?() == id { return node }
-                                nodes += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
-                            }
+                            if let node = elements().first(where: { $0.accessibilityIdentifier?() == id }) { return node }
                         } while ContinuousClock.now < end
                         Issue.record("Missing collection control \(id)")
                         throw ServerError.invalidResponse
+                    }
+                    @MainActor func checkLanguage(creating: Bool) {
+                        var text = [String]()
+                        for node in elements() {
+                            if let title = node.accessibilityTitle?() { text.append(title) }
+                            if let label = node.accessibilityLabel?() { text.append(label) }
+                            // Disclosure groups expose a Boolean value. Only
+                            // read AXValue as text for static text nodes.
+                            if node.accessibilityRole?() == .staticText, let value: String = node.accessibilityValue?() {
+                                text.append(value)
+                            }
+                        }
+                        let common = [("7 records", "7 条记录"), ("Manage collection", "管理集合"), ("View", "查看")]
+                        let step = creating ? [("Collection name", "资料集合名称"), ("Cancel", "取消"), ("Create", "创建")]
+                            : [("Collections", "集合"), ("New collection", "新建集合")]
+                        for (english, chinese) in common + step {
+                            let expected = narrow ? chinese : english
+                            let unexpected = narrow ? english : chinese
+                            #expect(text.contains(expected))
+                            #expect(!text.contains(unexpected))
+                        }
                     }
                     @MainActor func capture(_ stage: String) throws {
                         let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -97,14 +136,17 @@ struct AreaCollectionWindowTests {
                     #expect(field(in: host) == nil)
                     _ = try await control("area-data-open-sample")
                     try capture("list")
+                    checkLanguage(creating: false)
                     try #require(start.accessibilityPerformPress?() == true)
                     _ = try await control("area-collection-create")
                     let editor = try #require(field(in: host)?.currentEditor() as? NSTextView)
                     #expect(panel.firstResponder === editor)
-                    editor.insertText("新资料", replacementRange: editor.selectedRange())
+                    let input = narrow ? "新资料" : "Research"
+                    editor.insertText(input, replacementRange: editor.selectedRange())
                     let cancel = try await control("area-collection-cancel")
-                    #expect(field(in: host)?.stringValue == "新资料")
+                    #expect(field(in: host)?.stringValue == input)
                     try capture("create")
+                    checkLanguage(creating: true)
                     try #require(cancel.accessibilityPerformPress?() == true)
                     _ = try await control("area-collection-new")
                     #expect(field(in: host) == nil)
