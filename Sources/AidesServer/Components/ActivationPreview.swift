@@ -15,7 +15,8 @@ extension ServerState {
               let package = installed?[installation.uuidString], package.installation == installation,
               let generation = package.generation, request["generation"]?.uuid == generation,
               request["version"] == .string(package.manifest.version), let digest = package.digest,
-              !package.hashes.isEmpty, componentsEnabled(area) else { throw Abort(.conflict) }
+              !package.hashes.isEmpty, componentsEnabled(area),
+              !componentPaused(package.storageKey, in: area) else { throw Abort(.conflict) }
         var trusted = package.github?.official == true && package.github?.digest == digest &&
             package.github?.version == package.manifest.version
         #if DEBUG
@@ -172,11 +173,27 @@ struct ActivationPlanner {
             }
             if let issue = prior?.issue,
                !turnOff || !["unavailable", "connectorChanged", "configuration"].contains(issue) {
-                if issue == "disabled", let existing,
-                   state.activationRepair(existing, resume: true, restoringSources: restoringSources).issue == nil {
-                    row["canResume"] = .bool(true)
+                var reason = issue
+                if issue == "disabled", let existing {
+                    if let blocked = state.activationRepair(existing, resume: true, restoringSources: restoringSources).issue {
+                        reason = blocked
+                    } else {
+                        row["canResume"] = .bool(true)
+                    }
                 }
-                rows[key] = status(row, issue == "disabled" ? "disabled" : "review", issue)
+                // A known connector that is off is a dependency, not a
+                // suggestion to choose another same-named account.
+                if reason == "connectorChanged", let existing,
+                   let linked = state.components.settings[existing.id]?["connector"]?.uuid,
+                   let dependency = rows.first(where: {
+                       $0.value["kind"] == .string("connector") && $0.value["binding"]?.uuid == linked &&
+                           $0.value["status"] != .string("ready")
+                   }) {
+                    row["dependencies"] = .array([.string(dependency.key)])
+                    reason = "dependency"
+                }
+                let statusKey = issue == "disabled" ? "disabled" : reason == "dependency" ? "unavailable" : "review"
+                rows[key] = status(row, statusKey, reason)
                 continue
             }
             if restoring { row["restoring"] = .bool(true) }

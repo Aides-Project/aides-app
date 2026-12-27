@@ -136,6 +136,10 @@ struct ActivationFeatureSwitchTests {
         let off = await f.service.store.snapshot()
         #expect(throws: (any Error).self) { try off.activeBinding(source.id) }
         #expect(throws: (any Error).self) { try off.pageConnector(off.activeBinding(page.id)) }
+        let projection = try off.activationPreview(w.request(off), registry: w.registry, device: f.owner)
+        let blocked = try #require(projection["entries"]?.list.first { $0["kind"] == .string("view") })
+        #expect(blocked["reason"] == .string("dependency"))
+        #expect(blocked["dependencies"] == .array([.string("connector:records")]))
         let previous = try w.connector(off)
         #expect(previous["canResume"] == .bool(true))
         #expect(previous["selected"] == .array([]))
@@ -198,6 +202,55 @@ struct ActivationFeatureSwitchTests {
         let restored = await f.service.store.snapshot()
         #expect(try restored.pageConnector(restored.activeBinding(page.id)).id == source.id)
         #expect(restored.components.settings[source.id]?["operations"] == .array([.string("list")]))
+    }
+
+    @Test func switchingAnOperationCannotUnpauseItsParentComponent() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let w = try await Review(f)
+        try await w.save()
+        var state = await f.service.store.snapshot()
+        let source = try #require(state.bindings?.first { $0.kind == .connector })
+        var pause = w.base.filter { ["workspaceID", "area", "installation", "generation"].contains($0.key) }
+        pause["action"] = .string("componentEnabled")
+        pause["enabled"] = .bool(false)
+        try state.editAreaComponents(.object(pause), registry: w.registry)
+        #expect(throws: (any Error).self) { try w.connector(state, operations: ["list"]) }
+        #expect(state.componentPaused(source.component, in: source.area))
+        #expect(state.components.settings[source.id]?["operations"]?.strings == ["list", "save"])
+    }
+
+    @Test func editingOneFeatureCannotOptIntoUnrelatedLegacyPages() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let w = try await Review(f)
+        try await w.save()
+        try await f.service.store.update { state in
+            state.bindings?.removeAll { $0.kind == .view }
+            state.components.activationChoices = nil
+        }
+        let edited = try await w.save(["list"])
+        #expect(edited["bindings"]?.list.count == 1)
+        let current = await f.service.store.snapshot()
+        #expect(current.bindings?.contains { $0.kind == .view } == false)
+        // An explicit subsequent repair can still fill that gap.
+        let repaired = try await w.save()
+        #expect(repaired["bindings"]?.list.contains { $0["kind"] == .string("view") } == true)
+    }
+
+    @Test func independentSourceFailuresUseTheCorrectPerOperationRemedy() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let w = try await Review(f)
+        let state = await f.service.store.snapshot()
+        let package = try #require(state.installed?.values.first)
+        let folder: CJ = .object(["id": .string("status"), "execution": .object(["adapter": .string("cli")])])
+        let account: CJ = .object(["id": .string("account"), "connection": .string("account"),
+                                   "execution": .object(["adapter": .string("http")])])
+        let source = try state.activationSource(w.request(state), device: f.peer, package: package, entry: "records",
+            definition: .object(["operations": .array([folder, account])]), existing: nil, operations: ["status", "account"])
+        #expect(source?["reasons"]?["status"] == .string("directory"))
+        #expect(source?["reasons"]?["account"] == .string("account"))
     }
 
     @Test func sameEntryDoesNotGrantAChoiceOfAnotherBinding() async throws {
