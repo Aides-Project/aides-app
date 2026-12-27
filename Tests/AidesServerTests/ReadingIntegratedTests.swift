@@ -236,10 +236,14 @@ struct ReadingIntegratedTests {
         let export = try await verifyPreview(f, turn: turn, reply: reply, reader: reader, output: output)
         _ = try await service.message(in: f.chat.id, input: input, deviceID: sender)
         try #require(try await service.store.claimQueuedReply() == nil)
+        let inquiry = try await verifyInquiry(f, turn: turn, model: model.id, device: viewer, chinese: scenario == "zh",
+                                              gateway: gateway, registry: registry, changes: changes)
         let reopened = try await AidesService(host: service.host)
         let history = try await reopened.bootstrap(deviceID: sender)
-        #expect(history.state.chats.first?.messages.last?.turnIdentity == turn)
-        #expect(history.state.chats.first?.messages.last?.presentation?.blocks.map(\.kind) == blocks.map(\.kind))
+        let original = try #require(history.state.chats.first?.messages.first { $0.id == task })
+        #expect(original.turnIdentity == turn)
+        #expect(original.presentation?.blocks.map(\.kind) == blocks.map(\.kind))
+        #expect(try await reopened.store.editHistory(inquiry, device: sender).run == task)
         let edits = try await reopened.store.routedEditResult(task, device: sender).summary
         #expect(edits.files.count == changes.count)
         for file in changes {
