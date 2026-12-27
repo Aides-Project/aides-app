@@ -93,6 +93,10 @@ struct TaskContext {
         matches(question, #"回看|一开始|最初|原来|当时|历史|截至|\b(?:original|originally|previously|initially|as of|look back|history)\b"#)
     }
 
+    static func recalls(_ question: String) -> Bool {
+        matches(question, #"上次|之前|回顾|earlier|last time|previous|recall|remember"#)
+    }
+
     /// A missing exchange breaks adjacency. Only the contiguous checked
     /// local suffix may contribute a choice or an update.
     static func select(_ question: String, turns: ArraySlice<[Message]>, recent: Set<UUID>,
@@ -278,6 +282,19 @@ extension TaskContext {
                   !anchors.contains(i), history.localPairs[id]?.derived == false,
                   !history.restrictedIDs.contains(id), window[i][0].text.utf8.count <= 1024 else { continue }
             anchors.append(i)
+        }
+        // A change of script can erase every lexical hit. Only an explicit
+        // look-back with one compact, isolated exchange is a usable fallback.
+        if anchors.isEmpty, ranked.allSatisfy(suppressed.contains), Self.recalls(question) || Self.historical(question) {
+            let small = candidates.reversed().filter { i in
+                !noise.contains(i) && window[i][0].text.utf8.count <= 512 && window[i][1].text.utf8.count <= 768
+            }
+            if let i = small.first, small.count <= 2, !recent.contains(window[i][0].id),
+               history.localPairs[window[i][1].id]?.derived == false, !history.restrictedIDs.contains(window[i][1].id),
+               Self.matches(question, #"\p{Han}"#) != Self.matches(window[i][0].text, #"\p{Han}"#),
+               small.count == 1 || (small.last == i + 1 && Self.adjacentResponse(window[i][1], reply: window[i + 1][0])) {
+                anchors.append(i)
+            }
         }
         var space = Self.budget
         func keep(_ message: Message, position: String = "task", excerpt: String? = nil) {

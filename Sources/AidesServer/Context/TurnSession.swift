@@ -31,6 +31,7 @@ private struct ReadConditions: Sendable {
             (conditional && matches(#"\b(?:previous|earlier|last time|updated|that (?:list|number))\b|上[次轮]|刚才|之前|前面|更正"#))
         method = matches(#"(?:\b(?:follow|consult|apply|use|using|according to|based on)\b|按|依照|根据|遵循|使用|参照)[^。！？.!?\n]{0,64}(?:\b(?:guide|skill|method|procedure)\b|指南|技能|方法|规程)"#) ||
             (conditional && matches(#"\b(?:guide|skill|method)\b|指南|技能|方法"#))
+        if method && TaskContext.recalls(text) { prior = true }
 
         // A positive clause can narrow a veto to a separate named binding.
         // Never infer a grant or disambiguate accounts from their names.
@@ -325,7 +326,7 @@ struct TurnSession: Sendable {
         let hasSources = available || !supplements.isEmpty || !catalog.resources.isEmpty || catalog.skills.contains { !$0.binding.manual && !loaded.contains($0.binding.id) }
         let continuing = local && selection == nil && request.projectWork == nil && base.attachments.isEmpty &&
             calls == 0 && consulted.isEmpty && !history.taskTurns.isEmpty && TaskContext.continuesWithoutRead(question)
-        let recalls = !continuing && question.range(of: "上次|之前|回顾|earlier|last time|previous|recall|remember", options: [.regularExpression, .caseInsensitive]) != nil
+        let recalls = !continuing && TaskContext.recalls(question)
         let short = question.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
         guard !Self.isGreeting(question) else { return false }
         if base.attachments.isEmpty && short.range(of: "^(只检查|仅限|限于|只看|only (check|consider)|scope:|limit to)\\s*[a-z0-9 ._-]+$",
@@ -400,12 +401,13 @@ struct TurnSession: Sendable {
         let pairs = history.planningTurns
         guard !pairs.isEmpty, question.utf8.count <= 1024 else { return [] }
         let selectionNow = TaskContext.hasChoice(question)
-        let refers = selectionNow || TaskContext.continues(question) ||
+        let refers = selectionNow || conditions?.prior == true || TaskContext.continues(question) ||
             question.range(of: #"上次|之前|刚才|选定|原先|更正|刚选|\b(chosen|selected|updated|previous|same|that|those)\b"#,
                            options: [.regularExpression, .caseInsensitive]) != nil
         // A short immediately preceding user instruction can identify a
         // catalog subject or a branch in the selected method without an
         // explicit correction label. Require shared content, not recency alone.
+        var uses = Set<SourceUse>()
         func linked(_ text: String) -> Bool {
             guard let last = pairs.last?.first, last.text == text,
                   !text.contains("?"), !text.contains("？") else { return false }
@@ -422,6 +424,17 @@ struct TurnSession: Sendable {
             guard let method = selection?.skill,
                   let guide = items.first(where: { $0.kind == .skill && $0.source.id == method && $0.required }),
                   guide.text.utf8.count <= 6144 else { return false }
+            // The requested method and the user's decision can be in
+            // different languages. Link the two adjacent user originals
+            // to each other, projecting only the last one, never a target.
+            if conditions?.prior == true, Set(catalog.operations.map(\.binding.id)).count == 1,
+               let earlier = pairs.dropLast().last?.first, earlier.text.utf8.count <= 256,
+               terms.score(earlier.text) >= 2, ServerState.safeNote(earlier.text),
+               let revision = history.planningRevision(earlier.id),
+               history.planningMessage(earlier.id, revision: revision) != nil {
+                uses.insert(.recentChoice(earlier.id, revision, earlier.role, earlier.text))
+                return true
+            }
             return terms.score(guide.text) >= 6 && HistoryQuery(question).score(guide.label + " " + guide.text) >= 4
         }
         var clues = [Message]()
@@ -438,7 +451,6 @@ struct TurnSession: Sendable {
             needsList = choice
         }
         guard !clues.isEmpty, !needsList || clues.last?.role == .assistant else { return [] }
-        var uses = Set<SourceUse>()
         var lines = ["Prior context only. Suggestions are unverified. Recheck identity and scope. Never infer authority."]
         for message in clues.reversed() {
             guard let revision = history.planningRevision(message.id),
