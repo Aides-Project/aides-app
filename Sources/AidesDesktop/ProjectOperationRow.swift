@@ -10,6 +10,7 @@ struct ProjectOperationRow: View {
     @ViewState private var opened: Key?
     @ViewState private var loaded: Load?
     @ViewState private var refresh = 0
+    @ViewState private var sending = false
     @ViewState private var map: ChatMapCard?
 
     private struct Key: Equatable {
@@ -83,7 +84,10 @@ struct ProjectOperationRow: View {
                         }
                     } else if let failure = loaded.failure {
                         Text(failure)
-                        Button(L10n.text("Reload details")) { refresh += 1 }
+                        Button(L10n.text("Reload details")) {
+                            refresh += 1
+                            if expanded { opened = key }
+                        }
                     }
                 } else {
                     ProgressView().controlSize(.small)
@@ -101,6 +105,8 @@ struct ProjectOperationRow: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .buttonStyle(.desktopFlat)
+        .disabled(sending)
         .privacySensitive()
         .onChange(of:workspace.state.revision) {
             if map != nil { map = nil; opened = nil }
@@ -154,36 +160,43 @@ struct ProjectOperationRow: View {
 
     @ViewBuilder private func entries(_ details: OperationDetails) -> some View {
         let pause = details.pauseRuleConfirmation { respond(details, approve: true) }
-        if let pause {
+        if details.unconfirmedComponentResult {
+            Label(L10n.text("The component result is unknown. Verify it with the service before starting another request."),
+                  systemImage: "questionmark.circle").foregroundStyle(DesktopWarning())
+            if let row = details.componentReview, !row.text("operationID").isEmpty {
+                DisclosureGroup(ccText("Receipt ID", "回执编号")) {
+                    Text(verbatim: row.text("operationID")).desktopCodeFont().textSelection(.enabled)
+                }
+            }
+        } else if let pause {
             Text(verbatim: pause.title).desktopUIFont(.headline)
             Text(verbatim: pause.summary).textSelection(.enabled)
-        } else if let row = details.componentReview, row.text("status") == "unknown" {
-            Text(L10n.text("The component result is unknown. Verify it with the service before starting another request."))
-            Text(verbatim: row.text("operationID")).desktopCodeFont().textSelection(.enabled)
         } else if let row = details.componentReview,
            let review = OperationReview(summary: row.text("summary"), detail: row["review"]) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(L10n.text("Aides · Review operation")).desktopUIFont(.headline)
-                Text(verbatim: review.operation).fontWeight(.medium)
-                Text(verbatim: review.effects.map(OperationReview.label).joined(separator: " · "))
-                Text(L10n.text("Destination")).fontWeight(.medium)
-                Text(verbatim: review.destination)
+                Text(verbatim: review.operation).desktopUIFont(.headline)
+                ReviewField(title: L10n.text("Effects"), value: review.effects.map(OperationReview.label).joined(separator: "\n"))
+                ReviewField(title: L10n.text("Destination"), value: review.destination)
                 if !review.account.isEmpty {
-                    Text(L10n.text("Account")).fontWeight(.medium)
-                    Text(verbatim: review.account)
+                    ReviewField(title: L10n.text("Account"), value: review.account)
                 }
                 if !review.resources.isEmpty {
-                    Text(L10n.text("Resources")).fontWeight(.medium)
-                    Text(verbatim: review.resources.joined(separator: "\n"))
+                    ReviewField(title: L10n.text("Resources"), value: review.resources.joined(separator: "\n"))
                 }
+                Divider()
                 Text(L10n.text("Content")).fontWeight(.medium)
-                Text(verbatim: review.arguments).desktopCodeFont()
+                if review.arguments == "{}" {
+                    Text(L10n.text("No additional parameters"))
+                } else {
+                    Text(verbatim: review.arguments).desktopCodeFont()
+                }
             }
             .textSelection(.enabled).foregroundStyle(.primary)
         } else if !details.entries.isEmpty, let chat = workspace.state.chats.first(where: { $0.id == task.chatID }),
            let project = workspace.project(for: chat) {
-            Text(L10n.text("Project folder · \(project.name)"))
+            ReviewField(title: ccText("Project folder", "项目文件夹"), value: project.name)
         }
+        if let deadline = details.componentDeadline { ActivityExpiry(date: deadline) }
         if !archived && task.status.isTerminal && details.entries.isEmpty && details.plan == nil {
             ChatTerminalProgress(workspace: workspace, task: task)
         }
@@ -193,8 +206,12 @@ struct ProjectOperationRow: View {
         ForEach(details.entries, id: \.id) { entry in
             VStack(alignment: .leading, spacing: 4) {
                 Text(L10n.text(entry.action.label)).fontWeight(.medium).foregroundStyle(.primary)
-                Text(L10n.text("Target · \(entry.target)"))
-                Text(L10n.text("Device · \(entry.deviceName)"))
+                ReviewField(title: ccText("Target", "目标"), value: entry.target)
+                ReviewField(title: ccText("Device", "设备"), value: entry.deviceName)
+                Text(L10n.text(entry.reasonLabel))
+                if let expires = entry.expires, entry.status == .pending || entry.status == .approved {
+                    ActivityExpiry(date: expires)
+                }
                 if entry.reason != "requiresMacIsolation" {
                     Text(L10n.text(entry.environment.label))
                     if entry.environment == .linuxVM {
@@ -204,20 +221,20 @@ struct ProjectOperationRow: View {
                     }
                     Text(L10n.text("No network destination"))
                 }
-                Text(L10n.text("Payload · \(entry.payloadBytes) bytes"))
-                Text(L10n.text("Script SHA-256 · \(entry.scriptDigest)")).desktopUIFont(.caption, design: .monospaced)
                 if !archived && entry.action == .validate && [.verified, .failed, .unknown].contains(entry.status) {
                     ChatCommandProgress(workspace: workspace, task: task, entry: entry)
                 } else if let code = entry.exitCode {
-                    Text(L10n.text("Exit code · \(code)"))
+                    ReviewField(title: ccText("Exit code", "退出码"), value: String(code))
                 }
                 if let changes = entry.changes {
+                    Divider()
                     Text(L10n.text("Proposed contents")).fontWeight(.medium)
                     Text(verbatim: changes).desktopCodeFont().foregroundStyle(.primary)
+                    Divider()
                 }
-                Text(L10n.text(entry.reasonLabel))
-                if let expires = entry.expires {
-                    Text(L10n.text("Expires at \(expires.formatted(.dateTime.hour().minute().second().locale(L10n.locale)))"))
+                DisclosureGroup(ccText("Verification details", "校验详情")) {
+                    ReviewField(title: ccText("Payload", "数据量"), value: "\(entry.payloadBytes) B")
+                    ReviewField(title: ccText("Script SHA-256", "脚本 SHA-256"), value: entry.scriptDigest)
                 }
             }
             .textSelection(.enabled)
@@ -225,7 +242,25 @@ struct ProjectOperationRow: View {
             .padding(10)
             .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
         }
-        if task.status == .waiting && !archived && details.componentReview?.text("status") != "unknown" {
+        if task.status == .waiting && !archived && (details.unconfirmedComponentResult || event?.unresolvedDelivery == true) {
+            if !details.unconfirmedComponentResult {
+                Text(L10n.text("The last request may already count toward usage. Continuing may use another request."))
+                    .foregroundStyle(DesktopWarning())
+            }
+            if let session = ChatSession(workspace) {
+                Button(L10n.text("Check recorded outcome")) {
+                    Task {
+                        guard let expected = key, opened == expected, expected.session == session else { return }
+                        await workspace.refreshHandoff(session: session)
+                        guard expected == key, opened == expected else { return }
+                        refresh += 1
+                        opened = key
+                    }
+                }
+                .disabled(workspace.isWorking || workspace.isConnectionBusy)
+                .accessibilityIdentifier("check-operation-outcome")
+            }
+        } else if task.status == .waiting && !archived {
             TimelineView(.periodic(from: .now, by: 1)) { tick in
                 controls(details, at: tick.date, pause: pause)
             }
@@ -239,7 +274,7 @@ struct ProjectOperationRow: View {
         let control = details.control(at: date)
         switch control {
         case .review:
-            HStack {
+            SettingsActions {
                 if let pause {
                     Button(pause.button) {
                         Task {
@@ -260,9 +295,6 @@ struct ProjectOperationRow: View {
                 Button(L10n.text("Deny")) { respond(details, approve: false) }
             }
         case .resume, .verify:
-            if event?.reason == .deliveryUnknown {
-                Text(L10n.text("The last request may already count toward usage. Continuing may use another request."))
-            }
             Button(control == .verify ? L10n.text("Verify result and continue") : L10n.text("Continue reply")) {
                 respond(details, approve: nil)
             }
@@ -274,11 +306,16 @@ struct ProjectOperationRow: View {
     }
 
     private func respond(_ details: OperationDetails, approve: Bool?) {
-        guard let expected = key, loaded?.key == expected, opened == expected else { return }
+        guard !sending, let expected = key, loaded?.key == expected, opened == expected,
+              !details.unconfirmedComponentResult, event?.unresolvedDelivery != true else { return }
+        sending = true
         Task {
+            defer { sending = false }
             guard key == expected, opened == expected, loaded?.expanded == true else { return }
             await workspace.respondToOperation(task.id, details: details, approve: approve)
+            guard key == expected, opened == expected else { return }
             refresh += 1
+            opened = key
         }
     }
 }
@@ -293,7 +330,7 @@ extension OperationDetails {
               review.operation == "Pause automation", review.effects == ["update"],
               review.arguments == "enabled = false", review.account.isEmpty,
               review.resources.count == 1, let name = review.resources.first, !name.isEmpty else { return nil }
-        return .automation(name: name, detail: review.destination + " · " + L10n.text("Pause"),
+        return .automation(name: name, detail: review.destination + "\n" + L10n.text("Pause"),
                            button: L10n.text("Pause"), perform: perform)
     }
 }

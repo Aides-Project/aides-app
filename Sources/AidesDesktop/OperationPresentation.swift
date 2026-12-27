@@ -47,20 +47,31 @@ extension OperationDetail {
 extension OperationDetails {
     enum Control { case review, resume, verify, expired, stop }
 
+    var unconfirmedComponentResult: Bool {
+        componentReview?.text("status") == "unknown" ||
+            (decisionStatus == "unknown" && plan == nil && entries.isEmpty)
+    }
+
+    var componentDeadline: Date? {
+        guard !unconfirmedComponentResult, let time = componentReview?["timestamp"]?.intValue else { return nil }
+        return Date(timeIntervalSince1970: Double(time) + 300)
+    }
+
     /// Only the authorized detail response carries the current waiting version.
     /// A progress event or a cached draft must never enable an approval.
     func control(at date: Date) -> Control {
+        guard !unconfirmedComponentResult else { return .stop }
         if let plan {
             guard plan.status == .waiting, componentReview == nil,
                   plan.matchesReceipts(self) else { return .stop }
         }
         if let row = componentReview {
             guard let sequence, sequence > 0, entries.isEmpty, row["operationID"]?.stringValue.flatMap(UUID.init(uuidString:)) != nil,
-                  row["digest"]?.stringValue?.count == 64, let time = row["timestamp"]?.intValue,
+                  row["digest"]?.stringValue?.count == 64, let deadline = componentDeadline,
                   let summary = row["summary"]?.stringValue, OperationReview(summary: summary, detail: row["review"]) != nil else {
                 return .stop
             }
-            return Date(timeIntervalSince1970: Double(time) + 300) > date ? .review : .expired
+            return deadline > date ? .review : .expired
         }
         guard let sequence, sequence > 0, entries.allSatisfy({ $0.sequence == sequence }),
               entries.dropLast().allSatisfy({ $0.status == .verified }) else { return .stop }

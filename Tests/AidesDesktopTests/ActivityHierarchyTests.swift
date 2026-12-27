@@ -84,3 +84,30 @@ struct ActivityHierarchyTests {
         #expect(inbox.reviewing == nil && host.requests.count(where: { $0["allow"] != nil }) == 1)
     }
 }
+
+extension ActivityHierarchyTests {
+    @Test func staleApprovalCannotResumeAnUnconfirmedOperation() {
+        let now = Date(timeIntervalSince1970: 500)
+        let review: ComponentJSON = .object([
+            "operation": .string("post"), "target": .string("service"),
+            "effects": .array([.string("outbound")]), "arguments": .string("{}")
+        ])
+        let row: ComponentJSON = .object([
+            "operationID": .string(UUID().uuidString), "timestamp": .number(500),
+            "digest": .string(String(repeating: "a", count: 64)), "review": review,
+            "summary": .string("post\noutbound\nservice\n\n\n{}")
+        ])
+        var details = OperationDetails(entries: [], sequence: 1, componentReview: row)
+        #expect(details.control(at: now) == .review)
+        #expect(details.componentDeadline == now.addingTimeInterval(300))
+        #expect(details.control(at: now.addingTimeInterval(300)) == .expired)
+        details.decisionStatus = "unknown"
+        #expect(details.control(at: now) == .stop)
+        #expect(details.decision(approve: true, at: now) == nil)
+        details.decisionStatus = nil
+        details.componentReview = row.updating("status", .string("unknown"))
+        #expect(details.componentDeadline == nil)
+        #expect(details.decision(approve: false, at: now) == nil)
+        #expect(details.control(at: now) == .stop)
+    }
+}

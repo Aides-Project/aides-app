@@ -32,7 +32,7 @@ struct RuleHandoffPresentationTests {
         })
         #expect(confirmation.title == L10n.text("Automations"))
         #expect(confirmation.button == L10n.text("Pause"))
-        #expect(confirmation.summary == "每日提醒\n工作 · " + L10n.text("Pause"))
+        #expect(confirmation.summary == "每日提醒\n工作\n" + L10n.text("Pause"))
         #expect(votes.isEmpty)
         try await confirmation.perform()
         #expect(votes.count == 1 && votes.first?.id == id && votes.first?.approve == true)

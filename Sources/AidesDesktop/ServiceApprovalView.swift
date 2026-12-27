@@ -120,9 +120,11 @@ struct ServiceApprovalSheet: View {
                 VStack(alignment: .leading, spacing: 10) {
                     DecisionLabels(lines: devices)
                     VStack(alignment: .leading, spacing: 8) {
-                        ReviewField(title: L10n.text("Service provider"), value: prompt.provider)
+                        ReviewField(title: L10n.text("Service provider"), value: prompt.gmailReview == nil ? prompt.provider : "Gmail")
                         ReviewField(title: L10n.text("Account"), value: prompt.account)
-                        ReviewField(title: L10n.text("Requested tool"), value: prompt.tool)
+                        if prompt.gmailReview == nil {
+                            ReviewField(title: L10n.text("Requested tool"), value: prompt.tool)
+                        }
                     }
                     if !devices.isEmpty {
                         Text(L10n.text("Connected account credentials stay on the workspace host."))
@@ -140,16 +142,16 @@ struct ServiceApprovalSheet: View {
                         Text(verbatim: prompt.question).desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
                     } else {
                         field(L10n.text("Service message"), prompt.message)
-                        field(L10n.text("Service question · Options (\(prompt.choices.count))"), prompt.question)
+                        field(ccText("Service question", "服务方提问"), prompt.question)
                     }
                     Divider()
                     ForEach(Array(prompt.choices.enumerated()), id: \.element.id) { index, choice in
                         Button { submit(choice.id) } label: {
                             ViewThatFits(in: .horizontal) {
                                 HStack {
-                                    Text(verbatim: choice.label)
-                                    Spacer(minLength: 12)
                                     caption(choice)
+                                    Spacer(minLength: 12)
+                                    Text(verbatim: choice.label)
                                 }
                                 VStack(alignment: .leading, spacing: 4) {
                                     caption(choice)
@@ -163,8 +165,8 @@ struct ServiceApprovalSheet: View {
                         }
                         .buttonStyle(.desktopFlat)
                         .accessibilityIdentifier("service-approval-choice-\(index)")
-                        .accessibilityLabel(Text(verbatim: choice.label))
-                        .accessibilityValue(Text(L10n.text(effect(choice))))
+                        .accessibilityLabel(Text(L10n.text(effect(choice))))
+                        .accessibilityValue(Text(verbatim: choice.label))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
