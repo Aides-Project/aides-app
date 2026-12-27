@@ -11,6 +11,8 @@ struct SteeringSnapshot: Sendable, Equatable {
         let device: UUID
         let sequence: Int
         let text: String
+        let cloudModel: TaskBasis.Model?
+        let cloudPreferenceRevision: Int?
     }
 
     private(set) var entries: [Entry] = []
@@ -23,7 +25,9 @@ struct SteeringSnapshot: Sendable, Equatable {
         for item in additions where item.display.mode == .steer {
             let update = item.display
             guard update.status == .received || update.status == .applied else { continue }
-            entries.append(.init(id: update.id, device: item.deviceID, sequence: update.sequence, text: update.text))
+            entries.append(.init(id: update.id, device: item.deviceID, sequence: update.sequence,
+                                 text: update.text, cloudModel: item.cloudModel,
+                                 cloudPreferenceRevision: item.cloudPreferenceRevision))
             // A supplement is never permission. Preserve every previous
             // restriction, including on attempt recovery and approval resume.
             let direct = update.text.replacingOccurrences(
@@ -78,7 +82,7 @@ extension ServerState {
             if let progress = item.progress, progress.taskID == id {
                 items[i].display.answer = progress.answer(to: item.text)
             }
-            items[i].display.continued = true
+            items[i].display.continued = item.sequence == snapshot.sequence ? true : nil
             changed = true
         }
         guard changed else { return }

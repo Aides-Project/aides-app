@@ -20,6 +20,8 @@ struct RunFollowUp: Codable, Sendable {
     let requestID: UUID
     let digest: String
     var display: ChatFollowUp
+    var cloudModel: TaskBasis.Model?
+    var cloudPreferenceRevision: Int?
 }
 
 struct ContextRequest: Codable, Sendable {
@@ -98,14 +100,14 @@ struct ContextPlan: Sendable {
     /// material, original user message and every accepted update are required.
     func incorporating(_ updates: SteeringSnapshot, model: ModelProfile) throws -> Self {
         guard updates.sequence != 0 else { return self }
-        guard model.kind.isLocal, purpose == .reply || purpose == .lookup, steering.sequence == 0 else {
-            throw StorageError("Review the task and its local model before continuing.")
+        guard purpose == .reply || purpose == .lookup, steering.sequence == 0 else {
+            throw StorageError("Review the task and its model before continuing.")
         }
         var plan = self
         plan.steering = updates
         let texts = updates.entries.map(\.text)
-        plan.input = try input.addingUserUpdates(texts)
-        plan.plainInput = try plainInput?.addingUserUpdates(texts)
+        plan.input = try input.addingUserUpdates(texts, local: model.kind.isLocal)
+        plan.plainInput = try plainInput?.addingUserUpdates(texts, local: model.kind.isLocal)
         let budget = ContextBudget(model: model, purpose: purpose)
         while !budget.accommodates(plan.input) {
             guard try plan.trimOptional() else {
@@ -121,7 +123,7 @@ struct ContextPlan: Sendable {
         guard steering.sequence > 0 else { return }
         // Only a previously ordinary, source-free pair may be considered
         // for a same-chat local successor. ChatHistory rechecks all authors.
-        trace.localHistory = !trace.restricted && trace.sources.isEmpty ? [:] : nil
+        trace.localHistory = dependencies.local && !trace.restricted && trace.sources.isEmpty ? [:] : nil
         trace.restricted = true
         trace.localReplayRevision = nil
         trace.localMemory = nil

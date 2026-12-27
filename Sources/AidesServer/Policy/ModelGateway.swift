@@ -49,7 +49,7 @@ struct ModelGateway: Sendable {
                 try policy.validateMaterial(state)
                 try policy.checkServiceDestination(model, purpose: purpose, in: state)
                 try policy.checkDeadline()
-                if policy.plan.steering.sequence > 0 {
+                if policy.plan.steering.sequence > 0 && purpose != .review {
                     if purpose == .reply {
                         let replies = state.context.calls.values.filter {
                             $0.taskID == policy.claim.run.id && $0.attemptID == policy.claim.owner.attemptID &&

@@ -72,16 +72,16 @@ struct WireMessage: Encodable {
     static func encodeConversation(
         _ context: ModelContext, textBlockType: TextBlock.Kind? = nil
     ) throws -> [Self] {
-        guard context.userUpdates.isEmpty else { throw ModelExecutionError.invalidConfiguration }
         var messages = try context.renderedHistory().map(Self.init)
         let current = context.currentMessage
         let content: Content
         if let textBlockType {
+            let text = try context.currentUserText()
             let material = try context.referenceBlocks()
             if material.isEmpty {
-                content = .text(current.text)
+                content = .text(text)
             } else {
-                let blocks = (material + [current.text]).map { TextBlock(type: textBlockType, text: $0) }
+                let blocks = (material + [text]).map { TextBlock(type: textBlockType, text: $0) }
                 content = .blocks(blocks)
             }
         } else {

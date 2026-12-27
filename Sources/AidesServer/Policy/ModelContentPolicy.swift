@@ -12,7 +12,7 @@ extension CloudBoundary {
         }
         try checkFiles(input.attachments)
         if approvedMessage {
-            guard !local, classify(input.currentMessage.text) == .sensitive,
+            guard !local, input.userUpdates.isEmpty, classify(input.currentMessage.text) == .sensitive,
                   input.preference == nil, input.history.isEmpty, input.excerpts.isEmpty,
                   input.blocks.allSatisfy({ $0.citation == DeviceTurn.citation && $0.kind == .progress }) else {
                 throw StorageError("Review this message and the receiving model again.")

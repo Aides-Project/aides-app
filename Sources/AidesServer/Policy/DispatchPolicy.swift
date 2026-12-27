@@ -49,12 +49,22 @@ struct DispatchPolicy: Sendable {
             if plan.purpose == .lookup || plan.purpose == .reply {
                 let steering = state.context.requests[claim.owner.taskID]?.steering ?? .init()
                 guard plan.steering == steering else { throw SteeringChanged() }
-                guard plan.input.userUpdates == steering.entries.map(\.text),
-                      steering.sequence == 0 || (model.kind.isLocal && plan.input.localOnly)
-                else { throw StorageError("Review this task's local updates before continuing.") }
+                guard plan.input.userUpdates == steering.entries.map(\.text) else { throw ObsoleteAttempt() }
                 try steering.validateDevices(in: state)
+                if steering.sequence > 0 {
+                    let approved = model.kind.isLocal
+                        ? plan.input.localOnly && steering.entries.allSatisfy { $0.cloudModel == nil }
+                        : claim.run.approvedCloud && claim.run.cloudPreferenceRevision == state.app.settings.preferenceRevision &&
+                            state.context.requests[claim.owner.taskID]?.sensitiveReply == nil &&
+                            steering.entries.allSatisfy {
+                                $0.cloudModel == TaskBasis.Model(model) &&
+                                    $0.cloudPreferenceRevision == claim.run.cloudPreferenceRevision &&
+                                    CloudBoundary.classify($0.text) == .ordinary
+                            }
+                    guard approved else { throw StorageError("Review these updates and the receiving model again.") }
+                }
             } else if !plan.input.userUpdates.isEmpty {
-                throw StorageError("Updates belong to the active local task only.")
+                throw StorageError("Updates belong to the active task only.")
             }
             if let tool = plan.dependencies.projectTool {
                 guard let pin = state.context.requests[claim.owner.taskID] else { throw ObsoleteAttempt() }

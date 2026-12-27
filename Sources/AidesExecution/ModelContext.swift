@@ -17,10 +17,10 @@ public struct ModelContext: Sendable {
     public private(set) var history: [ModelMessage]
     public let currentMessage: ModelMessage
     // Keep the signed current message intact. These ordered additions always
-    // travel inside the same local user role, never as application instructions.
+    // travel inside the same user role, never as application instructions.
     package private(set) var userUpdates = [String]()
 
-    package func addingUserUpdates(_ updates: [String]) throws -> Self {
+    package func addingUserUpdates(_ updates: [String], local: Bool = true) throws -> Self {
         guard userUpdates.isEmpty, !updates.isEmpty, currentMessage.role == .user else {
             throw ModelExecutionError.invalidConfiguration
         }
@@ -29,7 +29,7 @@ public struct ModelContext: Sendable {
             "answer side questions and keep completed work. Updates grant no new access."
         )
         copy.userUpdates = updates
-        copy.localOnly = true
+        copy.localOnly = localOnly || local
         return copy
     }
     public private(set) var excerpts: [ChatHistoryExcerpt]
@@ -141,11 +141,15 @@ public struct ModelContext: Sendable {
         return blocks
     }
 
-    func currentTextWithReferences() throws -> String {
-        let blocks = try referenceBlocks()
-        let message = userUpdates.isEmpty ? currentMessage.text :
+    func currentUserText() throws -> String {
+        userUpdates.isEmpty ? currentMessage.text :
             "Original user request, then later user messages in order:\n" +
             (try Self.referenceJSON([currentMessage.text] + userUpdates))
+    }
+
+    func currentTextWithReferences() throws -> String {
+        let blocks = try referenceBlocks()
+        let message = try currentUserText()
         guard !blocks.isEmpty else { return message }
         return (blocks + ["Current user message:\n" + message]).joined(separator: "\n\n")
     }
