@@ -1,6 +1,7 @@
 #if DEBUG
 import AidesCore
 import AppKit
+import ApplicationServices
 import SwiftUI
 import Testing
 @testable import AidesDesktop
@@ -18,11 +19,12 @@ import Testing
         var width: CGFloat = 1160
         var height: CGFloat = 780
         var dark = false
-        var accent: Color = .blue
         var type = DesktopTypography()
         var mode = CenterEvidenceHost.Mode.normal
         var review = false
         var namedHost = false
+        var theme = DesktopTheme.study
+        var expandGuide = false
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_CENTER_REGISTRY"] != nil &&
@@ -55,6 +57,14 @@ import Testing
                 scenes.append(Scene(name: "history-available", component: "github", tab: .history, language: .english))
                 scenes.append(Scene(name: "art-review", component: "art", language: .english,
                                     width: 688, height: 646, review: true, namedHost: true))
+                if feed != nil && initial.entries.contains(where: { $0.shortID == "youtube" }) {
+                    scenes.append(Scene(name: "youtube", page: .all, component: "youtube", language: .english,
+                                        mode: .pendingApproval))
+                    scenes.append(Scene(name: "youtube-zh", page: .all, component: "youtube", width: 550,
+                                        height: 800, dark: true, type: .init(ui: 18), mode: .pendingApproval, theme: .blueprint))
+                    scenes.append(Scene(name: "youtube-guide", page: .all, component: "youtube", height: 1024,
+                                        mode: .pendingApproval, theme: .sunlitIsle, expandGuide: true))
+                }
             } else {
                 // Expired signed snapshots are still useful to inspect read-only states.
                 scenes.removeAll { $0.review || $0.mode == .missingImages }
@@ -103,6 +113,15 @@ import Testing
                 if let id = scene.component {
                     let item = try #require(model.entries.first { $0.shortID == id })
                     model.open(item, tab: scene.tab)
+                    if scene.mode == .pendingApproval {
+                        let entry = try #require(item.entry)
+                        let detail = await media.detail(for: entry)
+                        let usage = try #require(detail?["usage"]?.stringValue)
+                        let guide = CenterUsageGuide(item: item, usage: usage)
+                        try #require(guide.sections.count > 1 && !guide.summary.isEmpty)
+                        #expect(guide.sections.last == usage.split(whereSeparator: \.isNewline).last.map { String($0).trimmed })
+                        #expect(CenterDetailSample.canDraft(item))
+                    }
                     if scene.tab == .history {
                         let entry = try #require(item.entry)
                         let detail = await media.detail(for: entry)
@@ -117,9 +136,15 @@ import Testing
                     }
                 }
                 let center = WorkspaceComponents(workspace: host.workspace, review: .constant(nil),
-                                                 client: client, model: model)
+                                                 client: client, model: model, draft: { _ in
+                                                     Issue.record("Browsing must not alter a chat draft")
+                                                 })
                     .environment(\.centerAreaClient, CenterAreaClientProvider { host.client(area: $0) })
                 try await render(center, scene: scene, to: output)
+                if scene.mode == .pendingApproval {
+                    let queried = host.requests.filter { $0["action"] == .string("oauthProfiles") }
+                    #expect(Set(queried.compactMap { $0["entry"]?.stringValue }) == ["youtube", "youtubepublic"])
+                }
                 if host.artwork != nil && scene.name == "discover" {
                     #expect(host.imageRequests.isEmpty)
                 }
@@ -152,14 +177,14 @@ import Testing
             Scene(name: "sources-cached", page: .sources, mode: .cached, namedHost: true),
             Scene(name: "narrow-installed", page: .installed, language: .english, width: 550, height: 720,
                   dark: true, type: .init(ui: 18), namedHost: true),
-            Scene(name: "dark", dark: true, accent: .orange),
-            Scene(name: "narrow", width: 550, height: 720, dark: true, accent: .orange),
+            Scene(name: "dark", dark: true, theme: .blueprint),
+            Scene(name: "narrow", width: 550, height: 720, dark: true),
             Scene(name: "narrow-weather", component: "weather", width: 550, height: 720),
             Scene(name: "narrow-review", width: 360, height: 350, review: true),
             Scene(name: "narrow-manage", page: .installed, component: "pdf", tab: .manage, width: 550, height: 480),
             Scene(name: "short", width: 980, height: 420),
-            Scene(name: "discover-en", language: .english, accent: .purple),
-            Scene(name: "weather-en", component: "weather", language: .english, dark: true, accent: .pink),
+            Scene(name: "discover-en", language: .english, theme: .sunlitIsle),
+            Scene(name: "weather-en", component: "weather", language: .english, dark: true),
             Scene(name: "large-ui", language: .english, width: 830, height: 680, type: .init(ui: 20)),
             Scene(name: "large-content", component: "weather", type: .init(content: 28)),
             Scene(name: "large-code", page: .sources, type: .init(code: 26)),
@@ -184,18 +209,50 @@ import Testing
         return list
     }
 
+    private func expandGuide(in view: NSView, window: NSWindow) async throws {
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        let deadline = ContinuousClock.now + .seconds(3)
+        repeat {
+            try await Task.sleep(for: .milliseconds(100))
+            view.layoutSubtreeIfNeeded()
+            _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+            _ = view.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
+            var pending = [view as AnyObject]
+            var seen = Set<ObjectIdentifier>()
+            while let node = pending.popLast(), seen.count < 1000 {
+                guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+                if node.accessibilityIdentifier?() == "component-detail-guide", node.accessibilityPerformPress?() == true {
+                    try await Task.sleep(for: .milliseconds(400))
+                    view.layoutSubtreeIfNeeded()
+                    return
+                }
+                pending += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+            }
+        } while ContinuousClock.now < deadline
+        Issue.record("Could not expand the usage guide in the native overview")
+        throw ServerError.invalidResponse
+    }
+
     private func render(_ content: some View, scene: Scene, to output: URL) async throws {
         let size = NSSize(width: scene.width, height: scene.height)
+        let palette = scene.theme.palette(dark: scene.dark)
         let root = content.frame(width: size.width, height: size.height)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(palette.surface.color)
             .environment(\.desktopTypography, scene.type)
-            .environment(\.desktopAccent, DesktopAccent(scene.accent))
+            .environment(\.desktopAccent, DesktopAccent(theme: scene.theme))
             .environment(\.colorScheme, scene.dark ? .dark : .light)
             .environment(\.locale, Locale(identifier: scene.language.rawValue))
             .font(scene.type.uiFont(.body))
-            .tint(scene.accent)
-        // Render the native content without ordering a window, activating the
-        // app, recording the screen or changing the system appearance.
+            .tint(palette.accent.color)
+        // Only the guide interaction needs an ordered window. It stays transparent,
+        // ignores mouse input and exposes only this test process's AX tree.
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .titled,
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -208,7 +265,11 @@ import Testing
             try await Task.sleep(for: .milliseconds(90))
         }
         view.layoutSubtreeIfNeeded()
-        #expect(!window.isVisible && view.bounds.size == size)
+        if scene.expandGuide {
+            try await expandGuide(in: view, window: window)
+        }
+        #expect(!window.isVisible || (window.alphaValue == 0 && window.ignoresMouseEvents))
+        #expect(view.bounds.size == size)
         let image = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(scene.width),
             pixelsHigh: Int(scene.height), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
             isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))

@@ -9,7 +9,7 @@ import Testing
 /// never installs software or serves as a live freshness check.
 @MainActor final class CenterEvidenceHost {
     typealias Payload = ComponentClient.Payload
-    enum Mode { case normal, cached, legacy, pngOnly, missingImages, unavailable, empty, updatesUnavailable, noUpdates }
+    enum Mode { case normal, cached, legacy, pngOnly, missingImages, unavailable, empty, updatesUnavailable, noUpdates, pendingApproval }
     let workspace = Workspace(preview: true)
     private let device = UUID()
     let workspaceID = UUID()
@@ -75,10 +75,19 @@ import Testing
         let work = Area(name: ccText("Work", "工作"), icon: .folder, sortOrder: 1)
         let study = Area(name: ccText("Study", "学习"), icon: .book, sortOrder: 2)
         workspace.state.areas = [personal, work, study]
-        let members: [String: [Area]] = [
+        var members: [String: [Area]] = [
             "calendar": [personal, work], "library": [study], "github": [work], "tasks": [personal],
             "notes": [study], "pdf": [], "terminal": [work]
         ]
+        if mode == .pendingApproval {
+            // Only the account channel needs a session identity. The injected
+            // ComponentClient below handles every read without a network call.
+            let peer = ServerClient(endpoint: try ServerEndpoint("http://127.0.0.1:53287"),
+                credential: .init(token: "synthetic", deviceID: device), requests: ConnectionRequests(revoked: {}))
+            workspace.previewPeer(peer, cursor: .init(workspaceID: workspaceID, generation: UUID(), position: 0))
+            workspace.previewConnection(.init(mode: .local, workspaceID: workspaceID))
+            members["youtube"] = [work]
+        }
         for entry in registry.items("entries") {
             let id = entry.fieldID
             guard let areas = members[id] else {
@@ -107,6 +116,18 @@ import Testing
                     "version": .string(upgrade ? "1.0.0" : entry.text("version"))])
             ]
             for field in ["repository", "repositoryID", "ownerID", "digest", "commit"] { package[field] = entry[field] }
+            if mode == .pendingApproval && id == "youtube" {
+                let connectors = entry.items("entries").filter { $0.text("kind") == "connector" }
+                package["manifest"] = package["manifest"]?.updating("connectors", .array(connectors))
+                var sources = Payload()
+                for connector in connectors {
+                    let capability = try #require(entry.items("capabilities").first { $0["connector"] == connector["id"] })
+                    let connection = ComponentJSON.object(["id": try #require(capability["connection"]),
+                                                           "origin": try #require(capability["destination"])])
+                    sources[connector.fieldID] = .object(["connections": .array([connection])])
+                }
+                package["connectors"] = .object(sources)
+            }
             if upgrade {
                 package["digest"] = .string(String(repeating: "a", count: 64))
                 package["commit"] = .string(String(repeating: "b", count: 40))
@@ -124,7 +145,14 @@ import Testing
             var result: Payload = ["workspaceID": .string(workspaceID.uuidString), "revision": .number(Double(revision)),
                                    "backgroundUpdates": .bool(mode != .legacy)]
             switch payload["action"]?.stringValue {
-            case "revision": break
+            case "revision":
+                if mode == .pendingApproval { result["workspaceAccounts"] = .bool(true) }
+            case "oauthProfiles":
+                try #require(mode == .pendingApproval && payload["workspaceID"] == result["workspaceID"])
+                try #require(payload["installation"] == selections["youtube"]?["installation"])
+                result["profiles"] = .array([])
+                result["clientCallback"] = .bool(true)
+                result["availability"] = .string("missingReview")
             case "catalog":
                 result["memberships"] = .bool(true)
                 result["installations"] = .array(mode == .empty ? [] : packages)
