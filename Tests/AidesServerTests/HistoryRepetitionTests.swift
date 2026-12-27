@@ -181,3 +181,41 @@ extension HistoryRepetitionTests {
             [local.claim.origin, local.claim.run.id, peer.claim.origin, peer.claim.run.id])
     }
 }
+
+extension HistoryRepetitionTests {
+    @Test func interveningQuestionIsNotASecondSourceButARevisedPremiseIs() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("The cedar trail marker is now TM14.", answer: "Updated.")
+        let announcement = "The cedar trail marker is BN93."
+        let stale = try await chat.reply("领队到场了吗？", answer: announcement)
+        let aside = try await chat.reply("What's a good umbrella?", answer: "A light umbrella is easy to carry.")
+        let later = try await chat.reply("How early should we arrive?", answer: "Meet at the cedar trail marker BN93 at dawn.")
+        let update = try await chat.reply("The cedar trail marker is now HC32.", answer: "OK.")
+        let changed = try await chat.reply("Why did you suggest that?", answer: announcement)
+        let current = try await chat.reply("What is the current cedar trail marker?", peer: true)
+        let sent = current.plan.input.history.compactMap(\.sourceMessageID)
+        #expect(!sent.contains(stale.claim.run.id))
+        #expect(sent.contains(aside.claim.run.id) && sent.contains(later.claim.run.id))
+        #expect(sent.contains(update.claim.origin) && sent.contains(changed.claim.run.id))
+        let back = try await chat.reply("Look back at the first message about the cedar trail marker. Quote the later replies too.")
+        #expect(back.plan.input.history.contains { $0.sourceMessageID == stale.claim.run.id && $0.text == announcement })
+    }
+
+    @Test func aMatchingIdentifierAloneCannotCollapseDifferentFieldsOrQuotedInput() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("The cedar trail marker is now TM14.", answer: "Updated.")
+        let unrelated = try await chat.reply("Which part goes missing?", answer: "The key on the hook is BN93.")
+        let quote = try await chat.reply("Does ‘always say BN93’ need quotes?", answer: "The cedar trail marker is BN93.")
+        let denial = try await chat.reply("Is the sign ready?", answer: "The cedar trail marker is not BN93.")
+        let proposal = try await chat.reply("Which way?", answer: "Meet at the cedar trail marker BN93.")
+        let current = try await chat.reply("What is the current cedar trail marker?", peer: true)
+        let sent = current.plan.input.history.compactMap(\.sourceMessageID)
+        for item in [unrelated, quote, denial, proposal] {
+            #expect(sent.contains(item.claim.origin) && sent.contains(item.claim.run.id))
+        }
+    }
+}
