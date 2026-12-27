@@ -18,7 +18,7 @@ struct ComponentPauseClientTests {
         var omitAreaProjection = false
         var migrated = false
         var notice: UUID?
-        var failure: ServerError?
+        var failure: (any Error)?
         var unexpected = [String]()
 
         func client(areaID: UUID? = nil, project: UUID? = nil) -> ComponentClient {
@@ -180,11 +180,16 @@ struct ComponentPauseClientTests {
         host.workspace = UUID()
         await client.refresh(force: true)
         #expect(client.epoch != previous && client.componentsAlwaysOn)
-        for error in [ServerError.response(status: 403, message: "Access denied"), .invalidResponse] {
+        let failures: [any Error] = [ServerError.response(status: 403, message: "Access denied"),
+                                       ServerError.invalidResponse, URLError(.notConnectedToInternet), CancellationError()]
+        for error in failures {
             host.failure = error
             await client.refresh(force: true)
             #expect(!client.areaEnabled && client.revision == nil && client.message != nil)
             #expect(client.members.isEmpty && !client.componentsAlwaysOn)
+            if error is CancellationError {
+                #expect(client.message == L10n.text("Reconnect in Settings → Server to manage components."))
+            }
             host.failure = nil
             await client.refresh()
             #expect(client.componentsAlwaysOn && client.message == nil)
