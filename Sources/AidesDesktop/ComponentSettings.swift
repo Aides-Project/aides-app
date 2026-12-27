@@ -20,6 +20,8 @@ struct ComponentSettings: View {
     @ViewState private var primary: ActivationFooterAction?
     @ViewState private var dirty = false
     @ViewState private var search = ""
+    @ViewState private var entryDrafts = [String: ComponentEntryDraft]()
+    @ViewState private var draftSession = UUID()
     @ViewState private var featureListReady = false
     @ViewState private var positioned: UUID?
     @Environment(\.areaFeatureRequest) private var featureRequest
@@ -146,7 +148,11 @@ struct ComponentSettings: View {
         .componentRefresh(workspace, client: client)
         .background { Color.clear.preference(key: SettingsBusyKey.self, value: client.busy || performing || confirmation != nil) }
         .onChange(of: current, initial: true) { _, value in
-            if !loading { previous = value }
+            guard !loading else { return }
+            if let previous, previous.target?.generation != value?.target?.generation || value?.joined != previous.joined {
+                clearEntryDrafts()
+            }
+            previous = value
         }
         .onChange(of: client.revision) { confirmation = nil }
         .onChange(of: editing.map { loading || $0.isVisible(in: client) }) { _, valid in
@@ -155,7 +161,11 @@ struct ComponentSettings: View {
             error = L10n.text("This source is no longer available. Check the component in Area Settings.")
         }
         .onChange(of: client.message) {
-            if client.message != nil && client.revision == nil { previous = nil; editing = nil }
+            if client.message != nil && client.revision == nil {
+                clearEntryDrafts()
+                previous = nil
+                editing = nil
+            }
         }
         .onChange(of: ChatSession(workspace)) { reset() }
         .onChange(of: workspace.connectionRevision) { reset() }
@@ -190,6 +200,8 @@ struct ComponentSettings: View {
             if featurePage {
                 VStack(alignment: .leading, spacing: 14) {
                     ComponentFeatureSearch(text: $search)
+                        .preference(key: SettingsDraftKey.self, value: entryDrafts.values.contains(where: \.dirty))
+                        .preference(key: SettingsBusyKey.self, value: entryDrafts.values.contains(where: \.creating))
                     if loading {
                         ProgressView(ccText("Checking setup…", "正在检查设置…")).controlSize(.small)
                     }
@@ -224,7 +236,8 @@ struct ComponentSettings: View {
         } else if let revision = client.revision {
             otherContents(revision)
         }
-        if visible == nil || error != nil || client.message != nil || visible?.activation == false || visible?.enabled == false {
+        if visible?.target == nil || error != nil || client.message != nil ||
+            visible?.activation == false || visible?.enabled == false {
             Button(L10n.text("Reload")) {
                 error = nil
                 Task { await client.refresh(force: true); client.activityChanged() }
@@ -232,7 +245,13 @@ struct ComponentSettings: View {
         }
     }
 
+    private func clearEntryDrafts() {
+        draftSession = UUID()
+        entryDrafts = [:]
+    }
+
     private func reset() {
+        clearEntryDrafts()
         access = nil
         positioned = nil
         search = ""
@@ -263,73 +282,81 @@ struct ComponentSettings: View {
         let item = detail.item
         let services = currentAccess?.services ?? ComponentCapabilityServices()
         let pending = currentAccess?.pending
-        let active = detail.enabled
-        if !detail.joined {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !detail.joined && query.isEmpty {
             Text(verbatim: item.componentSummary)
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal: false, vertical: true)
         }
-        if !active {
+        if !detail.enabled || (detail.activation && detail.target == nil) {
             Text(verbatim: ComponentClient.hostUpdateHint).foregroundStyle(DesktopSecondary())
-        } else if !detail.activation {
-            Text(CenterAreaStatus.verified(item, client: client, pending: pending).label)
-        }
-        if active, detail.activation, let target = detail.target {
+            ComponentFeatureGroups(item: item, rows: nil, query: query) { row in
+                ReadOnlyComponentFeatureRow(item: item, client: client, workspace: workspace, row: row, query: query)
+            }
+        } else if detail.activation, let target = detail.target {
             ComponentActivationSection(workspace: workspace, client: client, item: item, target: target, open: open,
-                                       services: services, pending: pending, filter: search)
-                .id(target.generation)
-        } else if active && !detail.activation {
+                                       services: services, pending: pending, filter: query, advanced: { row in
+                entrySettings(row, detail: detail, services: services, pending: pending)
+            })
+            .id(target.generation)
+        } else {
+            Text(CenterAreaStatus.verified(item, client: client, pending: pending).label)
             if client.supportsActivation {
                 Text(L10n.text("Set up this existing package manually.")).foregroundStyle(DesktopSecondary())
             } else { LegacyActivationNotice() }
-            if detail.joined {
-                if let target = detail.target, let open { ComponentNextStep(client: client, target: target, open: open) }
-            } else if client.supportsMembership {
-                Button(L10n.text("Add to Area")) {
-                    Task {
-                        do { try await client.setMembership(item, joined: true, at: detail.revision) }
-                        catch { self.error = L10n.error(error.localizedDescription) }
+            if !detail.joined {
+                if client.supportsMembership {
+                    Button(L10n.text("Add to Area")) {
+                        Task {
+                            do { try await client.setMembership(item, joined: true, at: detail.revision) }
+                            catch { self.error = L10n.error(error.localizedDescription) }
+                        }
+                    }.buttonStyle(.desktopFlatProminent)
+                } else { Text(L10n.text("Update the App Server to manage Area components.")) }
+            }
+            ComponentFeatureGroups(item: item, rows: nil, query: query) { row in
+                VStack(alignment: .leading, spacing: 6) {
+                    ReadOnlyComponentFeatureRow(item: item, client: client, workspace: workspace, row: row, query: query)
+                    if let settings = entrySettings(row, detail: detail, services: services, pending: pending) {
+                        settings
                     }
-                }.buttonStyle(.desktopFlatProminent)
-            } else { Text(L10n.text("Update the App Server to manage Area components.")) }
-        }
-        if detail.joined {
-            if !active {
-                PausedComponentFeatures(item: item, client: client, workspace: workspace)
-            } else if detail.activation {
-                DisclosureGroup(ccText("Sources and advanced settings", "来源与高级设置")) {
-                    bindingGroups(detail, services: services, pending: pending)
                 }
-            } else {
-                bindingGroups(detail, services: services, pending: pending)
-                    .disabled(!active)
+            }
+            if query.isEmpty, detail.joined, let target = detail.target, let open {
+                ComponentNextStep(client: client, target: target, open: open)
             }
         }
-        DisclosureGroup(L10n.text("Package details")) {
-            item.packageDetails
+        if query.isEmpty {
+            DisclosureGroup(L10n.text("Package details")) {
+                item.packageDetails
+            }
         }
     }
 
-    @ViewBuilder private func bindingGroups(_ detail: Detail, services: ComponentCapabilityServices,
-                                             pending: [ComponentJSON]?) -> some View {
+    /// Keep advanced edits with their own feature. Draft identity does not
+    /// depend on visibility, localized names or the order of filtered rows.
+    private func entrySettings(_ row: ComponentJSON, detail: Detail, services: ComponentCapabilityServices,
+                               pending: [ComponentJSON]?) -> ComponentEntrySettings? {
         let item = detail.item
-        let rows = ComponentSettingsEntry.list(in: item)
-        ForEach(["connector", "view", "skill", "widget"], id: \.self) { kind in
-            let group = rows.filter { $0.kind == kind }
-            if !group.isEmpty {
-                Section {
-                    ForEach(group) { row in
-                        ComponentEntrySettings(workspace: workspace, client: client, revision: detail.revision, item: item,
-                            entry: row.definition, kind: row.kind, confirmation: $confirmation, error: $error,
-                            edit: { existing in
-                                editing = ComponentBindingSession(client: client, revision: detail.revision, item: item,
-                                    entry: row.definition, kind: row.kind, existing: existing)
-                                if editing == nil { error = L10n.text("Reload before saving.") }
-                            }, services: services, pending: pending)
-                    }
-                } header: { DesktopSectionHeader(ComponentSettingsEntry.label(kind)) }
-            }
+        let kind = row.text("kind")
+        guard detail.joined, detail.enabled,
+              let entry = item["manifest"]?.items(kind + "s").first(where: { $0.fieldID == row.text("entry") }) else {
+            return nil
         }
+        let key = row.activationKey
+        let session = draftSession
+        let draft = Binding<ComponentEntryDraft>(get: {
+            session == draftSession ? entryDrafts[key] ?? ComponentEntryDraft() : ComponentEntryDraft()
+        }, set: { value in
+            if session == draftSession { entryDrafts[key] = value }
+        })
+        return ComponentEntrySettings(workspace: workspace, client: client, revision: detail.revision, item: item,
+            entry: entry, kind: kind, confirmation: $confirmation, error: $error,
+            edit: { existing in
+                editing = ComponentBindingSession(client: client, revision: detail.revision, item: item,
+                    entry: entry, kind: kind, existing: existing)
+                if editing == nil { error = L10n.text("Reload before saving.") }
+            }, services: services, pending: pending, storedDraft: draft, inline: true)
     }
 
 }

@@ -41,6 +41,7 @@ struct ComponentActivationSection: View {
     let services: ComponentCapabilityServices
     let pending: [ComponentJSON]?
     var filter: String? = nil
+    var advanced: ((ComponentJSON) -> ComponentEntrySettings?)? = nil
 
     @Environment(\.areaJoinCompletion) private var areaJoinCompletion
     @Environment(\.componentSetupFooter) private var pinned
@@ -83,6 +84,7 @@ struct ComponentActivationSection: View {
     private var journal: ComponentActivationJournal {
         ComponentActivationJournal(client: client, target: target, store: workspace.isPreview ? nil : .standard)
     }
+    private var query: String { (filter ?? search).trimmingCharacters(in: .whitespacesAndNewlines) }
     private var joined: Bool { client.isMember(item) }
     private var dirty: Bool { intent.updating("bindings", nil) != .object([:]) || hasEdits }
     private var hasEdits: Bool {
@@ -121,7 +123,7 @@ struct ComponentActivationSection: View {
         if filter == nil {
             ComponentFeatureSearch(text: $search)
         }
-        Section {
+        VStack(alignment: .leading, spacing: 12) {
             if !client.supportsFeatureSwitches || incompatiblePreview {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: ccText("Update Aides on the workspace host (\(workspace.componentHostName)) to change individual features safely.",
@@ -166,6 +168,14 @@ struct ComponentActivationSection: View {
             }
             if let review, valid, client.epoch == review.epoch, review.supported(by: client) {
                 summary(review, projection: capabilities).disabled(loading || writing || changed || failure != nil)
+            } else if valid, joined, !loading, !writing, !changed, writeFailure == nil,
+                      !client.supportsFeatureSwitches || incompatiblePreview || failure != nil {
+                ComponentFeatureGroups(item: item, rows: nil, query: query) { row in
+                    VStack(alignment: .leading, spacing: 6) {
+                        ReadOnlyComponentFeatureRow(item: item, client: client, workspace: workspace, row: row, query: query)
+                        advancedSettings(row)
+                    }
+                }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -193,13 +203,14 @@ struct ComponentActivationSection: View {
                 .buttonStyle(.desktopFlat)
                 .managementSheetSize()
         }
-        if valid, joined, !client.supportsFeatureSwitches || incompatiblePreview {
-            PausedComponentFeatures(item: item, client: client, workspace: workspace, paused: false)
-        }
-        if valid, allowsSwitching, review?.epoch == client.epoch, !changed {
-            ForEach(rows, id: \.activationKey) { row in
-                configuration(row)
+    }
+
+    @ViewBuilder private func advancedSettings(_ row: ComponentJSON) -> some View {
+        if let settings = advanced?(row), let draft = settings.storedDraft {
+            DisclosureGroup(ccText("Sources and advanced settings", "来源与高级设置"), isExpanded: draft.expanded) {
+                settings
             }
+            .accessibilityIdentifier("activation-advanced-" + row.activationKey)
         }
     }
 
@@ -268,7 +279,15 @@ struct ComponentActivationSection: View {
             }
             let next = try await ComponentActivationReview.preview(client, target: target, intent: proposed)
             guard !Task.isCancelled, key == stamp, valid else { return }
+            guard !ComponentFeatureGrouping(item: item, rows: next.plan.items("entries"), query: "").hasUnsupportedRows else {
+                throw ComponentActivationError.upgrade
+            }
             review = next
+        } catch ComponentActivationError.changed {
+            guard !Task.isCancelled, key == stamp else { return }
+            review = nil
+            failure = ccText("Setup changed or could not be verified. Reload or update Aides on both devices.",
+                             "设置已更改或无法核实。请重新载入或更新两端的 Aides。")
         } catch ComponentActivationError.upgrade {
             guard !Task.isCancelled, key == stamp else { return }
             review = nil
@@ -302,12 +321,6 @@ struct ComponentActivationSection: View {
     }
 
     @ViewBuilder private func summary(_ review: ComponentActivationReview, projection: ComponentCapabilitySummary) -> some View {
-        let query = (filter ?? search).trimmingCharacters(in: .whitespacesAndNewlines)
-        let visible = rows.filter { ComponentFeatureChoices(row: $0, item: item).visible(query) }
-        if visible.isEmpty {
-            Text(query.isEmpty ? ccText("No features to configure.", "没有需要配置的功能。") :
-                    ccText("No matching features", "没有匹配的功能")).foregroundStyle(DesktopSecondary())
-        }
         if !unresolved.isEmpty {
             Text(ccText("Check access before saving. Existing permissions are unchanged.",
                         "请先复核访问权限再保存。原有权限尚未改变。"))
@@ -315,29 +328,13 @@ struct ComponentActivationSection: View {
             Text(verbatim: unresolved.map { ComponentActivationCopy.name($0, item: item) }.joined(separator: ccText(", ", "、")))
         }
         if needsSave { reviewChanges }
-        ForEach(visible.filter { projection.group(for: $0) == nil }, id: \.activationKey) { row in
+        ComponentFeatureGroups(item: item, rows: rows, query: query) { row in
             featureRow(row, query: query, projection: projection)
         }
-        if joined, let open, !dirty, !writing, !loading, failure == nil, writeFailure == nil,
-           !projection.active.isEmpty, query.isEmpty {
-            ComponentNextStep(client: client, target: target, open: open, ready: projection.active)
-        }
-        ForEach(projection.groups) { group in
-            let members = group.rows.filter { visible.contains($0) }
-            if !members.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(verbatim: group.title).desktopUIFont(.body, weight: .medium)
-                        .accessibilityAddTraits(.isHeader)
-                    if group.id == "pendingApproval", let open, !dirty {
-                        Button(L10n.text("Open Activity")) { open(.activity) }
-                    }
-                    if ["unknown", "serviceUnknown"].contains(group.id) {
-                        Button(L10n.text("Reload")) { retry = UUID(); client.activityChanged() }
-                    }
-                    ForEach(members, id: \.activationKey) { row in
-                        featureRow(row, query: query, projection: projection)
-                    }
-                }
+        if joined, let open, !dirty, !writing, !loading, failure == nil, writeFailure == nil, query.isEmpty {
+            let destinations = projection.active.filter { ["view", "widget"].contains($0.text("kind")) }
+            if !destinations.isEmpty {
+                ComponentNextStep(client: client, target: target, open: open, ready: destinations)
             }
         }
         if needsSave && !pinned {
@@ -433,6 +430,17 @@ struct ComponentActivationSection: View {
                 Text(verbatim: model.name).desktopUIFont(.callout, weight: .medium)
                     .foregroundStyle(DesktopSecondary()).accessibilityAddTraits(.isHeader)
             }
+            if let group {
+                Text(verbatim: group.title)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+                if group.id == "pendingApproval", let open, !dirty {
+                    Button(L10n.text("Open Activity")) { open(.activity) }
+                }
+                if ["unknown", "serviceUnknown"].contains(group.id) {
+                    Button(L10n.text("Reload")) { retry = UUID(); client.activityChanged() }
+                }
+            }
             if allowsSwitching && selectSource { bindingPicker(row) }
             if let group, allowsSwitching, joined, model.isSource, group.canConnect(row) || group.canChooseSource(row) {
                 sourceActions(row, group: group)
@@ -452,7 +460,7 @@ struct ComponentActivationSection: View {
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if model.isSource, !model.options.isEmpty {
-                permissions(model, group: group)
+                permissions(model, group: group, query: query)
             }
             if !row.strings("limited").isEmpty {
                 let source = rows.first { $0.text("kind") == "connector" && $0["entry"] == row["connector"] }
@@ -461,14 +469,23 @@ struct ComponentActivationSection: View {
                           prefix: ccText("Unavailable actions", "不可用操作"))
                 }
             }
+            if row.text("kind") == "skill", projection.active.first(where: {
+                $0.text("kind") == "skill" && ComponentFeatureChoices(row: $0, item: item).visible(query)
+            }) == row {
+                Text(L10n.text("Type / in a new chat in this Area to choose a skill."))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if allowsSwitching { configuration(row) }
+            advancedSettings(row)
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func permissions(_ model: ComponentFeatureChoices, group: ComponentCapabilityGroup?) -> some View {
+    private func permissions(_ model: ComponentFeatureChoices, group: ComponentCapabilityGroup?, query: String) -> some View {
         let row = model.row
         return DisclosureGroup {
-            ForEach(model.options, id: \.fieldID) { option in
+            ForEach(model.visibleOptions(query), id: \.fieldID) { option in
                 let effects = ComponentImpact.labels(option.strings("effects"))
                 let callers = option.strings("availability").map { L10n.lookup($0 == "view" ? "Page" : $0.capitalized) }
                 VStack(alignment: .leading, spacing: 4) {
@@ -556,7 +573,6 @@ struct ComponentActivationSection: View {
             let original = intent["configurations"]?[key] ?? ComponentJSON.object([:])
             let value = fields[key] ?? original
             let references = references(row)
-            Text(verbatim: ComponentActivationCopy.title(row, item: item)).desktopUIFont(.body, weight: .semibold)
             ComponentConfiguration(schema: schema, value: Binding(get: { fields[key] ?? original }, set: {
                 fields[key] = $0
                 draftRevision = client.revision
