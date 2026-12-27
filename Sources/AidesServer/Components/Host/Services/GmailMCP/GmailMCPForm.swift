@@ -30,10 +30,13 @@ struct GmailMCPForm: Sendable {
     let question: String
     let choices: [GmailMCPChoice]
     let expiresAt: Date
+    let gmailBodyBytes: Int?
 
     // This local, single-use decision precedes the Google tool call. A
     // remembered provider decision can never answer the local review.
-    init(review: String, operationID: UUID, saving: Bool) throws {
+    init(review: String, operationID: UUID, saving: Bool, bodyBytes: Int) throws {
+        guard (1...4096).contains(bodyBytes), bodyBytes <= review.utf8.count else { throw ComponentAdapterError.invalid }
+        gmailBodyBytes = bodyBytes
         self.operationID = operationID
         tool = saving ? "Aides · Draft" : "Aides · Send"
         message = try GmailMCPScreen.text(review,limit:32_768,multiline:true)
@@ -44,6 +47,7 @@ struct GmailMCPForm: Sendable {
     }
 
     init(_ result: CJ, operationID: UUID, tool: String, now: Date = .now) throws {
+        gmailBodyBytes = nil
         let field = "approval_choice"
         // Only the initial, authorized call supplies a tool and arguments.
         // A challenge can ask a question but cannot redefine that call.
@@ -106,7 +110,7 @@ extension GmailMCPForm {
             provider:provider,account:account,tool:form.tool,
             message:form.message,question:form.question,choices:form.choices.map {
                 .init(id:$0.id,label:$0.label,persistent:$0.id.hasSuffix("_ALWAYS"),denies:$0.id == "DENY_ONCE")
-            },expiresAt:form.expiresAt)
+            },expiresAt:form.expiresAt,gmailBodyBytes:form.gmailBodyBytes)
         guard let decision = try await ServiceApprovals.shared.ask(prompt,at:address,check:check) else { return nil }
         let choice = decision.choice
         // Store only responder IDs and audit counts, never the service

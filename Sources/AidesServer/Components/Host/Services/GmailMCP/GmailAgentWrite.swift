@@ -60,7 +60,7 @@ extension GmailAgentReader {
 
     private func save(from: String) async throws -> CJ {
         let mail = try GmailMCPMail.proposal(input)
-        try await client.confirm(mail.preview(from,operation:"draft",original:nil),saving:true)
+        try await client.confirm(mail.preview(from,operation:"draft",original:nil), saving:true, bodyBytes:mail.body.utf8.count)
         let command = GmailMCPCommand.save(id:nil,mail:mail)
         let response = try await client.call(command) {
             guard try await sender() == from else { throw ComponentAdapterError.conflict }
@@ -109,7 +109,8 @@ extension GmailAgentReader {
         } else {
             command = .send(mail:mail)
         }
-        try await client.confirm(mail.preview(from,operation:operation,original:original?.original),saving:false)
+        try await client.confirm(mail.preview(from,operation:operation,original:original?.original),
+                                 saving:false, bodyBytes:mail.body.utf8.count)
 
         // The gateway has durably reserved this operation ID. In addition,
         // consume the one-turn draft across send/reply/forward, even on loss.

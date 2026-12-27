@@ -26,9 +26,12 @@ package struct ServiceApprovalPrompt: Codable, Equatable, Sendable, Identifiable
     package let question: String
     package let choices: [ServiceApprovalChoice]
     package let expiresAt: Date
+    /// Only for the authenticated, local Gmail review. The body and original
+    /// remain in the existing message exactly once. Older hosts omit this.
+    package let gmailBodyBytes: Int?
 
     package init(id: UUID, operationID: UUID, provider: String, account: String, tool: String,
-                 message: String, question: String, choices: [ServiceApprovalChoice], expiresAt: Date) {
+                 message: String, question: String, choices: [ServiceApprovalChoice], expiresAt: Date, gmailBodyBytes: Int? = nil) {
         self.id = id
         self.operationID = operationID
         self.provider = provider
@@ -38,6 +41,7 @@ package struct ServiceApprovalPrompt: Codable, Equatable, Sendable, Identifiable
         self.question = question
         self.choices = choices
         self.expiresAt = expiresAt
+        self.gmailBodyBytes = gmailBodyBytes
     }
 }
 

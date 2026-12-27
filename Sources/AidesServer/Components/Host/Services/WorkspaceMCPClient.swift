@@ -174,10 +174,10 @@ struct WorkspaceMCPClient: Sendable {
         }
     }
 
-    func confirm(_ review: String, saving: Bool) async throws {
+    func confirm(_ review: String, saving: Bool, bodyBytes: Int) async throws {
         try await check()
         guard provider == .gmail else { throw ComponentAdapterError.denied }
-        let form = try GmailMCPForm(review:review,operationID:session.request.id,saving:saving)
+        let form = try GmailMCPForm(review:review,operationID:session.request.id,saving:saving,bodyBytes:bodyBytes)
         let deadline = ContinuousClock.now.advanced(by:.seconds(300))
         guard try await ask(form,until:deadline) == "ALLOW_ONCE", ContinuousClock.now < deadline,
               Date.now < form.expiresAt else { throw ComponentAdapterError.denied }

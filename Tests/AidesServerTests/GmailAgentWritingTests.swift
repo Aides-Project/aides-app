@@ -10,6 +10,7 @@ extension GmailMCPTests {
                               address: ServiceApprovals.Address) async throws {
         let local = prompt.provider == "Aides · Gmail"
         if local {
+            #expect(prompt.gmailBodyBytes == "Synthetic body".utf8.count)
             #expect(prompt.choices.map(\.id) == ["DENY_ONCE","ALLOW_ONCE"])
             #expect(prompt.message.contains("From / 发件人: owner@example.invalid"))
             #expect(prompt.message.contains("Cc / 抄送: copy@example.invalid"))
@@ -25,6 +26,7 @@ extension GmailMCPTests {
                 #expect(prompt.tool == "Aides · Draft")
             }
         } else {
+            #expect(prompt.gmailBodyBytes == nil)
             #expect(prompt.provider == "Google · Gmail")
             #expect(prompt.message == "**Preview**\nOriginal")
             if ["send_message","reply","forward"].contains(prompt.tool) {
