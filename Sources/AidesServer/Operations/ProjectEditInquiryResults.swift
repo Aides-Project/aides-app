@@ -16,10 +16,11 @@ extension ServerState {
               chat.messages.contains(where: { $0.id == id && $0.role == .assistant && $0.privateReplyExpiry == nil })
         else { throw Abort(.notFound) }
         let result = try ProjectEditResultScope(run: source, device: device, state: self, gateway: gateway)
+        let intent = context.requests[source]?.editIntent ?? result.run.weeklySave?.intent
         guard result.run.chatID == chat.id, result.grant.area == scope.areaID,
               result.grant.project == scope.projectID,
-              result.grant.binding.revision == context.requests[source]?.editIntent?.revision,
-              result.grant.grantor == context.requests[source]?.editIntent?.target else { throw Abort(.forbidden) }
+              result.grant.binding.revision == intent?.revision,
+              result.grant.grantor == intent?.target else { throw Abort(.forbidden) }
         return result
     }
 }

@@ -83,6 +83,15 @@ struct WeeklyReportProjectTests {
             #expect(turn?.attemptID == current.runs.last?.weeklySave?.attempt && turn != nil)
             let reopened = try #require(try StateStore<ServerState>.readExisting(directory: service.host.directory))
             try reopened.validateRuns()
+            try await service.store.update {
+                $0.app.models.append(f.model)
+                $0.revise()
+            }
+            let question = try await ProjectEditInquiryTests.ask(f, text: "刚才改了哪些文件？")
+            #expect(question.projectEditHistory == result.run)
+            let history = try await service.store.editHistory(question.id, device: f.peer)
+            #expect(history.files.map(\.name) == [name])
+            #expect(history.files.first?.canUndo == false)
             _ = try await service.revoke(peer.deviceID, deviceID: f.owner)
             #expect(try await post(id).status == .unauthorized)
         } catch {

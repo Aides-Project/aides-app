@@ -52,9 +52,20 @@ extension ServerState {
               request.deviceTurn?.clarify != true, context.forgotten[question.inputMessageID] == nil,
               let source = runs.prefix(index).last(where: {
                   $0.chatID == question.chatID && ($0.editSeal != nil || context.requests[$0.id]?.editBlock != nil)
-              }), let pin = context.requests[source.id], let intent = pin.editIntent,
-              pin.scope.path == request.scope.path, pin.scope.workspaceID == request.scope.workspaceID,
-              request.scope.workspaceID == workspaceID, context.forgotten[source.inputMessageID] == nil,
+              }) else { return nil }
+        let pin = context.requests[source.id]
+        let intent: ProjectEditIntent
+        if let save = source.weeklySave {
+            guard source.status == .completed, pin == nil, save.intent.workspace == request.scope.workspaceID,
+                  save.intent.project == request.scope.projectID, save.intent.area == request.scope.areaID,
+                  save.intent.chat == request.scope.chatID else { return nil }
+            intent = save.intent
+        } else {
+            guard let pin, let original = pin.editIntent, pin.scope.path == request.scope.path,
+                  pin.scope.workspaceID == request.scope.workspaceID else { return nil }
+            intent = original
+        }
+        guard request.scope.workspaceID == workspaceID, context.forgotten[source.inputMessageID] == nil,
               intent.revision == editRevisions?[intent.project],
               editFolders?[intent.project]?.binding.revision == intent.revision,
               request.deviceTurn?.target == nil || request.deviceTurn?.target == intent.target,
