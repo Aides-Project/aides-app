@@ -13,16 +13,31 @@ extension ProjectEditDirective {
         // exactly a pathname are supported, not arbitrary fragments of code.
         let text = raw.editReplacing(#"“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"|'[^']*'|《[^》]*》"#, " … ")
             .editReplacing(#"`([\p{L}\d_./-]+)`"#, "$1")
-        guard !text.hasEditPattern(#"[`“”「」『』‘’"《》'：:]|[\r\n]"#),
-              !text.hasEditPattern(#"如果|假如|假设|是否|能否|能不能|会怎样|怎么办|怎么改|如何|吗|么[。！]|别|暂缓|停止|取消|禁止|不要|不准|不用|无需|不能|不可|先不|不改|不写|不动|不保存|只看|只要看|只想|只需看|仅看|仅供|预览|草稿|建议文件|回顾|回看|先拟|先给|先看|讨论|举例|示范|例如|转述|引用|原话|转交|其他领域|另一个领域|撤销|重做|作为示例|只是|只讨论|展示方案|仅供参考|模拟|演示|暂时不|先等|先告诉|仅预演|文中说"#),
-              !text.hasEditPattern(#"\b(if|unless|whether|suppose|imagine|hypothetical|could|would|should|can|might|never|not|without|avoid|stop|cancel|undo|redo|prevent|preview|discussion|draft|suggest|propose|discuss|explain|quote|quoted|forwarded|hypothetically|instead|elsewhere|simulate|simulation|pretend|hypothesis|unchanged|wait)\b|\b(?:for example|how to|what happens|another area|as an example|dry run|before (?:making|editing|changing)|only (?:show|describe|read)|show me first|plan first)\b"#)
-        else { return nil }
+        // Never treat another sentence in a quotation, a future scenario
+        // or instructions to explain a patch as an independent command.
+        let vetoes = [
+            #"[`“”「」『』‘’"《》'：:]|[\r\n]"#,
+            #"如果|假如|假设|是否|能否|能不能|会怎样|怎么办|怎么改|如何|吗|么[。！]"#,
+            #"别|暂缓|停止|取消|禁止|不要|不准|不用|无需|不能|不可|先不|不改|不写|不动|不保存|撤销|重做"#,
+            #"只看|只要看|只想|只需看|仅看|仅供|预览|草稿|建议文件|回顾|回看|先拟|先给|先看|讨论|举例|示范"#,
+            #"例如|转述|引用|原话|转交|其他领域|另一个领域|作为示例|只是|展示方案|模拟|演示|暂时不|先等|先告诉"#,
+            #"仅预演|文中说|仅限|暂不|以下文字|以下内容|下面这段|先展示|示例命令|先列出|先说说|禁止落盘"#,
+            #"\b(if|unless|whether|suppose|imagine|hypothetical|could|would|should|can|might|never|not|without)\b"#,
+            #"\b(avoid|stop|cancel|undo|redo|prevent|preview|discussion|draft|suggest|propose|discuss|explain|quote)\b"#,
+            #"\b(quoted|forwarded|hypothetically|instead|elsewhere|simulate|simulation|pretend|hypothesis|unchanged|wait)\b"#,
+            #"\b(for example|how to|what happens|another area|as an example|dry run|before (making|editing|changing|writing|saving|applying))\b"#,
+            #"\b(only (show|describe|read)|show me first|plan first|the following text|is an example|translate this|summarize this)\b"#,
+            #"\b(no (writes?|edits?|changes?|saving|modifications?)|no files? (written|changed)|for discussion)\b"#
+        ]
+        guard !vetoes.contains(where: text.hasEditPattern) else { return nil }
 
         var scope = Self()
         scope.requiresReview = text.hasEditPattern(#"询问|先问|确认|复核|批准|审核|审批|批量|重构|全部|所有|\b(?:ask|confirm|confirmation|approval|approve|review|all|every|bulk|refactor)\b"#)
         let separated = text.editReplacing(#"\.(?=\s|$)|[。;；!！，]|,\s*(?=(?:please |then |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write)\b)|\s+(?:and then|and|then)\s+(?=(?:please |only |directly )?(?:edit|modify|update|change|create|delete|move|rename|add|remove|fix|write)\b)|(?:并且|并|然后|再)(?=(?:请|直接)?(?:修改|创建|新建|删除|移动|更新|调整|修复))"#, "。")
         var reserved: [String] = []
-        for rawClause in separated.split(separator: "。") {
+        let clauses = separated.split(separator: "。")
+        guard clauses.count <= 128 else { return nil }
+        for rawClause in clauses {
             var clause = String(rawClause).editTrim
             // A separate read-only object never becomes an edit argument, even
             // if it normally belongs to a role requested elsewhere in the turn.
@@ -61,7 +76,18 @@ extension ProjectEditDirective {
             changes.append(.init(kind: .modify, name: path))
             return true
         }
+        if let m = body.editCaptures(#"^(?:在|把|将)\s*([\p{L}\d_./-]+?)\s*(?:中|里|内|中的|里的)\s*(?:把|将)?[^/]*?(?:改成|改为|替换成|替换为)\s*.+$"#),
+           let name = Self.path(m[0]) {
+            return add(name, kind: .modify)
+        }
+        if let m = body.editCaptures(#"^(?:fix|update|edit|change|replace|correct)\s+[^./]+?\s+in\s+([\p{L}\d_./-]+)(?:\s+(?:to|with)\s+.+)?$"#),
+           let name = Self.path(m[0]) {
+            return add(name, kind: .modify)
+        }
         if let m = body.editCaptures(#"^(?:把|将|给|为|在)\s*(.+?)(?:中的?|里的?|内的?|的)?\s*(?:周报标题|标题)?\s*(?:改成|改为|换成|增加|补上|添加|补充|修复|更新|修改|替换为)\s*(.+)$"#) {
+            if m[0].editTrim == "模板", body.contains("周报标题") {
+                return add("周报模板", kind: .modify)
+            }
             return add(m[0], kind: .modify)
         }
         if let m = body.editCaptures(#"^(?:move\s+|rename\s+|移动|重命名|把|将)\s*(.+?)\s*(?:\s+to\s+|移到|移动到|重命名为|到|至)\s*(.+)$"#) {
@@ -118,7 +144,8 @@ extension ProjectEditDirective {
         guard kind == .modify else { return false }
         let role: Role
         switch name.lowercased() {
-        case "模板", "周报模板", "template", "templates", "report template": role = .template
+        case "模板", "template", "templates": role = .template
+        case "周报模板", "report template": role = .reportTemplate
         case "测试", "单元测试", "test", "tests", "unit tests": role = .tests
         case "说明", "说明文档", "readme", "instructions", "documentation": role = .readme
         case "图表", "chart", "charts": role = .chart

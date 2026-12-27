@@ -13,11 +13,11 @@ struct ProjectEditDirective: Codable, Sendable, Equatable {
     /// A role only permits discovery of existing files. Neither a model nor
     /// a file can choose a new pathname on the strength of a role.
     enum Role: String, Codable, Sendable {
-        case template, tests, readme, chart, export, weekly
+        case template, reportTemplate, tests, readme, chart, export, weekly
 
         var directories: [String] {
             switch self {
-            case .template: ["templates", "template"]
+            case .template, .reportTemplate: ["templates", "template"]
             case .tests: ["tests", "test"]
             default: []
             }
@@ -31,12 +31,16 @@ struct ProjectEditDirective: Codable, Sendable, Equatable {
             }
             let name = String(leaf)
             switch self {
-            case .template:
-                return (parts.count == 2 || name.hasPrefix("template.")) &&
+            case .template, .reportTemplate:
+                let report = name.hasPrefix("report.") || name.hasPrefix("weekly.") || name.hasPrefix("weekly_report.")
+                return (self == .template || report) && (parts.count == 2 || name.hasPrefix("template.")) &&
                     name.range(of: #"\.(md|txt|html|jinja2?|tmpl|mustache)$"#, options: .regularExpression) != nil
             case .tests:
-                return name.range(of: #"^(test_.+|.+(?:tests?|[._-]spec|_test))\.(swift|py|js|ts|rb|go|rs|java)$"#,
-                                  options: .regularExpression) != nil
+                // A suffix such as "latest.py" or "contest.py" does not
+                // make a production file a test.
+                guard let original = relative.split(separator: "/").last else { return false }
+                return original.range(of: #"^(test_.+|.+[._-](?:tests?|spec)|.+Tests?)\.(swift|py|js|ts|rb|go|rs|java)$"#,
+                                      options: .regularExpression) != nil
             case .readme: return ["readme", "readme.md", "readme.txt", "readme.rst"].contains(name)
             case .chart, .export, .weekly:
                 let stems: [String] = self == .weekly ? ["weekly", "weekly_report"] : [rawValue, rawValue + "s"]
@@ -70,7 +74,11 @@ struct ProjectEditDirective: Codable, Sendable, Equatable {
     func covers(_ candidates: [String]) -> Bool {
         let files = candidates.filter { !$0.hasSuffix("/") }
         return paths.allSatisfy(files.contains) && discovery.allSatisfy { role in
-            files.contains { role.contains($0) }
+            let count = files.filter { role.contains($0) }.count
+            switch role.role {
+            case .template, .tests: return count > 0
+            default: return count == 1
+            }
         }
     }
 

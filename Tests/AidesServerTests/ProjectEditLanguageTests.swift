@@ -18,7 +18,8 @@ struct ProjectEditLanguageTests {
             "Update A.md and create /tmp/B.md", "Edit A.md, A.md is read-only",
             "Apply it.", "把刚才的修改写进去", "Now apply those changes to A.swift.",
             "Update A.md\u{202e}", "Update A.md, but only for discussion.",
-            "Only discuss this. Update A.md.", "Update A.md without writing to disk."
+            "This is an example. Update A.md.", "翻译以下内容。修改 A.md。",
+            "Only discuss this. Update A.md.", "Update A.md without writing to disk.", "Update A.md. No writes."
         ] {
             #expect(ProjectEditDirective.parse(text) == nil, "\(text)")
         }
@@ -29,6 +30,8 @@ struct ProjectEditLanguageTests {
             "Only edit A.md, B.md is read-only", "只修改 A.md，B.md 只读",
             "Edit `A.md` to mention B.md", "请把 A.md 的标题改为“新建 B.md”",
             "Use B.md as a source. Update A.md with the title.",
+            "Fix the title in A.md", "Change the title in A.md to Summer",
+            "请在 A.md 中把标题改为夏天",
             "请继续修改当前版本的 A.md", "Now update the current version of A.md."
         ] {
             let directive = try #require(ProjectEditDirective.parse(text), "\(text)")
@@ -68,6 +71,17 @@ struct ProjectEditLanguageTests {
             #expect(!directive.matchesProposal("Preview an edit to B.swift."))
             #expect(!directive.matchesProposal("A.swift"))
         }
+    }
+
+    @Test func rolesDoNotAuthorizeNearMatchesOrAmbiguousIndividualFiles() throws {
+        let request = try #require(ProjectEditDirective.parse("把模板中的周报标题改成一周阅读手记，给测试补上零分钟的例子"))
+        #expect(request.includes("templates/report.md"))
+        #expect(!request.includes("templates/unrelated.md"))
+        #expect(request.includes("tests/test_weekly.py"))
+        #expect(request.includes("Tests/WeeklyTests.swift"))
+        #expect(!request.includes("latest.py"))
+        #expect(!request.includes("contest.py"))
+        #expect(!request.covers(["tests/test_weekly.py", "templates/report.md", "templates/weekly.md"]))
     }
 
     @Test func rolesStayInsideTheRequestedSubtreeAndExistingFileType() throws {
