@@ -2,6 +2,7 @@ import AidesCore
 import SwiftUI
 
 struct ProjectOperationRow: View {
+    @Environment(\.homeReview) private var homeReview
     let workspace: Workspace
     let task: RunSummary
     let origin: UUID
@@ -142,6 +143,12 @@ struct ProjectOperationRow: View {
             if map != nil { map = nil; opened = nil }
         }
         .onDisappear { map = nil }
+        .onChange(of: homeReview?.target(in: workspace), initial: true) { _, item in
+            guard let item, item.taskID == task.id, item.chatID == task.chatID, task.status == .waiting,
+                  !archived, let key else { return }
+            homeReview?.clear()
+            opened = key
+        }
         .task(id: request) {
             map = nil
             loaded = nil

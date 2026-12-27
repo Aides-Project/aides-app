@@ -1,0 +1,473 @@
+import AidesCore
+import SwiftUI
+
+struct HomeAgentPage: View {
+    let workspace: Workspace
+    @Bindable var reading: HomeAgentReading
+    let covered: Bool
+    let settings: () -> Void
+    let open: (HomeAgentItem) -> Void
+    @Environment(\.desktopPalette) private var palette
+    @Environment(\.desktopTypography) private var type
+    @Environment(\.appearsActive) private var active
+    @ViewState private var focus = ChatComposerFocus()
+    @ViewState private var mounted = false
+    @ViewState private var sending = false
+    @ViewState private var removing: UUID?
+    @ViewState private var order: [String]?
+    private var metrics: ChatReadingMetrics { ChatReadingMetrics(type) }
+    private var visible: Bool { mounted && active && !covered && !reading.history && !reading.managing }
+    private var session: WorkspaceRouteLease { WorkspaceRouteLease(workspace) }
+    private var selected: Bool { reading.target != .init() }
+
+    var body: some View {
+        Group {
+            if let snapshot = workspace.home.snapshot {
+                if snapshot.settings.enabled {
+                    page(snapshot)
+                } else {
+                    VStack(spacing: 12) {
+                        Text(L10n.text("Home Agent is off."))
+                        Button(L10n.text("Home Agent settings"), action: settings)
+                            .buttonStyle(.desktopFlatProminent)
+                    }
+                }
+            } else if workspace.home.loadFailed {
+                HomeAgentUnavailable(workspace: workspace)
+            } else {
+                ProgressView(L10n.text("Loading Home…")).controlSize(.small)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { paper }
+        .privacySensitive()
+        .onAppear { mounted = true }
+        .onChange(of: visible, initial: true) { workspace.home.setVisible(visible, window: reading.window) }
+        .onDisappear {
+            mounted = false
+            workspace.home.setVisible(false, window: reading.window)
+        }
+        .onExitCommand {
+            if reading.expanded != nil { reading.expanded = nil }
+            else { reading.overview() }
+        }
+        .accessibilityIdentifier("home-agent-page")
+    }
+
+    private var paper: some View {
+        Canvas { context, size in
+            guard !palette.increased else { return }
+            var marks = Path()
+            for x in stride(from: 9.0, to: size.width, by: 18) {
+                for y in stride(from: 9.0, to: size.height, by: 18) {
+                    marks.addEllipse(in: CGRect(x: x, y: y, width: 1.3, height: 1.3))
+                }
+            }
+            context.fill(marks, with: .color(palette.edge.color))
+        }
+        .background(palette.surface.color)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func page(_ snapshot: HomeAgentSnapshot) -> some View {
+        let conversation = reading.conversation(in: snapshot)
+        let quiet = snapshot.items.isEmpty && snapshot.snoozed.isEmpty && !selected &&
+            !reading.history && !reading.managing && snapshot.settings.pausedUntil == nil
+        return VStack(spacing: 0) {
+            header(snapshot).padding(.top, 24)
+            if quiet {
+                Spacer()
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if reading.history {
+                            history(snapshot)
+                        } else if reading.managing {
+                            management(snapshot)
+                        } else if !reading.valid(in: snapshot) {
+                            unavailable(snapshot)
+                        } else if selected {
+                            if let item = reading.item(in: snapshot) { row(item, in: snapshot, primary: true) }
+                            if let conversation { transcript(conversation, in: snapshot) }
+                        } else {
+                            overview(snapshot)
+                        }
+                    }
+                    .scrollTargetLayout()
+                    .frame(maxWidth: metrics.columnWidth, alignment: .leading)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 24)
+                    .frame(maxWidth: .infinity)
+                }
+                .scrollPosition($reading.position)
+            }
+            if let failure = reading.failure {
+                Text(verbatim: failure).desktopUIFont(.callout)
+                    .foregroundStyle(palette.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 28)
+            }
+            if !reading.history && !reading.managing && conversation?.archived != true {
+                composer(snapshot)
+            }
+            if quiet { Spacer() }
+        }
+        .onChange(of: snapshot.items.map(\.id), initial: true) { _, ids in
+            if order == nil || (!focus.isFocused && reading.expanded == nil && !selected) { order = ids }
+        }
+        .confirmationDialog(L10n.text("Delete Home conversation?"), isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }
+        ), titleVisibility: .visible, presenting: removing) { id in
+            Button(L10n.text("Delete"), role: .destructive) { manage(.delete, id: id, snapshot: snapshot) }
+            Button(L10n.text("Cancel"), role: .cancel) {}
+        } message: { _ in Text(L10n.text("The original task and ordinary chats will stay in place.")) }
+    }
+
+    private func header(_ snapshot: HomeAgentSnapshot) -> some View {
+        let showBack = reading.history || reading.managing || selected
+        return HStack(spacing: 10) {
+            if showBack {
+                Button { reading.overview() } label: { Label(L10n.text("Back to Home"), systemImage: "chevron.left") }
+                    .desktopLink().accessibilityIdentifier("home-agent-back")
+            } else if !snapshot.items.isEmpty {
+                Text(L10n.text("Needs attention")).desktopUIFont(.title3, weight: .semibold)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            Spacer(minLength: 4)
+            if !reading.history && !snapshot.conversations.isEmpty {
+                Button {
+                    reading.managing = false
+                    reading.history = true
+                } label: {
+                    Label(L10n.text("Home conversations"), systemImage: "clock.arrow.circlepath")
+                }
+                .buttonStyle(DesktopIconButtonStyle()).labelStyle(.iconOnly)
+                .help(L10n.text("Home conversations"))
+                .accessibilityIdentifier("home-agent-history")
+            }
+            Button(L10n.text("Manage")) {
+                reading.history = false
+                reading.managing = true
+            }
+            .desktopLink()
+            .disabled(reading.managing)
+            .accessibilityIdentifier("home-agent-manage")
+            Button(action: settings) {
+                Label(L10n.text("Home Agent settings"), systemImage: "gearshape")
+            }
+            .buttonStyle(DesktopIconButtonStyle()).labelStyle(.iconOnly)
+            .help(L10n.text("Home Agent settings"))
+            .accessibilityIdentifier("home-agent-settings")
+        }
+        .frame(maxWidth: metrics.columnWidth)
+        .padding(.horizontal, 28)
+    }
+
+    @ViewBuilder private func overview(_ snapshot: HomeAgentSnapshot) -> some View {
+        if let end = snapshot.settings.pausedUntil {
+            SettingsActions {
+                Text(L10n.text("Paused until \(HomeAgentCopy.date(end))"))
+                Button(L10n.text("Resume now")) { pause(snapshot, until: nil) }
+            }
+        }
+        if let last = reading.lastSnoozed,
+           let item = snapshot.snoozed.first(where: last.matches), let end = item.snoozedUntil {
+            SettingsActions {
+                Text(L10n.text("Checking again at \(HomeAgentCopy.date(end))"))
+                Button(L10n.text("Undo")) { handle(.change(.resume), item: item, snapshot: snapshot) }
+            }
+        }
+        let list = snapshot.items
+        let ids = order ?? list.map(\.id)
+        let current = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+        let visibleItems = ids.compactMap { current[$0] }
+        if list.count > visibleItems.count {
+            Button(L10n.text("Show \(list.count - visibleItems.count) updates")) { order = list.map(\.id) }
+                .desktopLink()
+        }
+        ForEach(Array(visibleItems.prefix(reading.showAll ? visibleItems.count : 3))) { item in
+            if item.id != visibleItems.first?.id { separator }
+            row(item, in: snapshot, primary: item.id == visibleItems.first?.id)
+                .id(item.id)
+        }
+        if visibleItems.count > 3 {
+            Button(reading.showAll ? L10n.text("Show less") : L10n.text("Show \(visibleItems.count - 3) more")) {
+                reading.showAll.toggle()
+            }
+            .desktopLink()
+            .accessibilityIdentifier("home-agent-expand-all")
+        }
+        if !snapshot.snoozed.isEmpty, reading.lastSnoozed == nil {
+            Button(L10n.text("Later (\(snapshot.snoozed.count))")) { reading.managing = true }
+                .desktopLink()
+        }
+    }
+
+    private var separator: some View { palette.edge.color.frame(height: 1) }
+
+    private func row(_ item: HomeAgentItem, in snapshot: HomeAgentSnapshot, primary: Bool) -> some View {
+        HomeAgentRow(item: item, source: item.source(in: workspace.state), primary: primary,
+                     expanded: reading.expanded?.matches(item) == true) { event in
+            handle(event, item: item, snapshot: snapshot)
+        }
+    }
+
+    @ViewBuilder private func unavailable(_ snapshot: HomeAgentSnapshot) -> some View {
+        if let id = reading.target.source?.id, let newer = snapshot.items.first(where: { $0.id == id }) {
+            Text(verbatim: newer.title).desktopContentFont()
+            Text(L10n.text("This item changed. Review it before sending your draft."))
+            Button(L10n.text("Continue with the update")) {
+                let original = reading.draft
+                reading.reply(to: newer, in: snapshot)
+                if reading.draft.isEmpty { reading.draft = original }
+            }.buttonStyle(.desktopFlat)
+        } else {
+            Text(L10n.text("This item is no longer available."))
+        }
+    }
+
+    @ViewBuilder private func management(_ snapshot: HomeAgentSnapshot) -> some View {
+        if !snapshot.snoozed.isEmpty {
+            DesktopSectionHeader(L10n.text("Later"))
+            ForEach(snapshot.snoozed) { item in row(item, in: snapshot, primary: false) }
+        }
+        let following = (snapshot.items + snapshot.snoozed).filter { $0.followUntil != nil }
+        if !following.isEmpty {
+            DesktopSectionHeader(L10n.text("Following"))
+            ForEach(following) { item in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: item.title).desktopContentFont()
+                    Text(verbatim: item.source(in: workspace.state)).foregroundStyle(palette.secondary.color)
+                    if let until = item.followUntil {
+                        Text(L10n.text("Following changes until \(HomeAgentCopy.date(until))"))
+                    }
+                    Button(L10n.text("Stop following")) { handle(.change(.unfollow), item: item, snapshot: snapshot) }
+                        .desktopLink()
+                }
+            }
+        }
+        if !snapshot.settings.muted.isEmpty {
+            DesktopSectionHeader(L10n.text("Muted"))
+            ForEach(HomeAgentItem.Kind.allCases.filter { snapshot.settings.muted.contains($0) }, id: \.self) { kind in
+                Text(verbatim: kind.preferenceTitle)
+            }
+        }
+        SettingsActions {
+            if snapshot.settings.pausedUntil == nil {
+                Button(L10n.text("Pause for one hour")) { pause(snapshot, until: .now.addingTimeInterval(3600)) }
+            } else {
+                Button(L10n.text("Resume now")) { pause(snapshot, until: nil) }
+            }
+            Button(L10n.text("Home Agent settings"), action: settings)
+        }
+    }
+
+    private func history(_ snapshot: HomeAgentSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            DesktopSectionHeader(L10n.text("Home conversations"))
+            Button(L10n.text("New local conversation")) { reading.overview() }
+                .desktopLink()
+            ForEach(snapshot.conversations) { conversation in
+                HStack {
+                    Button {
+                        reading.select(conversation)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: conversation.turns.first?.question ?? L10n.text("Home conversation"))
+                                .desktopContentFont().lineLimit(3).multilineTextAlignment(.leading)
+                            if conversation.archived { Text(L10n.text("Archived")).foregroundStyle(palette.secondary.color) }
+                        }
+                    }.buttonStyle(.plain)
+                    Spacer(minLength: 8)
+                    conversationMenu(conversation, in: snapshot)
+                }
+            }
+        }
+    }
+
+    private func conversationMenu(_ conversation: HomeAgentConversation, in snapshot: HomeAgentSnapshot) -> some View {
+        DesktopActionMenu(iconOnly: true) {
+            if !conversation.archived {
+                Button(L10n.text("Archive")) { manage(.archive, id: conversation.id, snapshot: snapshot) }
+            }
+            Button(L10n.text("Delete…")) { removing = conversation.id }
+        } label: {
+            Label(L10n.text("Conversation actions"), systemImage: "ellipsis")
+        }
+        .help(L10n.text("Conversation actions"))
+        .accessibilityValue(conversation.turns.first?.question ?? "")
+    }
+
+    @ViewBuilder private func transcript(_ conversation: HomeAgentConversation, in snapshot: HomeAgentSnapshot) -> some View {
+        HStack {
+            DesktopSectionHeader(conversation.archived ? L10n.text("Archived") : L10n.text("Home conversation"))
+            Spacer()
+            conversationMenu(conversation, in: snapshot)
+        }
+        ForEach(Array(conversation.turns.enumerated()), id: \.offset) { _, turn in
+            Text(verbatim: turn.question)
+                .desktopContentFont()
+                .padding(.horizontal, 14).padding(.vertical, metrics.bubbleVerticalInset)
+                .foregroundStyle(palette.bubble.foreground)
+                .background(palette.bubble.background, in: .rect(cornerRadius: metrics.bubbleRadius))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .textSelection(.enabled)
+            Text(verbatim: turn.answer)
+                .desktopContentFont()
+                .lineSpacing(ChatReadingMetrics.extraLineSpacing(font: .systemFont(ofSize: metrics.bodySize),
+                                                                target: metrics.bodyLineHeight))
+                .textSelection(.enabled)
+        }
+    }
+
+    private func composer(_ snapshot: HomeAgentSnapshot) -> some View {
+        let destination = reading.target
+        let allowed = reading.valid(in: snapshot) && !sending && !reading.draft.trimmed.isEmpty
+        return ChatComposerCard(focused: focus.isFocused) {
+            if selected {
+                HStack {
+                    let object = reading.item(in: snapshot)?.source(in: workspace.state) ?? L10n.text("Home conversation")
+                    Text(L10n.text("Replying to \(object)")).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button(L10n.text("Exit reply")) { reading.overview() }.desktopLink()
+                }
+                .desktopUIFont(.callout)
+            }
+            ChatComposerInput(text: reading.text(for: destination),
+                              placeholder: selected ? L10n.text("Ask a follow-up…") : L10n.text("Ask about this workspace…"),
+                              fontSize: type.contentSize, send: { submit(destination) }, focus: focus)
+                .id(destination)
+                .padding(.vertical, 4).padding(.horizontal, 3)
+                .accessibilityIdentifier("home-agent-input")
+            HStack(spacing: 10) {
+                Label {
+                    Text(snapshot.modelAvailable ? L10n.text("Processed locally on the workspace host")
+                         : L10n.text("Workspace status only"))
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: { Image(systemName: "desktopcomputer") }
+                .desktopUIFont(.callout)
+                .foregroundStyle(palette.secondary.color)
+                if !snapshot.modelAvailable {
+                    Button(L10n.text("Choose model"), action: settings).desktopLink()
+                }
+                Spacer(minLength: 2)
+                if sending { ProgressView().controlSize(.small) }
+                Button { submit(destination) } label: {
+                    Image(systemName: "paperplane.fill").desktopUIFont(.title3, weight: .semibold)
+                }
+                .buttonStyle(ChatSendButtonStyle())
+                .accessibilityLabel(L10n.text("Ask locally"))
+                .help(L10n.text("Ask locally"))
+                .accessibilityIdentifier("home-agent-send")
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!allowed)
+            }
+        }
+    }
+}
+
+private extension HomeAgentPage {
+    func handle(_ event: HomeAgentRow.Event, item: HomeAgentItem, snapshot: HomeAgentSnapshot) {
+        let ref = HomeAgentReading.Reference(item)
+        guard let live = workspace.home.snapshot, live.workspaceID == snapshot.workspaceID,
+              (live.items + live.snoozed).contains(where: ref.matches) else { return }
+        switch event {
+        case .expand:
+            let expanding = reading.expanded != ref
+            reading.expanded = expanding ? ref : nil
+            if expanding && !item.isRead { perform(.init(workspaceID: snapshot.workspaceID, action: .read, item: item)) }
+        case .reply:
+            reading.reply(to: item, in: live)
+            let target = reading.target
+            Task {
+                await Task.yield()
+                if mounted && !covered && reading.target == target { focus.restore() }
+            }
+            if !item.isRead { perform(.init(workspaceID: snapshot.workspaceID, action: .read, item: item)) }
+        case .source:
+            perform(.init(workspaceID: snapshot.workspaceID, action: .open, item: item)) { result in
+                guard mounted, !covered, let current = result.items.first(where: ref.matches),
+                      workspace.home.snapshot?.items.contains(current) == true else { return }
+                open(current)
+            }
+        case let .change(action, end):
+            var request = HomeAgentAction(workspaceID: snapshot.workspaceID, action: action, item: item)
+            request.until = end
+            perform(request) { result in
+                if action == .snooze { reading.lastSnoozed = ref }
+                if action == .resume { reading.lastSnoozed = nil }
+                if action == .snooze || action == .dismiss {
+                    if reading.target.source == ref { reading.overview() }
+                    if reading.expanded == ref { reading.expanded = nil }
+                }
+                order = result.items.map(\.id)
+            }
+        }
+    }
+
+    func pause(_ snapshot: HomeAgentSnapshot, until: Date?) {
+        var settings = snapshot.settings
+        settings.pausedUntil = until
+        var action = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .settings)
+        action.settings = settings
+        perform(action) { _ in reading.overview() }
+    }
+
+    func manage(_ action: HomeAgentAction.Action, id: UUID, snapshot: HomeAgentSnapshot) {
+        var request = HomeAgentAction(workspaceID: snapshot.workspaceID, action: action)
+        request.conversationID = id
+        perform(request) { remaining in
+            if reading.target.conversation == id || remaining.conversations.isEmpty { reading.overview() }
+        }
+    }
+
+    func perform(_ action: HomeAgentAction, accepted: @escaping @MainActor (HomeAgentSnapshot) -> Void = { _ in }) {
+        let lease = session
+        guard mounted, !covered, workspace.home.snapshot?.workspaceID == action.workspaceID else { return }
+        reading.failure = nil
+        Task {
+            guard session == lease else { return }
+            do {
+                let fresh = try await workspace.home.perform(action)
+                guard session == lease else { return }
+                accepted(fresh)
+            } catch {
+                if session == lease { reading.failure = HomeAgentCopy.failure(error) }
+            }
+        }
+    }
+
+    func submit(_ destination: HomeAgentReading.Target) {
+        guard mounted, !covered, !sending, reading.target == destination,
+              focus.field?.hasMarkedText() != true,
+              let snapshot = workspace.home.snapshot, let action = reading.question(in: snapshot) else { return }
+        guard (action.question?.count ?? 0) <= 4096 else {
+            reading.failure = L10n.text("Keep your question under 4,097 characters.")
+            return
+        }
+        let lease = session
+        let draft = reading.draft
+        sending = true
+        reading.failure = nil
+        Task {
+            defer { sending = false }
+            guard session == lease else { return }
+            do {
+                let result = try await workspace.home.perform(action)
+                guard session == lease, let conversation = result.conversations.first(where: {
+                    $0.id == action.conversationID && $0.itemID == action.itemID && $0.itemVersion == action.version
+                }) else { return }
+                let original = reading.text(for: destination)
+                guard original.wrappedValue == draft else { return }
+                original.wrappedValue = ""
+                if mounted && reading.target == destination && !reading.history && !reading.managing {
+                    reading.select(conversation)
+                    reading.position.scrollTo(edge: .bottom)
+                }
+            } catch {
+                if session == lease { reading.failure = HomeAgentCopy.failure(error) }
+            }
+        }
+    }
+}

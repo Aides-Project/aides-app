@@ -22,6 +22,9 @@ struct WorkspaceView: View {
     @ViewState private var settingsPane = SettingsPane.general
     @ViewState private var setupDeparture: SettingsHistory.Departure?
     @ViewState private var navigation = WorkspaceNavigation()
+    @ViewState private var homeReading = HomeAgentReading()
+    @ViewState private var homeReview = HomeAgentReview()
+    @ViewState private var homeProject: ProjectSidebarActivity?
     @ViewState private var scrollPositions = [WorkspaceLocation: ScrollPosition]()
     @ViewState private var areaSession: AreaSession?
     @ViewState private var documentRequest: ChatDocumentRequest?
@@ -235,12 +238,31 @@ struct WorkspaceView: View {
 
     private var workspaceWithComponents: some View {
         layeredWorkspace
+            .sheet(item: $homeProject, onDismiss: { homeReview.clear() }) { target in
+                ProjectActivitySheet(workspace: workspace, session: target.session, area: target.area,
+                                     project: target.project, openChat: selectChat)
+                    .environment(\.homeReview, homeReview)
+            }
+            .environment(\.homeReview, homeReview)
+            .onReceive(NotificationCenter.default.publisher(for: HomeAgentClient.selected)) { note in
+                guard presentation.receivesCommands, !showsSettings, !showsChatSearch, !errorBlocked,
+                      let item = note.object as? HomeAgentItem, let snapshot = workspace.home.snapshot,
+                      snapshot.items.contains(item) else { return }
+                showHome()
+                homeReading.reply(to: item, in: snapshot)
+                homeReading.expanded = .init(item)
+            }
             .task(id:noticeSession) { await RecordNotifications.shared.run(workspace) }
             .onChange(of: workspace.deviceID) { noticeSession = UUID() }
             .onChange(of: routeLease) { old, _ in
                 // Initial restore owns any queued URL. Once attached, a new
                 // lease must never reuse the preceding host's review.
                 if old.device != nil { installs.invalidate() }
+                homeProject = nil
+                homeReview.clear()
+                if old.device != nil && (old.device != routeLease.device || old.workspace != routeLease.workspace) {
+                    homeReading = HomeAgentReading()
+                }
                 noticeRequest = UUID()
                 pendingNotice = nil
                 routeQueue = WorkspaceRouteQueue()
@@ -382,7 +404,7 @@ struct WorkspaceView: View {
         switch navigation.page {
         case .chat(let id): scopedChats.first(where: { $0.id == id })
         case .compose(let draft): unsentChats[draft]
-        case nil where navigation.location == .home: unsentChats[.home]
+        case nil where navigation.location == .home && !workspace.home.supported: unsentChats[.home]
         default: nil
         }
     }
@@ -526,6 +548,12 @@ struct WorkspaceView: View {
                             creationSheet = .project(area.id)
                         }.disabled(!canCreate)
                     }
+                    if menuLocation == .home && workspace.home.supported {
+                        Button(L10n.text("Needs attention")) {
+                            guard lease == routeLease, menuLocation == navigation.location else { return }
+                            showHome()
+                        }
+                    }
                     Button(L10n.text("New Chat")) {
                         guard lease == routeLease, canCreate, menuLocation == navigation.location else { return }
                         showComposer(at: .init(location: menuLocation, projectID: nil))
@@ -599,6 +627,9 @@ struct WorkspaceView: View {
         }
         .onChange(of: workspace.workspaceResetRevision) {
             drafts.removeAll()
+            homeReading = HomeAgentReading()
+            homeProject = nil
+            homeReview.clear()
             draftDestinations.removeAll()
             draftAttachments.removeAll()
             unsentChats = [.home: DraftChatLocation.home.makeChat()]
@@ -689,7 +720,7 @@ struct WorkspaceView: View {
             selection: navigation.page?.chatID,
             canEdit: canCreate,
             search: { showsChatSearch = true },
-            area: area, lease: routeLease,
+            area: area, home: homeSidebar, lease: routeLease,
             newChat: { projectID in showComposer(at: .init(location: location, projectID: projectID)) },
             archiveChat: { id in
                 guard lease == routeLease, location == navigation.location, allowsWorkspaceCommands,
@@ -703,7 +734,66 @@ struct WorkspaceView: View {
         )
     }
 
+    private var hasHomeDraft: Bool {
+        guard let chat = unsentChats[.home] else { return false }
+        return chat.modelID != nil || !drafts[chat.id, default: ""].isEmpty ||
+            !draftAttachments[chat.id, default: []].isEmpty || workspace.turnSelections[chat.id] != nil
+    }
+
+    private var homeUnread: Int {
+        workspace.home.snapshot?.items.filter { !$0.isRead }.count ?? 0
+    }
+
+    private var homeSidebar: HomeAgentSidebar? {
+        guard navigation.location == .home, workspace.home.supported else { return nil }
+        return HomeAgentSidebar(page: navigation.page, unread: homeUnread, open: showHome,
+                                resume: hasHomeDraft ? { showComposer(at: .home) } : nil)
+    }
+
+    private func showHome() {
+        guard workspace.home.supported else { navigate(to: .home); return }
+        documentRequest = nil
+        homeReview.clear()
+        homeReading.overview()
+        navigation.openHome()
+    }
+
+    private func openHomeSource(_ item: HomeAgentItem) {
+        guard navigation.page == .homeAgent, !showsSettings, !showsChatSearch, !errorBlocked,
+              let snapshot = workspace.home.snapshot, snapshot.items.contains(item),
+              snapshot.workspaceID == workspace.currentWorkspaceID, let session = ChatSession(workspace) else { return }
+        let state = workspace.state
+        if let id = item.chatID, let task = item.taskID,
+           let destination = WorkspaceLocation.searchDestination(chat: id, in: state),
+           let run = state.tasks.first(where: { $0.id == task && $0.chatID == id && $0.status == .waiting }) {
+            navigate(to: destination)
+            selectChat(id)
+            if item.receiptID != nil { homeReview.request(item) }
+            if let origin = run.inputMessageID {
+                chatJump = ChatMessageJump(link: .init(chat: id, message: origin))
+            }
+        } else if item.kind == .connection, let id = item.connectionID {
+            openAccounts(snapshot.workspaceID, destination: .connection(id))
+        } else if item.taskID == nil, let area = item.areaID, state.areas.contains(where: { $0.id == area }) {
+            if let project = item.projectID {
+                guard let current = state.projects.first(where: { $0.id == project && $0.areaID == area }),
+                      let target = ProjectSidebarActivity(workspace: workspace, project: current),
+                      target.session == session else { return }
+                navigate(to: .area(area))
+                homeReview.request(item)
+                homeProject = target
+            } else {
+                navigate(to: .area(area))
+                navigation.show(.activity)
+                if item.receiptID != nil { homeReview.request(item) }
+            }
+        } else {
+            homeReading.failure = L10n.text("Home has changed. Check the latest items and try again.")
+        }
+    }
+
     private func navigate(to location: WorkspaceLocation) {
+        homeReview.clear()
         documentRequest = nil
         navigation.navigate(to: location)
         reconcileNavigation()
@@ -713,10 +803,9 @@ struct WorkspaceView: View {
         guard workspace.isConnected else { return }
         navigation.reconcile(areas: workspace.state.areas, projects: workspace.state.projects, chats: workspace.state.chats)
         if navigation.location == .home, navigation.page == nil {
-            let isComposing = unsentChats[.home].map {
-                $0.modelID != nil || !drafts[$0.id, default: ""].isEmpty || !draftAttachments[$0.id, default: []].isEmpty
-            } ?? false
-            if !isComposing, let id = scopedChats.last(where: { $0.archivedAt == nil })?.id {
+            if workspace.home.supported {
+                navigation.openHome()
+            } else if !hasHomeDraft, let id = scopedChats.last(where: { $0.archivedAt == nil })?.id {
                 selectChat(id)
             } else {
                 showComposer(at: .home)
@@ -845,9 +934,15 @@ struct WorkspaceView: View {
 
     private var navigationRail: some View {
         VStack(spacing: 8) {
-            NavigationRailButton(L10n.text("Home"), icon: "house.fill", highlighted: navigation.location == .home) {
-                navigate(to: .home)
+            NavigationRailButton(L10n.text("Home"), icon: "house.fill", highlighted: navigation.location == .home,
+                                 action: showHome)
+            .overlay(alignment: .topTrailing) {
+                if homeUnread > 0 && navigation.location != .home {
+                    Circle().fill(palette.link).frame(width: 7, height: 7)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
             }
+            .accessibilityValue(homeUnread > 0 ? L10n.text("Unread") : "")
             .accessibilityAddTraits(navigation.location == .home ? .isSelected : [])
             .accessibilityIdentifier("workspace-home")
 
@@ -938,7 +1033,11 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private var detailPage: some View {
-        if workspace.isConnected, let id = navigation.page?.chatID,
+        if navigation.location == .home, workspace.home.supported, navigation.page == .homeAgent || navigation.page == nil {
+            HomeAgentPage(workspace: workspace, reading: homeReading,
+                          covered: showsSettings || showsChatSearch || errorBlocked,
+                          settings: { openSettings(.homeAgent) }, open: openHomeSource)
+        } else if workspace.isConnected, let id = navigation.page?.chatID,
            let current = scopedChats.first(where: { $0.id == id }) {
             chatView(current)
         } else if case let .compose(destination) = navigation.page, let draft = unsentChats[destination] {

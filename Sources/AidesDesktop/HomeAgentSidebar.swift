@@ -11,9 +11,9 @@ struct HomeAgentSidebar: View {
     var body: some View {
         VStack(spacing: 4) {
             SidebarListRow(selected: page == .homeAgent, rowActions: nil,
-                           labelHelp: L10n.text("Home Agent"), action: open) {
+                           labelHelp: L10n.text("Needs attention"), action: open) {
                 HStack {
-                    Label(L10n.text("Home Agent"), systemImage: "house")
+                    Label(L10n.text("Needs attention"), systemImage: "house")
                     Spacer(minLength: 2)
                     if unread > 0 {
                         Text(unread, format: .number)

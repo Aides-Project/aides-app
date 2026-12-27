@@ -1,0 +1,162 @@
+import AidesCore
+import SwiftUI
+
+/// Window-local state. A destination carries identifiers only. Reconstruct
+/// every visible name, answer and target from the current authorized snapshot.
+@MainActor @Observable
+final class HomeAgentReading {
+    struct Reference: Hashable {
+        let id: String
+        let version: String
+
+        init(_ item: HomeAgentItem) { id = item.id; version = item.version }
+        func matches(_ item: HomeAgentItem) -> Bool { item.id == id && item.version == version }
+    }
+
+    struct Target: Hashable {
+        var source: Reference?
+        var conversation: UUID?
+    }
+
+    let window = UUID()
+    var target = Target()
+    var expanded: Reference?
+    var showAll = false
+    var managing = false
+    var history = false
+    var failure: String?
+    var lastSnoozed: Reference?
+    var position = ScrollPosition(idType: String.self)
+    private var drafts = [Target: String]()
+
+    var draft: String {
+        get { drafts[target] ?? "" }
+        set { drafts[target] = newValue.isEmpty ? nil : newValue }
+    }
+
+    func text(for target: Target) -> Binding<String> {
+        Binding(get: { self.drafts[target] ?? "" }, set: { text in
+            self.drafts[target] = text.isEmpty ? nil : text
+        })
+    }
+
+    func overview() {
+        target = Target()
+        history = false
+        managing = false
+        failure = nil
+    }
+
+    func reply(to item: HomeAgentItem, in snapshot: HomeAgentSnapshot) {
+        guard snapshot.items.contains(where: Reference(item).matches) else { return }
+        let session = snapshot.conversations.first {
+            !$0.archived && $0.itemID == item.id && $0.itemVersion == item.version
+        }
+        overview()
+        target = Target(source: Reference(item), conversation: session?.id)
+    }
+
+    func select(_ conversation: HomeAgentConversation) {
+        overview()
+        target.conversation = conversation.id
+        if let id = conversation.itemID, let version = conversation.itemVersion {
+            target.source = Reference(id: id, version: version)
+        }
+    }
+
+    func item(in snapshot: HomeAgentSnapshot) -> HomeAgentItem? {
+        guard let source = target.source else { return nil }
+        return snapshot.items.first { source.matches($0) && ($0.expiresAt ?? .distantFuture) > .now }
+    }
+
+    func conversation(in snapshot: HomeAgentSnapshot) -> HomeAgentConversation? {
+        guard let id = target.conversation, target.source == nil || item(in: snapshot) != nil else { return nil }
+        return snapshot.conversations.first {
+            $0.id == id && $0.itemID == target.source?.id && $0.itemVersion == target.source?.version
+        }
+    }
+
+    func valid(in snapshot: HomeAgentSnapshot) -> Bool {
+        if target.source != nil, item(in: snapshot) == nil { return false }
+        return target.conversation == nil || conversation(in: snapshot) != nil
+    }
+
+    func question(in snapshot: HomeAgentSnapshot) -> HomeAgentAction? {
+        guard snapshot.settings.enabled, valid(in: snapshot), conversation(in: snapshot)?.archived != true,
+              !draft.trimmed.isEmpty else { return nil }
+        var action = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask, item: item(in: snapshot))
+        action.conversationID = target.conversation ?? UUID()
+        action.question = draft.trimmed
+        action.language = DesktopLocalization.shared.language.resolved == .simplifiedChinese ? "zh" : "en"
+        return action
+    }
+}
+
+extension HomeAgentReading.Reference {
+    init(id: String, version: String) { self.id = id; self.version = version }
+}
+
+extension HomeAgentItem {
+    var title: String {
+        switch kind {
+        case .meeting:
+            guard let eventDate else { return L10n.text("The linked event has changed") }
+            let time = HomeAgentCopy.date(eventDate)
+            if let previousEventDate, eventDate < previousEventDate {
+                return L10n.text("The linked event moved up to \(time)")
+            }
+            return L10n.text("The linked event moved to \(time)")
+        case .approval: return L10n.text("An operation needs your approval")
+        case .waiting: return L10n.text("A task is waiting for you")
+        case .connection:
+            if count == 1 { return L10n.text("An automation needs a connection restored") }
+            return L10n.text("\(count) automations need the same connection restored")
+        case .automation: return L10n.text("An automation didn’t finish normally")
+        }
+    }
+
+    var impact: String {
+        switch kind {
+        case .meeting: L10n.text("The related operation still needs your approval. Review it now?")
+        case .approval: L10n.text("Review the requested action before deciding.")
+        case .waiting: L10n.text("Open the task to see what it needs to continue.")
+        case .connection: L10n.text("Review the connection in account settings. Check each automation after reconnecting.")
+        case .automation: L10n.text("Check its latest result before trying again.")
+        }
+    }
+
+    var nextStep: String {
+        switch kind {
+        case .meeting, .approval: L10n.text("Open approval")
+        case .waiting: L10n.text("Open task")
+        case .connection: L10n.text("View connection")
+        case .automation: L10n.text("Open Activity")
+        }
+    }
+
+    /// No fallback to an old title, operation arguments or a raw identifier.
+    func source(in state: AppState) -> String {
+        let chat = chatID.flatMap { id in state.chats.first { $0.id == id && $0.archivedAt == nil } }
+        let area = areaID.flatMap { id in state.areas.first { $0.id == id } }
+        let project = projectID.flatMap { id in state.projects.first { $0.id == id && $0.areaID == areaID } }
+        let parts = [area?.name, project?.name, chat.map(chatTitle)].compactMap { $0 }.filter { !$0.trimmed.isEmpty }
+        if !parts.isEmpty { return parts.joined(separator: "  ›  ") }
+        if kind == .connection { return L10n.text("Accounts") }
+        if kind == .automation || pageID != nil { return L10n.text("Activity") }
+        return L10n.text("Chats")
+    }
+
+    var explanation: String {
+        switch kind {
+        case .meeting:
+            if let previousEventDate, let eventDate {
+                return L10n.text("The event linked to this approval changed from \(HomeAgentCopy.date(previousEventDate)) to \(HomeAgentCopy.date(eventDate)). The approval is still pending.")
+            }
+            return L10n.text("The linked event changed while this approval was pending.")
+        case .approval: return L10n.text("The original request is awaiting a decision. Reading it here won’t approve it.")
+        case .waiting: return L10n.text("The task is paused for your input. Reading it here won’t resume it.")
+        case .connection: return L10n.text("The connection needs authorization again. The affected automations share this connection.")
+        case .automation: return L10n.text("The workspace recorded an issue. Open Activity to check the result.")
+        }
+    }
+}

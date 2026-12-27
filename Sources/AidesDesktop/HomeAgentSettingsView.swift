@@ -35,7 +35,7 @@ struct HomeAgentSettingsView: View {
     @ViewState private var clearing = false
 
     static func options(current: UUID?, models: [ModelProfile]) -> [DesktopOption<UUID?>] {
-        let installed = models.filter { $0.kind == .mlx && $0.canRun }
+        let installed = models.filter { $0.kind == .mlx && $0.canRun && $0.connectionID == nil && !$0.model.isEmpty }
         var options: [DesktopOption<UUID?>] = [.init(nil, L10n.text("No local model"))]
         if let current, !installed.contains(where: { $0.id == current }) {
             options.append(.init(current, L10n.text("Model unavailable"), systemImage: "exclamationmark.circle", disabled: true))

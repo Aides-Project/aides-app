@@ -1,0 +1,181 @@
+import AidesCore
+import SwiftUI
+
+struct HomeAgentRow: View {
+    enum Event {
+        case source, reply, expand
+        case change(HomeAgentAction.Action, Date? = nil)
+    }
+
+    let item: HomeAgentItem
+    let source: String
+    let primary: Bool
+    let expanded: Bool
+    let event: (Event) -> Void
+    @Environment(\.desktopPalette) private var palette
+    @Environment(\.desktopTypography) private var type
+    private var metrics: ChatReadingMetrics { ChatReadingMetrics(type) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: primary ? 12 : 8) {
+            VStack(alignment: .leading, spacing: primary ? 8 : 4) {
+                Text(verbatim: item.title)
+                    .font(.system(size: primary ? metrics.headingSize(level: 1) : metrics.bodySize, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                if primary || expanded {
+                    Text(verbatim: item.impact)
+                        .desktopContentFont()
+                        .lineSpacing(ChatReadingMetrics.extraLineSpacing(font: .systemFont(ofSize: metrics.bodySize),
+                                                                        target: metrics.bodyLineHeight))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(item.isRead ? L10n.text("Read") : L10n.text("Unread"))
+
+            sourceLine
+            if expanded { evidence }
+            if let until = item.snoozedUntil {
+                SettingsActions {
+                    Text(L10n.text("Checking again at \(HomeAgentCopy.date(until))"))
+                    Button(L10n.text("Show now")) { event(.change(.resume)) }
+                        .accessibilityIdentifier("home-agent-resume-item")
+                }
+            } else {
+                actions
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home-agent-item")
+    }
+
+    private var sourceLine: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { sourceDetails.fixedSize(horizontal: true, vertical: false) }
+            VStack(alignment: .leading, spacing: 4) { sourceDetails }
+        }
+        .desktopUIFont(.callout)
+        .foregroundStyle(palette.secondary.color)
+    }
+
+    @ViewBuilder private var sourceDetails: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: item.isRead ? "circle" : "circle.fill").desktopUIFont(.caption2)
+                .foregroundStyle(item.isRead ? palette.secondary.color : palette.link)
+                .help(item.isRead ? L10n.text("Read") : L10n.text("Unread"))
+                .accessibilityHidden(true)
+            Text(verbatim: source).fixedSize(horizontal: false, vertical: true)
+        }
+        if let expires = item.expiresAt {
+            Text(L10n.text("Expires \(HomeAgentCopy.date(expires))")).fixedSize(horizontal: false, vertical: true)
+        }
+        if item.snoozedUntil == nil {
+            Button(expanded ? L10n.text("Hide details") : L10n.text("Why now?")) { event(.expand) }
+                .desktopLink()
+                .accessibilityValue(source)
+                .accessibilityIdentifier("home-agent-why")
+        }
+    }
+
+    private var evidence: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: item.explanation)
+            ForEach(Array(item.sourceNames.enumerated()), id: \.offset) { _, name in
+                Label { Text(verbatim: name) } icon: { Image(systemName: "arrow.turn.down.right") }
+            }
+            if let end = item.followUntil {
+                Text(L10n.text("Following changes until \(HomeAgentCopy.date(end))"))
+            }
+        }
+        .desktopUIFont(.body)
+        .fixedSize(horizontal: false, vertical: true)
+        .textSelection(.enabled)
+        .padding(.leading, 12)
+        .overlay(alignment: .leading) { palette.edge.color.frame(width: 2) }
+    }
+
+    private var actions: some View {
+        HomeActionLayout {
+            Button(item.nextStep) { event(.source) }
+                .buttonStyle(DesktopButtonStyle(prominent: primary))
+                .accessibilityValue(source)
+                .accessibilityIdentifier("home-agent-open")
+            Button(L10n.text("Ask about this")) { event(.reply) }
+                .desktopLink()
+                .accessibilityValue(source)
+                .accessibilityIdentifier("home-agent-reply")
+            let choices = Self.snoozeDates(for: item, now: .now)
+            if !choices.isEmpty {
+                DesktopActionMenu(L10n.text("Later")) {
+                    ForEach(choices, id: \.self) { date in
+                        Button(date.formatted(.dateTime.month().day().hour().minute().timeZone().locale(L10n.locale))) {
+                            event(.change(.snooze, date))
+                        }
+                    }
+                }
+                .accessibilityValue(source)
+                .accessibilityIdentifier("home-agent-later")
+            }
+            DesktopActionMenu(iconOnly: true) {
+                if !item.isRead {
+                    Button(L10n.text("Mark as read")) { event(.change(.read)) }
+                }
+                if item.followUntil != nil {
+                    Button(L10n.text("Stop following")) { event(.change(.unfollow)) }
+                } else {
+                    Button(L10n.text("Follow changes for one day")) { event(.change(.follow, .now.addingTimeInterval(86400))) }
+                }
+                Button(L10n.text("Ignore this update")) { event(.change(.dismiss)) }
+            } label: {
+                Label(L10n.text("More actions"), systemImage: "ellipsis")
+            }
+            .accessibilityLabel(L10n.text("More actions"))
+            .accessibilityValue(source)
+            .help(L10n.text("More actions"))
+            .accessibilityIdentifier("home-agent-more")
+        }
+        .desktopUIFont(.body)
+    }
+
+    /// Never offer a reminder after the last known opportunity to act.
+    static func snoozeDates(for item: HomeAgentItem, now: Date) -> [Date] {
+        let deadline = min(item.expiresAt ?? .distantFuture, item.eventDate ?? .distantFuture)
+        return [2, 15, 60, 240].map { now.addingTimeInterval(Double($0 * 60)) }.filter { $0 < deadline }
+    }
+}
+
+/// Keep each command mounted as the window changes width. A menu or keyboard
+/// focus must survive a line wrap.
+private struct HomeActionLayout: Layout {
+    private func layout(_ subviews: Subviews, width: CGFloat) -> [CGRect] {
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var height: CGFloat = 0
+        return subviews.map { control in
+            let size = control.sizeThatFits(.init(width: min(control.sizeThatFits(.unspecified).width, width), height: nil))
+            let h = max(32, size.height)
+            if x > 0 && x + size.width > width {
+                x = 0
+                y += height + 4
+                height = 0
+            }
+            let rect = CGRect(x: x, y: y + (h - size.height) / 2, width: size.width, height: size.height)
+            x += size.width + 14
+            height = max(height, h)
+            return rect
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let frames = layout(subviews, width: proposal.width ?? .infinity)
+        return CGSize(width: frames.map(\.maxX).max() ?? 0, height: frames.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, layout(subviews, width: proposal.width ?? bounds.width)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: .init(frame.size))
+        }
+    }
+}
