@@ -120,38 +120,44 @@ private struct ServerSettings: View {
     private var serverTitle: String {
         if workspace.isLocalMode { return workspace.localWorkspace?.name ?? L10n.text("Run on This Mac") }
         guard ChatSession(workspace) != nil, let host = workspace.files.board.host else {
-            return L10n.text("Paired workspace")
+            return URL(string: workspace.address)?.host ?? L10n.text("Paired workspace")
         }
-        return workspace.deviceLabel(host)
+        return workspace.deviceLabel(host, includeHost: false)
     }
 
     private var status: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                if workspace.isConnectionBusy { ProgressView().controlSize(.small) }
-                else { Image(systemName: workspace.isLocalMode ? "desktopcomputer" : "server.rack").accessibilityHidden(true) }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: serverTitle)
-                    Text(verbatim: workspace.address).desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).textSelection(.enabled)
+            SettingsPairLayout {
+                Label(serverTitle, systemImage: workspace.isLocalMode ? "desktopcomputer" : "server.rack")
+                    .desktopUIFont(.body, weight: .medium)
+                Group {
+                    if workspace.isConnectionBusy {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text(L10n.text("Connecting to the workspace…"))
+                        }
+                    } else if ChatSession(workspace) != nil {
+                        Label(L10n.text("Connected"), systemImage: "checkmark.circle")
+                    } else {
+                        Label(L10n.text("Not connected"), systemImage: "wifi.slash")
+                    }
+                }
+                .desktopUIFont(.callout)
+            }
+            if ChatSession(workspace) != nil, workspace.files.board.host == nil {
+                Text(L10n.text("Workspace host pending verification"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            }
+            DisclosureGroup(ccText("Connection details", "连接详情")) {
+                VStack(alignment: .leading, spacing: 6) {
+                    SettingsDetail(L10n.text("Server address"), value: workspace.address)
+                    if ChatSession(workspace) != nil, let host = workspace.files.board.host {
+                        SettingsDetail(L10n.text("Workspace host"), value: workspace.deviceLabel(host, includeHost: false))
+                    }
+                    Text(verbatim: L10n.lookup(workspace.localServerStatus))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
             }
-            .accessibilityElement(children: .combine)
-            if workspace.isConnectionBusy {
-                Text(L10n.text("Connecting to the workspace…"))
-            } else if ChatSession(workspace) != nil {
-                Label(L10n.text("Connected"), systemImage: "checkmark.circle")
-                if workspace.files.board.host == nil {
-                    Text(L10n.text("Workspace host pending verification"))
-                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                } else if workspace.isLocalMode {
-                    Text(verbatim: workspace.workspaceHostLabel)
-                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                }
-            } else {
-                Label(L10n.text("Not connected"), systemImage: "wifi.slash")
-            }
-            Text(verbatim: L10n.lookup(workspace.localServerStatus))
-                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityIdentifier("server-status")
@@ -162,7 +168,8 @@ private struct ServerSettings: View {
             SettingsActions {
                 LocalPairingRecoveryButton(workspace: workspace)
                     .disabled(!canSwitch)
-                if !workspace.isConnected || workspace.connectionError != nil || workspace.hasPendingTransition {
+                if workspace.hasPendingTransition ||
+                    (workspace.localRecovery == nil && (!workspace.isConnected || workspace.connectionError != nil)) {
                     Button(L10n.text("Retry")) { run { await workspace.retryConnection() } }
                         .disabled(busy || renameItem != nil)
                         .accessibilityIdentifier("server-retry")
@@ -312,8 +319,14 @@ private struct ServerSettings: View {
                 .accessibilityIdentifier(renameItem?.id == item.id ? "server-rename-input" :
                     "server-rename-" + item.id.uuidString)
             }
-            Text(verbatim: item.owner + " · " + item.lastUsed.deviceTimestamp).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-            Text(verbatim: item.identity.path).desktopUIFont(.caption).textSelection(.enabled)
+            SettingsPairLayout {
+                Text(verbatim: item.owner)
+                Text(verbatim: ccText("Last used ", "上次使用 ") + item.lastUsed.deviceTimestamp)
+            }
+            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            DisclosureGroup(ccText("Workspace location", "工作区位置")) {
+                Text(verbatim: item.identity.path).desktopUIFont(.caption).textSelection(.enabled)
+            }
             if let original = renameItem, original.id == item.id {
                 if original != item { warning(L10n.text("The local workspace changed. Check the current workspace and try again.")) }
                 else if !ServerSettingsInput.validName(newName) { warning(L10n.text("Enter a name of 1–80 characters on one line.")) }
@@ -327,7 +340,7 @@ private struct ServerSettings: View {
             } else {
                 SettingsActions {
                     if !workspace.isLocalMode && !pending {
-                        Button(L10n.text("Restore")) {
+                        Button(ccText("Restore and switch", "恢复并切换")) {
                             run {
                                 guard workspace.retainedWorkspaces.contains(item) else { changed = true; return }
                                 await workspace.switchToLocal(item)

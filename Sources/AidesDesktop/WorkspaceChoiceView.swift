@@ -42,6 +42,7 @@ struct WorkspaceChoiceView: View {
                         .accessibilityIdentifier("server-review-delete")
                 } else {
                     Button(L10n.text("Keep and switch")) { decide(.keep) }
+                        .buttonStyle(.desktopFlatProminent)
                         .keyboardShortcut(.defaultAction)
                         .accessibilityIdentifier("server-keep-switch")
                 }
@@ -63,7 +64,7 @@ struct WorkspaceChoiceView: View {
 
 extension SavedWorkspace {
     var deletionSummary: String {
-        name + " · " + id.uuidString + "\n" + identity.path + "\n\n" +
+        name + "\n" + id.uuidString + "\n" + identity.path + "\n\n" +
             L10n.text("This permanently deletes chats, projects, documents, memories, components, credentials and schedules. External files and shared models are kept.")
     }
 }
