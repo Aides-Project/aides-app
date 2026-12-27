@@ -247,6 +247,14 @@ struct SidebarListRow<Content: View>: View {
             if case let .project(_, id, _, _, _, _) = rowActions {
                 projectControl(button, control: .row, action: action)
                     .accessibilityIdentifier("project-settings-row-" + id.uuidString)
+                    .task {
+                        // AppKit may choose the first project as the initial
+                        // key view before the user has navigated with Tab.
+                        await Task.yield()
+                        if !Task.isCancelled, focusedControl == .row, readerControl == nil {
+                            focusedControl = nil
+                        }
+                    }
             } else if let shortcut {
                 button.focused($focusedControl, equals: .row).focusable(true).modifier(shortcut)
             } else {
