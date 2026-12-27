@@ -71,7 +71,7 @@ extension Policy {
                      sender:DeviceDescription? = nil, hostInfo:DeviceDescription = .current,
                      in state:ServerState) throws -> DeviceTurn {
         let board = state.devices ?? DeviceBoard()
-        let action = FileAction.intent(text)
+        var action = FileAction.intent(text)
         if let selected { try state.requireDeviceParticipant(selected) }
         var matches = Set<UUID>()
         if let selected { matches.insert(selected) }
@@ -104,6 +104,17 @@ extension Policy {
                 if let selected, candidates.contains(selected) { continue }
                 matches.formUnion(candidates)
             }
+        }
+        // Organizing ideas is not a device operation. Narrow only a new,
+        // unbound local request, before freezing its scope. Explicit targets,
+        // paths, device aliases and mixed file requests retain their checks.
+        if action == .organize, !cloud, matches.isEmpty, !host, !here,
+           request.selection == nil, request.projectWork == nil, request.handoffDigest == nil,
+           request.sensitiveReply == nil, state.pendingChatAttachments?[request.taskID] == nil,
+           q.range(of: #"文件|文档|目录|桌面|磁盘|硬盘|下载|电脑|设备|路径|[/\\]|\.[a-z0-9]{1,12}\b|\b(?:files?|folders?|director(?:y|ies)|documents?|desktop|downloads?|drive|disk|device|computer|mac|pc)\b"#,
+                   options: .regularExpression) == nil,
+           FileAction.intent(q.replacingOccurrences(of: "整理", with: " ").replacingOccurrences(of: "organize", with: " ")) == nil {
+            action = nil
         }
         // For a named owner Area or selected original, the host must first
         // resolve a unique signed file. No device permission is inferred here.
