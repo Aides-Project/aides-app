@@ -95,6 +95,7 @@ extension TurnSession {
                 candidates.removeAll { $0.kind == .history && !inside($0.source.id) }
                 recent.removeAll { $0.sourceMessageID.map(inside) != true }
             }
+            if direct, !gap { history.removeRepetitions(from: &recent, question: question) }
             let ranked = candidates.filter { $0.kind == .history }.map { $0.source.id }
             let recentIDs = Set(recent.compactMap(\.sourceMessageID))
             let updates = key?.originals.filter { history.localPairs[$0.id]?.derived == true } ?? []

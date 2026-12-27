@@ -29,6 +29,9 @@ struct ChatHistory {
     let recent: [Message]
     let earlier: [Message]
     let restrictedIDs: Set<UUID>
+    // A projection only. Keep the unabridged catalog for explicit reads,
+    // adjacency checks, source reopening and dependency validation.
+    private let repetitions: Set<UUID>
     let previousUnavailable: Bool
     let recentSinceGap: Int?
     let localPairs: [UUID: LocalPair]
@@ -278,6 +281,7 @@ struct ChatHistory {
         let knownOrigins = Set(state.runs.map(\.inputMessageID)).union(state.legacy.blockedIDs)
         let taskIDs = Set(state.runs.map(\.id))
         var restricted = Set<UUID>()
+        var repeats = Set<UUID>()
         var pairs = [UUID: LocalPair]()
         let planningRequest = request.flatMap { pin in
             local && chat.archivedAt == nil && pin.scope.workspaceID == state.workspaceID &&
@@ -368,6 +372,20 @@ struct ChatHistory {
                 if state.context.traces[task.id]?.restricted == true {
                     restricted.insert(task.id)
                     restricted.insert(user.id)
+                } else if localRequest != nil, let prior = turns.last,
+                          prior[0].text.utf8.elementsEqual(user.text.utf8),
+                          prior[1].text.utf8.elementsEqual(next.text.utf8),
+                          positions[prior[1].id] == i - 1, !restricted.contains(prior[1].id),
+                          pairs[next.id] != nil, pairs[prior[1].id] != nil,
+                          let a = state.context.requests[prior[1].id], let b = state.context.requests[next.id],
+                          a.deviceID == b.deviceID, a.preferenceRevision == b.preferenceRevision,
+                          a.scope == b.scope, a.queuedAfter == nil, b.queuedAfter == nil,
+                          state.context.traces[prior[1].id]?.sources.isEmpty == true,
+                          state.context.traces[next.id]?.sources.isEmpty == true {
+                    // Both LocalPairs passed the same target, visibility and
+                    // single-call checks. Never equate two distinct attempts
+                    // by the wording of an error alone.
+                    repeats.formUnion(prior.map(\.id))
                 }
                 turns.append([user, next])
             } else if local && !state.legacy.blockedChats.contains(chat.id) && !knownOrigins.contains(user.id) && user.attachments?.isEmpty != false {
@@ -400,6 +418,7 @@ struct ChatHistory {
             cost += size
         }
         restrictedIDs = restricted
+        repetitions = repeats
         if queueGap {
             previousUnavailable = true
             lastGap = turns.count
@@ -578,6 +597,19 @@ struct ChatHistory {
         return input.indices.compactMap { related.contains($0) ? input[$0].user : nil }
     }
 
+    private func redundant(for query: String) -> Set<UUID> {
+        guard !repetitions.isEmpty, query.utf8.count <= 2048,
+              !TaskContext.historical(query), !TaskContext.recalls(query), !TaskContext.dated(query),
+              UUID(uuidString: query) == nil, !(query.utf8.count == 10 && query.contains("-")) else { return [] }
+        return repetitions
+    }
+
+    func removeRepetitions(from recent: inout [ModelMessage], question: String) {
+        let ids = redundant(for: question)
+        guard !ids.isEmpty else { return }
+        recent.removeAll { $0.sourceMessageID.map(ids.contains) == true }
+    }
+
     func search(_ query: String, automatic: Bool = false) -> [Message] {
         guard !earlier.isEmpty else { return [] }
         let match = HistoryQuery(query)
@@ -586,8 +618,12 @@ struct ChatHistory {
         let dated = query.utf8.count == 10 && query.contains("-")
         var hits = [(index: Int, score: Int, terms: [String])]()
         var documents = [String: Int]()
+        // Count a repeated exchange once *before* computing term frequencies
+        // and filling the eight available slots. Manual search is unchanged.
+        let omitted = automatic ? redundant(for: query) : []
         for i in earlier.indices {
             let message = earlier[i]
+            if omitted.contains(message.id) { continue }
             let exact = id == message.id || (dated && query == message.createdAt.ISO8601Format().prefix(10))
             var terms = [String]()
             let score = exact ? Int.max : match.score(message.text, matches: &terms)
