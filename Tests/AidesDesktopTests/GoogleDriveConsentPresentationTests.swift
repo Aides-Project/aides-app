@@ -26,12 +26,19 @@ import Testing
             "externalScopes":.array(GoogleDrivePurpose.providerScopes.map(CJ.string))])
         let offered = purpose.offered(profile,connector:connector)
         try #require(Set(offered) == purpose.scopes)
+        let limited = profile.updating("scopes",.array(purpose.required.sorted().map(CJ.string)))
+        let initial = purpose.offered(limited,connector:connector)
+        try #require(initial == purpose.required.sorted())
         let draft = ComponentAccountDraft(name:"Research",declaration:name,method:"oauth",
             scopeText:purpose.required.sorted().joined(separator:", "))
         let fields = try #require(draft.fields(installation:item.fieldID,entry:name,choices:[choice],replacing:nil,
             allowedOAuthScopes:offered,verifiesIdentity:true))
         #expect(fields["scopes"] == .array(purpose.required.sorted().map(CJ.string)))
         #expect(fields["secret"] == nil && fields["subject"] == .string("oauth"))
+        var expanded = draft
+        expanded.scopeText += ", drive.read"
+        #expect(expanded.fields(installation:item.fieldID,entry:name,choices:[choice],replacing:nil,
+            allowedOAuthScopes:initial,verifiesIdentity:true) == nil)
         guard let path = env["AIDES_GOOGLE_DRIVE_EVIDENCE"] else { return }
         let directory = URL(fileURLWithPath:path)
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
@@ -45,13 +52,15 @@ import Testing
             throw ServerError.invalidResponse
         }
         try await DesktopLocalization.$shared.withValue(local) {
-            for mode in ["available","missingReview","legacy"] {
-                let dark = mode == "missingReview" || (mode == "available" && purpose == .agent)
-                let availability = mode == "legacy" ? nil : mode
+            for mode in ["available","pilot","missingReview","legacy"] {
+                let dark = mode == "missingReview" || (["available","pilot"].contains(mode) && purpose == .agent)
+                let availability = mode == "legacy" ? nil : (mode == "pilot" ? "available" : mode)
+                let bounds = ManagementLayout.preferred(NSApp?.keyWindow?.sheetParent ?? NSApp?.keyWindow)
+                let panel = CGSize(width:min(600,bounds.width),height:min(650,bounds.height))
                 local.language = dark ? .simplifiedChinese : .english
                 let type = DesktopTypography(ui:dark ? 18 : 14)
                 let editor = ComponentAccountEditor(preview:workspace,client:client,item:item,entry:choice,
-                    draft:draft,profiles:[profile],availability:availability)
+                    draft:draft,profiles:[mode == "pilot" ? limited : profile],availability:availability)
                     .background(Color(nsColor:.windowBackgroundColor)).font(type.uiFont(.body))
                     .environment(\.desktopTypography,type).environment(\.colorScheme,dark ? .dark : .light)
                 let view = NSHostingView(rootView:editor)
@@ -65,7 +74,7 @@ import Testing
                 try await Task.sleep(for:.milliseconds(220))
                 view.layoutSubtreeIfNeeded()
                 #expect(!window.isVisible)
-                #expect(view.bounds.height == (mode == "available" ? 620 : 380))
+                #expect(view.bounds.size == panel)
                 let image = try #require(view.bitmapImageRepForCachingDisplay(in:view.bounds))
                 view.cacheDisplay(in:view.bounds,to:image)
                 let bytes = try #require(image.representation(using:.png,properties:[:]))
