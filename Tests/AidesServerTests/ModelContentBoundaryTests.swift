@@ -6,6 +6,25 @@ import Testing
 @testable import AidesServer
 
 @Suite struct ModelContentBoundaryTests {
+    @Test func classificationChecksRequiredSeparatorsAndDigitsAfterNormalization() {
+        let lead = String(repeating: "Plain paragraph. 日常段落。", count: 180)
+        for suffix in ["密码是合成值", "口令为样本", "passcode IS example", "api_key＝fixture",
+                       "password\u{200b}：sample", "OTP ٣٢١٤", "３４５６ is your verification code"] {
+            let text = lead + suffix
+            #expect(CloudBoundary.classify(text) == .credential)
+            #expect(CloudBoundary.classify(text, inherited: .localOnly) == .credential)
+        }
+        for suffix in ["Passport AB٣٢١", "credit card ５４３", "SSN １２３-４５-６７８９", "身份证号 ABCD",
+                       "患者病史", "DIAGNOSED", "medical_record", "patient-history", "prescription details"] {
+            let text = lead + suffix
+            #expect(CloudBoundary.classify(text) == .sensitive)
+            #expect(CloudBoundary.classify(text, inherited: .localOnly) == .localOnly)
+        }
+        for suffix in ["A title is due", "passport AB12", "OTP 123", "Password reset", "版本为 2027"] {
+            #expect(CloudBoundary.classify(lead + suffix) == .ordinary)
+        }
+    }
+
     @Test func longBodiesKeepPrecedenceAndCheckTheEntireNormalizedString() {
         let long = String(repeating:"Ordinary text. 甲乙丙。",count:320)
         let sensitive = long + " 诊断明细"
