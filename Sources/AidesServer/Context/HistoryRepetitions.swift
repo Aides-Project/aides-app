@@ -16,37 +16,19 @@ extension ChatHistory {
         }
     }
 
-    /// A model can mention the same unsupported identifier while answering
-    /// several tangential questions. For a question about a user statement,
-    /// keep its latest mention in that run, including the question that led
-    /// to it. This never decides whether the user accepted the proposal.
+    /// An assistant may repeat an unsupported statement while answering
+    /// several tangential questions. Keep the last complete pair, including
+    /// the proposal a later user response might accept, refuse or correct.
+    /// Never derive a decision or an action from the number of occurrences.
     func repeatedReports(for question: String) -> Set<UUID> {
-        guard !previousUnavailable, keyed == nil, taskTurns.count >= 3, question.utf8.count <= 512,
-              let end = question.firstIndex(where: { "?？".contains($0) }) else { return [] }
+        guard !previousUnavailable, keyed == nil, taskTurns.count >= 3, question.utf8.count <= 512 else { return [] }
         func asks(_ text: String) -> Bool { text.last == "?" || text.last == "？" }
-        func numbered(_ text: String) -> Bool { text.utf8.contains { (48...57).contains($0) } }
-        var prompts = Set<String>()
-        var numbers = 0
-        let possible = taskTurns.contains { turn in
-            let prompt = turn[0].text
-            guard prompt.utf8.count <= 240, asks(prompt), turn[1].text.utf8.count <= 768 else { return false }
-            if numbered(turn[1].text) { numbers += 1 }
-            return numbers > 1 || !prompts.insert(prompt).inserted
+        let possible = taskTurns.lazy.filter {
+            $0[0].text.utf8.count <= 240 && asks($0[0].text) && $0[1].text.utf8.count <= 768
         }
-        guard possible else { return [] }
-        let query = HistoryQuery(String(question[..<end]))
+        guard possible.prefix(2).count == 2 else { return [] }
+        let query = HistoryQuery(String(question.prefix { !"?？".contains($0) }))
         guard !query.hasIdentifier, query.namesSubject else { return [] }
-
-        // Preserve case and punctuation. A second number, a quoted example,
-        // or negative wording makes the alleged repetition ambiguous.
-        func value(_ text: String) -> Substring? {
-            let tokens = text.split { !$0.isASCII || !$0.isLetter && !$0.isNumber && $0 != "-" }
-            let values = tokens.filter { $0.contains(where: \.isNumber) }
-            guard values.count == 1, let item = values.first, item.contains(where: \.isLetter),
-                  !text.lowercased().contains(/不|未|勿|并非|禁止|\b(?:not|never|no|without)\b|n['’]t\b/),
-                  RecallPolicy.direct(text) == text else { return nil }
-            return item
-        }
 
         func overlap(_ text: String) -> Set<String> {
             var terms = [String]()
@@ -54,9 +36,38 @@ extension ChatHistory {
             return Set(terms)
         }
 
+        // Preserve case. A second number or a quoted example is ambiguous.
+        func numbered(_ text: String) -> Bool { text.utf8.contains { (48...57).contains($0) } }
+        func value(_ text: String) -> Substring? {
+            let tokens = text.split { !$0.isASCII || !$0.isLetter && !$0.isNumber && $0 != "-" }
+            let values = tokens.filter { $0.contains(where: \.isNumber) }
+            guard values.count == 1, let item = values.first, item.contains(where: \.isLetter) else { return nil }
+            return item
+        }
+
+        // Require a direct user statement about the same subject. One
+        // common word or a matching code alone cannot identify an echo.
+        func payload(_ reply: String, after original: String) -> Substring? {
+            let shared = overlap(original).intersection(overlap(reply))
+            guard shared.count >= 2,
+                  RecallPolicy.direct(original) == original, RecallPolicy.direct(reply) == reply else { return nil }
+            if numbered(reply) {
+                guard let previous = value(original), let key = value(reply), previous != key,
+                      !reply.lowercased().contains(/不|未|勿|并非|禁止|\b(?:not|never|no|without)\b|n['’]t\b/) else { return nil }
+                return key
+            }
+            // For prose require the whole, verbatim clause, including its
+            // qualifier, with substantive words absent from the user's text.
+            let clauses = reply.split { $0.isNewline || ".。!！?？;；:：,，".contains($0) }
+            let matches = clauses.filter { !shared.isDisjoint(with: overlap(String($0))) }
+            guard matches.count == 1, let clause = matches.first else { return nil }
+            let added = Set(HistoryQuery(String(clause)).searchTerms).subtracting(HistoryQuery(original).searchTerms)
+            return added.count >= 2 ? clause.drop(while: \.isWhitespace) : nil
+        }
+
         var source: ReportSource?
-        var anchor: (key: Substring, terms: Set<String>)?
-        var latest = [Substring: Int]()
+        var anchor: String?
+        var lastReport: (value: Substring, index: Int)?
         var lastQuestion: Int?
         var omitted = Set<UUID>()
         for i in taskTurns.indices {
@@ -64,29 +75,24 @@ extension ChatHistory {
             let origin = localPairs[user.id]?.reportSource
             if source != origin {
                 source = origin
-                latest.removeAll()
+                lastReport = nil
                 lastQuestion = nil
                 anchor = nil
             }
             guard origin != nil else { continue }
             let text = user.text
-            // A statement, new condition, quoted request or changed scope
-            // always ends the group. Do not discard decisions between echoes.
+            // A statement, new condition, quote or changed scope ends the
+            // group. Never discard user decisions between repeated claims.
             guard text.utf8.count <= 240, asks(text), !numbered(text),
                   !text.dropLast().contains(where: { ".。!！?？:：\n".contains($0) }),
                   RecallPolicy.direct(text) == text, !TaskContext.startsScope(text) else {
-                latest.removeAll()
+                lastReport = nil
                 lastQuestion = nil
-                anchor = nil
-                if text.utf8.count <= 512, !text.contains(where: { "?？".contains($0) }),
-                   numbered(text), let key = value(text) {
-                    anchor = (key, overlap(text))
-                }
+                anchor = text.utf8.count <= 512 && !text.contains(where: { "?？".contains($0) }) ? text : nil
                 continue
             }
-            // An unrelated interjection between unchanged status checks
-            // contributes no independent corroboration. A different question
-            // about that subject, or a different answer, remains visible.
+            // Intervening questions about other subjects do not turn an
+            // unchanged status check into an independent confirmation.
             if query.score(text) > 0 {
                 if let previous = lastQuestion,
                    taskTurns[previous][0].text.utf8.elementsEqual(text.utf8),
@@ -94,18 +100,24 @@ extension ChatHistory {
                     omitted.formUnion(taskTurns[previous].map(\.id))
                 }
                 lastQuestion = i
-                latest.removeAll()
+                lastReport = nil
                 continue
             }
-            guard answer.text.utf8.count <= 768 else { lastQuestion = nil; continue }
-            if lastQuestion != nil, query.score(answer.text) > 0 { lastQuestion = nil }
-            guard let anchor, numbered(answer.text),
-                  let key = value(answer.text), key != anchor.key else { continue }
-            let shared = anchor.terms.intersection(overlap(answer.text))
-            guard shared.count >= 2 || shared.contains(where: { $0.count >= 5 }) else { continue }
-            if let prior = latest.updateValue(i, forKey: key) {
-                omitted.formUnion(taskTurns[prior].map(\.id))
+            guard answer.text.utf8.count <= 768 else {
+                lastQuestion = nil
+                lastReport = nil
+                continue
             }
+            guard query.score(answer.text) > 0 else { continue }
+            lastQuestion = nil
+            guard let anchor, let key = payload(answer.text, after: anchor) else {
+                lastReport = nil
+                continue
+            }
+            if let previous = lastReport, previous.value == key {
+                omitted.formUnion(taskTurns[previous.index].map(\.id))
+            }
+            lastReport = (key, i)
         }
         return omitted
     }
