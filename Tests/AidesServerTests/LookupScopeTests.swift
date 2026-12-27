@@ -5,6 +5,31 @@ import Testing
 @testable import AidesServer
 
 struct LookupScopeTests {
+    @Test(arguments:["How many minutes are in an hour?", "今天星期几？", "Proofread: ‘Review the Standard document.’",
+                     "把下面这句话译成英文：请打开 Standard 文档，对照我的项目资料。",
+                     "Suggest a title for a lecture called Review-Spec.", "按我贴出的这一段答题：Standard 一共有三份。共几份？"])
+    func passiveTopicsDoNotInviteAFileOrMethod(_ question:String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root,question:question,manual:false)
+        var turn = try await f.session()
+        #expect(f.pin.basis?.documents.isEmpty == true)
+        #expect(!turn.needsLookup && turn.catalog.skills.isEmpty && turn.catalog.resources.isEmpty)
+        #expect(throws:(any Error).self) { try turn.plan(.lookup,model:f.model) }
+        try await turn.fallback(latest:fixedState(f.state))
+        #expect(try turn.plan(.reply,model:f.model).trace.sources.isEmpty)
+        #expect(f.audit.physicalReads.isEmpty)
+    }
+
+    @Test func onePurposeDoesNotEnableAnother() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root,question:"The note ‘do not read’ is just a quote. Actually consult Standard.md.",manual:false)
+        var turn = try await f.session()
+        #expect(turn.needsLookup && turn.catalog.skills.isEmpty)
+        #expect(try turn.plan(.reply,model:f.model).input.reviewableText().contains("Offline evidence"))
+    }
+
     @Test(arguments: [
         "只按当前文本回答。Standard 已经到货，何时到库？",
         "Read only the passage below. Our Standard is P91. Which code did I write?",
