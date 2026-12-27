@@ -3,21 +3,12 @@ import Foundation
 import Vapor
 
 extension ServerState {
-    // Older direct reminders used the run ID and its 320-character summary
-    // as the proposed decision. A client may still hold that draft. Do not
-    // confirm it, or silently replace what the user saw with a longer text.
-    private func incompleteReminder(_ note: ContextNote) -> Bool {
-        guard note.automatic, note.status == .candidate, note.type == .decision,
-              note.value.count == 320, let origin = note.source,
-              let run = runs.first(where: { $0.id == note.id && $0.inputMessageID == origin }) else { return false }
-        let source = app.chats.first { $0.id == run.chatID }?.messages.first { $0.id == origin }
-        return source?.text != note.value
-    }
-
     var memorySettings: MemorySettings {
+        let pending = reviewableSuggestions()
         var result = MemorySettings(revision: contextRevision ?? 0,
             notes: context.notes.values.filter {
-                $0.status != .superseded && !$0.isGoalPreview && !incompleteReminder($0)
+                $0.status != .superseded && !$0.isGoalPreview &&
+                    (!$0.automatic || $0.status != .candidate || pending.contains($0.id))
             }.sorted { $0.updated > $1.updated },
             disabled: disabledMemory ?? [])
         result.refinementModelID = refinementModelID
@@ -103,7 +94,8 @@ extension ServerState {
             try validateScope(proposal.scope)
             let prior = context.notes[proposal.id]
             if let prior, prior.status == .candidate,
-               incompleteReminder(prior) || (prior.expires ?? .distantFuture) <= .now {
+               (prior.expires ?? .distantFuture) <= .now ||
+               (prior.automatic && !reviewableSuggestions(for: prior.source).contains(prior.id)) {
                 throw Abort(.conflict, reason: "Open the original message to review and save this memory again.")
             }
             guard (prior?.version ?? 0) == proposal.version, proposal.status != .superseded,
@@ -229,6 +221,64 @@ extension ServerState {
 
     static func requestsMemory(_ text: String) -> Bool {
         text.range(of: #"(?i)^(记住|请记住|remember\b|以后这个项目)"#, options: .regularExpression) != nil
+    }
+
+    /// Reconcile pending decisions when displaying or confirming them, not
+    /// on the chat path. Visit each affected conversation at most once.
+    private func reviewableSuggestions(for origin: UUID? = nil) -> Set<UUID> {
+        var pending = [UUID: [ContextNote]]()
+        var chats = Set<UUID>()
+        for note in context.notes.values where note.automatic && note.status == .candidate && note.type == .decision {
+            guard case .chat(let chat) = note.scope, let source = note.source,
+                  origin == nil || source == origin, context.forgotten[source] == nil else { continue }
+            pending[source, default: []].append(note)
+            chats.insert(chat)
+        }
+        guard !pending.isEmpty else { return [] }
+        // Older versions could leave a second suggestion next to a manual
+        // save. Never let such a copy restore a corrected or expired value.
+        for note in context.notes.values where !note.automatic {
+            if let source = note.source { pending[source] = nil }
+        }
+        var completed = [UUID: Int]()
+        for (index, run) in runs.enumerated() where run.status == .completed && pending[run.inputMessageID] != nil {
+            completed[run.id] = index
+        }
+        var result = Set<UUID>()
+        for chat in app.chats where chats.contains(chat.id) && chat.archivedAt == nil {
+            guard let scope = try? resolve(chat) else { continue }
+            for index in chat.messages.indices.dropLast() {
+                let user = chat.messages[index]
+                guard let group = pending[user.id], user.role == .user, user.attachments?.isEmpty != false,
+                      user.handoff == nil, user.privateReplyExpiry == nil else { continue }
+                let reply = chat.messages[index + 1]
+                guard reply.role == .assistant, reply.privateReplyExpiry == nil,
+                      let position = completed[reply.id], runs[position].chatID == chat.id, runs[position].matches(user),
+                      let pin = context.requests[reply.id], pin.origin == user.id, pin.taskID == reply.id,
+                      pin.scope.workspaceID == scope.workspaceID, pin.scope.path == scope.path,
+                      app.devices.contains(where: { $0.id == pin.deviceID }),
+                      pin.basis?.recall?.excludesHistory != true, includesOriginal(user.id, through: pin.cutoff),
+                      context.mail[reply.id] == nil else { continue }
+                let trace = context.traces[reply.id]
+                guard trace?.localHistory == nil, trace?.localMemory == nil,
+                      trace?.restricted != true || trace?.localReplayRevision == pin.scope.revision else { continue }
+                if let basis = pin.basis {
+                    guard trace?.completedAtRevision != nil,
+                          (try? TaskBasis.fingerprint(user)) == basis.originDigest else { continue }
+                }
+                // Direct proposals use the reply ID and must match the full
+                // message, not the 320-character preview used by old hosts.
+                let items = group.filter { $0.scope == .chat(chat.id) }
+                if let direct = items.first(where: { $0.id == reply.id }) {
+                    if direct.value == user.text { result.insert(direct.id) }
+                } else if let quote = items.min(by: { $0.id.uuidString < $1.id.uuidString }),
+                          items.allSatisfy({ $0.value == quote.value }),
+                          quote.value == user.text || RecallPolicy.direct(user.text).contains(quote.value) {
+                    result.insert(quote.id)
+                }
+            }
+        }
+        return result
     }
 }
 
