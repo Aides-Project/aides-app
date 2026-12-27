@@ -32,6 +32,7 @@ struct ChatMermaidView: View {
     @ViewState private var result: Result<MermaidLayout, MermaidDiagram.Failure>?
     @ViewState private var width: CGFloat = 0
     @ViewState private var camera = MermaidCamera()
+    @ViewState private var owner = WorkspacePresentation()
     @ViewState private var panel: NSSavePanel?
     @ViewState private var failed = false
     @ViewState private var copyFailed = false
@@ -76,6 +77,7 @@ struct ChatMermaidView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.surface.color)
+        .background { WorkspaceWindowAnchor(owner: owner) }
         .clipShape(.rect(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.edge.color) }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -266,7 +268,7 @@ struct ChatMermaidView: View {
     private func export(_ layout: MermaidLayout) {
         copyFailed = false
         saved = false
-        guard panel == nil, canExport(), let parent = NSApp.keyWindow,
+        guard panel == nil, canExport(), let parent = owner.window,
               parent.isVisible, parent.attachedSheet == nil else { failed = true; return }
         let choice = ReadingExport(basename: "Diagram", suffix: "png", scope: label("Full diagram as PNG", "完整图解（PNG）"))
         let picker = choice.panel()
@@ -275,7 +277,7 @@ struct ChatMermaidView: View {
         picker.beginSheetModal(for: parent) { response in
             guard panel === picker else { return }
             panel = nil
-            guard response == .OK, let url = picker.url else { return }
+            guard response == .OK, owner.window === parent, let url = picker.url else { return }
             guard parent.isVisible, choice.accepts(url), canExport(),
                   let png = MermaidGraphic.png(layout, scheme: scheme, accent: accent)
             else { failed = true; return }

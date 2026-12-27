@@ -244,12 +244,14 @@ private struct ChatFileReader: View {
 /// An explicit, independent path for inspecting original documents without
 /// widening the bytes attached to a conversation or retaining a local URL.
 struct ChatLocalDocumentButton: View {
+    let owner: WorkspacePresentation
     var close: () -> Void = {}
 
     var body: some View {
         Button {
+            guard let parent = owner.window else { return }
             close()
-            Task { await choose() }
+            Task { await choose(in: parent) }
         } label: {
             Label(fileLabel("Preview a local document…", "预览本机文档…"), systemImage: "doc.text.magnifyingglass")
         }
@@ -257,8 +259,8 @@ struct ChatLocalDocumentButton: View {
         .accessibilityIdentifier("chat-document-local")
     }
 
-    private func choose() async {
-        guard let parent = NSApp.keyWindow, parent.isVisible, parent.attachedSheet == nil else { return }
+    private func choose(in parent: NSWindow) async {
+        guard owner.window === parent, parent.isVisible, parent.attachedSheet == nil else { return }
         let picker = NSOpenPanel()
         picker.allowsOtherFileTypes = false
         picker.canCreateDirectories = false
@@ -271,13 +273,14 @@ struct ChatLocalDocumentButton: View {
         }
         picker.message = fileLabel("Only on this Mac. Nothing is attached, sent to the workspace or shared with a model.",
                                    "仅在本机查看。不会作为附件发送，不会传给工作区或模型。")
-        guard await picker.beginSheetModal(for: parent) == .OK, parent.isVisible, picker.urls.count == 1,
+        guard await picker.beginSheetModal(for: parent) == .OK, owner.window === parent,
+              parent.isVisible, picker.urls.count == 1,
               let url = picker.url else { return }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             let document = try await ChatDocument.local(url)
-            guard !Task.isCancelled, parent.isVisible, parent.attachedSheet == nil else { return }
+            guard !Task.isCancelled, owner.window === parent, parent.isVisible, parent.attachedSheet == nil else { return }
             let limit = ManagementLayout.preferred(parent)
             let panel = NSPanel(contentRect: NSRect(origin: .zero, size: limit),
                                 styleMask: [.titled, .resizable], backing: .buffered, defer: true)
@@ -303,7 +306,7 @@ struct ChatLocalDocumentButton: View {
             await parent.beginSheet(panel)
             panel.contentView = nil
         } catch {
-            guard !Task.isCancelled, parent.isVisible, parent.attachedSheet == nil else { return }
+            guard !Task.isCancelled, owner.window === parent, parent.isVisible, parent.attachedSheet == nil else { return }
             let alert = NSAlert()
             alert.messageText = fileLabel("Cannot preview this file.", "无法预览此文件。")
             alert.informativeText = fileLabel("Choose a regular PDF or Office file up to 8 MiB, or a UTF-8 text file up to 2 MiB.",

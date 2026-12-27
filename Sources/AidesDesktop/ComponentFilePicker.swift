@@ -74,6 +74,7 @@ struct ComponentFilePicker: View {
     var attachmentOperations: Set<String>? = nil
     var storageRoles: Set<String>? = nil
     var logs = false
+    @ViewState private var owner = WorkspacePresentation()
     @ViewState private var picking: Task<Void, Never>?
 
     private var sourceAllowed: Bool {
@@ -96,6 +97,7 @@ struct ComponentFilePicker: View {
             }
             .buttonStyle(.desktopFlat)
             .disabled(picking != nil)
+            .background { WorkspaceWindowAnchor(owner: owner) }
             .preference(key: SettingsBusyKey.self, value: picking != nil)
             .onDisappear { picking?.cancel(); picking = nil }
         }
@@ -245,7 +247,7 @@ struct ComponentFilePicker: View {
         }
         picking = Task {
             defer { picking = nil }
-            guard await SourcePanel.choose(panel), let url = panel.url, local,
+            guard await SourcePanel.choose(panel, in: owner.window), let url = panel.url, local,
                   session == ChatSession(workspace), workspace.files.board.host == host else { return }
             do {
                 choices.pins[role] = try ComponentFilePin.choose(url, directory: folder)

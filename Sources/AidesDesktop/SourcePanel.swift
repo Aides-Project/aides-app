@@ -9,17 +9,17 @@ enum SourcePanel {
         L10n.text("Choose a folder on this workspace host. Review access before saving the connection.")
     }
 
-    static func choose(_ panel: NSOpenPanel) async -> Bool {
+    static func choose(_ panel: NSOpenPanel, in parent: NSWindow? = NSApp.keyWindow) async -> Bool {
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
         panel.resolvesAliases = false
         panel.allowsOtherFileTypes = false
         panel.prompt = L10n.text("Choose")
-        return await present(panel) && panel.urls.count == 1 && panel.url?.isFileURL == true
+        return await present(panel, in: parent) && panel.urls.count == 1 && panel.url?.isFileURL == true
     }
 
-    static func present(_ panel: NSSavePanel) async -> Bool {
-        guard let parent = NSApp.keyWindow, parent.isVisible, parent.attachedSheet == nil,
+    static func present(_ panel: NSSavePanel, in parent: NSWindow? = NSApp.keyWindow) async -> Bool {
+        guard let parent, parent.isVisible, parent.attachedSheet == nil,
               !Task.isCancelled else { return false }
         let result = await withTaskCancellationHandler {
             await panel.beginSheetModal(for: parent)
