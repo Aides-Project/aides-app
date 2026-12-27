@@ -20,6 +20,7 @@ EQ10|GET context/source/:id/:key,context/trace/:id|route|-|Citations|turn and so
 EQ02|GET chat/:task/cards,chat/:task/cards/:id,chat/:task/cards/:id/labels,chat/:task/cards/:id/view/:index|route|-|Chat cards|task and binding|member|read only|server|scoped card|private data stays with recipient|ChatCardViewTests
 EQ06|POST chat/:task/cards/:id/action|route|-|Chat card action|task and binding|member|policy|fixed target|receipt|decline invalid or stale action|ChatCardActionTests
 EQ02|POST chat/reports/revise|route|-|Report preview|same message and export grants|member|explicit|server|requester|reject stale inputs|WeeklyReportRevisionTests
+EQ06|POST chat/reports/project|route|-|Save report to project|report version and project edit grant|member|policy|pinned target|edit receipt|reject stale inputs or existing files|WeeklyReportProjectTests
 EQ02|POST chat/artifacts|route|-|Artifact preview|artifact revision and purpose|member|read only|server|requester|no locator replay|ArtifactAccessTests
 EQ02|POST chat/canvas/start,chat/canvas/event,chat/canvas/stop|route|-|Canvas|private interactive session|member|explicit|runner|requester|start own session instead of borrowing|CanvasSessionTests
 EQ02|POST chat/canvas/origin|route|-|Canvas|revision source|member|read only|server|requester|refresh unavailable parent|CanvasRevisionServiceTests
