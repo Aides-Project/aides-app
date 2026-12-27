@@ -394,7 +394,7 @@ struct ChatHistory {
     /// A question alongside a correction is not itself a correction. Only
     /// compare declarative parts, but always cite the entire original turn.
     func relatedOriginals(_ question: String, at indices: [Int], anchors: [Int],
-                          amendment: (String) -> Bool) -> [Message] {
+                          amendment: (String) -> Bool, selectedField: UUID?) -> [Message] {
         guard (2...5).contains(indices.count), !previousUnavailable, !TaskContext.historical(question),
               let end = question.firstIndex(where: { "?？".contains($0) }),
               let first = indices.first, let last = indices.last,
@@ -435,6 +435,32 @@ struct ChatHistory {
         func han(_ text: String) -> Set<Character> {
             Set(text.filter { $0.unicodeScalars.first?.properties.isIdeographic == true })
         }
+        // A numbered rollback can refer to one intervening revision in
+        // another language. Require the two preceding versions to agree on
+        // the subject with the retraction and the question. Only an explicit
+        // further edit with a single replacement value can bridge them.
+        if input.count >= 4, let undo = input.last, !undo.words.hasIdentifier,
+           undo.text == undo.user.text, undo.text.lowercased().firstMatch(of:
+            /[，,。.]\s*(?:撤销最后[一二两12]次(?:修改|改动)|undo (?:the )?last (?:one |two |[12] )?(?:revision|change)s?)[.。]?\s*$/) != nil {
+            let preceding = input.count - 2
+            let edit = input[preceding]
+            let earlier = (preceding-2)..<preceding
+            let answer = taskTurns[edit.index][1]
+            if edit.index + 1 == undo.index, edit.text == edit.user.text, edit.text.utf8.count <= 240,
+               let position = order[answer.id], order[undo.user.id] == position + 1,
+               TaskContext.adjacentResponse(answer,reply:undo.user),
+               sharesTopic(preceding,preceding+1) || han(edit.text).isEmpty != han(undo.text).isEmpty,
+               selectedField == nil || earlier.contains(where:{ input[$0].user.id == selectedField }),
+               earlier.allSatisfy({ input[$0].words.hasIdentifier && input[$0].text == input[$0].user.text &&
+                   query.score(input[$0].text) >= 4 && sharesTopic($0,preceding+1) }),
+               sharesTopic(preceding-2,preceding-1),
+               let update = edit.text.lowercased().wholeMatch(of:
+                /(?:(?:one more|another) (?:change|revision) [^.!?:]{1,96}[.:]\s*use|(?:再次|再)修改[^。！？：]{1,48}[。：]?\s*改用)\s*([a-z0-9-]{2,32})[.。]?/),
+               HistoryQuery(String(update.output.1)).hasIdentifier {
+                return input.suffix(4).map(\.user)
+            }
+        }
+        guard selectedField == nil else { return [] }
         var related = Set<Int>()
         for i in coded {
             let item = input[i]

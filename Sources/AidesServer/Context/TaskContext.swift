@@ -376,7 +376,13 @@ extension TaskContext {
     /// suffix. No directory, search result, or planner gains these neighbours.
     mutating func recoverLocalHit(_ question: String, in history: ChatHistory, recent: Set<UUID>,
                                   ranked: [UUID], related: [UUID]) {
-        guard quotes.isEmpty, suppressed.isEmpty, !clarify, question.utf8.count <= 1024,
+        // An extracted field may itself be superseded by a later explicit
+        // rollback. In that case keep the original selection intact and only
+        // allow the checked revision chain, never ordinary neighbours.
+        let field = quotes.first?.original
+        guard (quotes.isEmpty && suppressed.isEmpty) ||
+                (quotes.count == 1 && field?.role == .user && !suppressed.isEmpty),
+              !clarify, question.utf8.count <= 1024,
               history.taskTurns.count * 2 > recent.count, !Self.continues(question),
               !Self.endsScope(question), !Self.hasChoice(question) else { return }
         let match = HistoryQuery(question)
@@ -401,7 +407,7 @@ extension TaskContext {
         for (title, indices) in headings where indices.count >= 3 && !question.lowercased().contains(title) {
             for i in indices where match.score(window[i][0].text) < 6 {
                 noise.insert(i)
-                if ranked.contains(window[i][0].id) { suppressed.insert(window[i][0].id) }
+                if field == nil && ranked.contains(window[i][0].id) { suppressed.insert(window[i][0].id) }
             }
         }
         var anchors = [Int]()
@@ -438,7 +444,7 @@ extension TaskContext {
                 anchors.append(i)
             }
         }
-        var space = Self.budget
+        var space = Self.budget - (quotes.first?.text.utf8.count ?? 0)
         func keep(_ message: Message, position: String = "task", excerpt: String? = nil) {
             if recent.contains(message.id) { retained.insert(message.id); return }
             guard !ranked.contains(message.id), !quotes.contains(where: { $0.original.id == message.id }),
@@ -448,9 +454,11 @@ extension TaskContext {
             space -= text.utf8.count
             quotes.append(Quote(original: message, text: text, score: 8, position: position))
         }
-        for original in history.relatedOriginals(question, at: substantive, anchors: anchors, amendment: Self.amendment) {
+        for original in history.relatedOriginals(question, at: substantive, anchors: anchors,
+                                                 amendment: Self.amendment, selectedField:field?.id) {
             keep(original)
         }
+        guard field == nil else { return }
         // A short repeated reply to unrelated statements with no
         // numbers or matching terms contributes no distinct evidence.
         // Keep answers to questions and menus used by a subsequent choice.
