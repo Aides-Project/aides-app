@@ -66,7 +66,7 @@ struct ChatFollowUpFlowTests {
                                       attemptID:attempt, sequence:2, status:.running, phase:.verified,
                                       verified:1, missing:0, date:.now)
         state.chatFollowUps = [original,entry(1),wrong]
-        let scoped = ChatFollowUpFlow(chat:chat,state:state)
+        let scoped = ChatFollowUpFlow(chat:chat,state:state,workspaceID:workspace)
         #expect(scoped.byOrigin[origin.id]?.map(\.id) == [wrong.id])
         #expect(scoped.byOrigin[origin.id]?.first?.progress == nil)
         state.supportsChatFollowUps = false
@@ -77,6 +77,28 @@ struct ChatFollowUpFlowTests {
         chat.messages = [origin]
         state.tasks = [RunSummary(title:"other",chatID:UUID(),id:task,inputMessageID:origin.id)]
         #expect(ChatFollowUpFlow(chat:chat,state:state).byOrigin.isEmpty)
+    }
+
+    @Test func repeatedProgressIsCompactAndADifferentWorkspaceCannotSupplyAnAnswer() throws {
+        let (chat, initial) = fixture()
+        var state = initial
+        var first = entry(1)
+        var second = entry(2)
+        let event = TaskProgress(workspaceID:workspace,taskID:task,chatID:chatID,originMessageID:origin.id,
+                                 attemptID:attempt,sequence:4,status:.running,phase:.verified,
+                                 verified:1,missing:0,date:.now)
+        first.progress = event
+        second.progress = event
+        second.answer = "One item verified."
+        state.chatFollowUps = [second,first]
+        let same = ChatFollowUpFlow(chat:chat,state:state,workspaceID:workspace)
+        let entries = try #require(same.byOrigin[origin.id])
+        #expect(entries.compactMap(\.progress) == [event])
+        #expect(entries.last?.answer == second.answer)
+        let other = ChatFollowUpFlow(chat:chat,state:state,workspaceID:UUID())
+        let filtered = try #require(other.byOrigin[origin.id])
+        #expect(filtered.compactMap(\.progress).isEmpty)
+        #expect(filtered.compactMap(\.answer).isEmpty)
     }
 
     @Test func queueLivesOnlyAboveTheComposerUntilActivatedThenAppearsOnce() {

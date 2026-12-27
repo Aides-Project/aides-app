@@ -60,8 +60,16 @@ private struct HoldReadingPosition: EnvironmentKey {
     static let defaultValue: (@MainActor () -> Void)? = nil
 }
 
+/// One reference per mounted transcript. Giving each native field a new
+/// capturing closure on every scroll tick would invalidate the entire list.
+@MainActor
+final class ChatReadingState {
+    fileprivate var anchor = ChatTimelineReadingAnchor()
+    fileprivate(set) var pause: (@MainActor () -> Void)?
+}
+
 extension EnvironmentValues {
-    @Entry var pauseChatFollowing: (@MainActor () -> Void)? = nil
+    @Entry var chatReadingState: ChatReadingState? = nil
 
     var holdReadingPosition: (@MainActor () -> Void)? {
         get { self[HoldReadingPosition.self] }
@@ -70,19 +78,18 @@ extension EnvironmentValues {
 }
 
 private struct ChatReadingScroll: ViewModifier {
-    final class StateBox {
-        var anchor = ChatTimelineReadingAnchor()
-    }
     let chat: UUID
     @Binding var position: ScrollPosition
     let enabled: Bool
     let headerHeight: CGFloat
     let stopFollowing: @MainActor () -> Void
-    @ViewState private var state = StateBox()
+    @ViewState private var state = ChatReadingState()
 
     func body(content: Content) -> some View {
         content
-            .environment(\.pauseChatFollowing, stopFollowing)
+            .environment(\.chatReadingState, state)
+            .onAppear { state.pause = stopFollowing }
+            .onDisappear { state.pause = nil }
             .environment(\.holdReadingPosition, {
                 // Detach a previously pinned bottom edge *before* expanding.
                 // The layout preference arrives after the first size change.

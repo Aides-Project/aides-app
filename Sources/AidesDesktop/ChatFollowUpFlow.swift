@@ -17,7 +17,7 @@ struct ChatFollowUpFlow {
         let continued: Bool
     }
 
-    init(chat: Chat, state: AppState) {
+    init(chat: Chat, state: AppState, workspaceID: UUID? = nil) {
         guard state.supportsChatFollowUps, !state.chatFollowUps.isEmpty else { return }
         let entries = state.chatFollowUps.filter { $0.chatID == chat.id && $0.sequence > 0 }
         guard !entries.isEmpty else { return }
@@ -56,11 +56,18 @@ struct ChatFollowUpFlow {
             var ordered = [ChatFollowUp]()
             var previous: TaskProgress?
             for var entry in group.sorted(by:{ $0.sequence < $1.sequence }) where slots[entry.sequence]?.count == 1 {
-                if let event = entry.progress, event.sequence > 0, event.taskID == entry.taskID,
-                   event.chatID == entry.chatID, event.originMessageID == origin, event.attemptID == entry.attemptID,
-                   previous?.sequence != event.sequence {
-                    previous = event
-                } else { entry.progress = nil }
+                if let event = entry.progress {
+                    if event.workspaceID != workspaceID || event.sequence <= 0 || event.taskID != entry.taskID ||
+                        event.chatID != entry.chatID || event.originMessageID != origin || event.attemptID != entry.attemptID {
+                        // A progress-derived answer must not survive a scope mismatch.
+                        entry.progress = nil
+                        entry.answer = nil
+                    } else if previous?.sequence == event.sequence {
+                        entry.progress = nil
+                    } else {
+                        previous = event
+                    }
+                }
                 if entry.status != .applied {
                     entry.answer = nil
                     entry.continued = nil
