@@ -8,19 +8,21 @@ struct ResponseAnchorTests {
     /// The acknowledgement supplies a search hit, never the new value.
     /// Changing the length of unrelated replies moves the same exchange
     /// between the earlier catalog and the recent window.
-    @Test(arguments: [false, true])
-    func keepTheStatementBehindAMatchedReply(_ compact: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func keepTheStatementBehindAMatchedReply(_ compact: Bool, _ limitedOverlap: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         try await chat.reply("城南夜跑的物资保管人是季凡。", answer: "好的。")
         let update = "The new custodian for the running gear is Noor."
-        let ack = "明白，城南夜跑的物资保管人已更新。"
+        let ack = limitedOverlap ? "物资交接的联系人已调整。" +
+            (compact ? "" : String(repeating:"按你发来的安排执行。", count:14)) : "明白，城南夜跑的物资保管人已更新。"
         let change = try await chat.reply(update, answer: ack)
         let noise = String(repeating: "Waves roll past the jetty. ", count: compact ? 7 : 46)
         for n in 0..<27 { try await chat.reply("朗读练习 \(n)", answer: noise) }
 
-        let claim = try await chat.submit("请给城南夜跑的物资保管人写一句归还提醒，开头称呼对方姓名。", peer:true)
+        let query = limitedOverlap ? "夜跑活动结束，我该把物资送去给谁？" : "请给城南夜跑的物资保管人写一句归还提醒，开头称呼对方姓名。"
+        let claim = try await chat.submit(query, peer:true)
         var plan = try await chat.plan(claim)
         let state = await chat.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
